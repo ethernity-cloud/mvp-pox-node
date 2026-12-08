@@ -71,9 +71,12 @@ task_cond = threading.Condition(task_lock)
 #   integration_tests_settled {network name: Event}, set once each of that
 #                             network's test images has run once; read through
 #                             tests_settled().
-#   platform_test_images      The test images of every handle the network
-#                             threads run, which the unsafe-only rule reads
-#                             (platform_is_unsafe_only); set by
+#   platform_test_images      {network name: its test images} of the handles
+#                             past their start-up gas wait, which the
+#                             unsafe-only rule reads (platform_is_unsafe_only);
+#                             a handle enters it there (count_test_images) and
+#                             leaves it when its construction raises
+#                             (process_network); emptied by
 #                             reset_unsafe_only_decision.
 #   unsafe_only_decided       Set once the unsafe-only rule holds; cleared by
 #                             reset_unsafe_only_decision at the agent's start
@@ -83,7 +86,7 @@ integration_test_passed = {}
 integration_test_retry = {}
 integration_test_remeasure = set()
 integration_tests_settled = {}
-platform_test_images = []
+platform_test_images = {}
 unsafe_only_decided = threading.Event()
 unsafe_only_decision_lock = threading.Lock()
 # Where an order's files live, under the network's working directory: its
@@ -169,23 +172,37 @@ def tests_settled(network_name):
     return integration_tests_settled.setdefault(network_name, threading.Event())
 
 
-def reset_unsafe_only_decision(network_configs):
-    """Makes the test images of `network_configs` those the unsafe-only rule
-    reads and clears its decision, which platform_is_unsafe_only makes again
-    from the tests' state. TaskManager.start_threads calls it at the agent's
+def reset_unsafe_only_decision():
+    """Empties platform_test_images and clears the unsafe-only decision,
+    which platform_is_unsafe_only makes again over the handles that pass
+    their gas wait since. TaskManager.start_threads calls it at the agent's
     start and at each scheduler restart."""
     with unsafe_only_decision_lock:
-        platform_test_images[:] = [image for network in network_configs
-                                   for image in config.integration_test_images(network)]
+        platform_test_images.clear()
         unsafe_only_decided.clear()
+
+
+def count_test_images(network):
+    """Enters the test images of `network` (a NetworkConfig) into
+    platform_test_images: its handle passed its start-up gas wait."""
+    with unsafe_only_decision_lock:
+        platform_test_images[network.name] = config.integration_test_images(network)
+
+
+def forget_test_images(network_name):
+    """Removes the test images of `network_name` from platform_test_images:
+    its handle's construction raised."""
+    with unsafe_only_decision_lock:
+        platform_test_images.pop(network_name, None)
 
 
 def platform_is_unsafe_only():
     """Whether the platform runs the -unsafe trustedzones alone
-    (utils.unsafe_only_platform over platform_test_images and the tests'
-    state): True from the first call at which the rule holds until
-    reset_unsafe_only_decision runs again; never under SKIP_INTEGRATION_TEST,
-    which runs no test. The decision is logged when it is made."""
+    (utils.unsafe_only_platform over the images of platform_test_images and
+    the tests' state): True from the first call at which the rule holds
+    until reset_unsafe_only_decision runs again; never under
+    SKIP_INTEGRATION_TEST, which runs no test. The decision is logged when
+    it is made."""
     if unsafe_only_decided.is_set():
         return True
     if config.skip_integration_test:
@@ -193,8 +210,9 @@ def platform_is_unsafe_only():
     with unsafe_only_decision_lock:
         if unsafe_only_decided.is_set():
             return True
-        if not unsafe_only_platform(platform_test_images, integration_test_passed.copy(),
-                                    integration_test_retry.copy(), time.monotonic()):
+        images = [image for counted in platform_test_images.values() for image in counted]
+        if not unsafe_only_platform(images, integration_test_passed.copy(), integration_test_retry.copy(),
+                                    time.monotonic()):
             return False
         unsafe_only_decided.set()
     config.logger.warning("Every integration test of a CAS-provisioned trustedzone failed and an -unsafe one "
@@ -408,10 +426,15 @@ class EtnyPoXNode:
 
                if stop_event.is_set():
                    return
-               
+
         except Exception as e:
             logger.info(f"Error: {e}")
             raise Exception(e)
+
+        # Past the gas wait, this network's test images count in the
+        # unsafe-only rule (platform_is_unsafe_only).
+        if not self.__replication_only:
+            count_test_images(network)
 
 
         self.__node_geo = get_node_geo();
@@ -7431,7 +7454,14 @@ def process_network(network):
 
     app = None
     try:
-        app = EtnyPoXNode(network)
+        try:
+            app = EtnyPoXNode(network)
+        except Exception:
+            # A handle that could not be built does not count in the
+            # unsafe-only rule; its next construction counts it again once
+            # past the gas wait.
+            forget_test_images(network.name)
+            raise
         app.cache_dp_requests()
         app.resume_pending_dp_requests()
         app.resume_available_dp_requests()
@@ -7656,8 +7686,8 @@ class TaskManager:
     def start_threads(self, network_configs):
         logger.info("Starting new threads...")
         # The agent's start and each scheduler restart make the unsafe-only
-        # decision again, over the integration images of these handles.
-        reset_unsafe_only_decision(network_configs)
+        # decision again, over the handles that pass their gas wait.
+        reset_unsafe_only_decision()
         # Each resilient_process is an infinite per-network loop that holds
         # its worker for the life of the process, so the pool has one worker
         # per network.

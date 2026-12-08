@@ -10,29 +10,39 @@ v3.8.20
   network
 a joined handle sends its heartbeat to its network's heartbeat contract
   (bloxberg testnet 0x9B105aefF69Cd26050798d575db17ffc2eAC4E4d) once any of
-  its trustedzones is runnable, its -unsafe ones included. A twin whose
-  heartbeat contract differs from its network's stops the start with an
-  EnvironmentError, as one whose chain or protocol contract differs does
+  its trustedzones is runnable, its -unsafe ones included
+a twin whose chain, protocol contract or heartbeat contract differs from its
+  network's (config.twin_mismatch) does not run under "all", "auto", no
+  --network or "testnet": with_unsafe_twins leaves it out and logs a warning
+  naming the field and its variable ("<twin> does not run with <network>:
+  its heartbeat contract (<TWIN>_HEARTBEAT_CONTRACT_ADDRESS ...) is not
+  <network>'s (...)"), and the network runs alone. A list of network names
+  that names both stops the start with an EnvironmentError ("<twin> must
+  name the heartbeat contract of <network> (...), not ...")
 an unsafe-only platform (utils.unsafe_only_platform): an integration test of
   an -unsafe trustedzone passed, and every other integration test of the
-  agent's handles failed at least once, holds no pass and is not due to run
-  again. On it a handle without an -unsafe trustedzone (bloxberg_mainnet,
+  handles the rule counts failed at least once, holds no pass and is not due
+  to run again. A handle counts once it is past its start-up gas wait
+  (count_test_images); a handle waiting for its MINIMUM_GAS_AT_START, one
+  whose RPC does not answer, and one whose construction raised
+  (process_network, forget_test_images) do not. On an unsafe-only platform
+  a handle without an -unsafe trustedzone (bloxberg_mainnet,
   polygon_mainnet, bloxberg_testnet_pox10, polygon_amoy_pox10,
   iotex_testnet) stops: no heartbeat, no DP request and no integration test
   until the agent's next start or scheduler restart, logged once per handle.
   The decision is made from the first check at which the rule holds and
-  holds until TaskManager.start_threads clears it at the agent's start and
-  at each scheduler restart (reset_unsafe_only_decision); it is never made
-  under SKIP_INTEGRATION_TEST. A network whose handle has not run its tests
-  (one waiting for its MINIMUM_GAS_AT_START) keeps the decision from being
-  made
+  holds until TaskManager.start_threads clears it and the counted handles
+  at the agent's start and at each scheduler restart
+  (reset_unsafe_only_decision); it is never made under
+  SKIP_INTEGRATION_TEST
 a joined handle uses its network's chain, RPC, wallet and
   MINIMUM_GAS_AT_START: it waits for that gas at start as the network does
   alone. A network that ends its handle, for gas or an error, is started
   again on its own thread
 etny-node-installer.sh writes the config file's NETWORK value in double
   quotes: the start script sources the file, and the menu's choice of
-  several networks is one space-separated value
+  several networks is one space-separated value. Its AUTO menu says each
+  testnet runs with its UNSAFE twin, on the testnet's RPC, wallet and gas
 
 v3.8.19
 two networks, the testnet copies of the mainnets' PoX 1.0:
