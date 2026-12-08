@@ -25,7 +25,27 @@ def entries():
 
 def test_the_changelog_opens_with_the_release():
     top, _ = entries()[0]
-    assert top == "3.8.19"
+    assert top == "3.8.20"
+
+
+def test_the_3820_entry_names_the_unsafe_fallback():
+    text = dict(entries())["3.8.20"]
+    for item in ('"all", "auto" (the installer\'s AUTO)', "without --network", '"testnet"',
+                 "config.with_unsafe_twins", "config.join_unsafe_twins", "bloxberg_testnet_unsafe",
+                 "polygon_amoy_unsafe", "ethereum_sepolia_unsafe", "litvm_liteforge_unsafe",
+                 "selects an -unsafe network only when it names it", '"openbeta"',
+                 "0x9B105aefF69Cd26050798d575db17ffc2eAC4E4d", "EnvironmentError", "utils.unsafe_only_platform",
+                 "not due to run", "bloxberg_mainnet", "polygon_mainnet", "bloxberg_testnet_pox10",
+                 "polygon_amoy_pox10", "iotex_testnet", "no heartbeat, no DP request and no integration test",
+                 "TaskManager.start_threads", "reset_unsafe_only_decision", "SKIP_INTEGRATION_TEST",
+                 "MINIMUM_GAS_AT_START", "own thread"):
+        assert item in text, item
+
+
+def test_the_3820_entry_names_the_installers_network_line():
+    text = dict(entries())["3.8.20"]
+    for item in ("etny-node-installer.sh", "NETWORK value in double", "sources the file"):
+        assert item in text, item
 
 
 def test_the_3819_entry_names_the_testnet_copies_of_pox_10():

@@ -348,6 +348,24 @@ def runnable_trustedzones(trustedzones, tested, passed):
             if (name in passed if name in tested else requirement in met)}
 
 
+def unsafe_only_platform(images, passed, retry, now):
+    """Whether the platform runs the -unsafe trustedzones alone: of the
+    integration test `images` (those of every handle the agent runs), one
+    whose name ends in UNSAFE_TRUSTEDZONE_SUFFIX holds a pass in `passed`
+    ({name: tested hash}), and every other holds none, has failed at least
+    once (a failure count in `retry`, {name: (failures, due_at)}) and is not
+    due to run again at `now`, so no test of a CAS-provisioned trustedzone is
+    running or waiting to run."""
+    unsafe = [image for image in images if image.endswith(UNSAFE_TRUSTEDZONE_SUFFIX)]
+    provisioned = [image for image in images if not image.endswith(UNSAFE_TRUSTEDZONE_SUFFIX)]
+
+    def failed(image):
+        failures, due_at = retry.get(image, (0, 0.0))
+        return image not in passed and failures >= 1 and due_at > now
+
+    return any(image in passed for image in unsafe) and all(failed(image) for image in provisioned)
+
+
 # The Docker registry layout of an enclave image tree, which the node mounts at
 # /var/lib/registry and scone_image reads.
 IMAGE_TREE_REGISTRY = os.path.join('docker', 'registry', 'v2', 'repositories')
