@@ -35,7 +35,9 @@ def test_the_3820_entry_names_the_unsafe_fallback():
                  "polygon_amoy_unsafe", "ethereum_sepolia_unsafe", "litvm_liteforge_unsafe",
                  "selects an -unsafe network only when it names it", '"openbeta"',
                  "0x9B105aefF69Cd26050798d575db17ffc2eAC4E4d", "EnvironmentError", "utils.unsafe_only_platform",
-                 "not due to run", "bloxberg_mainnet", "polygon_mainnet", "bloxberg_testnet_pox10",
+                 "config.twin_mismatch", "leaves it out", "naming the field", "count_test_images",
+                 "forget_test_images", "past its start-up gas wait", "not due", "bloxberg_mainnet", "polygon_mainnet",
+                 "bloxberg_testnet_pox10",
                  "polygon_amoy_pox10", "iotex_testnet", "no heartbeat, no DP request and no integration test",
                  "TaskManager.start_threads", "reset_unsafe_only_decision", "SKIP_INTEGRATION_TEST",
                  "MINIMUM_GAS_AT_START", "own thread"):
@@ -44,7 +46,8 @@ def test_the_3820_entry_names_the_unsafe_fallback():
 
 def test_the_3820_entry_names_the_installers_network_line():
     text = dict(entries())["3.8.20"]
-    for item in ("etny-node-installer.sh", "NETWORK value in double", "sources the file"):
+    for item in ("etny-node-installer.sh", "NETWORK value in double", "sources the file", "AUTO menu",
+                 "UNSAFE twin"):
         assert item in text, item
 
 

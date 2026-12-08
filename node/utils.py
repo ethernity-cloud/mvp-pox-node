@@ -350,7 +350,7 @@ def runnable_trustedzones(trustedzones, tested, passed):
 
 def unsafe_only_platform(images, passed, retry, now):
     """Whether the platform runs the -unsafe trustedzones alone: of the
-    integration test `images` (those of every handle the agent runs), one
+    integration test `images` (those of the handles the rule counts), one
     whose name ends in UNSAFE_TRUSTEDZONE_SUFFIX holds a pass in `passed`
     ({name: tested hash}), and every other holds none, has failed at least
     once (a failure count in `retry`, {name: (failures, due_at)}) and is not

@@ -174,11 +174,15 @@ NETWORKS = {
 # network it is named after and runs only that network's -unsafe
 # trustedzones: the ones that run without a CAS, for hardware SGX platforms
 # the CAS cannot attest. "all", "auto" and the legacy name "testnet" select
-# each selected network's -unsafe twin with it (with_unsafe_twins), and
-# join_unsafe_twins joins the two; a list of network names selects one only
-# when it names it. The trustedzones' suffix, UNSAFE_TRUSTEDZONE_SUFFIX, is
-# defined in utils.
+# each selected network's -unsafe twin with it, but one whose chain or
+# contracts differ (with_unsafe_twins), and join_unsafe_twins joins the two;
+# a list of network names selects one only when it names it. The
+# trustedzones' suffix, UNSAFE_TRUSTEDZONE_SUFFIX, is defined in utils.
 UNSAFE_NETWORK_SUFFIX = "_unsafe"
+# The NetworkConfig fields in which an -unsafe twin holds its network's value
+# (twin_mismatch), each with what it names.
+TWIN_SHARED_FIELDS = (("chain_id", "chain"), ("contract_address", "protocol contract"),
+                      ("heartbeat_contract_address", "heartbeat contract"))
 
 
 def available_networks() -> list:
@@ -197,14 +201,37 @@ def unsafe_twin(name: str):
     return twin if twin in available_networks() else None
 
 
-def with_unsafe_twins(names: list) -> list:
-    """`names` with each one's -unsafe twin (unsafe_twin) after it, when it
-    has one and `names` does not hold it already."""
+def twin_mismatch(network, twin):
+    """The first (field, what it names) of TWIN_SHARED_FIELDS in which the
+    -unsafe `twin` does not hold `network`'s value, addresses compared in any
+    letter case; None when it holds every one."""
+    for field, what in TWIN_SHARED_FIELDS:
+        if str(getattr(twin, field)).lower() != str(getattr(network, field)).lower():
+            return field, what
+    return None
+
+
+def with_unsafe_twins(networks: list, load) -> list:
+    """`networks` (NetworkConfigs) with, after each one that has an -unsafe
+    twin (unsafe_twin) not among them, the twin's NetworkConfig as
+    load(name) gives it. A twin whose chain, protocol contract or heartbeat
+    contract is not its network's (twin_mismatch) is left out, and a
+    warning names the field."""
+    names = {network.name for network in networks}
     selected = []
-    for name in names:
-        for network in filter(None, (name, unsafe_twin(name))):
-            if network not in selected:
-                selected.append(network)
+    for network in networks:
+        selected.append(network)
+        name = unsafe_twin(network.name)
+        if name is None or name in names:
+            continue
+        twin = load(name)
+        mismatch = twin_mismatch(network, twin)
+        if mismatch is not None:
+            field, what = mismatch
+            logger.warning(f"{name} does not run with {network.name}: its {what} ({name.upper()}_{field.upper()} "
+                           f"{getattr(twin, field)}) is not {network.name}'s ({getattr(network, field)})")
+            continue
+        selected.append(twin)
     return selected
 
 
@@ -250,13 +277,12 @@ def join_unsafe_twins(networks: list) -> list:
             continue
         twin = by_name.get(f"{n.name}{UNSAFE_NETWORK_SUFFIX}")
         if twin is not None:
-            if (twin.chain_id, twin.contract_address.lower()) != (n.chain_id, n.contract_address.lower()):
+            mismatch = twin_mismatch(n, twin)
+            if mismatch is not None:
+                field, what = mismatch
                 raise EnvironmentError(
-                    f"{twin.name} must name the chain and protocol contract of {n.name}")
-            if twin.heartbeat_contract_address.lower() != n.heartbeat_contract_address.lower():
-                raise EnvironmentError(
-                    f"{twin.name} must name the heartbeat contract of {n.name} "
-                    f"({n.heartbeat_contract_address}), not {twin.heartbeat_contract_address}")
+                    f"{twin.name} must name the {what} of {n.name} ({getattr(n, field)}), "
+                    f"not {getattr(twin, field)}")
             n = replace(n,
                         trustedzone_images=f"{n.trustedzone_images},{twin.trustedzone_images}",
                         integration_test_images=f"{n.integration_test_images},{twin.integration_test_images}")
@@ -542,14 +568,18 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
     LEGACY_NETWORKS = ["bloxberg", "testnet", "polygon"]
 
     lower_networks = [n.lower() for n in arguments.network]
-    # Determine which networks to load
+    # Determine which networks to load; adds_twins: whether each selected
+    # network's -unsafe twin is selected with it (with_unsafe_twins).
+    adds_twins = False
     if any(n in ALL_NETWORKS for n in lower_networks):
         # Every network, each -unsafe one with the network it is named after.
-        selected_networks = with_unsafe_twins([n for n in AVAILABLE_NETWORKS if not is_unsafe_network(n)])
+        selected_networks = [n for n in AVAILABLE_NETWORKS if not is_unsafe_network(n)]
+        adds_twins = True
     elif any(n in AUTO_NETWORKS for n in lower_networks):
         # The networks of "all" but the testnet copies of PoX 1.0.
-        selected_networks = with_unsafe_twins([n for n in AVAILABLE_NETWORKS
-                                               if not is_unsafe_network(n) and not is_pox10_testnet(n)])
+        selected_networks = [n for n in AVAILABLE_NETWORKS
+                             if not is_unsafe_network(n) and not is_pox10_testnet(n)]
+        adds_twins = True
     elif any(n in CURRENT_NETWORKS for n in lower_networks):
         # "openbeta" selects the mainnets
         selected_networks = [ "polygon_mainnet", "bloxberg_mainnet" ]
@@ -560,7 +590,8 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
         if single_network == "bloxberg":
             selected_networks = ["bloxberg_mainnet"]
         elif single_network == "testnet":
-            selected_networks = with_unsafe_twins(["bloxberg_testnet"])
+            selected_networks = ["bloxberg_testnet"]
+            adds_twins = True
         elif single_network == "polygon":
             selected_networks = ["polygon_mainnet"]
     else:
@@ -574,9 +605,9 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
                 f"Available networks are: {', '.join(AVAILABLE_NETWORKS)}."
            )
 
-    networks = []
-
-    for network_suffix in selected_networks:
+    def load(network_suffix):
+        """The NetworkConfig of `network_suffix` from its command-line
+        arguments and environment variables."""
         prefix = network_suffix.upper()
 
         config_kwargs = {}
@@ -651,9 +682,12 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
                     f"{prefix}_INTEGRATION_TEST_IMAGES names {image}, which "
                     f"{prefix}_TRUSTEDZONE_IMAGES does not list")
         check_trustedzone_names(network_config)
-        networks.append(network_config)
         logger.info(f"Loaded configuration for network: {network_suffix}")
+        return network_config
 
+    networks = [load(network_suffix) for network_suffix in selected_networks]
+    if adds_twins:
+        networks = with_unsafe_twins(networks, load)
     return join_unsafe_twins(networks)
 
 def parse_arguments(network_names: list) -> argparse.ArgumentParser:
