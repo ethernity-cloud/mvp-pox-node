@@ -1,3 +1,46 @@
+v3.8.21
+the 3.x line runs PoX 1.0: "all", "auto" (the installer's AUTO) and an agent
+  started without --network select bloxberg_mainnet, polygon_mainnet,
+  bloxberg_testnet_pox10 and polygon_amoy_pox10 (config.DEFAULT_NETWORKS),
+  each testnet copy of PoX 1.0 joined with its -unsafe twin as one handle
+  (config.with_unsafe_twins, config.join_unsafe_twins); the legacy name
+  "testnet" selects bloxberg_testnet_pox10 joined with
+  bloxberg_testnet_pox10_unsafe. The PoX 2.0 testnets bloxberg_testnet,
+  polygon_amoy, ethereum_sepolia and litvm_liteforge, their -unsafe twins
+  and iotex_testnet run only when a list of network names names them.
+  "openbeta", "bloxberg", "polygon" and a list of network names select what
+  they selected in 3.8.20. config.is_pox10_testnet is removed
+two networks, the -unsafe twins of the testnet copies of PoX 1.0:
+  bloxberg_testnet_pox10_unsafe, trustedzones
+  etny-pynithy-testnet-pox10-unsafe and etny-nodenithy-testnet-pox10-unsafe,
+  and polygon_amoy_pox10_unsafe, trustedzones ecld-pynithy-amoy-pox10-unsafe
+  and ecld-nodenithy-amoy-pox10-unsafe. They are debug-signed, self-sign
+  their certificate from MRENCLAVE and contact no CAS (requirement sgx, any
+  hardware SGX platform); the integration test runs both of each twin.
+  Every other value of node/.env is its copy's: chain, RPC, PoX, V1 image
+  registry, heartbeat contract, token, NETWORK_TYPE MAINNET and the gas
+  settings. bloxberg_testnet_pox10_unsafe names bloxberg testnet's Enclave
+  State Registry 0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4
+  (BLOXBERG_TESTNET_POX10_ESR_CONTRACT_ADDRESS) and node/gas_profile_seed.json
+  gives it bloxberg_testnet_pox10's empty seed; polygon_amoy_pox10_unsafe
+  names no registry
+on an unsafe-only platform the default selection's mainnets stop, and the
+  joined copies of PoX 1.0 run their -unsafe trustedzones and send their
+  heartbeat (logCall) to the copies' heartbeat contracts,
+  0x4426C87484038F9B720a6012A1191DA73bDa0ad3 on bloxberg and
+  0x937F74419E31c1200e86B6D2439D9f12b3Fa12c9 on Amoy, which the staking
+  rewards count
+etny-node-installer.sh: AUTO selects Polygon Mainnet, bloxberg Mainnet and
+  the two PoX 1.0 testnets (choices 1, 3, 11 and 12), and its menu and
+  confirmation say so. Its gas check (roles/validate_config_file) reads the
+  node's wallet on bloxberg for bloxberg Mainnet and bloxberg Testnet PoX
+  1.0, on Polygon for Polygon Mainnet and on Amoy for Polygon Amoy PoX 1.0,
+  and fails only when none of them holds its MINIMUM_GAS_AT_START;
+  roles/validate_config_file/vars/main.yml holds AUTO's list. networks.ini
+  lists the twins as choices 13 and 14; the descriptions of choices 8, 9 and
+  10 hold no apostrophe or semicolon, at which the installer's parse cut
+  them short
+
 v3.8.20
 "all", "auto" (the installer's AUTO), an agent started without --network and
   the legacy name "testnet" select each selected network's -unsafe twin with

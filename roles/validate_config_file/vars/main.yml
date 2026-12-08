@@ -4,33 +4,18 @@ networks:
     description: "You can buy POLYGON (POL) on major exchanges"
     rpc_url: "https://polygon-bor-rpc.publicnode.com"
     minimum_gas_at_start: 100000000000000000
-  - name: "Polygon Amoy"
-    shortname: "POLYGON_AMOY"
-    description: "Faucet URL: https://faucet.polygon.technology"
-    rpc_url: "https://rpc.ankr.com/polygon_amoy"
-    minimum_gas_at_start: 100000000000000000
   - name: "bloxberg Mainnet (ETNY)"
     shortname: "BLOXBERG_MAINNET"
     description: "Faucet URL: https://faucet.bloxberg.org"
     rpc_url: "https://bloxberg.ethernity.cloud"
     minimum_gas_at_start: 100000000000
-  - name: "bloxberg Testnet"
-    shortname: "BLOXBERG_TESTNET"
-    description: "Faucet URL: https://faucet.bloxberg.org"
+  - name: "bloxberg Testnet PoX 1.0 (testnet copy of the bloxberg Mainnet PoX 1.0 contracts)"
+    shortname: "BLOXBERG_TESTNET_POX10"
+    description: "Token tE10, gas faucet URL: https://faucet.bloxberg.org, selected by AUTO with its UNSAFE twin"
     rpc_url: "https://bloxberg.ethernity.cloud"
     minimum_gas_at_start: 100000000000
-  - name: "IoTeX Testnet"
-    shortname: "IOTEX_TESTNET"
-    description: "Faucet URL: https://developers.iotex.io/faucet"
-    rpc_url: "https://babel-api.testnet.iotex.io"
-    minimum_gas_at_start: 2000000000000000000
-  - name: "Ethereum Sepolia"
-    shortname: "ETHEREUM_SEPOLIA"
-    description: "Faucet URL: https://sepolia-faucet.pk910.de"
-    rpc_url: "https://ethereum-sepolia-rpc.publicnode.com"
-    minimum_gas_at_start: 2000000000000000000
-  - name: "LitVM LiteForge Testnet"
-    shortname: "LITVM_LITEFORGE"
-    description: "Gas token zkLTC"
-    rpc_url: "https://rpc.testnet.liteforge.zeeve.net/"
-    minimum_gas_at_start: 10000000000000000
+  - name: "Polygon Amoy PoX 1.0 (testnet copy of the Polygon Mainnet PoX 1.0 contracts)"
+    shortname: "POLYGON_AMOY_POX10"
+    description: "Token tECLD, gas faucet URL: https://faucet.polygon.technology, selected by AUTO with its UNSAFE twin"
+    rpc_url: "https://polygon-amoy-bor-rpc.publicnode.com"
+    minimum_gas_at_start: 100000000000000000

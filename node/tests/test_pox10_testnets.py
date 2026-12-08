@@ -4,13 +4,16 @@ beside bloxberg_mainnet and bloxberg_testnet, and polygon_amoy_pox10, Polygon
 mainnet's on Amoy (chain 80002) beside polygon_amoy. node/.env gives each a
 block of the variables its mainnet has: the copy's addresses, token name and
 trustedzones (and, on Amoy, RPC and chain id), every other value the
-mainnet's, NETWORK_TYPE included. A copy is selected when --network names it
-or is "all"; "auto", "openbeta" and the legacy names select what they
-selected in 3.8.18. The agent runs a copy on the legacy path: a PoX without
-pricingVersion(), no validator registry, no CAS session registry, the Enclave
-State Registry of bloxberg testnet for bloxberg_testnet_pox10 and none for
-polygon_amoy_pox10, createdAt read from the PoX itself (v05) on the bloxberg
-copy and from the storage its PoX names (cloud) on the Amoy copy."""
+mainnet's, NETWORK_TYPE included; and each copy's -unsafe twin a block of the
+copy's values but its -unsafe trustedzones. "all", "auto" and no --network
+select the mainnets and the copies, each copy joined with its twin; "testnet"
+selects bloxberg_testnet_pox10 with its twin; a copy is selected when
+--network names it; "openbeta" and the legacy mainnet names select no copy.
+The agent runs a copy on the legacy path: a PoX without pricingVersion(), no
+validator registry, no CAS session registry, the Enclave State Registry of
+bloxberg testnet for bloxberg_testnet_pox10 and none for polygon_amoy_pox10,
+createdAt read from the PoX itself (v05) on the bloxberg copy and from the
+storage its PoX names (cloud) on the Amoy copy."""
 import argparse
 import configparser
 import importlib.util
@@ -102,6 +105,18 @@ BLOCKS = {
         "ENCLAVE_FEE": "10",
     },
 }
+# Each copy's -unsafe twin: the copy's block but its trustedzones.
+TWIN_OF = {"BLOXBERG_TESTNET_POX10": "BLOXBERG_TESTNET_POX10_UNSAFE", "POLYGON_AMOY_POX10": "POLYGON_AMOY_POX10_UNSAFE"}
+BLOCKS["BLOXBERG_TESTNET_POX10_UNSAFE"] = {
+    **BLOCKS["BLOXBERG_TESTNET_POX10"],
+    "INTEGRATION_TEST_IMAGES": "etny-pynithy-testnet-pox10-unsafe,etny-nodenithy-testnet-pox10-unsafe",
+    "TRUSTEDZONE_IMAGES": "etny-pynithy-testnet-pox10-unsafe:sgx,etny-nodenithy-testnet-pox10-unsafe:sgx",
+}
+BLOCKS["POLYGON_AMOY_POX10_UNSAFE"] = {
+    **BLOCKS["POLYGON_AMOY_POX10"],
+    "INTEGRATION_TEST_IMAGES": "ecld-pynithy-amoy-pox10-unsafe,ecld-nodenithy-amoy-pox10-unsafe",
+    "TRUSTEDZONE_IMAGES": "ecld-pynithy-amoy-pox10-unsafe:sgx,ecld-nodenithy-amoy-pox10-unsafe:sgx",
+}
 # The NetworkConfig config.parse_networks gives each copy from node/.env.
 LOADED = {
     "bloxberg_testnet_pox10": dict(
@@ -147,60 +162,62 @@ AMOY_COPY_STORAGE = Web3.to_checksum_address("0x20B9fDBDF3BA99A4FA2e73413AB6f928
 # Bloxberg testnet's Enclave State Registry.
 BLOXBERG_TESTNET_ESR = "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4"
 
-# What 3.8.18 selects for "all", "auto" and no --network.
-SERVED_3818 = ["polygon_mainnet", "polygon_amoy", "bloxberg_mainnet", "bloxberg_testnet", "iotex_testnet",
-               "ethereum_sepolia", "litvm_liteforge"]
-# What "all" and no --network select: each copy after its family's networks.
-SERVED_ALL = ["polygon_mainnet", "polygon_amoy", "polygon_amoy_pox10", "bloxberg_mainnet", "bloxberg_testnet",
-              "bloxberg_testnet_pox10", "iotex_testnet", "ethereum_sepolia", "litvm_liteforge"]
-# The networks 3.8.18 defines, each of which selects itself when named alone.
-NETWORKS_3818 = ["polygon_mainnet", "polygon_amoy", "polygon_amoy_unsafe", "bloxberg_mainnet", "bloxberg_testnet",
-                 "bloxberg_testnet_unsafe", "iotex_testnet", "ethereum_sepolia", "ethereum_sepolia_unsafe",
-                 "litvm_liteforge", "litvm_liteforge_unsafe"]
-# (--network words, the networks selected): None for no --network. The rows
-# without a copy in either column give what 3.8.18 gives.
+# What "all", "auto" and no --network select, by the name of their handle:
+# the mainnets and the copies, each copy joined with its twin.
+SERVED_DEFAULT = ["polygon_mainnet", "polygon_amoy_pox10", "bloxberg_mainnet", "bloxberg_testnet_pox10"]
+# The networks 3.8.21 defines, each of which selects itself when named alone.
+NETWORKS_3821 = ["polygon_mainnet", "polygon_amoy", "polygon_amoy_unsafe", "polygon_amoy_pox10",
+                 "polygon_amoy_pox10_unsafe", "bloxberg_mainnet", "bloxberg_testnet", "bloxberg_testnet_unsafe",
+                 "bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe", "iotex_testnet", "ethereum_sepolia",
+                 "ethereum_sepolia_unsafe", "litvm_liteforge", "litvm_liteforge_unsafe"]
+# (--network words, the handles selected): None for no --network.
 SELECTIONS = [
-    (None, SERVED_ALL),
-    (["all"], SERVED_ALL),
-    (["ALL"], SERVED_ALL),
-    (["auto"], SERVED_3818),
-    (["AUTO"], SERVED_3818),
+    (None, SERVED_DEFAULT),
+    (["all"], SERVED_DEFAULT),
+    (["ALL"], SERVED_DEFAULT),
+    (["auto"], SERVED_DEFAULT),
+    (["AUTO"], SERVED_DEFAULT),
     (["openbeta"], ["polygon_mainnet", "bloxberg_mainnet"]),
     (["OPENBETA"], ["polygon_mainnet", "bloxberg_mainnet"]),
     (["bloxberg"], ["bloxberg_mainnet"]),
-    (["testnet"], ["bloxberg_testnet"]),
+    (["testnet"], ["bloxberg_testnet_pox10"]),
     (["polygon"], ["polygon_mainnet"]),
     (["bloxberg_testnet_pox10"], ["bloxberg_testnet_pox10"]),
     (["polygon_amoy_pox10"], ["polygon_amoy_pox10"]),
     (["BLOXBERG_TESTNET_POX10", "POLYGON_AMOY_POX10"], ["bloxberg_testnet_pox10", "polygon_amoy_pox10"]),
     (["bloxberg_mainnet", "bloxberg_testnet", "bloxberg_testnet_pox10"],
      ["bloxberg_mainnet", "bloxberg_testnet", "bloxberg_testnet_pox10"]),
-    # An -unsafe network joins the network it is named after; a copy joins none.
+    # An -unsafe network joins the network it is named after alone.
     (["polygon_amoy", "polygon_amoy_pox10", "polygon_amoy_unsafe"], ["polygon_amoy", "polygon_amoy_pox10"]),
     (["bloxberg_testnet_unsafe", "bloxberg_testnet_pox10"], ["bloxberg_testnet_unsafe", "bloxberg_testnet_pox10"]),
+    (["bloxberg_testnet_pox10_unsafe", "bloxberg_testnet"], ["bloxberg_testnet_pox10_unsafe", "bloxberg_testnet"]),
+    (["bloxberg_testnet_pox10_unsafe", "bloxberg_testnet_pox10"], ["bloxberg_testnet_pox10"]),
+    (["polygon_amoy_pox10", "polygon_amoy_pox10_unsafe", "polygon_amoy_unsafe"],
+     ["polygon_amoy_pox10", "polygon_amoy_unsafe"]),
     (["bloxberg_testnet", "bloxberg_testnet_unsafe"], ["bloxberg_testnet"]),
     (["bloxberg_mainnet", "bloxberg_testnet"], ["bloxberg_mainnet", "bloxberg_testnet"]),
     # "all", "auto" and "openbeta" beside network names select the word's
-    # networks alone, "all" before "auto".
-    (["all", "bloxberg_testnet_unsafe"], SERVED_ALL),
-    (["all", "polygon_amoy_pox10"], SERVED_ALL),
-    (["auto", "all"], SERVED_ALL),
-    (["auto", "bloxberg_testnet_unsafe"], SERVED_3818),
-    (["auto", "bloxberg_testnet_pox10"], SERVED_3818),
+    # networks alone.
+    (["all", "bloxberg_testnet_unsafe"], SERVED_DEFAULT),
+    (["all", "polygon_amoy"], SERVED_DEFAULT),
+    (["auto", "all"], SERVED_DEFAULT),
+    (["auto", "bloxberg_testnet"], SERVED_DEFAULT),
+    (["auto", "litvm_liteforge"], SERVED_DEFAULT),
     (["openbeta", "bloxberg_testnet"], ["polygon_mainnet", "bloxberg_mainnet"]),
     (["openbeta", "polygon_amoy_pox10"], ["polygon_mainnet", "bloxberg_mainnet"]),
-] + [([name], [name]) for name in NETWORKS_3818]
+] + [([name], [name]) for name in NETWORKS_3821]
 REFUSED = [["bloxberg", "polygon"], ["bloxberg", "bloxberg_testnet_pox10"], ["bloxberg_mainnet_pox10"],
-           ["polygon_mainnet_pox10"], ["bloxberg_testnet_pox10_unsafe"], ["pox10"]]
+           ["polygon_mainnet_pox10"], ["polygon_mainnet_unsafe"], ["bloxberg_testnet_pox10_unsafe_unsafe"], ["pox10"]]
 
 # The program of a process started in node/, where config.py loads .env: it
-# prints the Enclave State Registry config.py names for four networks.
+# prints the Enclave State Registry config.py names for six networks.
 ESR_PROGRAM = """
 import sys, types, json
 sys.modules["dependency_manager"] = types.SimpleNamespace(check_dependencies=lambda: None)
 import config
 print(json.dumps([config.esr_contract_addresses.get(name) for name in (
-    "BLOXBERG_TESTNET_POX10", "BLOXBERG_TESTNET", "BLOXBERG_MAINNET", "POLYGON_AMOY_POX10")]))
+    "BLOXBERG_TESTNET_POX10", "BLOXBERG_TESTNET", "BLOXBERG_MAINNET", "POLYGON_AMOY_POX10",
+    "BLOXBERG_TESTNET_POX10_UNSAFE", "POLYGON_AMOY_POX10_UNSAFE")]))
 """
 
 
@@ -254,12 +271,12 @@ def selected(monkeypatch, words):
     return [network.name for network in config.parse_networks(arguments, parser, families)]
 
 
-def test_the_release_file_holds_exactly_these_variables_for_each_copy():
+def test_the_release_file_holds_exactly_these_variables_for_each_copy_and_twin():
     file = dotenv_values(NODE / ".env")
     for prefix, block in BLOCKS.items():
-        held = {name[len(prefix) + 1:]: value for name, value in file.items() if name.startswith(prefix + "_")}
-        assert held == block, prefix
-    # No other variable of the file names a copy.
+        for name, value in block.items():
+            assert file[f"{prefix}_{name}"] == value, f"{prefix}_{name}"
+    # No other variable of the file names a copy or a twin.
     assert sorted(name for name in file if "POX10" in name) == sorted(
         f"{prefix}_{name}" for prefix, block in BLOCKS.items() for name in block)
 
@@ -268,6 +285,29 @@ def test_a_block_holds_the_variables_of_its_mainnets_block():
     file = dotenv_values(NODE / ".env")
     for prefix, mainnet in (("BLOXBERG_TESTNET_POX10", "BLOXBERG_MAINNET"), ("POLYGON_AMOY_POX10", "POLYGON_MAINNET")):
         assert set(BLOCKS[prefix]) == {name[len(mainnet) + 1:] for name in file if name.startswith(mainnet + "_")}
+
+
+def test_a_twins_block_is_its_copys_but_the_trustedzones():
+    for copy, twin in TWIN_OF.items():
+        assert set(BLOCKS[twin]) == set(BLOCKS[copy])
+        assert {name for name in BLOCKS[twin] if BLOCKS[twin][name] != BLOCKS[copy][name]} == {
+            "INTEGRATION_TEST_IMAGES", "TRUSTEDZONE_IMAGES"}
+
+
+@pytest.mark.parametrize("copy, twin", [(copy.lower(), twin.lower()) for copy, twin in TWIN_OF.items()])
+def test_a_copys_and_its_twins_variables_and_arguments_set_their_own_network_alone(monkeypatch, copy, twin):
+    """<PREFIX>_<FIELD> and --<network>_<field> of a twin, whose prefix
+    starts with its copy's, set the twin's field and leave the copy's; the
+    copy's set its own alone."""
+    plain_copy, plain_twin = load(monkeypatch, copy), load(monkeypatch, twin)
+    assert plain_copy.rpc_delay == plain_twin.rpc_delay == 200
+    assert load(monkeypatch, copy, {f"{twin.upper()}_RPC_DELAY": "50"}) == plain_copy
+    assert load(monkeypatch, twin, {f"{twin.upper()}_RPC_DELAY": "50"}).rpc_delay == 50
+    assert load(monkeypatch, twin, {f"{copy.upper()}_RPC_DELAY": "70"}) == plain_twin
+    assert load(monkeypatch, copy, {f"{copy.upper()}_RPC_DELAY": "70"}).rpc_delay == 70
+    assert load(monkeypatch, copy, arguments=(f"--{twin}_rpc_delay", "50")) == plain_copy
+    assert load(monkeypatch, twin, arguments=(f"--{twin}_rpc_delay", "50")).rpc_delay == 50
+    assert load(monkeypatch, twin, arguments=(f"--{copy}_rpc_delay", "70")) == plain_twin
 
 
 @pytest.mark.parametrize("network", config.POX10_TESTNETS)
@@ -302,35 +342,40 @@ def test_a_copys_variables_and_arguments_set_the_copy_alone(monkeypatch, copy, b
     assert (by_argument[beside].rpc_delay, by_argument[copy]) == (70, plain[copy])
 
 
-def test_the_copies_are_networks_of_their_own():
+def test_the_copies_and_their_twins_are_networks_of_their_own():
     assert config.POX10_TESTNETS == ("bloxberg_testnet_pox10", "polygon_amoy_pox10")
-    assert config.available_networks() == [
-        "polygon_mainnet", "polygon_amoy", "polygon_amoy_unsafe", "polygon_amoy_pox10", "bloxberg_mainnet",
-        "bloxberg_testnet", "bloxberg_testnet_unsafe", "bloxberg_testnet_pox10", "iotex_testnet", "ethereum_sepolia",
-        "ethereum_sepolia_unsafe", "litvm_liteforge", "litvm_liteforge_unsafe"]
-    for name in config.available_networks():
-        assert config.is_pox10_testnet(name) == (name in config.POX10_TESTNETS), name
-    assert config.is_pox10_testnet("BLOXBERG_TESTNET_POX10")
+    assert config.available_networks() == NETWORKS_3821
+    assert not hasattr(config, "is_pox10_testnet")
     for name in config.POX10_TESTNETS:
         assert not config.is_unsafe_network(name)
-        assert config.unsafe_twin(name) is None
+        assert config.unsafe_twin(name) == f"{name}_unsafe"
+        assert config.is_unsafe_network(config.unsafe_twin(name))
+        assert config.unsafe_twin(config.unsafe_twin(name)) is None
+        assert name in config.DEFAULT_NETWORKS
 
 
 def test_no_other_network_holds_a_copys_contracts_or_trustedzones(monkeypatch):
     networks = {name: load(monkeypatch, name) for name in config.available_networks()}
     for name in config.POX10_TESTNETS:
+        # A copy and its twin share the copy's contracts, each with
+        # trustedzones of its own.
+        group = {name, config.unsafe_twin(name)}
         copy = networks[name]
-        names = set(config.trustedzone_requirements(copy.trustedzone_images))
+        assert not (set(config.trustedzone_requirements(copy.trustedzone_images))
+                    & set(config.trustedzone_requirements(networks[config.unsafe_twin(name)].trustedzone_images)))
         for field in ("contract_address", "heartbeat_contract_address", "image_registry_contract_address"):
             assert Web3.is_checksum_address(getattr(copy, field)), field
-        for other_name, other in networks.items():
-            if other_name == name:
-                continue
-            assert not names & set(config.trustedzone_requirements(other.trustedzone_images)), other_name
-            if other.chain_id != copy.chain_id:
-                continue
-            for field in ("contract_address", "heartbeat_contract_address", "image_registry_contract_address"):
-                assert getattr(other, field).lower() != getattr(copy, field).lower(), (other_name, field)
+        for member in group:
+            names = set(config.trustedzone_requirements(networks[member].trustedzone_images))
+            for other_name, other in networks.items():
+                if other_name in group:
+                    continue
+                assert not names & set(config.trustedzone_requirements(other.trustedzone_images)), other_name
+                if other.chain_id != copy.chain_id:
+                    continue
+                for field in ("contract_address", "heartbeat_contract_address", "image_registry_contract_address"):
+                    assert getattr(other, field).lower() != getattr(networks[member], field).lower(), (other_name,
+                                                                                                        field)
 
 
 @pytest.mark.parametrize("network, tested, untested", [
@@ -355,24 +400,31 @@ def test_a_selection_naming_no_network_is_refused(monkeypatch, words):
         selected(monkeypatch, words)
 
 
-def test_auto_and_the_shorthands_select_no_copy_and_all_adds_the_two(monkeypatch):
-    assert selected(monkeypatch, ["auto"]) == SERVED_3818
-    assert [name for name in selected(monkeypatch, ["all"]) if name not in config.POX10_TESTNETS] == SERVED_3818
-    assert set(selected(monkeypatch, ["all"])) - set(SERVED_3818) == set(config.POX10_TESTNETS)
-    for word in ("auto", "openbeta", "bloxberg", "testnet", "polygon"):
+def test_the_automatic_words_select_the_mainnets_and_the_copies_and_the_shorthands_their_networks(monkeypatch):
+    for words in (None, ["all"], ["auto"]):
+        assert selected(monkeypatch, words) == SERVED_DEFAULT, words
+    assert set(SERVED_DEFAULT) == set(config.DEFAULT_NETWORKS)
+    assert set(config.POX10_TESTNETS) <= set(config.DEFAULT_NETWORKS)
+    assert selected(monkeypatch, ["testnet"]) == ["bloxberg_testnet_pox10"]
+    for word in ("openbeta", "bloxberg", "polygon"):
         assert not set(selected(monkeypatch, [word])) & set(config.POX10_TESTNETS), word
 
 
 def test_a_copy_has_no_validator_set_and_the_bloxberg_one_bloxberg_testnets_state_registry():
     for table in (config.cas_session_registry_addresses, config.validator_registry_addresses,
                   config.ipfs_endpoints_addresses):
-        assert "BLOXBERG_TESTNET_POX10" not in table and "POLYGON_AMOY_POX10" not in table
+        for prefix in ("BLOXBERG_TESTNET_POX10", "POLYGON_AMOY_POX10", "BLOXBERG_TESTNET_POX10_UNSAFE",
+                       "POLYGON_AMOY_POX10_UNSAFE"):
+            assert prefix not in table
     assert config.esr_contract_addresses["BLOXBERG_TESTNET_POX10"] == BLOXBERG_TESTNET_ESR
+    assert config.esr_contract_addresses["BLOXBERG_TESTNET_POX10_UNSAFE"] == BLOXBERG_TESTNET_ESR
     assert config.esr_contract_addresses["BLOXBERG_TESTNET"] == BLOXBERG_TESTNET_ESR
     assert "POLYGON_AMOY_POX10" not in config.esr_contract_addresses
+    assert "POLYGON_AMOY_POX10_UNSAFE" not in config.esr_contract_addresses
     assert "POLYGON_MAINNET" not in config.esr_contract_addresses
-    assert "BLOXBERG_TESTNET_POX10" not in config.network_field_defaults
-    assert "POLYGON_AMOY_POX10" not in config.network_field_defaults
+    for prefix in ("BLOXBERG_TESTNET_POX10", "POLYGON_AMOY_POX10", "BLOXBERG_TESTNET_POX10_UNSAFE",
+                   "POLYGON_AMOY_POX10_UNSAFE"):
+        assert prefix not in config.network_field_defaults
 
 
 def test_the_bloxberg_copys_state_registry_has_a_variable_of_its_own():
@@ -386,40 +438,48 @@ def test_the_bloxberg_copys_state_registry_has_a_variable_of_its_own():
 
     mainnet = "0x4Bf5cDE3BFD73dd10B707f8B123Ba631D2EBEAD2"
     other = "0x" + "ab" * 20
-    assert started({}) == [BLOXBERG_TESTNET_ESR, BLOXBERG_TESTNET_ESR, mainnet, None]
+    assert started({}) == [BLOXBERG_TESTNET_ESR, BLOXBERG_TESTNET_ESR, mainnet, None, BLOXBERG_TESTNET_ESR, None]
     assert started({"BLOXBERG_TESTNET_POX10_ESR_CONTRACT_ADDRESS": other}) == [
-        other, BLOXBERG_TESTNET_ESR, mainnet, None]
-    # ESR_CONTRACT_ADDRESS moves the bloxberg networks that read it, not the copy.
-    assert started({"ESR_CONTRACT_ADDRESS": other}) == [BLOXBERG_TESTNET_ESR, other, other, None]
+        other, BLOXBERG_TESTNET_ESR, mainnet, None, other, None]
+    # ESR_CONTRACT_ADDRESS moves the bloxberg networks that read it, not the
+    # copy or its twin.
+    assert started({"ESR_CONTRACT_ADDRESS": other}) == [BLOXBERG_TESTNET_ESR, other, other, None,
+                                                        BLOXBERG_TESTNET_ESR, None]
 
 
-def test_the_seed_file_gives_a_copy_no_gas_figure():
+def test_the_seed_file_gives_a_copy_and_its_twin_no_gas_figure():
     empty = {"dpRequest": 0, "placement": 0, "startedRow": 0}
     seeds = json.loads(Path(config.gas_profile_seed_filepath).read_text())
-    assert seeds["bloxberg_testnet_pox10"] == seeds["bloxberg_mainnet"] == empty
-    assert "polygon_amoy_pox10" not in seeds and "polygon_mainnet" not in seeds
+    assert seeds["bloxberg_testnet_pox10"] == seeds["bloxberg_testnet_pox10_unsafe"] == seeds["bloxberg_mainnet"] == empty
+    for name in ("polygon_amoy_pox10", "polygon_amoy_pox10_unsafe", "polygon_mainnet"):
+        assert name not in seeds
     for name in config.POX10_TESTNETS:
         assert gas_profile.load_seed(config.gas_profile_seed_filepath, name) == empty
+        assert gas_profile.load_seed(config.gas_profile_seed_filepath, config.unsafe_twin(name)) == empty
 
 
-def test_the_installers_list_names_each_copy_with_the_release_files_rpc_and_gas():
+def test_the_installers_list_names_each_copy_and_twin_with_the_release_files_rpc_and_gas():
     listed = configparser.ConfigParser(interpolation=None)
     listed.read(REPOSITORY / "networks.ini", encoding="utf-8")
     file = dotenv_values(NODE / ".env")
     entries = {listed[section]["shortname"]: (section, listed[section]) for section in listed.sections()}
     assert {shortname.lower() for shortname in entries} <= set(config.available_networks())
-    assert (entries["BLOXBERG_TESTNET_POX10"][0], entries["POLYGON_AMOY_POX10"][0]) == ("11", "12")
-    for shortname in ("BLOXBERG_TESTNET_POX10", "POLYGON_AMOY_POX10"):
+    assert [entries[shortname][0] for shortname in ("BLOXBERG_TESTNET_POX10", "POLYGON_AMOY_POX10",
+                                                    "BLOXBERG_TESTNET_POX10_UNSAFE", "POLYGON_AMOY_POX10_UNSAFE")] == [
+        "11", "12", "13", "14"]
+    for shortname in ("BLOXBERG_TESTNET_POX10", "POLYGON_AMOY_POX10", "BLOXBERG_TESTNET_POX10_UNSAFE",
+                      "POLYGON_AMOY_POX10_UNSAFE"):
         _, entry = entries[shortname]
         assert entry["RPC_URL"] == file[f"{shortname}_RPC_URL"]
         assert entry["MINIMUM_GAS_AT_START"] == file[f"{shortname}_MINIMUM_GAS_AT_START"]
-        # The installer cuts a line at ';' or '#' and passes it through
-        # xargs, which refuses an apostrophe.
+    # The installer cuts a line at ';' or '#' and passes it through xargs,
+    # which refuses an apostrophe.
+    for shortname, (_, entry) in entries.items():
         for key in ("name", "description"):
             assert not set(entry[key]) & set(";#'\""), (shortname, key)
-    # The installer's AUTO leaves out the shortnames its case names.
+    # The installer's AUTO selects the shortnames its case names.
     installer = (REPOSITORY / "etny-node-installer.sh").read_text(encoding="utf-8")
-    assert "*_UNSAFE|BLOXBERG_TESTNET_POX10|POLYGON_AMOY_POX10) ;;" in installer
+    assert "POLYGON_MAINNET|BLOXBERG_MAINNET|BLOXBERG_TESTNET_POX10|POLYGON_AMOY_POX10) echo \"$key\" ;;" in installer
 
 
 def bare_node(agent, network, eth):

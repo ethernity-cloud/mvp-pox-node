@@ -4,5 +4,6 @@
   "bloxberg_mainnet": {"dpRequest": 0, "placement": 0, "startedRow": 0},
   "bloxberg_testnet": {"dpRequest": 0, "placement": 0, "startedRow": 0},
   "bloxberg_testnet_unsafe": {"dpRequest": 0, "placement": 0, "startedRow": 0},
-  "bloxberg_testnet_pox10": {"dpRequest": 0, "placement": 0, "startedRow": 0}
+  "bloxberg_testnet_pox10": {"dpRequest": 0, "placement": 0, "startedRow": 0},
+  "bloxberg_testnet_pox10_unsafe": {"dpRequest": 0, "placement": 0, "startedRow": 0}
 }
