@@ -1,3 +1,39 @@
+v3.8.20
+"all", "auto" (the installer's AUTO), an agent started without --network and
+  the legacy name "testnet" select each selected network's -unsafe twin with
+  it (config.with_unsafe_twins): bloxberg_testnet_unsafe, polygon_amoy_unsafe,
+  ethereum_sepolia_unsafe and litvm_liteforge_unsafe, each joined to the
+  network it is named after as one handle (config.join_unsafe_twins) that
+  runs both networks' trustedzones and integration tests. A list of network
+  names selects an -unsafe network only when it names it; "openbeta",
+  "bloxberg", "polygon" and the testnet copies of PoX 1.0 select no -unsafe
+  network
+a joined handle sends its heartbeat to its network's heartbeat contract
+  (bloxberg testnet 0x9B105aefF69Cd26050798d575db17ffc2eAC4E4d) once any of
+  its trustedzones is runnable, its -unsafe ones included. A twin whose
+  heartbeat contract differs from its network's stops the start with an
+  EnvironmentError, as one whose chain or protocol contract differs does
+an unsafe-only platform (utils.unsafe_only_platform): an integration test of
+  an -unsafe trustedzone passed, and every other integration test of the
+  agent's handles failed at least once, holds no pass and is not due to run
+  again. On it a handle without an -unsafe trustedzone (bloxberg_mainnet,
+  polygon_mainnet, bloxberg_testnet_pox10, polygon_amoy_pox10,
+  iotex_testnet) stops: no heartbeat, no DP request and no integration test
+  until the agent's next start or scheduler restart, logged once per handle.
+  The decision is made from the first check at which the rule holds and
+  holds until TaskManager.start_threads clears it at the agent's start and
+  at each scheduler restart (reset_unsafe_only_decision); it is never made
+  under SKIP_INTEGRATION_TEST. A network whose handle has not run its tests
+  (one waiting for its MINIMUM_GAS_AT_START) keeps the decision from being
+  made
+a joined handle uses its network's chain, RPC, wallet and
+  MINIMUM_GAS_AT_START: it waits for that gas at start as the network does
+  alone. A network that ends its handle, for gas or an error, is started
+  again on its own thread
+etny-node-installer.sh writes the config file's NETWORK value in double
+  quotes: the start script sources the file, and the menu's choice of
+  several networks is one space-separated value
+
 v3.8.19
 two networks, the testnet copies of the mainnets' PoX 1.0:
   bloxberg_testnet_pox10, bloxberg mainnet's 1.0 contract code on chain 8995

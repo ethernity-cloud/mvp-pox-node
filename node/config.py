@@ -170,11 +170,14 @@ NETWORKS = {
     "LITVM": ["LITEFORGE", "LITEFORGE_UNSAFE"],
 }
 
-# An -unsafe network has the chain and contracts of the network it is named
-# after and runs only that network's -unsafe trustedzones: the ones that run
-# without a CAS, for hardware SGX platforms the CAS cannot attest. It is run
-# only when named; "all", "auto" and the legacy names never select one. The
-# trustedzones' suffix, UNSAFE_TRUSTEDZONE_SUFFIX, is defined in utils.
+# An -unsafe network has the chain, contracts, heartbeat and wallet of the
+# network it is named after and runs only that network's -unsafe
+# trustedzones: the ones that run without a CAS, for hardware SGX platforms
+# the CAS cannot attest. "all", "auto" and the legacy name "testnet" select
+# each selected network's -unsafe twin with it (with_unsafe_twins), and
+# join_unsafe_twins joins the two; a list of network names selects one only
+# when it names it. The trustedzones' suffix, UNSAFE_TRUSTEDZONE_SUFFIX, is
+# defined in utils.
 UNSAFE_NETWORK_SUFFIX = "_unsafe"
 
 
@@ -192,6 +195,17 @@ def unsafe_twin(name: str):
     """The -unsafe network named after `name`, if NETWORKS defines one."""
     twin = f"{name.lower()}{UNSAFE_NETWORK_SUFFIX}"
     return twin if twin in available_networks() else None
+
+
+def with_unsafe_twins(names: list) -> list:
+    """`names` with each one's -unsafe twin (unsafe_twin) after it, when it
+    has one and `names` does not hold it already."""
+    selected = []
+    for name in names:
+        for network in filter(None, (name, unsafe_twin(name))):
+            if network not in selected:
+                selected.append(network)
+    return selected
 
 
 # The testnet copies of the mainnets' PoX 1.0: bloxberg mainnet's 1.0
@@ -225,7 +239,10 @@ def join_unsafe_twins(networks: list) -> list:
     """One configuration per protocol contract. An -unsafe network selected
     together with the network it is named after joins that network: one agent
     handle on their shared contract, running both networks' trustedzones and
-    integration tests. Selected alone, it runs under its own name."""
+    integration tests and sending its heartbeat to that network's heartbeat
+    contract. Selected alone, it runs under its own name. A twin whose chain,
+    protocol contract or heartbeat contract is not its network's raises
+    EnvironmentError."""
     by_name = {n.name: n for n in networks}
     joined = []
     for n in networks:
@@ -236,6 +253,10 @@ def join_unsafe_twins(networks: list) -> list:
             if (twin.chain_id, twin.contract_address.lower()) != (n.chain_id, n.contract_address.lower()):
                 raise EnvironmentError(
                     f"{twin.name} must name the chain and protocol contract of {n.name}")
+            if twin.heartbeat_contract_address.lower() != n.heartbeat_contract_address.lower():
+                raise EnvironmentError(
+                    f"{twin.name} must name the heartbeat contract of {n.name} "
+                    f"({n.heartbeat_contract_address}), not {twin.heartbeat_contract_address}")
             n = replace(n,
                         trustedzone_images=f"{n.trustedzone_images},{twin.trustedzone_images}",
                         integration_test_images=f"{n.integration_test_images},{twin.integration_test_images}")
@@ -523,22 +544,23 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
     lower_networks = [n.lower() for n in arguments.network]
     # Determine which networks to load
     if any(n in ALL_NETWORKS for n in lower_networks):
-        # Every network but the -unsafe ones, which run only when named.
-        selected_networks = [n for n in AVAILABLE_NETWORKS if not is_unsafe_network(n)]
+        # Every network, each -unsafe one with the network it is named after.
+        selected_networks = with_unsafe_twins([n for n in AVAILABLE_NETWORKS if not is_unsafe_network(n)])
     elif any(n in AUTO_NETWORKS for n in lower_networks):
         # The networks of "all" but the testnet copies of PoX 1.0.
-        selected_networks = [n for n in AVAILABLE_NETWORKS
-                             if not is_unsafe_network(n) and not is_pox10_testnet(n)]
+        selected_networks = with_unsafe_twins([n for n in AVAILABLE_NETWORKS
+                                               if not is_unsafe_network(n) and not is_pox10_testnet(n)])
     elif any(n in CURRENT_NETWORKS for n in lower_networks):
         # "openbeta" selects the mainnets
         selected_networks = [ "polygon_mainnet", "bloxberg_mainnet" ]
     elif len(lower_networks) == 1 and lower_networks[0] in LEGACY_NETWORKS:
-        # A single legacy name selects the network it stands for
+        # A single legacy name selects the network it stands for, "testnet"
+        # with its -unsafe twin.
         single_network = lower_networks[0]
         if single_network == "bloxberg":
             selected_networks = ["bloxberg_mainnet"]
         elif single_network == "testnet":
-            selected_networks = ["bloxberg_testnet"]
+            selected_networks = with_unsafe_twins(["bloxberg_testnet"])
         elif single_network == "polygon":
             selected_networks = ["polygon_mainnet"]
     else:
@@ -717,7 +739,7 @@ def parse_arguments(network_names: list) -> argparse.ArgumentParser:
     parser.add_argument(
         "-n",
         "--network",
-        help="Networks the node runs on. Specify multiple networks separated by space (e.g., polygon_mainnet polygon_amoy bloxberg_mainnet bloxberg_testnet iotex_testnet). If not specified, all available networks are loaded except the -unsafe ones (bloxberg_testnet_unsafe, litvm_liteforge_unsafe), which run trustedzones without a CAS and are loaded only when named. 'auto' also leaves out the testnet copies of PoX 1.0 (bloxberg_testnet_pox10, polygon_amoy_pox10), which are loaded when named or under 'all'.",
+        help="Networks the node runs on. Specify multiple networks separated by space (e.g., polygon_mainnet polygon_amoy bloxberg_mainnet bloxberg_testnet iotex_testnet). If not specified, all available networks are loaded, each -unsafe one (bloxberg_testnet_unsafe, polygon_amoy_unsafe, ethereum_sepolia_unsafe, litvm_liteforge_unsafe), which runs trustedzones without a CAS, joined to the network it is named after; 'testnet' loads bloxberg_testnet with bloxberg_testnet_unsafe; a list of network names loads an -unsafe network only when it names it. 'auto' also leaves out the testnet copies of PoX 1.0 (bloxberg_testnet_pox10, polygon_amoy_pox10), which are loaded when named or under 'all'.",
         nargs='+',
         default=["all"],
         required=False

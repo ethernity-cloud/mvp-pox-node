@@ -22,7 +22,7 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import scone_queues, enclave_compose_env, get_or_generate_uuid, run_subprocess, run_subprocess_status, environment_failure, record_enclave_image_tree, compose_images, compose_services, await_enclave_runtime, tree_image_tag, las_image, passed_las_tag, candidate_las_names, compose_service_block, las_start_lines, las_start_to_apply, compose_with_las_start, revert_reason, wallet_covers, insufficient_funds, transaction_known, placement_block_of, block_ranges, WALLET_GAS_TRANSACTIONS, retry, holds_within, pinned_within, FetchDeferrals, staging_plan, remaining_order_seconds, record_order_placement, order_placed_at, pending_approvals, record_pending_approval, forget_pending_approval, ORDER_STARTED_KEY, order_started_row, ORDER_GRACE_SECONDS, session_wallet_attestation, Storage, Cache, ListCache, ListCacheWithTimestamp, MergedOrdersCache, subprocess, get_node_geo, HardwareInfoProvider, parse_transaction_bytes_ut, looks_like_cid, canonical_cid, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, image_trees, stale_image_trees, directory_size, remove_tree, removal_leftovers, integration_env, order_env, dp_terms, GFLOPS_PER_CU, tip_per_cu_hour_wei, dp_request_arguments, metadata_key, record_key, resume_admits, has_standing_dp_request, read_cursor, write_cursor, dp_request_disposition, bounded_cancel, do_request_verdict, refusal_cached, do_request_compare, resource_refusal_holds, ResourceRefusals, gas_with_headroom, placement_refusal_disposition, settlement_line, settlement_reward_wei, order_window, order_relay_ledger_path, ledger_rebuild, result_fields, result_send_decision, SESSION_WALLET_KEY, SESSION_OUTPUT_KEY
+from utils import scone_queues, enclave_compose_env, get_or_generate_uuid, run_subprocess, run_subprocess_status, environment_failure, record_enclave_image_tree, compose_images, compose_services, await_enclave_runtime, tree_image_tag, las_image, passed_las_tag, candidate_las_names, compose_service_block, las_start_lines, las_start_to_apply, compose_with_las_start, revert_reason, wallet_covers, insufficient_funds, transaction_known, placement_block_of, block_ranges, WALLET_GAS_TRANSACTIONS, retry, holds_within, pinned_within, FetchDeferrals, staging_plan, remaining_order_seconds, record_order_placement, order_placed_at, pending_approvals, record_pending_approval, forget_pending_approval, ORDER_STARTED_KEY, order_started_row, ORDER_GRACE_SECONDS, session_wallet_attestation, Storage, Cache, ListCache, ListCacheWithTimestamp, MergedOrdersCache, subprocess, get_node_geo, HardwareInfoProvider, parse_transaction_bytes_ut, looks_like_cid, canonical_cid, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, stale_image_trees, directory_size, remove_tree, removal_leftovers, integration_env, order_env, dp_terms, GFLOPS_PER_CU, tip_per_cu_hour_wei, dp_request_arguments, metadata_key, record_key, resume_admits, has_standing_dp_request, read_cursor, write_cursor, dp_request_disposition, bounded_cancel, do_request_verdict, refusal_cached, do_request_compare, resource_refusal_holds, ResourceRefusals, gas_with_headroom, placement_refusal_disposition, settlement_line, settlement_reward_wei, order_window, order_relay_ledger_path, ledger_rebuild, result_fields, result_send_decision, SESSION_WALLET_KEY, SESSION_OUTPUT_KEY
 import scone_image
 import pox12
 import capability
@@ -71,11 +71,21 @@ task_cond = threading.Condition(task_lock)
 #   integration_tests_settled {network name: Event}, set once each of that
 #                             network's test images has run once; read through
 #                             tests_settled().
+#   platform_test_images      The test images of every handle the network
+#                             threads run, which the unsafe-only rule reads
+#                             (platform_is_unsafe_only); set by
+#                             reset_unsafe_only_decision.
+#   unsafe_only_decided       Set once the unsafe-only rule holds; cleared by
+#                             reset_unsafe_only_decision at the agent's start
+#                             and at each scheduler restart.
 integration_test_lock = threading.RLock()
 integration_test_passed = {}
 integration_test_retry = {}
 integration_test_remeasure = set()
 integration_tests_settled = {}
+platform_test_images = []
+unsafe_only_decided = threading.Event()
+unsafe_only_decision_lock = threading.Lock()
 # Where an order's files live, under the network's working directory: its
 # placement record (utils.record_order_placement) and its order folder.
 ORDERS_DIR = './orders'
@@ -157,6 +167,40 @@ def tests_settled(network_name):
     """The Event set once each of `network_name`'s test images has run once.
     dict.setdefault is atomic, so every thread gets the same Event."""
     return integration_tests_settled.setdefault(network_name, threading.Event())
+
+
+def reset_unsafe_only_decision(network_configs):
+    """Makes the test images of `network_configs` those the unsafe-only rule
+    reads and clears its decision, which platform_is_unsafe_only makes again
+    from the tests' state. TaskManager.start_threads calls it at the agent's
+    start and at each scheduler restart."""
+    with unsafe_only_decision_lock:
+        platform_test_images[:] = [image for network in network_configs
+                                   for image in config.integration_test_images(network)]
+        unsafe_only_decided.clear()
+
+
+def platform_is_unsafe_only():
+    """Whether the platform runs the -unsafe trustedzones alone
+    (utils.unsafe_only_platform over platform_test_images and the tests'
+    state): True from the first call at which the rule holds until
+    reset_unsafe_only_decision runs again; never under SKIP_INTEGRATION_TEST,
+    which runs no test. The decision is logged when it is made."""
+    if unsafe_only_decided.is_set():
+        return True
+    if config.skip_integration_test:
+        return False
+    with unsafe_only_decision_lock:
+        if unsafe_only_decided.is_set():
+            return True
+        if not unsafe_only_platform(platform_test_images, integration_test_passed.copy(),
+                                    integration_test_retry.copy(), time.monotonic()):
+            return False
+        unsafe_only_decided.set()
+    config.logger.warning("Every integration test of a CAS-provisioned trustedzone failed and an -unsafe one "
+                          "passed: the platform runs the -unsafe trustedzones alone; the networks without one "
+                          "stop until the agent's next start or scheduler restart")
+    return True
 
 # process_network re-creates EtnyPoXNode every processing-loop cycle; the ESR
 # replication thread is launched once per network per process, guarded by a
@@ -512,6 +556,9 @@ class EtnyPoXNode:
         # integration tests prove those requirements on this platform.
         self.__trustedzones = config.trustedzone_requirements(self.__network_config.trustedzone_images)
         self.__integration_images = config.integration_test_images(self.__network_config)
+        # Whether this handle logged its stop on an unsafe-only platform
+        # (__stopped_on_unsafe_only_platform).
+        self.__unsafe_only_stop_logged = False
 
         logger.info(f"NodeID: {self.__address}");
         logger.info(f"Network: {self.__network}");
@@ -613,19 +660,15 @@ class EtnyPoXNode:
         # The platform is classified by what its integration tests show it
         # runs, not by its driver: each of this network's test images runs
         # here, under the task slot taken above, unless it passed already or
-        # its retry is not yet due. A replication-only handle executes no task
-        # and runs no test.
+        # its retry is not yet due (__run_start_integration_tests). A
+        # replication-only handle executes no task and runs no test.
         self.__last_registry_check_at = time.monotonic()
         if self.__replication_only:
             pass
         elif config.skip_integration_test:
             logger.warning('Agent skipped SGX integration test, SGX capabilitties overwritten by configuration')
         else:
-            self.__load_passed_integration_tests()
-            for image in self.__integration_images:
-                self.__run_integration_test_if_due(image)
-            tests_settled(self.__network).set()
-            self.__log_runnable_trustedzones()
+            self.__run_start_integration_tests()
 
         # The broker's start calls (the commitment, the farm) on a 1.2
         # contract with a reservation broker; a replication-only handle sends
@@ -5413,6 +5456,11 @@ class EtnyPoXNode:
 
             time.sleep(timeout_in_seconds)
 
+            # The loop ends on a stop on an unsafe-only platform, before the
+            # pass's heartbeat; resume_processing holds the handle then.
+            if self.__stopped_on_unsafe_only_platform():
+                break
+
             try:
                 self.__call_heart_beat()
 
@@ -6723,6 +6771,13 @@ class EtnyPoXNode:
                 time.sleep(60)
                 continue
 
+            # A network without an -unsafe trustedzone on a platform that runs
+            # those alone does nothing until the restart that makes the
+            # decision again sets stop_event.
+            if self.__stopped_on_unsafe_only_platform():
+                stop_event.wait()
+                continue
+
             balance = self.__w3.eth.get_balance(self.__address)
 
             if balance < int(self.__network_config.minimum_gas_at_start):
@@ -7167,6 +7222,40 @@ class EtnyPoXNode:
             return set(self.__trustedzones)
         return runnable_trustedzones(self.__trustedzones, self.__integration_images, integration_test_passed)
 
+    def __run_start_integration_tests(self):
+        """The integration tests of the handle's start: the passed ones
+        loaded (__load_passed_integration_tests), then each test image's run
+        when due, none on a handle that stops on an unsafe-only platform
+        (__stopped_on_unsafe_only_platform); then the network's tests are
+        settled (tests_settled) and its runnable trustedzones logged. The
+        caller holds the task slot."""
+        self.__load_passed_integration_tests()
+        if not self.__stopped_on_unsafe_only_platform():
+            for image in self.__integration_images:
+                self.__run_integration_test_if_due(image)
+        tests_settled(self.__network).set()
+        self.__log_runnable_trustedzones()
+
+    def __stopped_on_unsafe_only_platform(self):
+        """Whether this handle stops: the platform runs the -unsafe
+        trustedzones alone (platform_is_unsafe_only) and none of this
+        network's trustedzones is an -unsafe one. A stopped handle sends no
+        heartbeat and no DP request and runs no integration test until the
+        decision is made again (reset_unsafe_only_decision). The stop is
+        logged once per handle; a replication-only handle never stops."""
+        if self.__replication_only:
+            return False
+        if any(name.endswith(UNSAFE_TRUSTEDZONE_SUFFIX) for name in self.__trustedzones):
+            return False
+        if not platform_is_unsafe_only():
+            return False
+        if not self.__unsafe_only_stop_logged:
+            self.__unsafe_only_stop_logged = True
+            self.logger.warning("The platform runs the -unsafe trustedzones alone and this network has none: no "
+                                "heartbeat, DP request or integration test on it until the agent's next start or "
+                                "scheduler restart")
+        return True
+
     def __log_runnable_trustedzones(self):
         runnable = self.__runnable_trustedzones()
         if not runnable:
@@ -7566,6 +7655,9 @@ class TaskManager:
 
     def start_threads(self, network_configs):
         logger.info("Starting new threads...")
+        # The agent's start and each scheduler restart make the unsafe-only
+        # decision again, over the integration images of these handles.
+        reset_unsafe_only_decision(network_configs)
         # Each resilient_process is an infinite per-network loop that holds
         # its worker for the life of the process, so the pool has one worker
         # per network.
