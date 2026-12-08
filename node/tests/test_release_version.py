@@ -25,7 +25,37 @@ def entries():
 
 def test_the_changelog_opens_with_the_release():
     top, _ = entries()[0]
-    assert top == "3.8.20"
+    assert top == "3.8.21"
+
+
+def test_the_3821_entry_names_the_pox10_default():
+    text = dict(entries())["3.8.21"]
+    for item in ("3.x line runs PoX 1.0", '"all", "auto" (the installer\'s AUTO)', "without --network",
+                 "bloxberg_mainnet", "polygon_mainnet", "bloxberg_testnet_pox10", "polygon_amoy_pox10",
+                 "config.DEFAULT_NETWORKS", "config.with_unsafe_twins", "config.join_unsafe_twins", '"testnet"',
+                 "bloxberg_testnet_pox10_unsafe", "polygon_amoy_pox10_unsafe", "bloxberg_testnet", "polygon_amoy",
+                 "ethereum_sepolia", "litvm_liteforge", "iotex_testnet", "only when a list of network names names",
+                 '"openbeta"', "3.8.20", "config.is_pox10_testnet is removed"):
+        assert item in text, item
+
+
+def test_the_3821_entry_names_the_twins_of_the_copies():
+    text = dict(entries())["3.8.21"]
+    for item in ("etny-pynithy-testnet-pox10-unsafe", "etny-nodenithy-testnet-pox10-unsafe",
+                 "ecld-pynithy-amoy-pox10-unsafe", "ecld-nodenithy-amoy-pox10-unsafe", "debug-signed", "MRENCLAVE",
+                 "requirement sgx", "V1 image", "NETWORK_TYPE MAINNET", "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4",
+                 "BLOXBERG_TESTNET_POX10_ESR_CONTRACT_ADDRESS", "node/gas_profile_seed.json",
+                 "0x4426C87484038F9B720a6012A1191DA73bDa0ad3", "0x937F74419E31c1200e86B6D2439D9f12b3Fa12c9",
+                 "unsafe-only platform", "logCall", "staking"):
+        assert item in text, item
+
+
+def test_the_3821_entry_names_the_installers_auto():
+    text = dict(entries())["3.8.21"]
+    for item in ("etny-node-installer.sh", "choices 1, 3, 11 and 12", "roles/validate_config_file",
+                 "on bloxberg for bloxberg Mainnet", "on Amoy for Polygon Amoy PoX", "fails only when none",
+                 "vars/main.yml", "choices 13 and 14", "apostrophe"):
+        assert item in text, item
 
 
 def test_the_3820_entry_names_the_unsafe_fallback():

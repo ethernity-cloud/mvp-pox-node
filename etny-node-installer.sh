@@ -86,14 +86,15 @@ choose_network() {
     echo ""
     echo "##########################  NETWORK SETTINGS  ##########################"
     echo "Please select one or more networks (separated by spaces or commas):"
-    echo "0. AUTO (Select all networks except the PoX 1.0 testnet ones; each testnet runs with its UNSAFE twin)"
+    echo "0. AUTO (Select the mainnets and the PoX 1.0 testnets; each PoX 1.0 testnet runs with its UNSAFE twin)"
     echo "   When AUTO is selected, the node will operate on"
-    echo "   all available networks. An UNSAFE network runs"
-    echo "   trustedzones without a CAS; under AUTO each"
-    echo "   testnet that has one runs it with its own, on the"
-    echo "   testnet's RPC, wallet and gas. A PoX 1.0 testnet"
-    echo "   network is a testnet copy of a mainnet's PoX 1.0"
-    echo "   and is run only when selected by its number."
+    echo "   Polygon Mainnet, bloxberg Mainnet and the PoX 1.0"
+    echo "   testnets, the testnet copies of the mainnets' PoX"
+    echo "   1.0. An UNSAFE network runs trustedzones without a"
+    echo "   CAS; under AUTO each PoX 1.0 testnet runs its"
+    echo "   UNSAFE twin with its own, on the PoX 1.0 testnet's"
+    echo "   RPC, wallet and gas. The other testnets run PoX"
+    echo "   2.0 and are run only when selected by their number."
     for key in $(echo "${!networks[@]}" | tr ' ' '\n' | sort -n); do
         echo "$key. ${networks[$key]}"
     done
@@ -120,15 +121,16 @@ choose_network() {
 
         # Check if AUTO is selected
         if [[ " ${choices[@]} " =~ " 0 " ]]; then
-            echo "You selected: AUTO (All Networks except the PoX 1.0 testnet ones; each testnet runs with its UNSAFE twin)"
-            # Select every network key but those of the -unsafe networks,
-            # which the agent's AUTO runs with the testnet each is named
-            # after on that testnet's RPC and gas, and of the testnet copies
-            # of PoX 1.0, which the agent's AUTO does not run.
+            echo "You selected: AUTO (The mainnets and the PoX 1.0 testnets; each PoX 1.0 testnet runs with its UNSAFE twin)"
+            # Select the keys of the networks the agent's AUTO runs: the
+            # mainnets and the testnet copies of PoX 1.0. The copies' -unsafe
+            # twins run with them on the copies' RPC, wallet and gas, which
+            # the copies' entries set, so the gas check reads the node's
+            # wallet on bloxberg for bloxberg Mainnet and its copy, on
+            # Polygon for Polygon Mainnet and on Amoy for its copy.
             selected_keys=($(for key in "${!networks[@]}"; do
                 case "${shortnames[$key]}" in
-                    *_UNSAFE|BLOXBERG_TESTNET_POX10|POLYGON_AMOY_POX10) ;;
-                    *) echo "$key" ;;
+                    POLYGON_MAINNET|BLOXBERG_MAINNET|BLOXBERG_TESTNET_POX10|POLYGON_AMOY_POX10) echo "$key" ;;
                 esac
             done | sort -n))
             for key in "${selected_keys[@]}"; do

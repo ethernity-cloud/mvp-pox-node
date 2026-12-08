@@ -1,22 +1,28 @@
-"""The -unsafe fallback of 3.8.20. "all", "auto", no --network and the legacy
-name "testnet" select each selected network's -unsafe twin with it
+"""The selection of 3.8.21 and the -unsafe fallback. "all", "auto", no
+--network select the mainnets and the testnet copies of PoX 1.0
+(config.DEFAULT_NETWORKS), each copy with its -unsafe twin
 (config.with_unsafe_twins), joined into one handle (config.join_unsafe_twins)
-that sends its heartbeat to the network's heartbeat contract; a twin whose
-chain, protocol contract or heartbeat contract is not its network's is left
-out there with a warning, and stops the start when the list of network names
-names both. A list of network names, "openbeta" and the legacy mainnet names
-select what they selected in 3.8.19. On a platform that runs the -unsafe
-trustedzones alone (utils.unsafe_only_platform, over the test images of the
-handles past their gas wait) a handle without an -unsafe trustedzone stops:
-no heartbeat, no DP request, no integration test, until the decision is made
-again at the next start of the threads. A joined handle waits for its
+that sends its heartbeat to the copy's heartbeat contract; the legacy name
+"testnet" selects bloxberg_testnet_pox10 with its twin. A twin whose chain,
+protocol contract or heartbeat contract is not its network's is left out
+there with a warning, and stops the start when the list of network names
+names both. The PoX 2.0 testnets, their -unsafe twins and iotex_testnet run
+only when named; a list of network names, "openbeta" and the legacy mainnet
+names select what they selected in 3.8.20. On a platform that runs the
+-unsafe trustedzones alone (utils.unsafe_only_platform, over the test images
+of the handles past their gas wait) a handle without an -unsafe trustedzone
+stops: no heartbeat, no DP request, no integration test, until the decision
+is made again at the next start of the threads; the joined copies run their
+-unsafe trustedzones, place the requests naming them and send their
+heartbeat to the copies' heartbeat contracts. A joined handle waits for its
 network's minimum gas on its network's chain and wallet, and a network that
 ends its handle is restarted on its own thread. The installer's AUTO menu
-says what the agent's AUTO runs."""
+says what the agent's AUTO runs and its gas check reads those networks."""
 import argparse
 import importlib.util
 import logging
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -29,27 +35,43 @@ from web3 import Web3
 
 import config
 from utils import unsafe_only_platform
-from test_pox10_testnets import AMOY_COPY_STORAGE, NOW, Chain, serving
+from test_installer_network_line import bash  # noqa: F401 (the fixture)
+from test_pox10_testnets import AMOY_COPY_STORAGE, NOW, Chain, Sent, serving
 
 NODE = Path(__file__).resolve().parents[1]
 REPOSITORY = NODE.parent
+GWEI = 10**9
 NODE_ADDRESS = Web3.to_checksum_address("0x" + "11" * 20)
 # A private key of no wallet, for the -k argument of a handle built in a test.
 TEST_KEY = "11" * 32
 
 # Each network with an -unsafe twin, and the twin.
-TWINS = {"polygon_amoy": "polygon_amoy_unsafe", "bloxberg_testnet": "bloxberg_testnet_unsafe",
+TWINS = {"polygon_amoy": "polygon_amoy_unsafe", "polygon_amoy_pox10": "polygon_amoy_pox10_unsafe",
+         "bloxberg_testnet": "bloxberg_testnet_unsafe", "bloxberg_testnet_pox10": "bloxberg_testnet_pox10_unsafe",
          "ethereum_sepolia": "ethereum_sepolia_unsafe", "litvm_liteforge": "litvm_liteforge_unsafe"}
-# The networks "all" and no --network select, by the name of their handle.
-HANDLES_ALL = ["polygon_mainnet", "polygon_amoy", "polygon_amoy_pox10", "bloxberg_mainnet", "bloxberg_testnet",
-               "bloxberg_testnet_pox10", "iotex_testnet", "ethereum_sepolia", "litvm_liteforge"]
-HANDLES_AUTO = ["polygon_mainnet", "polygon_amoy", "bloxberg_mainnet", "bloxberg_testnet", "iotex_testnet",
-                "ethereum_sepolia", "litvm_liteforge"]
-BLOXBERG_TESTNET_HEARTBEAT = "0x9B105aefF69Cd26050798d575db17ffc2eAC4E4d"
-# bloxberg_testnet joined with bloxberg_testnet_unsafe.
-JOINED_TRUSTEDZONES = ("etny-pynithy-testnet,etny-nodenithy-testnet,"
-                       "etny-pynithy-testnet-unsafe:sgx,etny-nodenithy-testnet-unsafe:sgx")
-JOINED_TESTS = "etny-pynithy-testnet,etny-nodenithy-testnet,etny-pynithy-testnet-unsafe,etny-nodenithy-testnet-unsafe"
+# The testnet copies of PoX 1.0 and their twins, which the automatic
+# selections join.
+COPY_TWINS = {"polygon_amoy_pox10": "polygon_amoy_pox10_unsafe",
+              "bloxberg_testnet_pox10": "bloxberg_testnet_pox10_unsafe"}
+# The networks "all", "auto" and no --network select, by the name of their
+# handle.
+HANDLES_DEFAULT = ["polygon_mainnet", "polygon_amoy_pox10", "bloxberg_mainnet", "bloxberg_testnet_pox10"]
+# The networks run only when a list of network names names them: the PoX 2.0
+# testnets, their -unsafe twins and iotex_testnet.
+NAMED_ONLY = ["polygon_amoy", "polygon_amoy_unsafe", "bloxberg_testnet", "bloxberg_testnet_unsafe", "iotex_testnet",
+              "ethereum_sepolia", "ethereum_sepolia_unsafe", "litvm_liteforge", "litvm_liteforge_unsafe"]
+# Each copy's heartbeat contract and chain.
+COPY_HEARTBEATS = {"bloxberg_testnet_pox10": "0x4426C87484038F9B720a6012A1191DA73bDa0ad3",
+                   "polygon_amoy_pox10": "0x937F74419E31c1200e86B6D2439D9f12b3Fa12c9"}
+COPY_CHAINS = {"bloxberg_testnet_pox10": 8995, "polygon_amoy_pox10": 80002}
+# bloxberg_testnet_pox10 joined with bloxberg_testnet_pox10_unsafe.
+JOINED_TRUSTEDZONES = ("etny-pynithy-testnet-pox10,etny-nodenithy-testnet-pox10,"
+                       "etny-pynithy-testnet-pox10-unsafe:sgx,etny-nodenithy-testnet-pox10-unsafe:sgx")
+JOINED_TESTS = "etny-pynithy-testnet-pox10,etny-pynithy-testnet-pox10-unsafe,etny-nodenithy-testnet-pox10-unsafe"
+# polygon_amoy_pox10 joined with polygon_amoy_pox10_unsafe.
+JOINED_AMOY_TRUSTEDZONES = ("ecld-pynithy-amoy-pox10,ecld-nodenithy-amoy-pox10,"
+                            "ecld-pynithy-amoy-pox10-unsafe:sgx,ecld-nodenithy-amoy-pox10-unsafe:sgx")
+JOINED_AMOY_TESTS = "ecld-pynithy-amoy-pox10,ecld-pynithy-amoy-pox10-unsafe,ecld-nodenithy-amoy-pox10-unsafe"
 
 
 @pytest.fixture(scope="module")
@@ -96,10 +118,12 @@ def test_with_unsafe_twins_adds_each_twin_after_its_network_once():
         return [network.name for network in config.with_unsafe_twins(
             [network_named(name) for name in networks], network_named)]
 
-    assert names(["polygon_mainnet", "polygon_amoy", "iotex_testnet"]) == [
-        "polygon_mainnet", "polygon_amoy", "polygon_amoy_unsafe", "iotex_testnet"]
-    assert names(["bloxberg_testnet", "bloxberg_testnet_unsafe"]) == ["bloxberg_testnet", "bloxberg_testnet_unsafe"]
-    assert names(["bloxberg_testnet_pox10", "bloxberg_mainnet"]) == ["bloxberg_testnet_pox10", "bloxberg_mainnet"]
+    assert names(["polygon_mainnet", "polygon_amoy_pox10", "bloxberg_mainnet", "bloxberg_testnet_pox10"]) == [
+        "polygon_mainnet", "polygon_amoy_pox10", "polygon_amoy_pox10_unsafe", "bloxberg_mainnet",
+        "bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe"]
+    assert names(["bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe"]) == [
+        "bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe"]
+    assert names(["polygon_amoy", "iotex_testnet"]) == ["polygon_amoy", "polygon_amoy_unsafe", "iotex_testnet"]
     assert names([]) == []
 
 
@@ -110,32 +134,41 @@ def test_with_unsafe_twins_adds_each_twin_after_its_network_once():
 ])
 def test_with_unsafe_twins_leaves_out_a_twin_of_another_chain_or_contract_and_warns(caplog, field, value, what):
     caplog.set_level(logging.WARNING)
-    testnet = network_named("bloxberg_testnet")
+    copy = network_named("bloxberg_testnet_pox10")
 
     def load(name):
         return network_named(name, **{field: value})
 
-    assert [n.name for n in config.with_unsafe_twins([testnet], load)] == ["bloxberg_testnet"]
+    assert [n.name for n in config.with_unsafe_twins([copy], load)] == ["bloxberg_testnet_pox10"]
     assert caplog.messages == [
-        f"bloxberg_testnet_unsafe does not run with bloxberg_testnet: its {what} "
-        f"(BLOXBERG_TESTNET_UNSAFE_{field.upper()} {value}) is not bloxberg_testnet's ({getattr(testnet, field)})"]
+        f"bloxberg_testnet_pox10_unsafe does not run with bloxberg_testnet_pox10: its {what} "
+        f"(BLOXBERG_TESTNET_POX10_UNSAFE_{field.upper()} {value}) is not bloxberg_testnet_pox10's "
+        f"({getattr(copy, field)})"]
     # An address in another letter case is the same address.
-    upper = network_named("bloxberg_testnet", contract_address="0x" + "AB" * 20,
+    upper = network_named("bloxberg_testnet_pox10", contract_address="0x" + "AB" * 20,
                           heartbeat_contract_address="0x" + "CD" * 20)
-    lower = network_named("bloxberg_testnet_unsafe", contract_address="0x" + "ab" * 20,
+    lower = network_named("bloxberg_testnet_pox10_unsafe", contract_address="0x" + "ab" * 20,
                           heartbeat_contract_address="0x" + "cd" * 20)
     assert config.twin_mismatch(upper, lower) is None
-    assert config.twin_mismatch(testnet, load("bloxberg_testnet_unsafe")) == (field, what)
+    assert config.twin_mismatch(copy, load("bloxberg_testnet_pox10_unsafe")) == (field, what)
 
 
-@pytest.mark.parametrize("words, names", [(None, HANDLES_ALL), (["all"], HANDLES_ALL), (["ALL"], HANDLES_ALL),
-                                          (["auto"], HANDLES_AUTO), (["AUTO"], HANDLES_AUTO)],
+def test_the_default_networks_are_the_mainnets_and_the_copies_of_pox_10():
+    assert config.DEFAULT_NETWORKS == ("polygon_mainnet", "bloxberg_mainnet", "bloxberg_testnet_pox10",
+                                       "polygon_amoy_pox10")
+    assert set(config.DEFAULT_NETWORKS) <= set(config.available_networks())
+    for name in config.DEFAULT_NETWORKS:
+        assert not config.is_unsafe_network(name)
+    assert {config.unsafe_twin(name) for name in config.DEFAULT_NETWORKS} == {None, *COPY_TWINS.values()}
+
+
+@pytest.mark.parametrize("words", [None, ["all"], ["ALL"], ["auto"], ["AUTO"]],
                          ids=["none", "all", "ALL", "auto", "AUTO"])
-def test_all_auto_and_the_default_join_each_twin_to_its_network(monkeypatch, words, names):
+def test_all_auto_and_the_default_select_the_mainnets_and_the_copies_each_joined_with_its_twin(monkeypatch, words):
     selected = handles(monkeypatch, words)
-    assert list(selected) == names
+    assert list(selected) == HANDLES_DEFAULT
     for name, network in selected.items():
-        twin = TWINS.get(name)
+        twin = COPY_TWINS.get(name)
         if twin is None:
             assert unsafe_trustedzones(network) == [], name
             assert network.trustedzone_images == file_value(name, "TRUSTEDZONE_IMAGES"), name
@@ -145,13 +178,29 @@ def test_all_auto_and_the_default_join_each_twin_to_its_network(monkeypatch, wor
         assert network.integration_test_images == (f"{file_value(name, 'INTEGRATION_TEST_IMAGES')},"
                                                    f"{file_value(twin, 'INTEGRATION_TEST_IMAGES')}"), name
         assert unsafe_trustedzones(network), name
+    assert selected["bloxberg_testnet_pox10"].trustedzone_images == JOINED_TRUSTEDZONES
+    assert selected["bloxberg_testnet_pox10"].integration_test_images == JOINED_TESTS
+    assert selected["polygon_amoy_pox10"].trustedzone_images == JOINED_AMOY_TRUSTEDZONES
+    assert selected["polygon_amoy_pox10"].integration_test_images == JOINED_AMOY_TESTS
 
 
-def test_the_legacy_name_testnet_joins_bloxberg_testnet_unsafe(monkeypatch):
+@pytest.mark.parametrize("words", [None, ["all"], ["auto"], ["testnet"], ["openbeta"], ["bloxberg"], ["polygon"]],
+                         ids=lambda value: " ".join(value) if value else "none")
+def test_no_word_selects_a_pox_20_testnet_its_twin_or_iotex(monkeypatch, words):
+    selected = handles(monkeypatch, words)
+    assert not set(selected) & set(NAMED_ONLY), words
+    # Each trustedzone a word's handles run is a mainnet's or a copy's.
+    for network in selected.values():
+        for image in config.trustedzone_requirements(network.trustedzone_images):
+            assert "pox10" in image or network.name.endswith("_mainnet"), (network.name, image)
+
+
+def test_the_legacy_name_testnet_joins_bloxberg_testnet_pox10_unsafe(monkeypatch):
     selected = handles(monkeypatch, ["testnet"])
-    assert list(selected) == ["bloxberg_testnet"]
-    assert selected["bloxberg_testnet"].trustedzone_images == JOINED_TRUSTEDZONES
-    assert selected["bloxberg_testnet"].integration_test_images == JOINED_TESTS
+    assert list(selected) == ["bloxberg_testnet_pox10"]
+    assert selected["bloxberg_testnet_pox10"].trustedzone_images == JOINED_TRUSTEDZONES
+    assert selected["bloxberg_testnet_pox10"].integration_test_images == JOINED_TESTS
+    assert selected["bloxberg_testnet_pox10"].heartbeat_contract_address == COPY_HEARTBEATS["bloxberg_testnet_pox10"]
 
 
 @pytest.mark.parametrize("words, names", [
@@ -161,11 +210,18 @@ def test_the_legacy_name_testnet_joins_bloxberg_testnet_unsafe(monkeypatch):
     (["bloxberg_mainnet", "polygon_mainnet"], ["bloxberg_mainnet", "polygon_mainnet"]),
     (["bloxberg_testnet_pox10", "polygon_amoy_pox10"], ["bloxberg_testnet_pox10", "polygon_amoy_pox10"]),
 ], ids=" ".join)
-def test_the_mainnet_selections_and_the_copies_hold_no_unsafe_trustedzone(monkeypatch, words, names):
+def test_the_mainnet_selections_and_the_copies_named_alone_hold_no_unsafe_trustedzone(monkeypatch, words, names):
     selected = handles(monkeypatch, words)
     assert list(selected) == names
     for name, network in selected.items():
         assert unsafe_trustedzones(network) == [], name
+
+
+@pytest.mark.parametrize("name", NAMED_ONLY)
+def test_a_network_run_only_when_named_runs_under_its_own_name(monkeypatch, name):
+    network = handles(monkeypatch, [name])[name]
+    assert network.trustedzone_images == file_value(name, "TRUSTEDZONE_IMAGES")
+    assert network.integration_test_images == file_value(name, "INTEGRATION_TEST_IMAGES")
 
 
 @pytest.mark.parametrize("name", list(TWINS) + ["iotex_testnet"])
@@ -177,7 +233,7 @@ def test_a_list_of_names_selects_no_twin_it_does_not_name(monkeypatch, name):
 
 
 @pytest.mark.parametrize("name, twin", TWINS.items())
-def test_a_list_naming_a_twin_runs_it_as_in_3819(monkeypatch, name, twin):
+def test_a_list_naming_a_twin_runs_it_alone_or_joined(monkeypatch, name, twin):
     alone = handles(monkeypatch, [twin])
     assert list(alone) == [twin]
     assert alone[twin].trustedzone_images == file_value(twin, "TRUSTEDZONE_IMAGES")
@@ -185,6 +241,45 @@ def test_a_list_naming_a_twin_runs_it_as_in_3819(monkeypatch, name, twin):
     assert list(together) == [name]
     assert together[name].trustedzone_images == (f"{file_value(name, 'TRUSTEDZONE_IMAGES')},"
                                                  f"{file_value(twin, 'TRUSTEDZONE_IMAGES')}")
+
+
+# --- the twins of the copies of PoX 1.0 ------------------------------------
+
+@pytest.mark.parametrize("copy, twin, trustedzones", [
+    ("bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe",
+     ["etny-pynithy-testnet-pox10-unsafe", "etny-nodenithy-testnet-pox10-unsafe"]),
+    ("polygon_amoy_pox10", "polygon_amoy_pox10_unsafe",
+     ["ecld-pynithy-amoy-pox10-unsafe", "ecld-nodenithy-amoy-pox10-unsafe"]),
+])
+def test_a_copys_twin_loads_from_the_release_file_with_the_copys_values_but_its_trustedzones(monkeypatch, copy, twin,
+                                                                                              trustedzones):
+    file = dotenv_values(NODE / ".env")
+    copy_block = {name[len(copy) + 1:]: value for name, value in file.items()
+                  if name.startswith(copy.upper() + "_") and not name.startswith(twin.upper() + "_")}
+    twin_block = {name[len(twin) + 1:]: value for name, value in file.items() if name.startswith(twin.upper() + "_")}
+    assert set(twin_block) == set(copy_block)
+    assert {key for key in twin_block if twin_block[key] != copy_block[key]} == {
+        "TRUSTEDZONE_IMAGES", "INTEGRATION_TEST_IMAGES"}
+    loaded = handles(monkeypatch, [twin])[twin]
+    alone = handles(monkeypatch, [copy])[copy]
+    differing = {field for field in vars(loaded) if getattr(loaded, field) != getattr(alone, field)}
+    assert differing == {"name", "trustedzone_images", "integration_test_images"}
+    assert config.trustedzone_requirements(loaded.trustedzone_images) == {name: "sgx" for name in trustedzones}
+    assert config.integration_test_images(loaded) == trustedzones
+    config.check_trustedzone_names(loaded)
+    assert config.twin_mismatch(alone, loaded) is None
+    assert loaded.heartbeat_contract_address == COPY_HEARTBEATS[copy]
+    assert loaded.network_type == "MAINNET"
+
+
+def test_the_twins_registries_are_their_copies():
+    for table in (config.cas_session_registry_addresses, config.validator_registry_addresses,
+                  config.ipfs_endpoints_addresses, config.network_field_defaults):
+        for prefix in ("BLOXBERG_TESTNET_POX10_UNSAFE", "POLYGON_AMOY_POX10_UNSAFE"):
+            assert prefix not in table
+    assert (config.esr_contract_addresses["BLOXBERG_TESTNET_POX10_UNSAFE"]
+            == config.esr_contract_addresses["BLOXBERG_TESTNET_POX10"] == "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4")
+    assert "POLYGON_AMOY_POX10_UNSAFE" not in config.esr_contract_addresses
 
 
 # --- the twins' heartbeat --------------------------------------------------
@@ -195,21 +290,21 @@ def test_each_twin_names_its_networks_heartbeat_contract_in_the_release_file(nam
 
 
 OTHER_ADDRESS = "0x" + "ab" * 20
-# (variable of bloxberg_testnet_unsafe, its value, what it names, bloxberg
-# testnet's value in node/.env).
+# (variable of bloxberg_testnet_pox10_unsafe, its value, what it names,
+# bloxberg_testnet_pox10's value in node/.env).
 DIFFERING = [
     ("CHAIN_ID", "8996", "chain", "8995"),
-    ("CONTRACT_ADDRESS", OTHER_ADDRESS, "protocol contract", "0x830c781F0352050343211B6BFA83600B3e77647C"),
-    ("HEARTBEAT_CONTRACT_ADDRESS", OTHER_ADDRESS, "heartbeat contract", BLOXBERG_TESTNET_HEARTBEAT),
+    ("CONTRACT_ADDRESS", OTHER_ADDRESS, "protocol contract", "0x69A7bEB5Da2d3dA711d52E491D71e51296b08745"),
+    ("HEARTBEAT_CONTRACT_ADDRESS", OTHER_ADDRESS, "heartbeat contract", COPY_HEARTBEATS["bloxberg_testnet_pox10"]),
 ]
 
 
 @pytest.mark.parametrize("variable, value, what, own", DIFFERING, ids=[row[0] for row in DIFFERING])
 def test_naming_both_networks_with_a_differing_twin_stops_the_start(monkeypatch, variable, value, what, own):
-    with pytest.raises(EnvironmentError, match=f"bloxberg_testnet_unsafe must name the {what} of "
-                                               f"bloxberg_testnet \\({own}\\), not {value}"):
-        handles(monkeypatch, ["bloxberg_testnet", "bloxberg_testnet_unsafe"],
-                {f"BLOXBERG_TESTNET_UNSAFE_{variable}": value})
+    with pytest.raises(EnvironmentError, match=f"bloxberg_testnet_pox10_unsafe must name the {what} of "
+                                               f"bloxberg_testnet_pox10 \\({own}\\), not {value}"):
+        handles(monkeypatch, ["bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe"],
+                {f"BLOXBERG_TESTNET_POX10_UNSAFE_{variable}": value})
 
 
 @pytest.mark.parametrize("words", [None, ["all"], ["auto"], ["testnet"]],
@@ -218,66 +313,66 @@ def test_naming_both_networks_with_a_differing_twin_stops_the_start(monkeypatch,
 def test_a_differing_twin_is_left_out_of_the_automatic_selections_with_a_warning(monkeypatch, caplog, words, variable,
                                                                                  value, what, own):
     caplog.set_level(logging.WARNING)
-    selected = handles(monkeypatch, words, {f"BLOXBERG_TESTNET_UNSAFE_{variable}": value})
-    testnet = selected["bloxberg_testnet"]
-    assert testnet.trustedzone_images == file_value("bloxberg_testnet", "TRUSTEDZONE_IMAGES")
-    assert unsafe_trustedzones(testnet) == []
-    assert caplog.messages == [f"bloxberg_testnet_unsafe does not run with bloxberg_testnet: its {what} "
-                               f"(BLOXBERG_TESTNET_UNSAFE_{variable} {value}) is not bloxberg_testnet's ({own})"]
-    # The other networks keep their twins.
-    for name, network in selected.items():
-        if name in TWINS and name != "bloxberg_testnet":
-            assert unsafe_trustedzones(network), name
+    selected = handles(monkeypatch, words, {f"BLOXBERG_TESTNET_POX10_UNSAFE_{variable}": value})
+    copy = selected["bloxberg_testnet_pox10"]
+    assert copy.trustedzone_images == file_value("bloxberg_testnet_pox10", "TRUSTEDZONE_IMAGES")
+    assert unsafe_trustedzones(copy) == []
+    assert caplog.messages == [f"bloxberg_testnet_pox10_unsafe does not run with bloxberg_testnet_pox10: its {what} "
+                               f"(BLOXBERG_TESTNET_POX10_UNSAFE_{variable} {value}) is not bloxberg_testnet_pox10's "
+                               f"({own})"]
+    # The other copy keeps its twin.
+    if "polygon_amoy_pox10" in selected:
+        assert unsafe_trustedzones(selected["polygon_amoy_pox10"])
 
 
 def test_a_twin_selected_alone_keeps_its_own_heartbeat_contract(monkeypatch):
-    other = "0x" + "ab" * 20
-    alone = handles(monkeypatch, ["bloxberg_testnet_unsafe"], {"BLOXBERG_TESTNET_UNSAFE_HEARTBEAT_CONTRACT_ADDRESS": other})
-    assert alone["bloxberg_testnet_unsafe"].heartbeat_contract_address == other
+    alone = handles(monkeypatch, ["bloxberg_testnet_pox10_unsafe"],
+                    {"BLOXBERG_TESTNET_POX10_UNSAFE_HEARTBEAT_CONTRACT_ADDRESS": OTHER_ADDRESS})
+    assert alone["bloxberg_testnet_pox10_unsafe"].heartbeat_contract_address == OTHER_ADDRESS
 
 
 # --- the unsafe-only rule --------------------------------------------------
 
 CAS_MAINNET = "etny-pynithy"
-CAS_TESTNET = "etny-pynithy-testnet"
-UNSAFE = "etny-pynithy-testnet-unsafe"
-IMAGES = [CAS_MAINNET, CAS_TESTNET, UNSAFE]
+CAS_COPY = "etny-pynithy-testnet-pox10"
+UNSAFE = "etny-pynithy-testnet-pox10-unsafe"
+IMAGES = [CAS_MAINNET, CAS_COPY, UNSAFE]
 FAILED = (1, 200.0)
 
 
 def test_unsafe_only_when_every_cas_test_failed_and_an_unsafe_one_passed():
-    assert unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_MAINNET: FAILED, CAS_TESTNET: (3, 150.0)}, 100.0)
+    assert unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_MAINNET: FAILED, CAS_COPY: (3, 150.0)}, 100.0)
 
 
 def test_not_unsafe_only_while_a_cas_test_passes():
-    assert not unsafe_only_platform(IMAGES, {UNSAFE: "Qm", CAS_TESTNET: "Qm"}, {CAS_MAINNET: FAILED}, 100.0)
+    assert not unsafe_only_platform(IMAGES, {UNSAFE: "Qm", CAS_COPY: "Qm"}, {CAS_MAINNET: FAILED}, 100.0)
     # A pass stands over an earlier failure count.
     assert not unsafe_only_platform(IMAGES, {UNSAFE: "Qm", CAS_MAINNET: "Qm"},
-                                    {CAS_MAINNET: FAILED, CAS_TESTNET: FAILED}, 100.0)
+                                    {CAS_MAINNET: FAILED, CAS_COPY: FAILED}, 100.0)
 
 
 def test_not_unsafe_only_while_a_cas_test_has_not_completed():
     # Never run (an unfunded network's handle runs none), or marked to run
     # again with no failure (a stale pass).
-    assert not unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_TESTNET: FAILED}, 100.0)
-    assert not unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_MAINNET: (0, 0.0), CAS_TESTNET: FAILED}, 100.0)
+    assert not unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_COPY: FAILED}, 100.0)
+    assert not unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_MAINNET: (0, 0.0), CAS_COPY: FAILED}, 100.0)
 
 
 def test_not_unsafe_only_while_a_failed_cas_test_is_due_again():
-    assert not unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_MAINNET: (2, 100.0), CAS_TESTNET: FAILED}, 100.0)
-    assert unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_MAINNET: (2, 100.5), CAS_TESTNET: FAILED}, 100.0)
+    assert not unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_MAINNET: (2, 100.0), CAS_COPY: FAILED}, 100.0)
+    assert unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_MAINNET: (2, 100.5), CAS_COPY: FAILED}, 100.0)
 
 
 def test_not_unsafe_only_without_a_passed_unsafe_test():
-    retry = {CAS_MAINNET: FAILED, CAS_TESTNET: FAILED, UNSAFE: FAILED}
+    retry = {CAS_MAINNET: FAILED, CAS_COPY: FAILED, UNSAFE: FAILED}
     assert not unsafe_only_platform(IMAGES, {}, retry, 100.0)
-    assert not unsafe_only_platform([CAS_MAINNET, CAS_TESTNET], {}, retry, 100.0)
+    assert not unsafe_only_platform([CAS_MAINNET, CAS_COPY], {}, retry, 100.0)
     # A pass of an image no handle tests does not count.
-    assert not unsafe_only_platform([CAS_MAINNET, CAS_TESTNET], {UNSAFE: "Qm"}, retry, 100.0)
+    assert not unsafe_only_platform([CAS_MAINNET, CAS_COPY], {UNSAFE: "Qm"}, retry, 100.0)
 
 
 def test_a_platform_of_unsafe_tests_alone_is_unsafe_only_once_one_passed():
-    assert unsafe_only_platform([UNSAFE, "etny-nodenithy-testnet-unsafe"], {UNSAFE: "Qm"}, {}, 100.0)
+    assert unsafe_only_platform([UNSAFE, "etny-nodenithy-testnet-pox10-unsafe"], {UNSAFE: "Qm"}, {}, 100.0)
     assert not unsafe_only_platform([UNSAFE], {}, {UNSAFE: FAILED}, 100.0)
 
 
@@ -317,9 +412,10 @@ def test_the_decision_is_made_once_and_again_at_each_start_of_the_threads(agent,
     assert agent.platform_test_images == {name: config.integration_test_images(network)
                                           for name, network in selected.items()}
     provisioned = [image for image in images if not image.endswith("-unsafe")]
-    assert {"etny-pynithy", "ecld-pynithy", "etny-pynithy-testnet", "etny-pynithy-testnet-pox10"} <= set(provisioned)
+    assert sorted(provisioned) == ["ecld-pynithy", "ecld-pynithy-amoy-pox10", "etny-pynithy",
+                                   "etny-pynithy-testnet-pox10"]
     fail(platform, *provisioned[:-1])
-    platform.passed["ecld-pynithy-amoy-unsafe"] = "Qm"
+    platform.passed["ecld-pynithy-amoy-pox10-unsafe"] = "Qm"
     assert not agent.platform_is_unsafe_only()
     fail(platform, provisioned[-1])
     assert agent.platform_is_unsafe_only()
@@ -329,44 +425,44 @@ def test_the_decision_is_made_once_and_again_at_each_start_of_the_threads(agent,
         "restart") == 1
     # Made, the decision holds through a later pass of a CAS test until the
     # threads start again, which makes it again.
-    platform.passed["etny-pynithy-testnet"] = "Qm"
+    platform.passed[CAS_COPY] = "Qm"
     assert agent.platform_is_unsafe_only()
     counted(agent, selected.values())
     assert not agent.platform_is_unsafe_only()
-    del platform.passed["etny-pynithy-testnet"]
+    del platform.passed[CAS_COPY]
     assert agent.platform_is_unsafe_only()
 
 
 def test_the_rule_reads_the_handles_past_their_gas_wait_alone(agent, monkeypatch, platform):
     selected = handles(monkeypatch, ["all"])
-    testnet, mainnet = selected["bloxberg_testnet"], selected["bloxberg_mainnet"]
-    fail(platform, "etny-pynithy-testnet", "etny-nodenithy-testnet")
+    copy, mainnet = selected["bloxberg_testnet_pox10"], selected["bloxberg_mainnet"]
+    fail(platform, CAS_COPY)
     platform.passed[UNSAFE] = "Qm"
     # Before any handle is past its gas wait the rule reads no image.
     counted(agent, [])
     assert agent.platform_test_images == {}
     assert not agent.platform_is_unsafe_only()
-    # The mainnet waiting for gas: the testnet decides alone.
-    counted(agent, [testnet])
+    # The mainnet waiting for gas: the copy decides alone.
+    counted(agent, [copy])
     assert agent.platform_is_unsafe_only()
     # The mainnet past its gas wait with its test not run yet holds the
     # decision back; failed, it no longer does.
-    counted(agent, [testnet, mainnet])
+    counted(agent, [copy, mainnet])
     assert not agent.platform_is_unsafe_only()
-    fail(platform, "etny-pynithy")
+    fail(platform, CAS_MAINNET)
     assert agent.platform_is_unsafe_only()
     # A handle whose construction raised leaves the rule.
-    counted(agent, [testnet, mainnet])
-    del platform.retry["etny-pynithy"]
+    counted(agent, [copy, mainnet])
+    del platform.retry[CAS_MAINNET]
     assert not agent.platform_is_unsafe_only()
     agent.forget_test_images("bloxberg_mainnet")
-    assert list(agent.platform_test_images) == ["bloxberg_testnet"]
+    assert list(agent.platform_test_images) == ["bloxberg_testnet_pox10"]
     assert agent.platform_is_unsafe_only()
 
 
 def test_skip_integration_test_is_never_unsafe_only(agent, monkeypatch, platform):
     counted(agent, handles(monkeypatch, ["testnet"]).values())
-    fail(platform, "etny-pynithy-testnet", "etny-nodenithy-testnet")
+    fail(platform, CAS_COPY)
     platform.passed[UNSAFE] = "Qm"
     monkeypatch.setattr(agent.config, "skip_integration_test", True)
     assert not agent.platform_is_unsafe_only()
@@ -421,20 +517,19 @@ def bare(agent, network, replication_only=False):
 
 def unsafe_only(agent, monkeypatch, platform, selected):
     """The platform of `selected` made unsafe-only: every CAS test failed,
-    bloxberg testnet's -unsafe pynithy passed."""
+    the bloxberg copy's -unsafe pynithy passed."""
     fail(platform, *[image for image in counted(agent, selected.values()) if not image.endswith("-unsafe")])
     platform.passed[UNSAFE] = "Qm"
     assert agent.platform_is_unsafe_only()
 
 
-def test_a_handle_without_an_unsafe_trustedzone_stops_and_logs_it_once(agent, monkeypatch, platform, caplog):
+def test_on_an_unsafe_only_platform_the_mainnets_stop_and_log_it_once(agent, monkeypatch, platform, caplog):
     caplog.set_level(logging.WARNING)
     selected = handles(monkeypatch, ["all"])
     unsafe_only(agent, monkeypatch, platform, selected)
     stopped = {name for name, network in selected.items()
                if bare(agent, network)._EtnyPoXNode__stopped_on_unsafe_only_platform()}
-    assert stopped == {"polygon_mainnet", "polygon_amoy_pox10", "bloxberg_mainnet", "bloxberg_testnet_pox10",
-                       "iotex_testnet"}
+    assert stopped == {"polygon_mainnet", "bloxberg_mainnet"}
     mainnet = bare(agent, selected["bloxberg_mainnet"])
     for _ in range(3):
         assert mainnet._EtnyPoXNode__stopped_on_unsafe_only_platform()
@@ -442,6 +537,18 @@ def test_a_handle_without_an_unsafe_trustedzone_stops_and_logs_it_once(agent, mo
             "or integration test on it until the agent's next start or scheduler restart")
     assert caplog.messages.count(line) == len(stopped) + 1
     assert not bare(agent, selected["bloxberg_mainnet"], replication_only=True)._EtnyPoXNode__stopped_on_unsafe_only_platform()
+
+
+def test_on_an_unsafe_only_platform_a_network_loaded_without_its_twin_stops(agent, monkeypatch, platform):
+    selected = handles(monkeypatch, ["bloxberg_testnet_pox10", "polygon_amoy", "iotex_testnet", "polygon_amoy_pox10",
+                                     "polygon_amoy_pox10_unsafe"])
+    assert list(selected) == ["bloxberg_testnet_pox10", "polygon_amoy", "iotex_testnet", "polygon_amoy_pox10"]
+    fail(platform, *[image for image in counted(agent, selected.values()) if not image.endswith("-unsafe")])
+    platform.passed["ecld-pynithy-amoy-pox10-unsafe"] = "Qm"
+    assert agent.platform_is_unsafe_only()
+    stopped = {name for name, network in selected.items()
+               if bare(agent, network)._EtnyPoXNode__stopped_on_unsafe_only_platform()}
+    assert stopped == {"bloxberg_testnet_pox10", "polygon_amoy", "iotex_testnet"}
 
 
 def test_no_handle_stops_until_the_platform_is_unsafe_only(agent, monkeypatch, platform):
@@ -480,21 +587,22 @@ def test_a_stopped_handle_idles_until_the_restart_and_comes_back_after_a_cas_pas
     assert stop.waits == 1
     # The restart makes the decision again: with a CAS test passed since, the
     # platform is not unsafe-only and the handle goes on to its duties.
-    platform.passed["etny-pynithy-testnet"] = "Qm"
+    platform.passed[CAS_COPY] = "Qm"
     counted(agent, selected.values())
     with pytest.raises(Proceeded):
         resume(agent, monkeypatch, bare(agent, selected["polygon_mainnet"]))
     # Without a CAS pass the restart's decision stops it again.
-    del platform.passed["etny-pynithy-testnet"]
+    del platform.passed[CAS_COPY]
     counted(agent, selected.values())
     assert resume(agent, monkeypatch, bare(agent, selected["polygon_mainnet"])).waits == 1
 
 
-def test_a_joined_testnet_handle_goes_on_on_an_unsafe_only_platform(agent, monkeypatch, platform):
+@pytest.mark.parametrize("copy", list(COPY_TWINS))
+def test_a_joined_copy_goes_on_on_an_unsafe_only_platform(agent, monkeypatch, platform, copy):
     selected = handles(monkeypatch, ["all"])
     unsafe_only(agent, monkeypatch, platform, selected)
     with pytest.raises(Proceeded):
-        resume(agent, monkeypatch, bare(agent, selected["bloxberg_testnet"]))
+        resume(agent, monkeypatch, bare(agent, selected[copy]))
 
 
 def test_a_stopped_handle_runs_no_integration_test_at_its_start(agent, monkeypatch, platform):
@@ -513,7 +621,8 @@ def test_a_stopped_handle_runs_no_integration_test_at_its_start(agent, monkeypat
     assert started("bloxberg_mainnet") == ["etny-pynithy"]
     unsafe_only(agent, monkeypatch, platform, selected)
     assert started("polygon_mainnet") == []
-    assert started("bloxberg_testnet") == config.integration_test_images(selected["bloxberg_testnet"])
+    assert started("bloxberg_testnet_pox10") == config.integration_test_images(selected["bloxberg_testnet_pox10"])
+    assert started("bloxberg_testnet_pox10") == JOINED_TESTS.split(",")
 
 
 def test_the_dp_request_loop_of_a_stopped_handle_ends_before_its_heartbeat(agent, monkeypatch, platform, tmp_path):
@@ -539,33 +648,72 @@ def test_the_dp_request_loop_of_a_stopped_handle_ends_before_its_heartbeat(agent
         node.process_dp_request()
 
 
-# --- the joined handle's heartbeat -----------------------------------------
-
-def test_a_joined_testnet_handle_running_its_unsafe_trustedzone_alone_beats_on_the_testnets_contract(
-        agent, monkeypatch, platform, tmp_path):
-    network = handles(monkeypatch, ["all"])["bloxberg_testnet"]
-    assert network.heartbeat_contract_address == BLOXBERG_TESTNET_HEARTBEAT
-    counted(agent, [network])
-    fail(platform, "etny-pynithy-testnet", "etny-nodenithy-testnet")
-    platform.passed[UNSAFE] = "Qm"
-    node = bare(agent, network)
+def test_a_joined_copy_places_the_request_naming_its_unsafe_trustedzone_on_an_unsafe_only_platform(
+        agent, monkeypatch, platform, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    selected = handles(monkeypatch, ["all"])
+    copy = selected["bloxberg_testnet_pox10"]
+    # Request 0 is older than the limit, request 1 names the copy's -unsafe
+    # pynithy, request 2 its CAS-provisioned nodenithy; the loop judges the
+    # newest first.
+    chain = Chain(Web3.to_checksum_address(copy.contract_address), "v05", AMOY_COPY_STORAGE,
+                  [NOW - 2 * 86400, NOW - 3600, NOW - 60], ["x", UNSAFE, "etny-nodenithy-testnet-pox10"])
+    node = serving(agent, monkeypatch, tmp_path, copy, chain)
+    node._EtnyPoXNode__unsafe_only_stop_logged = False
+    node._EtnyPoXNode__maybe_retry_integration_tests = lambda: None
+    monkeypatch.setattr(agent.config, "skip_integration_test", False)
+    unsafe_only(agent, monkeypatch, platform, selected)
     assert node._EtnyPoXNode__runnable_trustedzones() == {UNSAFE}
+    with pytest.raises(Sent):
+        node.process_dp_request()
+    assert ("Skipping DO Request 2: etny-nodenithy-testnet-pox10 needs dcap and no dcap integration test passed on "
+            "this platform") in caplog.messages
+    assert chain.events[-2:] == ["_placeOrder(1, 7) built", "sent"]
+    assert chain.built[0]["chainId"] == 8995
+
+
+# --- the joined copies' heartbeat ------------------------------------------
+
+@pytest.mark.parametrize("copy, fees", [
+    ("bloxberg_testnet_pox10", {"gasPrice": 2_000_000, "gas": 2_000_000}),
+    ("polygon_amoy_pox10", {"type": "0x2", "maxFeePerGas": 65 * GWEI, "maxPriorityFeePerGas": 32 * GWEI}),
+])
+def test_a_joined_copy_running_its_unsafe_trustedzones_alone_beats_on_the_copys_heartbeat_contract(
+        agent, monkeypatch, platform, tmp_path, copy, fees):
+    selected = handles(monkeypatch, ["all"])
+    network = selected[copy]
+    assert network.heartbeat_contract_address == COPY_HEARTBEATS[copy]
+    assert file_value(COPY_TWINS[copy], "HEARTBEAT_CONTRACT_ADDRESS") == COPY_HEARTBEATS[copy]
+    unsafe_only(agent, monkeypatch, platform, selected)
+    tested_unsafe = [image for image in config.integration_test_images(network) if image.endswith("-unsafe")]
+    for image in tested_unsafe:
+        platform.passed[image] = "Qm"
+    node = bare(agent, network)
+    assert node._EtnyPoXNode__runnable_trustedzones() == set(tested_unsafe)
     assert not node._EtnyPoXNode__stopped_on_unsafe_only_platform()
     w3 = Web3()
+    w3.eth.estimate_gas = lambda transaction, *args, **kwargs: 50_000
     node._EtnyPoXNode__heart_beat = w3.eth.contract(address=w3.to_checksum_address(network.heartbeat_contract_address),
                                                     abi=Path(config.heart_beat_abi_filepath).read_text())
-    node._EtnyPoXNode__pox_is_12 = True
+    node._EtnyPoXNode__pox_is_12 = False
+    node._EtnyPoXNode__acct = SimpleNamespace(address=NODE_ADDRESS)
+    node._EtnyPoXNode__started_row_pending = None
     node.cache_config = SimpleNamespace(heart_beat_log_file_path=tmp_path / "heartbeat.etny")
-    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(
-        wait_for_transaction_receipt=lambda transaction, timeout: SimpleNamespace(status=1)))
-    node.get_transaction_build = lambda: {"nonce": 3, "chainId": network.chain_id, "from": NODE_ADDRESS,
-                                          "gasPrice": network.gas_price, "gas": network.gas_limit}
+    node._EtnyPoXNode__w3 = SimpleNamespace(
+        eth=SimpleNamespace(get_transaction_count=lambda address: 3,
+                            get_block=lambda block: SimpleNamespace(baseFeePerGas=30 * GWEI),
+                            wait_for_transaction_receipt=lambda transaction, timeout: SimpleNamespace(status=1)),
+        to_wei=Web3.to_wei, from_wei=Web3.from_wei)
+    monkeypatch.setattr(agent, "time", SimpleNamespace(sleep=lambda seconds: None, time=time.time,
+                                                       monotonic=time.monotonic))
     sent = []
     node.send_transaction = lambda transaction: sent.append(transaction) or "0xbeat"
     node._EtnyPoXNode__call_heart_beat()
     assert len(sent) == 1
-    assert sent[0]["to"] == BLOXBERG_TESTNET_HEARTBEAT
-    assert sent[0]["chainId"] == 8995
+    assert sent[0]["to"] == COPY_HEARTBEATS[copy]
+    assert sent[0]["chainId"] == COPY_CHAINS[copy]
+    assert sent[0]["from"] == NODE_ADDRESS
+    assert {field: sent[0][field] for field in fees} == fees
     assert sent[0]["data"] == node._EtnyPoXNode__heart_beat.encode_abi("logCall", ["v" + config.version])
     assert (tmp_path / "heartbeat.etny").exists()
 
@@ -588,20 +736,29 @@ GAS_FIELDS = ("rpc_url", "chain_id", "contract_address", "heartbeat_contract_add
 
 @pytest.mark.parametrize("name", TWINS)
 def test_a_joined_handle_waits_for_its_networks_gas_on_its_networks_chain(monkeypatch, name):
-    joined = handles(monkeypatch, ["all"])[name]
+    joined = handles(monkeypatch, [name, TWINS[name]])[name]
     alone = handles(monkeypatch, [name])[name]
     for field in GAS_FIELDS:
         assert getattr(joined, field) == getattr(alone, field), field
     # A minimum set on the twin alone does not move the joined handle's.
-    raised = handles(monkeypatch, ["all"], {f"{TWINS[name].upper()}_MINIMUM_GAS_AT_START": str(10**30)})[name]
+    raised = handles(monkeypatch, [name, TWINS[name]],
+                     {f"{TWINS[name].upper()}_MINIMUM_GAS_AT_START": str(10**30)})[name]
     assert raised.minimum_gas_at_start == alone.minimum_gas_at_start
+
+
+@pytest.mark.parametrize("copy", list(COPY_TWINS))
+def test_a_joined_copy_of_the_default_selection_waits_for_the_copys_gas(monkeypatch, copy):
+    joined = handles(monkeypatch, ["all"])[copy]
+    alone = handles(monkeypatch, [copy])[copy]
+    for field in GAS_FIELDS:
+        assert getattr(joined, field) == getattr(alone, field), field
 
 
 def test_a_network_that_ends_its_handle_is_restarted_on_its_own_thread(agent, monkeypatch):
     """process_network ends when the wallet is below the network's minimum
     (resume_processing's break) or raises; resilient_process restarts it and
     never lets it end the agent."""
-    network = handles(monkeypatch, ["testnet"])["bloxberg_testnet"]
+    network = handles(monkeypatch, ["testnet"])["bloxberg_testnet_pox10"]
     stop = threading.Event()
     calls = []
 
@@ -618,7 +775,7 @@ def test_a_network_that_ends_its_handle_is_restarted_on_its_own_thread(agent, mo
     monkeypatch.setattr(agent, "time", SimpleNamespace(sleep=lambda seconds: None, time=time.time,
                                                        monotonic=time.monotonic))
     agent.TaskManager().resilient_process(network)
-    assert calls == ["bloxberg_testnet"] * 3
+    assert calls == ["bloxberg_testnet_pox10"] * 3
 
 
 class Built(BaseException):
@@ -660,20 +817,20 @@ def constructing(agent, monkeypatch, balance, after_gas_wait=Built):
 
 def test_a_mainnet_waiting_for_gas_does_not_hold_the_decision_back(agent, monkeypatch, platform):
     selected = handles(monkeypatch, ["all"])
-    counted(agent, [selected["bloxberg_testnet"]])
-    fail(platform, "etny-pynithy-testnet", "etny-nodenithy-testnet")
+    counted(agent, [selected["bloxberg_testnet_pox10"]])
+    fail(platform, CAS_COPY)
     platform.passed[UNSAFE] = "Qm"
     stop = constructing(agent, monkeypatch, lambda address: 0)
     agent.EtnyPoXNode(selected["bloxberg_mainnet"])
     assert stop.is_set()
-    assert list(agent.platform_test_images) == ["bloxberg_testnet"]
+    assert list(agent.platform_test_images) == ["bloxberg_testnet_pox10"]
     assert agent.platform_is_unsafe_only()
 
 
 def test_a_funded_mainnet_whose_test_has_not_run_holds_the_decision_back(agent, monkeypatch, platform):
     selected = handles(monkeypatch, ["all"])
-    counted(agent, [selected["bloxberg_testnet"]])
-    fail(platform, "etny-pynithy-testnet", "etny-nodenithy-testnet")
+    counted(agent, [selected["bloxberg_testnet_pox10"]])
+    fail(platform, CAS_COPY)
     platform.passed[UNSAFE] = "Qm"
     constructing(agent, monkeypatch, lambda address: 10**30)
     with pytest.raises(Built):
@@ -686,8 +843,8 @@ def test_a_funded_mainnet_whose_test_has_not_run_holds_the_decision_back(agent, 
 
 def test_a_handle_that_fails_to_build_does_not_hold_the_decision_back(agent, monkeypatch, platform):
     selected = handles(monkeypatch, ["all"])
-    counted(agent, [selected["bloxberg_testnet"]])
-    fail(platform, "etny-pynithy-testnet", "etny-nodenithy-testnet")
+    counted(agent, [selected["bloxberg_testnet_pox10"]])
+    fail(platform, CAS_COPY)
     platform.passed[UNSAFE] = "Qm"
     # The RPC does not answer the balance read.
     def unanswered(address):
@@ -696,29 +853,88 @@ def test_a_handle_that_fails_to_build_does_not_hold_the_decision_back(agent, mon
     constructing(agent, monkeypatch, unanswered)
     with pytest.raises(Exception, match="the RPC does not answer"):
         agent.process_network(selected["bloxberg_mainnet"])
-    assert list(agent.platform_test_images) == ["bloxberg_testnet"]
+    assert list(agent.platform_test_images) == ["bloxberg_testnet_pox10"]
     # Past the gas wait, a later step raises: process_network removes the
     # handle's images again.
     constructing(agent, monkeypatch, lambda address: 10**30, after_gas_wait=RuntimeError)
     with pytest.raises(RuntimeError, match="past the gas wait"):
         agent.process_network(selected["bloxberg_mainnet"])
-    assert list(agent.platform_test_images) == ["bloxberg_testnet"]
+    assert list(agent.platform_test_images) == ["bloxberg_testnet_pox10"]
     assert agent.platform_is_unsafe_only()
 
 
 # --- the installer ---------------------------------------------------------
 
-def test_the_installers_auto_menu_says_each_testnet_runs_with_its_unsafe_twin():
-    installer = (REPOSITORY / "etny-node-installer.sh").read_text(encoding="utf-8")
-    assert "only when\"\n    echo \"   selected by its number. A PoX 1.0" not in installer
-    for line in ('echo "0. AUTO (Select all networks except the PoX 1.0 testnet ones; each testnet runs with its '
+INSTALLER = REPOSITORY / "etny-node-installer.sh"
+# The shortnames the installer's AUTO selects, in its menu's order, and the
+# chain whose RPC its gas check reads for each.
+AUTO_SHORTNAMES = ["POLYGON_MAINNET", "BLOXBERG_MAINNET", "BLOXBERG_TESTNET_POX10", "POLYGON_AMOY_POX10"]
+AUTO_RPC = {"POLYGON_MAINNET": "https://polygon-bor-rpc.publicnode.com",
+            "BLOXBERG_MAINNET": "https://bloxberg.ethernity.cloud",
+            "BLOXBERG_TESTNET_POX10": "https://bloxberg.ethernity.cloud",
+            "POLYGON_AMOY_POX10": "https://polygon-amoy-bor-rpc.publicnode.com"}
+
+
+def test_the_installers_auto_menu_says_auto_runs_the_mainnets_and_the_copies_with_their_twins():
+    installer = INSTALLER.read_text(encoding="utf-8")
+    for line in ('echo "0. AUTO (Select the mainnets and the PoX 1.0 testnets; each PoX 1.0 testnet runs with its '
                  'UNSAFE twin)"',
-                 'echo "   trustedzones without a CAS; under AUTO each"',
-                 'echo "   testnet that has one runs it with its own, on the"',
-                 'echo "   testnet\'s RPC, wallet and gas. A PoX 1.0 testnet"',
-                 'echo "You selected: AUTO (All Networks except the PoX 1.0 testnet ones; each testnet runs with '
+                 'echo "   Polygon Mainnet, bloxberg Mainnet and the PoX 1.0"',
+                 'echo "   CAS; under AUTO each PoX 1.0 testnet runs its"',
+                 'echo "   RPC, wallet and gas. The other testnets run PoX"',
+                 'echo "   2.0 and are run only when selected by their number."',
+                 'echo "You selected: AUTO (The mainnets and the PoX 1.0 testnets; each PoX 1.0 testnet runs with '
                  'its UNSAFE twin)"'):
         assert line in installer, line
-    # The installer's own AUTO list leaves the -unsafe entries out: a joined
-    # handle runs on its testnet's RPC and gas, which the testnet's entry sets.
-    assert "*_UNSAFE|BLOXBERG_TESTNET_POX10|POLYGON_AMOY_POX10) ;;" in installer
+    for line in ("Select all networks except the PoX 1.0 testnet ones", "each testnet runs with its UNSAFE twin",
+                 "is run only when selected by its number"):
+        assert line not in installer, line
+    assert "POLYGON_MAINNET|BLOXBERG_MAINNET|BLOXBERG_TESTNET_POX10|POLYGON_AMOY_POX10) echo \"$key\" ;;" in installer
+
+
+def choose_network_program():
+    """The installer's choose_network function, as bash source."""
+    lines = INSTALLER.read_text(encoding="utf-8").splitlines()
+    start = lines.index("choose_network() {")
+    end = lines.index("}", start)
+    return "\n".join(lines[start:end + 1]) + "\n"
+
+
+def test_the_installers_auto_writes_the_networks_the_agents_auto_runs_and_the_gas_check_reads_them(
+        bash, tmp_path, monkeypatch):
+    (tmp_path / "networks.ini").write_text((REPOSITORY / "networks.ini").read_text(encoding="utf-8"),
+                                           encoding="utf-8", newline="\n")
+    (tmp_path / "choose_network.sh").write_text(choose_network_program(), encoding="utf-8", newline="\n")
+    (tmp_path / "config").write_text("", encoding="utf-8")
+    program = ("nodefolder=.\nconfigfile=config\nTASK_EXECUTION_PRICE=1\n. ./choose_network.sh\n"
+               "choose_network < answers\necho \"NETWORK=$NETWORK\"\n")
+    (tmp_path / "answers").write_text("0\n0\n", encoding="utf-8", newline="\n")
+    done = subprocess.run([bash, "-s"], input=program.encode("utf-8"), cwd=tmp_path, capture_output=True, timeout=120)
+    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+    output = done.stdout.decode("utf-8")
+    assert "NETWORK=AUTO" in output.splitlines()
+    written = (tmp_path / "roles" / "validate_config_file" / "vars" / "main.yml").read_text(encoding="utf-8")
+    # The release's vars file is the list AUTO writes.
+    assert written == (REPOSITORY / "roles" / "validate_config_file" / "vars" / "main.yml").read_text(encoding="utf-8")
+    shortnames = [line.split('"')[1] for line in written.splitlines() if line.strip().startswith("shortname:")]
+    rpcs = [line.split('"')[1] for line in written.splitlines() if line.strip().startswith("rpc_url:")]
+    gas = [int(line.split(":")[1]) for line in written.splitlines() if line.strip().startswith("minimum_gas_at_start:")]
+    assert shortnames == AUTO_SHORTNAMES
+    assert dict(zip(shortnames, rpcs)) == AUTO_RPC
+    file = dotenv_values(NODE / ".env")
+    for shortname, rpc, minimum in zip(shortnames, rpcs, gas):
+        assert rpc == file[f"{shortname}_RPC_URL"], shortname
+        assert minimum == int(file[f"{shortname}_MINIMUM_GAS_AT_START"]), shortname
+    # The agent's AUTO runs these networks, the copies with their twins, on
+    # the copies' RPC and gas.
+    selected = handles(monkeypatch, ["AUTO"])
+    assert sorted(selected) == sorted(shortname.lower() for shortname in shortnames)
+    for name in COPY_TWINS:
+        assert unsafe_trustedzones(selected[name]), name
+
+
+def test_the_gas_check_fails_only_when_no_selected_network_is_funded():
+    tasks = (REPOSITORY / "roles" / "validate_config_file" / "tasks" / "main.yml").read_text(encoding="utf-8")
+    assert 'loop: "{{ networks }}"' in tasks
+    assert ("when: networks_with_enough_gas is not defined or networks_with_enough_gas | length == 0"
+            in tasks.split("- name: Fail if no networks have enough gas")[1])
