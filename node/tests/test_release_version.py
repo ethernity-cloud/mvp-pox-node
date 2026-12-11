@@ -25,7 +25,22 @@ def entries():
 
 def test_the_changelog_opens_with_the_release():
     top, _ = entries()[0]
-    assert top == "3.8.21"
+    assert top == "3.8.22"
+
+
+def test_the_3822_entry_names_the_challenge_rule():
+    # The entry's text with each line break and indent as one space: the
+    # refusal texts stand on two lines of the entry.
+    text = " ".join(dict(entries())["3.8.22"].split())
+    for item in ("ETNY_CLIENT_CHALLENGE", "byte for byte", "on one line of the order's .env", "65,536 bytes",
+                 "strict standard base64", "RFC 4648", "a multiple of 4", "one or two '=' at its end alone",
+                 "zero bits under the padding",
+                 '"[Warn] Order refused by the node: its challenge (metadata1 field 4) is not standard base64"',
+                 '"is longer than 65536 bytes"', "before the object store or docker is asked anything",
+                 "before an .env is written", "every value of an enclave's .env stands on one line",
+                 "a line end or a NUL", "raises before anything is uploaded",
+                 "written before its buckets are asked anything"):
+        assert item in text, item
 
 
 def test_the_3821_entry_names_the_pox10_default():
