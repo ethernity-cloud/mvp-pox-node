@@ -22,7 +22,7 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import scone_queues, enclave_compose_env, get_or_generate_uuid, run_subprocess, run_subprocess_status, environment_failure, record_enclave_image_tree, compose_images, compose_services, await_enclave_runtime, tree_image_tag, las_image, passed_las_tag, candidate_las_names, compose_service_block, las_start_lines, las_start_to_apply, compose_with_las_start, revert_reason, wallet_covers, insufficient_funds, transaction_known, placement_block_of, block_ranges, WALLET_GAS_TRANSACTIONS, retry, holds_within, pinned_within, FetchDeferrals, staging_plan, remaining_order_seconds, record_order_placement, order_placed_at, pending_approvals, record_pending_approval, forget_pending_approval, ORDER_STARTED_KEY, order_started_row, ORDER_GRACE_SECONDS, session_wallet_attestation, Storage, Cache, ListCache, ListCacheWithTimestamp, MergedOrdersCache, subprocess, get_node_geo, HardwareInfoProvider, parse_transaction_bytes_ut, looks_like_cid, canonical_cid, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, stale_image_trees, directory_size, remove_tree, removal_leftovers, integration_env, order_env, dp_terms, GFLOPS_PER_CU, tip_per_cu_hour_wei, dp_request_arguments, metadata_key, record_key, resume_admits, has_standing_dp_request, read_cursor, write_cursor, dp_request_disposition, bounded_cancel, do_request_verdict, refusal_cached, do_request_compare, resource_refusal_holds, ResourceRefusals, gas_with_headroom, placement_refusal_disposition, settlement_line, settlement_reward_wei, order_window, order_relay_ledger_path, ledger_rebuild, result_fields, result_send_decision, SESSION_WALLET_KEY, SESSION_OUTPUT_KEY
+from utils import scone_queues, enclave_compose_env, get_or_generate_uuid, run_subprocess, run_subprocess_status, environment_failure, record_enclave_image_tree, compose_images, compose_services, await_enclave_runtime, tree_image_tag, las_image, passed_las_tag, candidate_las_names, compose_service_block, las_start_lines, las_start_to_apply, compose_with_las_start, revert_reason, wallet_covers, insufficient_funds, transaction_known, placement_block_of, block_ranges, WALLET_GAS_TRANSACTIONS, retry, holds_within, pinned_within, FetchDeferrals, staging_plan, remaining_order_seconds, record_order_placement, order_placed_at, pending_approvals, record_pending_approval, forget_pending_approval, ORDER_STARTED_KEY, order_started_row, ORDER_GRACE_SECONDS, session_wallet_attestation, Storage, Cache, ListCache, ListCacheWithTimestamp, MergedOrdersCache, subprocess, get_node_geo, HardwareInfoProvider, parse_transaction_bytes_ut, looks_like_cid, canonical_cid, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, stale_image_trees, directory_size, remove_tree, removal_leftovers, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, dp_terms, GFLOPS_PER_CU, tip_per_cu_hour_wei, dp_request_arguments, metadata_key, record_key, resume_admits, has_standing_dp_request, read_cursor, write_cursor, dp_request_disposition, bounded_cancel, do_request_verdict, refusal_cached, do_request_compare, resource_refusal_holds, ResourceRefusals, gas_with_headroom, placement_refusal_disposition, settlement_line, settlement_reward_wei, order_window, order_relay_ledger_path, ledger_rebuild, result_fields, result_send_decision, SESSION_WALLET_KEY, SESSION_OUTPUT_KEY
 import scone_image
 import pox12
 import capability
@@ -3478,6 +3478,20 @@ class EtnyPoXNode:
                     self.dpreq_cache.add(order.dp_req)
                     return
 
+            # The challenge's stored bytes, nothing trimmed, cut or changed,
+            # are the value of ETNY_CLIENT_CHALLENGE in the order's .env only
+            # where they hold clause 1 of the validators' form of a stored
+            # challenge (utils.order_challenge). Any other bytes close the
+            # order with a refusal, as the check of its trustedzone above
+            # closes one, before docker is asked anything for the order and
+            # before anything of it is written into a bucket or an .env.
+            challenge_file = f'{self.cache_config.base_path}/{challenge_hash}'
+            challenge_content, refusal = order_challenge(self.read_file(challenge_file))
+            if refusal:
+                logger.error(f"Refusing order {order_id}: {refusal}")
+                self.add_result_to_order(order_id, f"[Warn] Order refused by the node: {refusal}")
+                return
+
             payload_file = f'{self.cache_config.base_path}/{payload_hash}'
             if input_hash is not None and len(input_hash) > 0:
                 input_file = f'{self.cache_config.base_path}/{input_hash}'
@@ -3494,8 +3508,6 @@ class EtnyPoXNode:
                 logger)
 
             docker_compose_file = f'{self.cache_config.base_path}/{docker_compose_hash}'
-            challenge_file = f'{self.cache_config.base_path}/{challenge_hash}'
-            challenge_content = self.read_file(challenge_file)
             bucket_name = f'{enclave_image_name}-{v3}'
             logger.debug(f'Preparing prerequisites for {v3}')
             self.build_prerequisites_v3(bucket_name, order_id, payload_file, input_file,
@@ -5043,10 +5055,12 @@ class EtnyPoXNode:
             os.makedirs(order_directory)
 
     def read_file(self, chanllenge_file):
-        with open(chanllenge_file, "r") as file:
-            contents = file.read()
-
-        return contents
+        """The first CHALLENGE_MAX_BYTES + 1 bytes of the file
+        `chanllenge_file`, an order's challenge, read as bytes with nothing
+        decoded or changed: enough for utils.order_challenge to tell a longer
+        file."""
+        with open(chanllenge_file, "rb") as file:
+            return file.read(CHALLENGE_MAX_BYTES + 1)
 
     def __create_empty_file(self, file_path: str) -> bool:
         logger = self.logger
@@ -5085,6 +5099,18 @@ class EtnyPoXNode:
     def build_prerequisites_v3(self, bucket_name, order_id, payload_file, input_file, docker_compose_file, challenge):
         logger = self.logger
 
+        self.order_folder = f'./orders/{order_id}/etny-order-{order_id}'
+        self.create_folder_v1(self.order_folder)
+        # The order's .env is written first: a value of it that holds a line
+        # end or a NUL (utils.env_file_text) raises before anything is
+        # uploaded for the order. The first order after a new capability
+        # record runs its probe plan forced (ETNY_PROBE_FIRST=1); the flag is
+        # spent once the .env is uploaded, whatever the order's end.
+        advertised = self.__advertised_record()
+        probe_first = bool(advertised) and self.__record_store.probe_first_pending(advertised[0])
+        env_content = self.get_enclave_env_dictionary(order_id, challenge, probe_first)
+        self.generate_enclave_env_file(f'{self.order_folder}/.env', env_content)
+
         logger.debug('Cleaning up swift-stream bucket.')
         self.swift_stream_service.delete_bucket(bucket_name)
         # The trustedzones read the integration bucket's .env before the
@@ -5092,8 +5118,6 @@ class EtnyPoXNode:
         # that test in place of this order.
         self.swift_stream_service.delete_bucket('etny-bucket-integration')
         logger.debug('Creating new bucket.')
-        self.order_folder = f'./orders/{order_id}/etny-order-{order_id}'
-        self.create_folder_v1(self.order_folder)
         (status, msg) = self.swift_stream_service.create_bucket(bucket_name)
         if not status:
             logger.error(msg)
@@ -5124,14 +5148,6 @@ class EtnyPoXNode:
         self.set_retry_policy_on_fail_for_compose()
         self.update_enclave_docker_compose(self.order_docker_compose_file, order_id)
 
-        # The first order after a new capability record runs its probe plan
-        # forced (ETNY_PROBE_FIRST=1); the flag is spent once the .env is
-        # uploaded, whatever the order's end.
-        advertised = self.__advertised_record()
-        probe_first = bool(advertised) and self.__record_store.probe_first_pending(advertised[0])
-        env_content = self.get_enclave_env_dictionary(order_id, challenge, probe_first)
-        self.generate_enclave_env_file(f'{self.order_folder}/.env', env_content)
-
         (status, msg) = self.swift_stream_service.upload_file(bucket_name,
                                                               ".env",
                                                               f'{self.order_folder}/.env')
@@ -5158,10 +5174,13 @@ class EtnyPoXNode:
             logger.debug('The copied path is not a file')
 
     def generate_enclave_env_file(self, env_file, env_dictionary):
+        """Writes `env_dictionary` as the .env `env_file`
+        (utils.env_file_text): one line key=value and a line end for each
+        entry. A value that holds a line end or a NUL raises ValueError
+        before the file is opened."""
+        text = env_file_text(env_dictionary)
         with open(env_file, 'w') as f:
-            for key, value in env_dictionary.items():
-                f.write(f'{key}={value}\n')
-        f.close()
+            f.write(text)
 
     def get_enclave_env_dictionary(self, order_id, challenge, probe_first):
         """The order's .env (utils.order_env), ETNY_NODE_ADDRESS this node's
