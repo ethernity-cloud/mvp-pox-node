@@ -982,6 +982,68 @@ def order_bucket_name(image_name: str, protocol: str) -> str:
     return f'{image_name}-{protocol}'
 
 
+# The most bytes of an order's stored challenge the agent takes: MAX_STORED
+# of the validators' form of a stored challenge (ethernity-cas
+# rust/src/client_challenge.rs, clause 1).
+CHALLENGE_MAX_BYTES = 64 * 1024
+# The 64 characters of the standard base64 alphabet (RFC 4648 section 4).
+BASE64_ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+
+def standard_base64(text):
+    """True when the bytes `text` are strict standard base64 (RFC 4648
+    section 4), as client_challenge.rs base64_strict takes it: a length
+    that is a multiple of 4; every byte one of the 64 characters of
+    BASE64_ALPHABET, but for one or two '=' that end the text; and the bits
+    of the last character before the padding that stand under it zero (2
+    bits under one '=', 4 under two). The empty text is one."""
+    if len(text) % 4:
+        return False
+    body = text.rstrip(b"=")
+    padding = len(text) - len(body)
+    if padding > 2 or body.translate(None, BASE64_ALPHABET):
+        return False
+    return padding == 0 or (BASE64_ALPHABET.index(body[-1]) & ((1 << (2 * padding)) - 1)) == 0
+
+
+def order_challenge(stored):
+    """(challenge, None): the bytes `stored` of an order's challenge file,
+    nothing trimmed, cut or changed, as the text of the value of
+    ETNY_CLIENT_CHALLENGE in the order's .env, where they hold clause 1 of
+    the validators' form of a stored challenge (client_challenge.rs
+    parse_stored): at most CHALLENGE_MAX_BYTES bytes of strict standard
+    base64 (standard_base64). Such a text is ASCII and holds no white space,
+    line end, NUL, '#' or quote. (None, why) for any other bytes, in the
+    order parse_stored judges them: more than CHALLENGE_MAX_BYTES bytes, then
+    any text that is no such base64; `why` names the field, the challenge
+    (metadata1 field 4), and holds no ':'."""
+    if len(stored) > CHALLENGE_MAX_BYTES:
+        return None, f"its challenge (metadata1 field 4) is longer than {CHALLENGE_MAX_BYTES} bytes"
+    if not standard_base64(stored):
+        return None, "its challenge (metadata1 field 4) is not standard base64"
+    return stored.decode('ascii'), None
+
+
+# What no value of an enclave's .env holds: the characters at which
+# str.splitlines ends a line (LF, CR, VT, FF, FS, GS, RS, NEL, U+2028,
+# U+2029) and NUL.
+ENV_VALUE_REFUSED = "\n\r\v\f\x1c\x1d\x1e\x85\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}\0"
+
+
+def env_file_text(env):
+    """The text of an enclave's .env holding `env` (key: value): one line
+    key=value and a line feed for each entry, the value as str() gives it.
+    Raises ValueError, naming the key, where a value holds a character of
+    ENV_VALUE_REFUSED, so that each value stands on its own line."""
+    lines = []
+    for key, value in env.items():
+        text = str(value)
+        if any(character in ENV_VALUE_REFUSED for character in text):
+            raise ValueError(f"the value of {key} holds a line end or a NUL; no .env is written with it")
+        lines.append(f"{key}={text}\n")
+    return "".join(lines)
+
+
 # The protocol version a DP request's metadata2 names.
 DP_REQUEST_PROTOCOL = 'v3'
 # The DP request adds the agent sends, by signature: the legacy add, the V2
