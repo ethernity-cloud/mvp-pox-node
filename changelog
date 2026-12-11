@@ -1,3 +1,17 @@
+v3.8.22
+an order's challenge is read as bytes and written as the value of
+  ETNY_CLIENT_CHALLENGE, byte for byte, on one line of the order's .env
+  only where it is at most 65,536 bytes of strict standard base64 (RFC
+  4648: a length that is a multiple of 4, the 64 characters of the
+  alphabet, one or two '=' at its end alone, zero bits under the padding).
+  Any other challenge closes the order with "[Warn] Order refused by the
+  node: its challenge (metadata1 field 4) is not standard base64", or "is
+  longer than 65536 bytes", before the object store or docker is asked
+  anything for it and before an .env is written
+every value of an enclave's .env stands on one line: a value that holds a
+  line end or a NUL raises before anything is uploaded; the order's folder
+  and its .env are written before its buckets are asked anything
+
 v3.8.21
 the 3.x line runs PoX 1.0: "all", "auto" (the installer's AUTO) and an agent
   started without --network select bloxberg_mainnet, polygon_mainnet,
