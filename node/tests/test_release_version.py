@@ -25,7 +25,30 @@ def entries():
 
 def test_the_changelog_opens_with_the_release():
     top, _ = entries()[0]
-    assert top == "3.8.22"
+    assert top == "3.8.23"
+
+
+def test_the_3823_entry_names_the_kinds_of_fetched_content():
+    # The entry's text with each line break and indent as one space: the
+    # refusal texts and the fields stand on two lines of the entry.
+    text = " ".join(dict(entries())["3.8.23"].split())
+    for item in ("Kubo's get, Kubo's get with archive=true, the gateway's ?format=tar and Kubo's release archive",
+                 "unpacked only where every member is a regular file or a directory",
+                 "a symbolic or a hard link, a device, a FIFO, any other", "none of its members is written",
+                 "the downloaded archive and the directory made to unpack it into are removed",
+                 "no other attempt, no other source and no IPFS restart",
+                 "a refused release archive ends the IPFS upgrade as a failed upgrade ends it",
+                 "inode/symlink", "to its probe or to the fetch",
+                 "nothing is written, flagged in the cache, added or pinned for it",
+                 '"[Warn] Order refused by the node: its <field> names content the node refuses"',
+                 "image tree (metadata1 field 1)", "compose (metadata1 field 3)", "challenge (metadata1 field 4)",
+                 "code (metadata2 field 1)", "input (metadata3 field 1)", "only where its name holds a regular file",
+                 "O_NOFOLLOW",
+                 '"[Warn] Order refused by the node: its challenge (metadata1 field 4) is not a file"',
+                 "on the run that fetches nothing too", "reused only as a regular file or a directory",
+                 "removed as itself and its CID fetched again",
+                 "an order's run that fetches nothing removes such an entry and fetches nothing"):
+        assert item in text, item
 
 
 def test_the_3822_entry_names_the_challenge_rule():
