@@ -1656,7 +1656,8 @@ class PinAborted(Exception):
 
 class ArchiveRefused(Exception):
     """Content the node refuses: an archive a fetch got that holds a member
-    which is no regular file and no directory (regular_members). `cid` names
+    which is no regular file and no directory (regular_members), or a
+    gateway's answer of a symbolic link (refuse_symlink_answer). `cid` names
     what was fetched, the CID or, for Kubo's release archive, its URL;
     str() is the reason."""
 
@@ -1678,6 +1679,20 @@ def regular_members(tar, cid):
         if not (member.isreg() or member.isdir()):
             raise ArchiveRefused(cid, f"the member {member.name[:120]!r} of {cid} is no regular file or directory")
     return members
+
+
+# The media type a Kubo gateway answers a UnixFS symbolic link with, the
+# link's target path as the body.
+SYMLINK_MEDIA_TYPE = 'inode/symlink'
+
+
+def refuse_symlink_answer(cid, resp):
+    """Raises ArchiveRefused for `cid` where the gateway's answer `resp` is
+    of SYMLINK_MEDIA_TYPE: the media type of its Content-Type, any
+    parameters after ';' left out, compared case-insensitively. An answer
+    of any other media type, or of none, passes."""
+    if resp.headers.get('Content-Type', '').split(';')[0].strip().lower() == SYMLINK_MEDIA_TYPE:
+        raise ArchiveRefused(cid, f"the gateway answers {cid} as a symbolic link ({SYMLINK_MEDIA_TYPE})")
 
 
 def reusable_entry(path):
@@ -2515,6 +2530,8 @@ class Storage:
     def fetch_ipfs_content(self, cid: str, output: str = None) -> None:
         """
         Fetch content from IPFS gateway, determining if it's a file or folder.
+        An answer of a symbolic link (refuse_symlink_answer), to the probe or
+        to the fetch, raises ArchiveRefused before anything is written.
         """
         if output is None:
             output = cid
@@ -2524,6 +2541,11 @@ class Storage:
             url = f"{self.gateway}/ipfs/{cid}?format=tar" if is_folder else f"{self.gateway}/ipfs/{cid}"
             resp = self._http_request_with_retry("get", url, stream=True, timeout=60)
             resp.raise_for_status()
+            try:
+                refuse_symlink_answer(cid, resp)
+            except ArchiveRefused:
+                resp.close()
+                raise
             resp.raw.decode_content = True
 
             os.makedirs(os.path.dirname(output) or ".", exist_ok=True)
@@ -2560,11 +2582,13 @@ class Storage:
     def is_ipfs_folder(self, path: str) -> bool:
         """
         Check if the IPFS path is a folder by attempting to fetch the directory listing.
+        An answer of a symbolic link raises ArchiveRefused (refuse_symlink_answer).
         """
         url = f"{self.gateway}/ipfs/{path}/"
         for attempt in range(10):
             try:
                 resp = self.session.get(url, timeout=10)
+                refuse_symlink_answer(path, resp)
                 if resp.status_code == 200 and '<a href="/ipfs/' in resp.text:
                     self.logger.info(f"IPFS path {path} is a folder")
                     return True
