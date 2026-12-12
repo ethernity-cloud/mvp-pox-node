@@ -1,3 +1,29 @@
+v3.8.23
+an archive the agent fetched (Kubo's get, Kubo's get with archive=true, the
+  gateway's ?format=tar and Kubo's release archive) is unpacked only where
+  every member is a regular file or a directory. An archive with a member
+  of any other type (a symbolic or a hard link, a device, a FIFO, any
+  other) is content the node refuses: none of its members is written, the
+  downloaded archive and the directory made to unpack it into are removed,
+  and the fetch of that CID ends with no other attempt, no other source and
+  no IPFS restart; a refused release archive ends the IPFS upgrade as a
+  failed upgrade ends it. A gateway's answer of the media type inode/symlink,
+  to its probe or to the fetch, is content the node refuses in the same
+  way: nothing is written, flagged in the cache, added or pinned for it.
+  Content refused while an order's run fetches it closes the order with
+  "[Warn] Order refused by the node: its <field> names content the node
+  refuses", <field> being image tree (metadata1 field 1), compose
+  (metadata1 field 3), challenge (metadata1 field 4), code
+  (metadata2 field 1) or input (metadata3 field 1)
+an order's challenge is read only where its name holds a regular file,
+  opened without following a link (O_NOFOLLOW); any other entry, or none,
+  closes the order with "[Warn] Order refused by the node: its challenge
+  (metadata1 field 4) is not a file", on the run that fetches nothing too
+a fetched file or directory under the network's cache directory is reused
+  only as a regular file or a directory; an entry of any other kind is
+  removed as itself and its CID fetched again; an order's run that fetches
+  nothing removes such an entry and fetches nothing
+
 v3.8.22
 an order's challenge is read as bytes and written as the value of
   ETNY_CLIENT_CHALLENGE, byte for byte, on one line of the order's .env
