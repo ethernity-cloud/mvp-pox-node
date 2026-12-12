@@ -13,8 +13,8 @@ of a trustedzone record without a bench record is held where the pricing
 names a PoxMatching; the refresh keeps the period's tip while a claim stands; no
 integration test starts while a claim can be approved, and an approved
 order ends a running one; an order's objects are fetched for 10 minutes
-after its approval, the validators' nodes read again between attempts;
-the farm step names no payout and waits for the rewards wallet's approval."""
+after its approval, the validators' nodes read again between attempts,
+and content the node refuses ends the fetch at once; the farm step names no payout and waits for the rewards wallet's approval."""
 import importlib.util
 import logging
 import time
@@ -591,6 +591,27 @@ def test_without_matching_a_failed_fetch_closes_at_once(agent, monkeypatch):
     node, attempts, synced = fetch_node(agent, monkeypatch, None, [False], 10_000, [])
     assert node._EtnyPoXNode__fetch_order_objects(1, ["a"], ["b"]) is False
     assert synced == []
+
+
+def test_content_the_node_refuses_ends_the_fetch_at_once(agent, monkeypatch):
+    # The first attempt fails; the second meets content the node refuses
+    # (utils.ArchiveRefused), which is raised as it is, inside the ten
+    # minutes, with no further attempt, peer sync or wait.
+    node, attempts, synced = fetch_node(agent, monkeypatch, StubMatching(), [False], 10_000,
+                                        [10_000 + t for t in (100, 300, 599, 600)])
+    asked = []
+
+    def download_many(hashes, attempts=5, delay=3, artefacts=False):
+        asked.append(list(hashes))
+        if len(asked) > 1:
+            raise utils.ArchiveRefused("a", "the member 'a/link' of a is no regular file or directory")
+        return False
+    node.storage = SimpleNamespace(download_many=download_many)
+    with pytest.raises(utils.ArchiveRefused) as refused:
+        node._EtnyPoXNode__fetch_order_objects(1, ["a"], ["b"])
+    assert refused.value.cid == "a"
+    assert asked == [["a"], ["a"]]
+    assert len(synced) == 1
 
 
 # -------------------------------------------------------------- the farm
