@@ -26,6 +26,7 @@ import os
 import io
 import shutil
 import socket
+import stat
 import subprocess
 import uuid
 import math
@@ -1015,8 +1016,11 @@ def order_challenge(stored):
     base64 (standard_base64). Such a text is ASCII and holds no white space,
     line end, NUL, '#' or quote. (None, why) for any other bytes, in the
     order parse_stored judges them: more than CHALLENGE_MAX_BYTES bytes, then
-    any text that is no such base64; `why` names the field, the challenge
+    any text that is no such base64; and for `stored` None, the read of a
+    name that holds no regular file. `why` names the field, the challenge
     (metadata1 field 4), and holds no ':'."""
+    if stored is None:
+        return None, "its challenge (metadata1 field 4) is not a file"
     if len(stored) > CHALLENGE_MAX_BYTES:
         return None, f"its challenge (metadata1 field 4) is longer than {CHALLENGE_MAX_BYTES} bytes"
     if not standard_base64(stored):
@@ -1830,6 +1834,9 @@ def retry(func, *func_args, attempts, delay=1, callback=None):
             resp = func(*func_args)
             return True, resp
 
+        # Content the node refuses is raised at once, never tried again.
+        except ArchiveRefused:
+            raise
         except:
             time.sleep(delay)
     return False, None
@@ -1849,6 +1856,48 @@ def get_node_geo():
 
 class PinAborted(Exception):
     """A pin/add its watcher ended, with the watcher's reason."""
+
+
+class ArchiveRefused(Exception):
+    """Content the node refuses: an archive a fetch got that holds a member
+    which is no regular file and no directory (regular_members). `cid` names
+    what was fetched, the CID or, for Kubo's release archive, its URL;
+    str() is the reason."""
+
+    def __init__(self, cid, reason):
+        super().__init__(reason)
+        self.cid = cid
+
+
+def regular_members(tar, cid):
+    """The members of the open archive `tar` (tarfile.TarFile), read to its
+    end, where every one is a regular file or a directory as tarfile's
+    TarInfo.isreg and TarInfo.isdir take it; a PAX or GNU header record that
+    tarfile consumes is no member. Raises ArchiveRefused for `cid` where a
+    member is of any other type (a symbolic or a hard link, a character or a
+    block device, a FIFO, any other). Each unpack writes the members this
+    returns and nothing else, so nothing of a refused archive is written."""
+    members = tar.getmembers()
+    for member in members:
+        if not (member.isreg() or member.isdir()):
+            raise ArchiveRefused(cid, f"the member {member.name[:120]!r} of {cid} is no regular file or directory")
+    return members
+
+
+def reusable_entry(path):
+    """True where os.lstat reads a regular file or a directory at `path`,
+    False where it reads no entry. An entry of any other kind (a symbolic
+    link, a FIFO, a device, a socket) is removed as itself with os.unlink,
+    which follows no link and removes nothing through it, and False is
+    returned."""
+    try:
+        mode = os.lstat(path).st_mode
+    except FileNotFoundError:
+        return False
+    if stat.S_ISREG(mode) or stat.S_ISDIR(mode):
+        return True
+    os.unlink(path)
+    return False
 
 
 class _ResponseStream:
@@ -2001,8 +2050,13 @@ class Storage:
         temp_extract_path = '/tmp/kubo_extract'
         shutil.rmtree(temp_extract_path, ignore_errors=True)  # Clean up any existing temp directory
         os.makedirs(temp_extract_path, exist_ok=True)
-        with tarfile.open(tar_file, 'r:gz') as tar:
-            tar.extractall(path=temp_extract_path)
+        try:
+            with tarfile.open(tar_file, 'r:gz') as tar:
+                tar.extractall(path=temp_extract_path, members=regular_members(tar, tar_url))
+        except ArchiveRefused:
+            shutil.rmtree(temp_extract_path, ignore_errors=True)
+            os.remove(tar_file)
+            raise
         # Move contents of the kubo directory to the target directory
         kubo_dir = os.path.join(temp_extract_path, 'kubo')
         if os.path.exists(kubo_dir):
@@ -2445,7 +2499,11 @@ class Storage:
         # cleared cache directory, a removed image tree), so the fetch is
         # skipped only while the path exists. The path's mtime is set on each
         # reuse, so an image tree's age counts from its last use (image_trees).
-        if self.cache.contains(data) and os.path.exists(out_path):
+        # It is reused only as a regular file or a directory: reusable_entry
+        # removes an entry of another kind as itself, flag or no flag, and the
+        # CID is fetched again.
+        reusable = reusable_entry(out_path)
+        if self.cache.contains(data) and reusable:
             self.logger.info(f"{data} found in local cache, skipping download")
             os.utime(out_path, None)
             return
@@ -2461,6 +2519,9 @@ class Storage:
                 self._download_through_kubo(data, out_path)
                 self.cache.add(data)
                 return
+            # Content the node refuses ends the fetch: the gateway is not asked.
+            except ArchiveRefused:
+                raise
             except Exception as e:
                 if self.gateway is None:
                     raise
@@ -2485,9 +2546,14 @@ class Storage:
         gateway serves, and what the gateway serves is added and pinned to the
         connected Kubo; then download(), whose swarm pin waits
         DOWNLOAD_PIN_STALL_SECONDS for a block before its own gateway
-        fallback. Without a gateway it is download() alone."""
+        fallback. Without a gateway it is download() alone. The path is reused
+        only as a regular file or a directory (reusable_entry, as in
+        download()). Content the node refuses (ArchiveRefused), from the
+        gateway or from download(), is raised at once: no further attempt or
+        source is asked for it."""
         out_path = os.path.join(self.target, data)
-        if self.cache.contains(data) and os.path.exists(out_path):
+        reusable = reusable_entry(out_path)
+        if self.cache.contains(data) and reusable:
             self.logger.info(f"{data} found in local cache, skipping download")
             os.utime(out_path, None)
             return
@@ -2499,6 +2565,8 @@ class Storage:
                     self.fetch_ipfs_content(data, output=out_path)
                     self._post_download_processing(data, out_path)
                     return
+                except ArchiveRefused:
+                    raise
                 except Exception as e:
                     self.logger.info(f"{data}: the gateway did not serve the artefact "
                                      f"(attempt {attempt}/{self.ARTEFACT_GATEWAY_ATTEMPTS}: {e})")
@@ -2511,7 +2579,8 @@ class Storage:
         from the swarm, whose failure redials the configured providers
         (_ensure_provider_path with suspect=True) before it is raised. A read
         that fails goes through _handle_download_error, which restarts a local
-        daemon and raises."""
+        daemon and raises; content the node refuses (ArchiveRefused) is raised
+        as it is, with no restart."""
         if self.is_pinned(data):
             self.logger.info(f"{data} is pinned locally, downloading from local IPFS")
         else:
@@ -2525,6 +2594,8 @@ class Storage:
                 raise
         try:
             self._download_from_local_ipfs(data, out_path)
+        except ArchiveRefused:
+            raise
         except Exception as e:
             self._handle_download_error(e, data, out_path)
 
@@ -2564,9 +2635,14 @@ class Storage:
             if tarfile.is_tarfile(out_path):
                 temp_dir = out_path + '.temp'
                 os.makedirs(temp_dir, exist_ok=True)
-                with tarfile.open(out_path, 'r:*') as tar:
-                    members = [m for m in tar.getmembers() if not m.name.startswith('PaxHeaders.0')]
-                    tar.extractall(path=temp_dir, members=members)
+                try:
+                    with tarfile.open(out_path, 'r:*') as tar:
+                        members = [m for m in regular_members(tar, data) if not m.name.startswith('PaxHeaders.0')]
+                        tar.extractall(path=temp_dir, members=members)
+                except ArchiveRefused:
+                    os.remove(out_path)
+                    shutil.rmtree(temp_dir, ignore_errors=True)
+                    raise
                 os.remove(out_path)  # Remove the tar after extraction
                 contents = os.listdir(temp_dir)
                 if len(contents) == 1:
@@ -2588,6 +2664,8 @@ class Storage:
                         shutil.move(os.path.join(temp_dir, item), out_path)
                     self.logger.debug(f"Extracted multiple items to {out_path}")
                 shutil.rmtree(temp_dir, ignore_errors=True)
+        except ArchiveRefused:
+            raise
         except Exception as e:
             error_msg = str(e).lower()
             if "file is not regular" in error_msg or "this dag node is a directory" in error_msg:
@@ -2609,7 +2687,7 @@ class Storage:
                     f.write(chunk)
             os.makedirs(out_path, exist_ok=True)
             with tarfile.open(temp_tar, 'r:gz') as tar:
-                members = [m for m in tar.getmembers() if not m.name.startswith('PaxHeaders.0')]
+                members = [m for m in regular_members(tar, data) if not m.name.startswith('PaxHeaders.0')]
                 for member in members:
                     parts = member.name.split('/')
                     if parts and parts[0] == data:
@@ -2618,6 +2696,9 @@ class Storage:
                         tar.extract(member, path=out_path)
                     else:
                         self.logger.debug(f"Skipping empty name member for {data}")
+        except ArchiveRefused:
+            shutil.rmtree(out_path, ignore_errors=True)
+            raise
         finally:
             if os.path.exists(temp_tar):
                 os.remove(temp_tar)
@@ -2658,7 +2739,7 @@ class Storage:
                         shutil.copyfileobj(resp.raw, f)
                     os.makedirs(output, exist_ok=True)
                     with tarfile.open(temp_tar, "r") as tar:
-                        for member in tar.getmembers():
+                        for member in regular_members(tar, cid):
                             parts = member.name.split('/')
                             if parts and parts[0] == cid:
                                 member.name = '/'.join(parts[1:])
@@ -2667,6 +2748,9 @@ class Storage:
                             else:
                                 self.logger.debug(f"Skipping empty name member for {cid}")
                     self.logger.debug(f"Downloaded and extracted folder {output}")
+                except ArchiveRefused:
+                    shutil.rmtree(output, ignore_errors=True)
+                    raise
                 finally:
                     if os.path.exists(temp_tar):
                         os.remove(temp_tar)

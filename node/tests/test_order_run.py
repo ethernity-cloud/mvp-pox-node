@@ -7,13 +7,20 @@ they hold clause 1 of the validators' form of a stored challenge
 add_result_to_order (_addResultToOrder) before docker is asked anything for
 it and before anything of it is written into a bucket or an .env. The
 cases of clause 1 of the validators' table are held in
-challenge_form_clause1.json. A value of an enclave's .env that holds a line
-end or a NUL raises before anything is uploaded. Driven on an EtnyPoXNode
-built without __init__; the environment's start
+challenge_form_clause1.json. The challenge is read only where os.lstat
+reads a regular file at its name, and no link is followed; any other entry,
+or none, closes the order with "is not a file", the run that fetches
+nothing among them, which also removes an entry of the order's files that
+is no regular file or directory as itself. A value of an enclave's .env that
+holds a line end or a NUL raises before anything is uploaded. Driven on an
+EtnyPoXNode built without __init__; the environment's start
 (__start_enclave_environment) is a stand-in that records what it is given
 and ends the run. The .env is written in text mode, so its line end is
-os.linesep."""
+os.linesep. A case that needs a symbolic link is skipped where the platform
+refuses to make one (Windows without the privilege to create symbolic
+links)."""
 import base64
+import builtins
 import importlib.util
 import json
 import logging
@@ -53,6 +60,7 @@ BUCKET = f"{TRUSTEDZONE}-v3"
 FETCHES = [("download_many", (TREE, COMPOSE), False), ("download_many", (CHALLENGE, CODE, INPUT), True)]
 NOT_BASE64 = "[Warn] Order refused by the node: its challenge (metadata1 field 4) is not standard base64"
 LONGER = "[Warn] Order refused by the node: its challenge (metadata1 field 4) is longer than 65536 bytes"
+NOT_A_FILE = "[Warn] Order refused by the node: its challenge (metadata1 field 4) is not a file"
 NOT_FETCHED = "Error: cannot download files from IPFS"
 
 
@@ -403,6 +411,132 @@ def test_a_refused_challenge_closes_the_order_through_add_result_to_order_as_a_f
     run(node)
     assert events == [("started", ORDER), FETCHES[0], ("_addResultToOrder", ORDER, NOT_FETCHED),
                       ("send_transaction",), ("dpreq_cache", DP_REQUEST), ("dpreq_cache", DP_REQUEST)]
+
+
+def symlink_or_skip(link, target):
+    """A symbolic link `link` to `target`; the test is skipped where the
+    platform refuses to make one."""
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"the platform refuses to make a symbolic link ({getattr(e, 'strerror', None) or e})")
+
+
+def eleventh_run(node):
+    """The order's run counter as ten runs leave it: the next run fetches
+    nothing."""
+    Path(node.cache_config.process_orders_cache_filepath).write_text(
+        json.dumps({"order_id": ORDER, "process_order_retry_counter": 10}))
+
+
+def runs(node):
+    """The order's run counter."""
+    return json.loads(Path(node.cache_config.process_orders_cache_filepath).read_text())["process_order_retry_counter"]
+
+
+def with_challenge_entry(node, base, make):
+    """`node`'s fetches write the order's files, then `make(path)` puts what
+    stands at the challenge's name in place of its file."""
+    fetch = node.storage.download_many
+
+    def download_many(hashes, attempts=1, delay=0, artefacts=False):
+        fetched = fetch(hashes, attempts, delay, artefacts)
+        if CHALLENGE in hashes:
+            (base / CHALLENGE).unlink()
+            make(base / CHALLENGE)
+        return fetched
+
+    node.storage = SimpleNamespace(download_many=download_many)
+
+
+def recorded_opens(monkeypatch):
+    """The paths open() and os.open() are given from here on, normalized."""
+    opened = []
+    real_open, real_os_open = builtins.open, os.open
+
+    def recording_open(file, *args, **kwargs):
+        opened.append(os.path.normpath(str(file)))
+        return real_open(file, *args, **kwargs)
+
+    def recording_os_open(path, flags, *args, **kwargs):
+        opened.append(os.path.normpath(str(path)))
+        return real_os_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", recording_open)
+    monkeypatch.setattr(os, "open", recording_os_open)
+    return opened
+
+
+def test_the_challenges_read_answers_none_for_a_directory_or_no_entry_at_the_name(agent, tmp_path):
+    node = object.__new__(agent.EtnyPoXNode)
+    (tmp_path / "directory").mkdir()
+    assert node.read_file(str(tmp_path / "directory")) is None
+    assert node.read_file(str(tmp_path / "absent")) is None
+    assert utils.order_challenge(None) == (None, "its challenge (metadata1 field 4) is not a file")
+
+
+def test_a_directory_at_the_challenges_name_closes_the_order_on_its_first_run(agent, monkeypatch, tmp_path):
+    node, base, events = order_node(agent, monkeypatch, tmp_path, VALID)
+    with_challenge_entry(node, base, Path.mkdir)
+    run(node)
+    assert_refused_before_anything_else(base, events, NOT_A_FILE)
+    assert runs(node) == 1
+
+
+@pytest.mark.parametrize("entry", ["no entry", "a directory"])
+def test_no_regular_file_at_the_challenges_name_on_the_run_that_fetches_nothing_closes_the_order(
+        agent, monkeypatch, tmp_path, entry):
+    node, base, events = order_node(agent, monkeypatch, tmp_path, VALID)
+    if entry == "a directory":
+        (base / CHALLENGE).mkdir()
+    eleventh_run(node)
+    run(node)
+    assert events == [("started", ORDER), ("_addResultToOrder", ORDER, NOT_A_FILE), ("send_transaction",),
+                      ("dpreq_cache", DP_REQUEST)]
+    assert not (base / "orders").exists()
+
+
+@pytest.mark.parametrize("which", ["first", "eleventh"])
+def test_a_link_at_the_challenges_name_closes_the_order_and_its_target_is_not_opened(
+        agent, monkeypatch, tmp_path, which):
+    """The link's target holds a challenge of clause 1. On the run that
+    fetches nothing the link is removed as itself before the read."""
+    node, base, events = order_node(agent, monkeypatch, tmp_path, VALID)
+    target = tmp_path / "outside" / "challenge"
+    target.parent.mkdir()
+    target.write_bytes(VALID)
+    symlink_or_skip(tmp_path / "probe", target)
+    if which == "first":
+        with_challenge_entry(node, base, lambda path: os.symlink(target, path))
+    else:
+        os.symlink(target, base / CHALLENGE)
+        eleventh_run(node)
+    opened = recorded_opens(monkeypatch)
+    run(node)
+    assert events == [("started", ORDER), *(FETCHES if which == "first" else []),
+                      ("_addResultToOrder", ORDER, NOT_A_FILE), ("send_transaction",), ("dpreq_cache", DP_REQUEST)]
+    assert os.path.normpath(str(base / CHALLENGE)) not in opened and os.path.normpath(str(target)) not in opened
+    assert target.read_bytes() == VALID
+    assert os.path.islink(base / CHALLENGE) == (which == "first")
+
+
+def test_the_run_that_fetches_nothing_removes_a_link_at_a_files_name_as_itself(agent, monkeypatch, tmp_path):
+    """The code's name holds a link; the run fetches nothing, so it fails
+    where it reads the code, with nothing read through the link."""
+    node, base, events = order_node(agent, monkeypatch, tmp_path, VALID)
+    target = tmp_path / "outside" / "code"
+    target.parent.mkdir()
+    target.write_bytes(b"the bytes behind the link")
+    symlink_or_skip(base / CODE, target)
+    (base / TREE).mkdir()
+    for cid, content in ((COMPOSE, COMPOSE_TEXT.encode()), (CHALLENGE, VALID), (INPUT, INPUT_BYTES)):
+        (base / cid).write_bytes(content)
+    eleventh_run(node)
+    with pytest.raises(FileNotFoundError):
+        run(node)
+    assert not os.path.lexists(base / CODE)
+    assert target.read_bytes() == b"the bytes behind the link"
+    assert [event for event in events if event[0] in ("download_many", "upload_file")] == []
 
 
 ENV_KEYS = ("ETNY_CHAIN_ID", "ETNY_SMART_CONTRACT_ADDRESS", "ETNY_WEB3_PROVIDER", "ETNY_CLIENT_CHALLENGE",
