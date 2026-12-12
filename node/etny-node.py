@@ -3475,7 +3475,7 @@ class EtnyPoXNode:
                     fetched = (self.storage.download_many(image_hashes, attempts=5, delay=3)
                                and self.storage.download_many(artefact_hashes, attempts=5, delay=3, artefacts=True))
                 except ArchiveRefused as refused:
-                    # Content the node refuses (utils.regular_members) closes
+                    # Content the node refuses (utils.ArchiveRefused) closes
                     # the order at once with a refusal, as a refused challenge
                     # does below. The field named is the first, in the order
                     # the fetches ask them, whose CID is the refused one.
