@@ -10,7 +10,11 @@ removed, no other attempt or source is asked for it, no IPFS restart is run,
 and its order is closed by one result naming the field whose content it is.
 The image tree is the field of a refusal at Kubo's two gets, the first file
 an order fetches; the challenge at the gateway's, the first file the gateway
-is asked for once the tree and the compose are reused. An entry under
+is asked for once the tree and the compose are reused. A gateway answer of
+the media type inode/symlink, to the probe or to the fetch, is refused the
+same way before anything is written: no file, no cache flag, no add and no
+pin; an answer of another content type, or of none, is written as a file.
+An entry under
 the base path is reused only as a regular file or a directory
 (utils.reusable_entry). The archives are built in memory by tarfile; Kubo's
 API, the gateway and the commands utils runs are stand-ins, and every
@@ -131,14 +135,18 @@ def listing(root):
 
 class Response:
     """A requests.Response of `status` whose body is `body` (raw and
-    iter_content) and whose text is `text`."""
+    iter_content), whose text is `text` and whose Content-Type is
+    `content_type`, none where it is None."""
 
-    def __init__(self, status=200, body=b"", text=""):
+    def __init__(self, status=200, body=b"", text="", content_type=None):
         self.status_code = status
         self.ok = status < 400
         self.text = text
         self.raw = io.BytesIO(body)
         self.body = body
+        self.headers = requests.structures.CaseInsensitiveDict(
+            {} if content_type is None else {"Content-Type": content_type})
+        self.closed = False
 
     def raise_for_status(self):
         if not self.ok:
@@ -149,27 +157,32 @@ class Response:
             yield self.body[start:start + chunk_size]
 
     def close(self):
-        pass
+        self.closed = True
 
 
 class Network:
     """Kubo's API and the gateway. `kubo` maps a CID to the archive Kubo's get
     answers; a CID of `kubo_archive` answers the plain get with Kubo's error
-    for a directory and the get with archive=true with its gzip archive;
+    for a directory and the get with archive=true with its gzip archive; a
+    CID of `unpinned` is answered by pin/ls as one Kubo does not pin.
     `gateway` maps a CID to ("folder", its ?format=tar archive) or ("file",
-    its bytes), a CID it does not map answered 404. Every request is appended
-    to `calls` as (source, request, cid)."""
+    its bytes[, its Content-Type]), a CID it does not map answered 404; the
+    probe of a file is answered with its bytes and its Content-Type. Every
+    request is appended to `calls` as (source, request, cid)."""
 
-    def __init__(self, kubo=None, kubo_archive=None, gateway=None):
+    def __init__(self, kubo=None, kubo_archive=None, gateway=None, unpinned=()):
         self.kubo = kubo or {}
         self.kubo_archive = kubo_archive or {}
         self.gateway = gateway or {}
+        self.unpinned = set(unpinned)
         self.calls = []
 
     def api_call(self, command, params=None, files=None, data=None, stream=False, timeout=None):
         cid = params["arg"]
         if command == "pin/ls":
             self.calls.append(("kubo", "pin/ls", cid))
+            if cid in self.unpinned:
+                raise Exception(f"IPFS API error: http://127.0.0.1:5001/api/v0/pin/ls 500 - path '{cid}' is not pinned")
             return {"Keys": {cid: {"Type": "recursive"}}}
         assert command == "get"
         if params.get("archive") == "true":
@@ -190,10 +203,14 @@ class Network:
             request, cid = "get", path
         self.calls.append(("gateway", request, cid))
         served = self.gateway.get(cid)
+        if served is None:
+            return Response(text="") if request == "probe" else Response(404)
+        content_type = served[2] if len(served) > 2 else None
         if request == "probe":
-            folder = served is not None and served[0] == "folder"
-            return Response(text=f'<a href="/ipfs/{cid}/a">a</a>' if folder else "")
-        return Response(404) if served is None else Response(body=served[1])
+            if served[0] == "folder":
+                return Response(text=f'<a href="/ipfs/{cid}/a">a</a>')
+            return Response(text=served[1].decode("latin-1"), content_type=content_type)
+        return Response(body=served[1], content_type=content_type)
 
 
 class Cache:
@@ -358,6 +375,116 @@ def test_an_order_of_regular_files_and_a_directory_runs_to_the_start_of_its_envi
     assert [entry for entry in listing(base) if not entry[0].startswith("orders")] == sorted(
         tree_listing(TREE) + [(COMPOSE, "file", COMPOSE_TEXT.encode()), (CHALLENGE, "file", VALID),
                               (CODE, "file", CODE_BYTES), (INPUT, "file", INPUT_BYTES)])
+    assert commands == []
+
+
+# A UnixFS symbolic link as Kubo's gateway answers it, plainly and with a
+# trailing '/': status 200, the media type inode/symlink and the link's
+# target path as the body.
+LINK_TARGET_TEXT = b"/tmp/m6-targets/f"
+SYMLINK_TYPES = ["inode/symlink", "Inode/Symlink; charset=utf-8"]
+
+
+def refused_text(field):
+    return f"[Warn] Order refused by the node: its {field} names content the node refuses"
+
+
+@pytest.mark.parametrize("content_type", SYMLINK_TYPES)
+@pytest.mark.parametrize("cid, field", [(CHALLENGE, "challenge (metadata1 field 4)"), (CODE, "code (metadata2 field 1)"),
+                                        (INPUT, "input (metadata3 field 1)")],
+                         ids=["the challenge", "the code", "the input"])
+def test_a_gateway_answer_of_a_symbolic_link_is_refused_and_its_order_closed_on_its_first_run(
+        agent, monkeypatch, tmp_path, commands, cid, field, content_type):
+    """The tree and the compose are reused from the cache; the artefacts
+    before `cid` are files the gateway serves. The probe's answer carries
+    the media type, so the gateway is asked nothing more for `cid`."""
+    node, base, events = order_node(agent, monkeypatch, tmp_path, VALID)
+    answers = {CHALLENGE: ("file", VALID), CODE: ("file", CODE_BYTES), INPUT: ("file", INPUT_BYTES)}
+    answers[cid] = ("file", LINK_TARGET_TEXT, content_type)
+    network = Network(gateway=answers)
+    node.storage = storage(base, network)
+    (base / TREE).mkdir()
+    (base / COMPOSE).write_bytes(COMPOSE_TEXT.encode())
+    node.storage.cache.held = {TREE, COMPOSE}
+    run(node)
+    assert events == [("started", ORDER), ("_addResultToOrder", ORDER, refused_text(field)), ("send_transaction",),
+                      ("dpreq_cache", DP_REQUEST)]
+    assert node.process_order_data["process_order_retry_counter"] == 1
+    assert [name for name in os.listdir(base) if cid in name] == []
+    assert not node.storage.cache.contains(cid)
+    assert [call for call in network.calls if call[2] == cid] == [("gateway", "probe", cid)]
+    assert commands == []
+
+
+@pytest.mark.parametrize("content_type", SYMLINK_TYPES)
+def test_a_gateway_answer_of_a_symbolic_link_after_kubo_fails_is_refused_the_same_way(
+        agent, monkeypatch, tmp_path, commands, content_type):
+    """The compose, fetched by download(): Kubo does not pin it and its swarm
+    pin fails, so download() falls back to the gateway."""
+    node, base, events = order_node(agent, monkeypatch, tmp_path, VALID)
+    network = Network(gateway={COMPOSE: ("file", LINK_TARGET_TEXT, content_type)}, unpinned=[COMPOSE])
+    s = storage(base, network)
+    s._ensure_provider_path = lambda suspect=False: network.calls.append(("kubo", f"providers (suspect={suspect})",
+                                                                          None))
+
+    def pin_add_watched(cid, timeout, watch, interval=10, stall=None):
+        network.calls.append(("kubo", "pin", cid))
+        raise utils.PinAborted("no block fetched for 120 s")
+
+    s.pin_add_watched = pin_add_watched
+    node.storage = s
+    (base / TREE).mkdir()
+    s.cache.held = {TREE}
+    run(node)
+    assert events == [("started", ORDER), ("_addResultToOrder", ORDER, refused_text("compose (metadata1 field 3)")),
+                      ("send_transaction",), ("dpreq_cache", DP_REQUEST)]
+    assert network.calls == [("kubo", "pin/ls", COMPOSE), ("kubo", "providers (suspect=False)", None),
+                             ("kubo", "pin", COMPOSE), ("kubo", "providers (suspect=True)", None),
+                             ("gateway", "probe", COMPOSE)]
+    assert [name for name in os.listdir(base) if COMPOSE in name] == []
+    assert not s.cache.contains(COMPOSE)
+    assert commands == []
+
+
+def test_a_gateway_answer_of_a_symbolic_link_to_the_fetch_alone_is_refused_before_anything_is_written(
+        tmp_path, commands):
+    """The probe's answer carries no Content-Type; the fetch's answer is
+    of inode/symlink, and is closed unread."""
+    base = tmp_path / "base"
+    base.mkdir()
+    network = Network(gateway={CODE: ("file", LINK_TARGET_TEXT, "inode/symlink")})
+    answer, answers = network.get, []
+
+    def get(url, timeout=None, stream=False, **kwargs):
+        response = answer(url, timeout, stream, **kwargs)
+        if url.endswith("/"):
+            response.headers.clear()
+        answers.append(response)
+        return response
+
+    network.get = get
+    s = storage(base, network)
+    with pytest.raises(ArchiveRefused):
+        s.download_artefact(CODE)
+    assert listing(base) == []
+    assert not s.cache.contains(CODE)
+    assert network.calls == [("gateway", "probe", CODE), ("gateway", "get", CODE)]
+    assert answers[1].closed and answers[1].raw.tell() == 0
+    assert commands == []
+
+
+@pytest.mark.parametrize("content_type", ["text/plain", "application/octet-stream", None],
+                         ids=["text/plain", "application/octet-stream", "no content type"])
+def test_a_gateway_answer_of_a_file_of_another_content_type_is_written_as_the_file(tmp_path, commands, content_type):
+    base = tmp_path / "base"
+    base.mkdir()
+    network = Network(gateway={CODE: ("file", CODE_BYTES, content_type)})
+    s = storage(base, network)
+    s.download_artefact(CODE)
+    assert listing(base) == [(CODE, "file", CODE_BYTES)]
+    assert s.cache.contains(CODE)
+    assert network.calls == [("gateway", "probe", CODE), ("gateway", "get", CODE), ("kubo", "add", CODE),
+                             ("kubo", "pin/add", CODE)]
     assert commands == []
 
 
