@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 
-import io, os, re, time, json, sys, argparse, threading
+import io, os, re, stat, time, json, sys, argparse, threading
 import hashlib
 import signal
 from types import SimpleNamespace
@@ -22,7 +22,7 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import order_bucket_name, scone_queues, enclave_compose_env, get_or_generate_uuid, run_subprocess, run_subprocess_status, environment_failure, record_enclave_image_tree, compose_images, compose_services, await_enclave_runtime, tree_image_tag, las_image, passed_las_tag, candidate_las_names, compose_service_block, las_start_lines, las_start_to_apply, compose_with_las_start, revert_reason, wallet_covers, insufficient_funds, transaction_known, placement_block_of, block_ranges, WALLET_GAS_TRANSACTIONS, retry, holds_within, pinned_within, FetchDeferrals, staging_plan, remaining_order_seconds, record_order_placement, order_placed_at, pending_approvals, record_pending_approval, forget_pending_approval, ORDER_STARTED_KEY, order_started_row, ORDER_GRACE_SECONDS, session_wallet_attestation, Storage, Cache, ListCache, ListCacheWithTimestamp, MergedOrdersCache, subprocess, get_node_geo, HardwareInfoProvider, parse_transaction_bytes_ut, looks_like_cid, canonical_cid, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, image_trees, stale_image_trees, directory_size, remove_tree, removal_leftovers, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, dp_terms, GFLOPS_PER_CU, tip_per_cu_hour_wei, dp_request_arguments, metadata_key, record_key, resume_admits, has_standing_dp_request, read_cursor, write_cursor, dp_request_disposition, bounded_cancel, do_request_verdict, refusal_cached, do_request_compare, resource_refusal_holds, ResourceRefusals, gas_with_headroom, placement_refusal_disposition, settlement_line, settlement_reward_wei, order_window, order_relay_ledger_path, ledger_rebuild, result_fields, result_end_fields, result_send_decision, SESSION_WALLET_KEY, SESSION_OUTPUT_KEY, canonical_transaction_text, stored_result_status
+from utils import order_bucket_name, scone_queues, enclave_compose_env, get_or_generate_uuid, run_subprocess, run_subprocess_status, environment_failure, record_enclave_image_tree, compose_images, compose_services, await_enclave_runtime, tree_image_tag, las_image, passed_las_tag, candidate_las_names, compose_service_block, las_start_lines, las_start_to_apply, compose_with_las_start, revert_reason, wallet_covers, insufficient_funds, transaction_known, placement_block_of, block_ranges, WALLET_GAS_TRANSACTIONS, retry, holds_within, pinned_within, FetchDeferrals, staging_plan, remaining_order_seconds, record_order_placement, order_placed_at, pending_approvals, record_pending_approval, forget_pending_approval, ORDER_STARTED_KEY, order_started_row, ORDER_GRACE_SECONDS, session_wallet_attestation, Storage, Cache, ListCache, ListCacheWithTimestamp, MergedOrdersCache, subprocess, get_node_geo, HardwareInfoProvider, parse_transaction_bytes_ut, looks_like_cid, canonical_cid, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, image_trees, stale_image_trees, directory_size, remove_tree, removal_leftovers, ArchiveRefused, reusable_entry, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, dp_terms, GFLOPS_PER_CU, tip_per_cu_hour_wei, dp_request_arguments, metadata_key, record_key, resume_admits, has_standing_dp_request, read_cursor, write_cursor, dp_request_disposition, bounded_cancel, do_request_verdict, refusal_cached, do_request_compare, resource_refusal_holds, ResourceRefusals, gas_with_headroom, placement_refusal_disposition, settlement_line, settlement_reward_wei, order_window, order_relay_ledger_path, ledger_rebuild, result_fields, result_end_fields, result_send_decision, SESSION_WALLET_KEY, SESSION_OUTPUT_KEY, canonical_transaction_text, stored_result_status
 import scone_image
 import pox20
 import capability
@@ -3517,7 +3517,9 @@ class EtnyPoXNode:
         chain time (7.14, D85: a closure sooner is charged whatever the
         validators hold): after each attempt that fails it reads the
         validators' IPFS nodes again and connects to each before the next.
-        False once the objects are not all held at the end of that time."""
+        False once the objects are not all held at the end of that time.
+        Content the node refuses (utils.ArchiveRefused) is raised at once,
+        with no further attempt and no wait."""
         def fetched():
             return (self.storage.download_many(image_hashes, attempts=5, delay=3)
                     and self.storage.download_many(artefact_hashes, attempts=5, delay=3, artefacts=True))
@@ -3716,11 +3718,32 @@ class EtnyPoXNode:
 
             if self.process_order_data['process_order_retry_counter'] <= 10:
                 logger.info(f"Fetching task data for DO Request {order.do_req} from IPFS.")
-                if not self.__fetch_order_objects(order_id, image_hashes, artefact_hashes):
+                try:
+                    fetched = self.__fetch_order_objects(order_id, image_hashes, artefact_hashes)
+                except ArchiveRefused as refused:
+                    # Content the node refuses (utils.regular_members) closes
+                    # the order at once with a refusal, as a refused challenge
+                    # does below. The field named is the first, in the order
+                    # the fetches ask them, whose CID is the refused one.
+                    fields = ((enclave_image_hash, "image tree (metadata1 field 1)"),
+                              (docker_compose_hash, "compose (metadata1 field 3)"),
+                              (challenge_hash, "challenge (metadata1 field 4)"),
+                              (payload_hash, "code (metadata2 field 1)"), (input_hash, "input (metadata3 field 1)"))
+                    refusal = f"its {next(name for cid, name in fields if cid == refused.cid)} names content the node refuses"
+                    logger.error(f"Refusing order {order_id}: {refusal} ({refused})")
+                    self.add_result_to_order(order_id, f"[Warn] Order refused by the node: {refusal}")
+                    return
+                if not fetched:
                     logger.info("Cannot download data from IPFS, cancelling processing")
                     self.ipfs_timeout_cancel(order_id)
                     self.dpreq_cache.add(order.dp_req)
                     return
+            else:
+                # The run that fetches nothing uses what earlier runs fetched
+                # only as regular files and directories: reusable_entry
+                # removes an entry of another kind as itself.
+                for cid in image_hashes + artefact_hashes:
+                    reusable_entry(f'{self.cache_config.base_path}/{cid}')
 
             # The challenge's stored bytes, nothing trimmed, cut or changed,
             # are the value of ETNY_CLIENT_CHALLENGE in the order's .env only
@@ -5344,8 +5367,17 @@ class EtnyPoXNode:
         """The first CHALLENGE_MAX_BYTES + 1 bytes of the file
         `chanllenge_file`, an order's challenge, read as bytes with nothing
         decoded or changed: enough for utils.order_challenge to tell a longer
-        file."""
-        with open(chanllenge_file, "rb") as file:
+        file. None where os.lstat reads no regular file at the name (no entry,
+        a directory, a link, any other kind). The file is opened with
+        os.O_NOFOLLOW where os has it (POSIX), so that no link is followed; os
+        has none on Windows, where the lstat alone decides."""
+        try:
+            if not stat.S_ISREG(os.lstat(chanllenge_file).st_mode):
+                return None
+        except FileNotFoundError:
+            return None
+        nofollow = getattr(os, 'O_NOFOLLOW', 0)
+        with open(chanllenge_file, "rb", opener=lambda path, flags: os.open(path, flags | nofollow)) as file:
             return file.read(CHALLENGE_MAX_BYTES + 1)
 
     def __create_empty_file(self, file_path: str) -> bool:
