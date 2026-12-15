@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import MISSING, fields
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -85,10 +86,9 @@ def agent():
 
 def handles(monkeypatch, words, environment=None):
     """{name: NetworkConfig} config.parse_networks gives for the agent's
-    arguments -k and, unless `words` is None, -n `words`, from an environment
-    holding `environment` and node/.env."""
+    arguments -k and, unless `words` is None, -n `words`, from
+    config.network_table and an environment holding `environment`."""
     monkeypatch.setattr(os, "environ", dict(environment or {}))
-    config.load_dotenv(NODE / ".env")
     families = list(config.NETWORKS.keys())
     parser = config.parse_arguments(families)
     arguments, _ = parser.parse_known_args(["-k", "none"] + ([] if words is None else ["-n", *words]))
@@ -274,9 +274,13 @@ def test_a_copys_twin_loads_from_the_release_file_with_the_copys_values_but_its_
 
 def test_the_twins_registries_are_their_copies():
     for table in (config.cas_session_registry_addresses, config.validator_registry_addresses,
-                  config.ipfs_endpoints_addresses, config.network_field_defaults):
+                  config.ipfs_endpoints_addresses):
         for prefix in ("BLOXBERG_TESTNET_POX10_UNSAFE", "POLYGON_AMOY_POX10_UNSAFE"):
             assert prefix not in table
+    # Neither twin has a default of its own for a defaulted field.
+    defaulted = {f.name for f in fields(config.NetworkConfig) if f.default is not MISSING}
+    for prefix in ("BLOXBERG_TESTNET_POX10_UNSAFE", "POLYGON_AMOY_POX10_UNSAFE"):
+        assert not defaulted & set(config.network_table[prefix].fields)
     assert (config.esr_contract_addresses["BLOXBERG_TESTNET_POX10_UNSAFE"]
             == config.esr_contract_addresses["BLOXBERG_TESTNET_POX10"] == "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4")
     assert "POLYGON_AMOY_POX10_UNSAFE" not in config.esr_contract_addresses
@@ -290,8 +294,8 @@ def test_each_twin_names_its_networks_heartbeat_contract_in_the_release_file(nam
 
 
 OTHER_ADDRESS = "0x" + "ab" * 20
-# (variable of bloxberg_testnet_pox10_unsafe, its value, what it names,
-# bloxberg_testnet_pox10's value in node/.env).
+# (key of bloxberg_testnet_pox10_unsafe in networks.ini, its value in a table
+# of the test's, what it names, bloxberg_testnet_pox10's value).
 DIFFERING = [
     ("CHAIN_ID", "8996", "chain", "8995"),
     ("CONTRACT_ADDRESS", OTHER_ADDRESS, "protocol contract", "0x69A7bEB5Da2d3dA711d52E491D71e51296b08745"),
@@ -299,21 +303,38 @@ DIFFERING = [
 ]
 
 
+def twin_table(monkeypatch, tmp_path, key, value):
+    """config.network_table in place of the release's: networks.ini with
+    bloxberg_testnet_pox10_unsafe's `key` at `value`, read by
+    config.load_table."""
+    text = config.NETWORKS_TABLE.read_text(encoding="utf-8")
+    start = text.index("shortname=BLOXBERG_TESTNET_POX10_UNSAFE\n")
+    end = text.index("\n\n", start)
+    section = text[start:end].split("\n")
+    changed = [f"{key}={value}" if line.startswith(f"{key}=") else line for line in section]
+    assert changed != section, key
+    path = tmp_path / "networks.ini"
+    path.write_text(text[:start] + "\n".join(changed) + text[end:], encoding="utf-8", newline="\n")
+    monkeypatch.setattr(config, "network_table", config.load_table(path))
+
+
 @pytest.mark.parametrize("variable, value, what, own", DIFFERING, ids=[row[0] for row in DIFFERING])
-def test_naming_both_networks_with_a_differing_twin_stops_the_start(monkeypatch, variable, value, what, own):
+def test_naming_both_networks_with_a_differing_twin_stops_the_start(monkeypatch, tmp_path, variable, value, what,
+                                                                    own):
+    twin_table(monkeypatch, tmp_path, variable, value)
     with pytest.raises(EnvironmentError, match=f"bloxberg_testnet_pox10_unsafe must name the {what} of "
                                                f"bloxberg_testnet_pox10 \\({own}\\), not {value}"):
-        handles(monkeypatch, ["bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe"],
-                {f"BLOXBERG_TESTNET_POX10_UNSAFE_{variable}": value})
+        handles(monkeypatch, ["bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe"])
 
 
 @pytest.mark.parametrize("words", [None, ["all"], ["auto"], ["testnet"]],
                          ids=lambda value: " ".join(value) if value else "none")
 @pytest.mark.parametrize("variable, value, what, own", DIFFERING, ids=[row[0] for row in DIFFERING])
-def test_a_differing_twin_is_left_out_of_the_automatic_selections_with_a_warning(monkeypatch, caplog, words, variable,
-                                                                                 value, what, own):
+def test_a_differing_twin_is_left_out_of_the_automatic_selections_with_a_warning(monkeypatch, caplog, tmp_path, words,
+                                                                                 variable, value, what, own):
     caplog.set_level(logging.WARNING)
-    selected = handles(monkeypatch, words, {f"BLOXBERG_TESTNET_POX10_UNSAFE_{variable}": value})
+    twin_table(monkeypatch, tmp_path, variable, value)
+    selected = handles(monkeypatch, words)
     copy = selected["bloxberg_testnet_pox10"]
     assert copy.trustedzone_images == file_value("bloxberg_testnet_pox10", "TRUSTEDZONE_IMAGES")
     assert unsafe_trustedzones(copy) == []
@@ -325,9 +346,9 @@ def test_a_differing_twin_is_left_out_of_the_automatic_selections_with_a_warning
         assert unsafe_trustedzones(selected["polygon_amoy_pox10"])
 
 
-def test_a_twin_selected_alone_keeps_its_own_heartbeat_contract(monkeypatch):
-    alone = handles(monkeypatch, ["bloxberg_testnet_pox10_unsafe"],
-                    {"BLOXBERG_TESTNET_POX10_UNSAFE_HEARTBEAT_CONTRACT_ADDRESS": OTHER_ADDRESS})
+def test_a_twin_selected_alone_keeps_its_own_heartbeat_contract(monkeypatch, tmp_path):
+    twin_table(monkeypatch, tmp_path, "HEARTBEAT_CONTRACT_ADDRESS", OTHER_ADDRESS)
+    alone = handles(monkeypatch, ["bloxberg_testnet_pox10_unsafe"])
     assert alone["bloxberg_testnet_pox10_unsafe"].heartbeat_contract_address == OTHER_ADDRESS
 
 

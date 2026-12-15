@@ -1,6 +1,6 @@
 """The intake loop's age rule (process_dp_request): the agent judges, reads
 and places only the DO requests created within the network's
-do_request_max_age_seconds (DO_REQUEST_MAX_AGE_SECONDS, 86400 in node/.env)
+do_request_max_age_seconds (DO_REQUEST_MAX_AGE_SECONDS, 86400 by default)
 of the latest block's timestamp, the ids from the age boundary on, which it
 establishes from createdAt in the storage of the PoX: a request below the
 boundary is never read nor placed, pinned to this node or not, and a pass
@@ -8,7 +8,7 @@ whose boundary is not established (an RPC failure, a storage that is not
 doRequestsList) places nothing, the next pass trying again.
 
 The node is an EtnyPoXNode built without __init__ on a recorded legacy PoX
-(polygon_mainnet's configuration from node/.env): every read and send is
+(polygon_mainnet's configuration from networks.ini): every read and send is
 appended to the chain's events and every sleep is recorded, not slept. The
 storage is modelled from the contracts' declarations, independently of
 do_request_age: doRequestsList's length at slot 3 and createdAt the low 32
@@ -189,9 +189,9 @@ def agent():
 
 
 def polygon_mainnet(monkeypatch, environment=None):
-    """polygon_mainnet's NetworkConfig from node/.env and `environment`."""
+    """polygon_mainnet's NetworkConfig from config.network_table and
+    `environment`."""
     monkeypatch.setattr(os, "environ", dict(environment or {}))
-    config.load_dotenv(NODE / ".env")
     parser = argparse.ArgumentParser()
     parser.add_argument("--network", nargs="+")
     config.add_network_override_arguments(parser, ["POLYGON"])

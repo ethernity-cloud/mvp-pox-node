@@ -13,11 +13,11 @@ dependency_manager.check_dependencies()
 import psutil
 from utils import HardwareInfoProvider, UNSAFE_TRUSTEDZONE_SUFFIX
 from minio import Minio
-from dotenv import load_dotenv
 
-# Load variables from .env if it exists
-if os.path.exists('.env'):
-    load_dotenv('.env')
+# The settings of no network below are each the value of its variable in the
+# process environment, else the value written here.
+# LOG_LEVEL: "debug" logs at DEBUG, any other value at INFO.
+log_level = os.environ.get('LOG_LEVEL', 'info')
 
 # logger
 logger = logging.getLogger("ETNY NODE")
@@ -25,12 +25,15 @@ handler = logging.handlers.RotatingFileHandler('/var/log/etny-node.log', maxByte
 formatter = logging.Formatter('%(asctime)s [%(levelname)s] %(message)s')
 handler.setFormatter(formatter)
 logger.addHandler(handler)
-logger.setLevel(logging.DEBUG if os.environ.get('LOG_LEVEL') == 'debug' else logging.INFO)
+logger.setLevel(logging.DEBUG if log_level == 'debug' else logging.INFO)
 
 version = os.environ.get('VERSION', "LEGACY")
-ipfs_swarm_default = os.environ.get('IPFS_SWARM', "/dns4/ipfs.ethernity.cloud/tcp/4001/p2p/QmRBc1eBt4hpJQUqHqn6eA8ixQPD3LFcUDsn6coKBQtia5")
+# The IPFS swarm peers, newline-separated multiaddrs (utils.Storage
+# _swarm_addrs): the bootnode's.
+ipfs_swarm_default = os.environ.get(
+    'IPFS_SWARM', "\n/dns4/ipfs.ethernity.cloud/tcp/4001/p2p/QmRBc1eBt4hpJQUqHqn6eA8ixQPD3LFcUDsn6coKBQtia5\n")
 ipfs_connect_url_default = os.environ.get('IPFS_CONNECT_URL', "/ip4/127.0.0.1/tcp/5001/http")
-ipfs_timeout_default = int(os.environ.get('IPFS_TIMEOUT', 30))
+ipfs_timeout_default = int(os.environ.get('IPFS_TIMEOUT', 600))
 # The HTTP gateway a download falls back to when the local Kubo cannot fetch
 # a CID (utils.Storage.download): the bootnode's, which serves /ipfs/<cid>
 # from its Kubo's gateway port and holds every artefact the network pins.
@@ -53,8 +56,11 @@ ipfs_cleanup_interval_minutes_default = float(os.environ.get('IPFS_CLEANUP_INTER
 # cleanup.
 image_tree_retention_days_default = float(os.environ.get('IMAGE_TREE_RETENTION_DAYS', 2))
 skip_integration_test = strtobool(os.environ.get('SKIP_INTEGRATION_TEST', "False"))
-kubo_url_default = os.environ.get('KUBO_URL')
-kubo_version_default =  os.environ.get('KUBO_VERSION')
+# The Kubo release archive the agent installs when the running Kubo is older
+# than KUBO_VERSION (utils.Storage).
+kubo_url_default = os.environ.get(
+    'KUBO_URL', "https://github.com/ipfs/kubo/releases/download/v0.37.0/kubo_v0.37.0_linux-amd64.tar.gz")
+kubo_version_default = os.environ.get('KUBO_VERSION', "0.36.0")
 # ESR relay: the enclave signs each state commit (commitFor) and the NODE
 # submits it and pays gas, so no enclave wallet needs funding. To stop a
 # malicious payload from draining the operator, the node caps the CUMULATIVE
@@ -62,31 +68,30 @@ kubo_version_default =  os.environ.get('KUBO_VERSION')
 # native gas token; a transaction that would push the order's total over the
 # cap is refused (an ESR refusal is surfaced to the trustedzone as evidence,
 # which terminates the order). <NETWORK>_ESR_RELAY_GAS_BUDGET_WEI sets a
-# network's cap; ESR_RELAY_GAS_BUDGET_WEI (0.1 of the native token) is the cap
-# of the networks without one. At Amoy's gas price a metadata row costs about
-# 0.012 POL, so its .env sets 1 POL.
+# network's cap, else the network's ESR_RELAY_GAS_BUDGET_WEI in networks.ini;
+# ESR_RELAY_GAS_BUDGET_WEI (0.1 of the native token) is the cap of the
+# networks without one. At Amoy's gas price a metadata row costs about
+# 0.012 POL, so networks.ini gives polygon_amoy and polygon_amoy_unsafe 1 POL.
 esr_relay_gas_budget_wei_default = int(os.environ.get('ESR_RELAY_GAS_BUDGET_WEI', 10**17))
 # eth_getLogs: the widest block range one scan of the agent requests from a
 # network's RPC (utils.block_ranges, an inclusive range of at most this many
-# blocks). <NETWORK>_LOGS_CHUNK_BLOCKS sets a network's; without the variable
-# a network takes its network_field_defaults entry, else 9000. The LiteForge
-# RPC (rpc.testnet.liteforge.zeeve.net) refuses a range of more than 3000
-# blocks ("eth_getLogs range exceeds 3000 blocks; split the range"), so the
-# LitVM pair's is 3000.
+# blocks). <NETWORK>_LOGS_CHUNK_BLOCKS sets a network's; without it a network
+# takes its LOGS_CHUNK_BLOCKS in networks.ini, else 9000. The LiteForge RPC
+# (rpc.testnet.liteforge.zeeve.net) refuses a range of more than 3000 blocks
+# ("eth_getLogs range exceeds 3000 blocks; split the range"), so networks.ini
+# gives the LitVM pair 3000.
 logs_chunk_blocks_default = 9000
 # A DO request created more than this many seconds before the timestamp of
 # the chain's latest block takes no order from the agent (etny-node.py
 # __do_request_age_boundary). <NETWORK>_DO_REQUEST_MAX_AGE_SECONDS sets a
-# network's; DO_REQUEST_MAX_AGE_SECONDS (node/.env: 86400) every other's.
+# network's; DO_REQUEST_MAX_AGE_SECONDS (86400) every other's.
 do_request_max_age_seconds_default = int(os.environ.get('DO_REQUEST_MAX_AGE_SECONDS', 86400))
-# The values of a network's defaulted NetworkConfig fields when their
-# variables are unset, {<PREFIX>: {field: value}}; parse_networks applies
-# them.
-network_field_defaults = {
-    "LITVM_LITEFORGE": {"logs_chunk_blocks": 3000},
-    "LITVM_LITEFORGE_UNSAFE": {"logs_chunk_blocks": 3000},
-}
 
+# A network's configuration. parse_networks takes a field of RELEASE_FIELDS
+# from networks.ini alone; every other field is the operator's setting
+# <NETWORK>_<FIELD>: the argument --<network>_<field>, else the variable of
+# the process environment, else the network's value in networks.ini, else
+# the field's default.
 @dataclass(frozen=True)
 class NetworkConfig:
     name: str
@@ -118,10 +123,10 @@ class NetworkConfig:
     reward_type: int
     network_fee: int
     enclave_fee: int
-    # Set from <NETWORK>_ESR_RELAY_GAS_BUDGET_WEI when the variable exists.
+    # The relay gas budget of one order (<NETWORK>_ESR_RELAY_GAS_BUDGET_WEI).
     esr_relay_gas_budget_wei: int = esr_relay_gas_budget_wei_default
     # The widest eth_getLogs block range of one scan on this network
-    # (<NETWORK>_LOGS_CHUNK_BLOCKS, else network_field_defaults, else 9000).
+    # (<NETWORK>_LOGS_CHUNK_BLOCKS).
     logs_chunk_blocks: int = logs_chunk_blocks_default
     # The age, in seconds before the latest block's timestamp, beyond which a
     # DO request takes no order on this network
@@ -432,6 +437,22 @@ except EnvironmentError as error:
     raise
 
 
+def table_addresses(key: str) -> dict:
+    """{<NETWORK>: address} of the networks whose section of the table holds
+    the address `key` (ADDRESS_KEYS)."""
+    return {name: row.addresses[key] for name, row in network_table.items() if key in row.addresses}
+
+
+# The variables of the values the table alone sets: <NETWORK>_<FIELD> of each
+# field of RELEASE_FIELDS and <NETWORK>_<KEY> of each address key, for every
+# network, and the address keys. parse_networks reads none of them and names
+# those the process environment holds in one warning.
+RELEASE_VARIABLES = frozenset(
+    [f"{name.upper()}_{field.upper()}" for name in available_networks() for field in RELEASE_FIELDS]
+    + [f"{name.upper()}_{key}" for name in available_networks() for key in ADDRESS_KEYS]
+    + list(ADDRESS_KEYS))
+
+
 task_price_default = 3
 network = None
 heart_beat_address = None
@@ -465,45 +486,24 @@ uuid_filepath = Path(expanduser("~")) / "opt/etny/node/UUID"
 # replicate that state by pinning the CIDs locally, so a dApp's state survives
 # any single node going away.
 esr_abi_filepath = base_path / 'esr.abi'
-# Canonical deployments, keyed by network name as it appears in networks.ini.
-# "" (or an absent entry) means ESR is not deployed on that network and state
-# replication is skipped there.
-#
-# Bloxberg mainnet and testnet are the SAME CHAIN (both chainId 8995), separated
-# by different protocol contracts, so both use the one deployment.
-esr_contract_addresses = {
-    # Each registry offers the commitFor relay, the enumeration API
-    # (entryCount/getEntriesFrom) and a public per-(enclave, key) nonce that
-    # advances by exactly 1 on every commit: a wire nonce of 0 is assigned by
-    # the registry, any other value must be the stored nonce + 1.
-    "BLOXBERG_MAINNET": os.environ.get('ESR_CONTRACT_ADDRESS', "0x4Bf5cDE3BFD73dd10B707f8B123Ba631D2EBEAD2"),
-    "BLOXBERG_TESTNET": os.environ.get('ESR_CONTRACT_ADDRESS', "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4"),
-    "BLOXBERG_TESTNET_UNSAFE": os.environ.get('ESR_CONTRACT_ADDRESS', "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4"),
-    # bloxberg_testnet_pox10's trustedzones and its twin's bake bloxberg
-    # testnet's registry; polygon_amoy_pox10's and its twin's bake none, as
-    # polygon_mainnet's.
-    "BLOXBERG_TESTNET_POX10": os.environ.get('BLOXBERG_TESTNET_POX10_ESR_CONTRACT_ADDRESS', "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4"),
-    "BLOXBERG_TESTNET_POX10_UNSAFE": os.environ.get('BLOXBERG_TESTNET_POX10_ESR_CONTRACT_ADDRESS', "0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4"),
-    "LITVM_LITEFORGE": os.environ.get('ESR_CONTRACT_ADDRESS', "0x709052Fe77Af543d3d9FE2Ac06a15c635c8D4Be5"),
-    "LITVM_LITEFORGE_UNSAFE": os.environ.get('ESR_CONTRACT_ADDRESS', "0x709052Fe77Af543d3d9FE2Ac06a15c635c8D4Be5"),
-    "ETHEREUM_SEPOLIA": os.environ.get('ESR_CONTRACT_ADDRESS', "0x9927809B61122B2af3f3b3A3303875e0687b8eE3"),
-    "ETHEREUM_SEPOLIA_UNSAFE": os.environ.get('ESR_CONTRACT_ADDRESS', "0x9927809B61122B2af3f3b3A3303875e0687b8eE3"),
-    "POLYGON_AMOY": os.environ.get('POLYGON_AMOY_ESR_CONTRACT_ADDRESS', "0x1DC58496ed1cA66FD1E0b51fA28A9E7451970843"),
-    "POLYGON_AMOY_UNSAFE": os.environ.get('POLYGON_AMOY_ESR_CONTRACT_ADDRESS', "0x1DC58496ed1cA66FD1E0b51fA28A9E7451970843"),
-}
+# The registry of each network whose section of networks.ini holds
+# ESR_CONTRACT_ADDRESS, keyed by network; on a network without one, state
+# replication is skipped. Each registry offers the commitFor relay, the
+# enumeration API (entryCount/getEntriesFrom) and a public per-(enclave, key)
+# nonce that advances by exactly 1 on every commit: a wire nonce of 0 is
+# assigned by the registry, any other value must be the stored nonce + 1.
+# bloxberg_testnet_pox10's trustedzones and its twin's bake bloxberg
+# testnet's registry; polygon_amoy_pox10's and its twin's bake none, as
+# polygon_mainnet's.
+esr_contract_addresses = table_addresses("ESR_CONTRACT_ADDRESS")
 # ethernity-cas SessionRegistry (CAS sessions, distinct from the ESR
-# interactive-session rows replicated above): CAS sessions registered on
+# interactive-session rows replicated above) of each network whose section of
+# networks.ini holds CAS_SESSION_REGISTRY_ADDRESS: CAS sessions registered on
 # chain, bodies on IPFS as CIDv1/raw/sha2-256 (the ESR blob recipe). The
 # replication loop pins every registered session body, so a session a
-# pipeline deploys distributes across the operator nodes. "" / absent = not
-# deployed there, replication skipped. An -unsafe network has no CAS, so no
-# sessions.
-cas_session_registry_addresses = {
-    "BLOXBERG_TESTNET": os.environ.get('CAS_SESSION_REGISTRY_ADDRESS', "0x78f0c5E92E7A9Ec2f2A36A4509ED4a75D0f9463B"),
-    "LITVM_LITEFORGE": os.environ.get('LITVM_LITEFORGE_CAS_SESSION_REGISTRY_ADDRESS', "0xfA70B5Df7C773A21164cAc5413704117e4dEaB76"),
-    "ETHEREUM_SEPOLIA": os.environ.get('ETHEREUM_SEPOLIA_CAS_SESSION_REGISTRY_ADDRESS', "0xDbB249E108d19fC1691483Bf897bA8BA0dA99c06"),
-    "POLYGON_AMOY": os.environ.get('POLYGON_AMOY_CAS_SESSION_REGISTRY_ADDRESS', "0x059662030fEeB4Ea8Fc7b05951A578d527a827e5"),
-}
+# pipeline deploys distributes across the operator nodes. A network without
+# one replicates no session. An -unsafe network has no CAS, so no sessions.
+cas_session_registry_addresses = table_addresses("CAS_SESSION_REGISTRY_ADDRESS")
 # How far back the FIRST SessionRegistered scan reaches (later rounds continue
 # incrementally from where the previous one stopped).
 cas_session_registry_scan_blocks = int(os.environ.get('CAS_SESSION_REGISTRY_SCAN_BLOCKS', 200000))
@@ -532,40 +532,25 @@ registered_image_inflate_max_bytes = int(os.environ.get('REGISTERED_IMAGE_INFLAT
 # tried again on a later round; an SDK image's verification reads about 200 MB.
 registered_image_verify_timeout_seconds = int(os.environ.get('REGISTERED_IMAGE_VERIFY_TIMEOUT_SECONDS', 900))
 
-# ethernity-cas ValidatorRegistry (validator identity + governance + endpoints).
-# When set for a network, the node RESOLVES its CAS from chain before each v3
-# task: enumerate active validators, dial their published multiaddrs (onion
-# first), attest the answerer against its on-chain record, and rewrite
-# SCONE_CAS_ADDR in the order's compose. "" / absent = keep the compose's
-# baked-in CAS address. An -unsafe network's entry only enumerates the
-# validators for IPFS peering: its trustedzones' composes name no CAS, so
-# none is resolved.
-validator_registry_addresses = {
-    "BLOXBERG_TESTNET": os.environ.get('VALIDATOR_REGISTRY_ADDRESS', "0xc346BfFC83f318FbbC34987cEF85716a3f7dCcB0"),
-    "BLOXBERG_TESTNET_UNSAFE": os.environ.get('VALIDATOR_REGISTRY_ADDRESS', "0xc346BfFC83f318FbbC34987cEF85716a3f7dCcB0"),
-    "LITVM_LITEFORGE": os.environ.get('LITVM_LITEFORGE_VALIDATOR_REGISTRY_ADDRESS', "0xbE3759f327e8643fC5A1717fb2072A0dAcBAD29E"),
-    "LITVM_LITEFORGE_UNSAFE": os.environ.get('LITVM_LITEFORGE_VALIDATOR_REGISTRY_ADDRESS', "0xbE3759f327e8643fC5A1717fb2072A0dAcBAD29E"),
-    "ETHEREUM_SEPOLIA": os.environ.get('ETHEREUM_SEPOLIA_VALIDATOR_REGISTRY_ADDRESS', "0x8ad24b3F406A41a0F8D3440021792EB203957F43"),
-    "ETHEREUM_SEPOLIA_UNSAFE": os.environ.get('ETHEREUM_SEPOLIA_VALIDATOR_REGISTRY_ADDRESS', "0x8ad24b3F406A41a0F8D3440021792EB203957F43"),
-    "POLYGON_AMOY": os.environ.get('POLYGON_AMOY_VALIDATOR_REGISTRY_ADDRESS', "0x48079D66B39cD3213587d3b5300BCEc401df6676"),
-    "POLYGON_AMOY_UNSAFE": os.environ.get('POLYGON_AMOY_VALIDATOR_REGISTRY_ADDRESS', "0x48079D66B39cD3213587d3b5300BCEc401df6676"),
-}
-# ethernity-cas ValidatorIpfsEndpoints: where each validator's IPFS node is
-# reached (multiaddrs with peer id). When set for a network, the node keeps
-# every active validator's IPFS node in its Kubo peering list, refreshed every
-# IPFS_PEER_SYNC_SECONDS, so task artefacts and results travel directly between
-# the node and the validators. "" / absent = peer only with IPFS_SWARM. The
-# validators judge an -unsafe network's orders too, so it peers with them.
-ipfs_endpoints_addresses = {
-    "BLOXBERG_TESTNET": os.environ.get('IPFS_ENDPOINTS_ADDRESS', "0x935c2AD8C402DB922131a48D9d92ceeD02e74720"),
-    "BLOXBERG_TESTNET_UNSAFE": os.environ.get('IPFS_ENDPOINTS_ADDRESS', "0x935c2AD8C402DB922131a48D9d92ceeD02e74720"),
-    "LITVM_LITEFORGE": os.environ.get('LITVM_LITEFORGE_IPFS_ENDPOINTS_ADDRESS', "0x145E7eb7aa06F616b04Dca1ad6DE834d80a35270"),
-    "LITVM_LITEFORGE_UNSAFE": os.environ.get('LITVM_LITEFORGE_IPFS_ENDPOINTS_ADDRESS', "0x145E7eb7aa06F616b04Dca1ad6DE834d80a35270"),
-    "ETHEREUM_SEPOLIA": os.environ.get('ETHEREUM_SEPOLIA_IPFS_ENDPOINTS_ADDRESS', "0x70bfdf41D4061592DF509b9b46F91a8457F88483"),
-    "ETHEREUM_SEPOLIA_UNSAFE": os.environ.get('ETHEREUM_SEPOLIA_IPFS_ENDPOINTS_ADDRESS', "0x70bfdf41D4061592DF509b9b46F91a8457F88483"),
-    "POLYGON_AMOY": os.environ.get('POLYGON_AMOY_IPFS_ENDPOINTS_ADDRESS', "0x510172C5Ca277fF1291c83cD772a27D801a79d62"),
-    "POLYGON_AMOY_UNSAFE": os.environ.get('POLYGON_AMOY_IPFS_ENDPOINTS_ADDRESS', "0x510172C5Ca277fF1291c83cD772a27D801a79d62"),
-}
+# ethernity-cas ValidatorRegistry (validator identity + governance + endpoints)
+# of each network whose section of networks.ini holds
+# VALIDATOR_REGISTRY_ADDRESS: the node RESOLVES that network's CAS from chain
+# before each v3 task: enumerate active validators, dial their published
+# multiaddrs (onion first), attest the answerer against its on-chain record,
+# and rewrite SCONE_CAS_ADDR in the order's compose. A network without one
+# keeps the compose's baked-in CAS address. An -unsafe network's entry only
+# enumerates the validators for IPFS peering: its trustedzones' composes name
+# no CAS, so none is resolved.
+validator_registry_addresses = table_addresses("VALIDATOR_REGISTRY_ADDRESS")
+# ethernity-cas ValidatorIpfsEndpoints of each network whose section of
+# networks.ini holds IPFS_ENDPOINTS_ADDRESS: where each validator's IPFS node
+# is reached (multiaddrs with peer id). The node keeps every active
+# validator's IPFS node in its Kubo peering list, refreshed every
+# IPFS_PEER_SYNC_SECONDS, so task artefacts and results travel directly
+# between the node and the validators. A network without one peers only with
+# IPFS_SWARM. The validators judge an -unsafe network's orders too, so it
+# peers with them.
+ipfs_endpoints_addresses = table_addresses("IPFS_ENDPOINTS_ADDRESS")
 ipfs_peer_sync_seconds = int(os.environ.get('IPFS_PEER_SYNC_SECONDS', 300))
 
 # REPLICATION_ONLY=True runs the agent as a mirror: no SGX, no DP requests, no
@@ -639,10 +624,10 @@ contract_call_frequency = int(os.environ.get('CONTRACT_CALL_FREQUENCY', 43200))
 
 
 def add_network_override_arguments(parser: argparse.ArgumentParser, network_names: list):
-    """
-    Dynamically add command-line arguments to override environment variables
-    based on the fields defined in the NetworkConfig data class.
-    """
+    """Adds to `parser`, for each network of the families `network_names`
+    and each NetworkConfig field the operator sets (every field but name and
+    those of RELEASE_FIELDS), the argument --<network>_<field>, parsed as a
+    value of the field's type."""
     for network in network_names:
         suffixes = NETWORKS.get(network, [])
         for suffix in suffixes:
@@ -650,8 +635,8 @@ def add_network_override_arguments(parser: argparse.ArgumentParser, network_name
             prefix = network_suffix.upper()
 
             for field in fields(NetworkConfig):
-                if field.name == "name":
-                    continue  # Skip the 'name' field as it's already specified
+                if field.name == "name" or field.name in RELEASE_FIELDS:
+                    continue
 
                 # Construct environment variable name
                 env_var = f"{prefix}_{field.name.upper()}"
@@ -676,7 +661,10 @@ def add_network_override_arguments(parser: argparse.ArgumentParser, network_name
 
 def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParser, network_names: list) -> List[NetworkConfig]:
     """
-    Parse and construct network configurations based on command-line arguments and environment variables.
+    The configurations of the networks the command line selects, each built
+    from network_table and the operator's settings (NetworkConfig). The
+    variables of RELEASE_VARIABLES the process environment holds are named in
+    one warning and read nowhere.
 
     Args:
         arguments (argparse.Namespace): Parsed command-line arguments.
@@ -688,6 +676,10 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
         network joined to the network it is named after when both are
         selected (join_unsafe_twins).
     """
+    ignored = sorted(name for name in os.environ if name in RELEASE_VARIABLES)
+    if ignored:
+        logger.warning(f"Ignored environment variables of values networks.ini sets: {' '.join(ignored)}")
+
     AVAILABLE_NETWORKS = [n for n in available_networks()
                           if n.split('_')[0].upper() in network_names]
 
@@ -729,67 +721,35 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
            )
 
     def load(network_suffix):
-        """The NetworkConfig of `network_suffix` from its command-line
-        arguments and environment variables."""
+        """The NetworkConfig of `network_suffix`: a field of RELEASE_FIELDS
+        is the network's value in network_table; every other field is its
+        argument's value, else its variable's in the process environment,
+        else the network's value in network_table, else the field's
+        default."""
         prefix = network_suffix.upper()
-
-        config_kwargs = {}
-        missing_vars = []
-
-        # Iterate through NetworkConfig fields to fetch values
+        row = network_table[prefix].fields
+        config_kwargs = {"name": network_suffix}
         for field in fields(NetworkConfig):
             if field.name == "name":
-                config_kwargs["name"] = network_suffix
-                continue  # Skip the 'name' field as it's already specified
-
-            # Construct environment variable name
+                continue
+            if field.name in RELEASE_FIELDS:
+                config_kwargs[field.name] = row[field.name]
+                continue
             env_var = f"{prefix}_{field.name.upper()}"
-
-            # Construct command-line argument name
-            arg_name = f"{network_suffix}-{field.name}".replace('_', '-').lower()
-
-            # Fetch the override value from command-line arguments
-            cli_value = getattr(arguments, arg_name.replace("-", "_"), None)
-
+            cli_value = getattr(arguments, f"{network_suffix}_{field.name}".lower(), None)
+            value = os.environ.get(env_var)
             if cli_value is not None:
                 config_kwargs[field.name] = cli_value
-            else:
-                # Fetch the value from environment variables
-                value = os.environ.get(env_var)
-                if value is None:
-                    # A field with a default keeps it when the variable is not
-                    # set, the network's own from network_field_defaults when
-                    # that holds one.
-                    if field.default is MISSING:
-                        missing_vars.append(env_var)
-                    elif field.name in network_field_defaults.get(prefix, {}):
-                        config_kwargs[field.name] = network_field_defaults[prefix][field.name]
-                else:
-                    # Convert the type if necessary
-                    if field.type == bool:
-                        try:
-                            value = parse_bool(value)
-                        except ValueError as e:
-                            logger.error(f"Invalid boolean for {env_var}: {value}")
-                            raise EnvironmentError(f"Invalid boolean value for {env_var}: {value}") from e
-                    elif field.type == int:
-                        try:
-                            value = int(value)
-                        except ValueError:
-                            logger.error(f"Invalid integer for {env_var}: {value}")
-                            raise EnvironmentError(f"Invalid integer value for {env_var}: {value}")
-                    config_kwargs[field.name] = value
+            elif value is not None:
+                try:
+                    config_kwargs[field.name] = table_value(field, value)
+                except ValueError:
+                    kind = "boolean" if field.type == bool else "integer"
+                    logger.error(f"Invalid {kind} for {env_var}: {value}")
+                    raise EnvironmentError(f"Invalid {kind} value for {env_var}: {value}") from None
+            elif field.name in row:
+                config_kwargs[field.name] = row[field.name]
 
-        if missing_vars:
-            logger.error(
-                f"Missing environment variables for network '{network_suffix}': {', '.join(missing_vars)}"
-            )
-            raise EnvironmentError(
-                f"Required environment variables are missing for network '{network_suffix}'. "
-                f"Please set: {', '.join(missing_vars)}"
-            )
-
-        # Create a NetworkConfig instance
         network_config = NetworkConfig(**config_kwargs)
         if network_config.logs_chunk_blocks < 1:
             raise EnvironmentError(
@@ -814,7 +774,9 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
     return join_unsafe_twins(networks)
 
 def parse_arguments(network_names: list) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Ethernity PoX request")
+    """The agent's parser of its command line: an option is taken by its
+    whole name alone, never by a prefix of it (allow_abbrev=False)."""
+    parser = argparse.ArgumentParser(description="Ethernity PoX request", allow_abbrev=False)
     parser.add_argument(
         "-k",
         "--privatekey",
@@ -971,6 +933,19 @@ def parse_arguments(network_names: list) -> argparse.ArgumentParser:
     add_network_override_arguments(parser, network_names)
 
     return parser
+
+
+def parse_command_line(parser: argparse.ArgumentParser, argv=None) -> argparse.Namespace:
+    """`parser`'s arguments of `argv` (the process's command line when None).
+    The options the parser does not define change nothing and are named in
+    one warning by their names alone, without a value given after "=": the
+    values the start script passes include the wallet's private key."""
+    arguments, unknown_args = parser.parse_known_args(argv)
+    if unknown_args:
+        logger.warning("Ignored unrecognized arguments: "
+                       f"{' '.join(a.split('=', 1)[0] for a in unknown_args if a.startswith('--'))}")
+    return arguments
+
 
 parser = parse_arguments(list(NETWORKS.keys()))
 

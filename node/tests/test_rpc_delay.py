@@ -1,12 +1,11 @@
 """The delay between an agent's chain calls (config.NetworkConfig rpc_delay,
 <NETWORK>_RPC_DELAY in milliseconds): etny-node.py sleeps rpc_delay / 1000
-seconds in its loops, before most of their chain calls. node/.env, the
-release's defaults, gives polygon_mainnet 200 ms, the delay of every network
+seconds in its loops, before most of their chain calls. networks.ini, the
+release's table, gives polygon_mainnet 200 ms, the delay of every network
 but the bloxberg testnet pair (0). A variable the process's environment
-carries stands before the file's (config loads node/.env with load_dotenv,
-which sets the variables the environment lacks), and the
---<network>_rpc_delay argument before both (config.parse_networks); a
-variable or an argument that is no integer is refused.
+carries stands before the table's value, and the --<network>_rpc_delay
+argument before both (config.parse_networks); a variable or an argument
+that is no integer is refused.
 
 The loops run on an EtnyPoXNode built without __init__ whose chain records
 each read and send and whose sleeps are recorded, not slept; the loop of an
@@ -68,7 +67,7 @@ ARGUMENT = "--polygon_mainnet_rpc_delay"
 ADDRESS = "0x" + "11" * 20
 # The storage ethStorageAddress() of the recorded PoX names.
 STORAGE_CHECKSUM = Web3.to_checksum_address("0x" + "44" * 20)
-# <NETWORK>_RPC_DELAY of node/.env, in milliseconds.
+# RPC_DELAY of each network in networks.ini, in milliseconds.
 DELAYS = {
     "polygon_mainnet": 200,
     "polygon_amoy": 200,
@@ -101,7 +100,7 @@ SCANNED_TO = HEAD - 300
 # createdAt, a minute before it.
 HEAD_TIMESTAMP = 1795178400
 CREATED_AT = HEAD_TIMESTAMP - 60
-# The requests polygon_mainnet's RPC of node/.env,
+# The requests polygon_mainnet's RPC of networks.ini,
 # https://polygon-bor-rpc.publicnode.com, serves an address in 60 s.
 LIMIT = 1200
 # The sleeps an idle node's loop records before its sleep raises Stuck: the
@@ -198,12 +197,9 @@ def posts():
 
 def load(monkeypatch, network, environment=None, arguments=()):
     """The NetworkConfig of `network` that config.parse_networks gives from
-    the command line's `arguments` and an environment holding the variables
-    `environment` and, for the variables it lacks, node/.env's: the helper
-    loads the file into it with load_dotenv, called without override as
-    config.py calls it at import (started runs config.py's own call)."""
+    the command line's `arguments`, an environment holding the variables
+    `environment` and config.network_table."""
     monkeypatch.setattr(os, "environ", dict(environment or {}))
-    config.load_dotenv(NODE / ".env")
     family = network.split("_")[0].upper()
     parser = argparse.ArgumentParser()
     parser.add_argument("--network", nargs="+")
@@ -214,11 +210,10 @@ def load(monkeypatch, network, environment=None, arguments=()):
 
 
 def started(variable=None):
-    """polygon_mainnet's delay in a process started in node/, where
-    config.py's own load of .env runs: the process runs START with the
-    agent's arguments -k (required; the text given is no key) and -n, in
-    this process's environment with POLYGON_MAINNET_RPC_DELAY at `variable`,
-    without the variable for None."""
+    """polygon_mainnet's delay in a process started in node/: the process
+    runs START with the agent's arguments -k (required; the text given is no
+    key) and -n, in this process's environment with POLYGON_MAINNET_RPC_DELAY
+    at `variable`, without the variable for None."""
     environment = {name: value for name, value in os.environ.items() if name != VARIABLE}
     if variable is not None:
         environment[VARIABLE] = variable
@@ -486,7 +481,7 @@ def test_a_variable_of_the_environment_stands_before_the_files(monkeypatch):
     delays = [load(monkeypatch, "polygon_mainnet", environment).rpc_delay
               for environment in ({}, {VARIABLE: "50"}, {VARIABLE: "0"})]
     assert delays == [200, 50, 0]
-    # A variable that is no integer is refused: the file's 200 does not stand
+    # A variable that is no integer is refused: the table's 200 does not stand
     # in for it.
     for text in ("abc", "", "0.2"):
         with pytest.raises(EnvironmentError, match="Invalid integer value for POLYGON_MAINNET_RPC_DELAY"):
@@ -499,7 +494,7 @@ def test_the_argument_stands_before_the_environment_and_the_file(monkeypatch):
                                              ({VARIABLE: "50"}, (ARGUMENT, "0")))]
     assert delays == [200, 350, 350, 0]
     # An argument that is no integer ends the parse: neither the
-    # environment's 50 nor the file's 200 stands in for it.
+    # environment's 50 nor the table's 200 stands in for it.
     with pytest.raises(SystemExit):
         load(monkeypatch, "polygon_mainnet", {VARIABLE: "50"}, (ARGUMENT, "abc"))
 

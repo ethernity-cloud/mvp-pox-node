@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from collections import defaultdict
-from dataclasses import asdict, fields
+from dataclasses import MISSING, asdict, fields
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -117,7 +117,7 @@ BLOCKS["POLYGON_AMOY_POX10_UNSAFE"] = {
     "INTEGRATION_TEST_IMAGES": "ecld-pynithy-amoy-pox10-unsafe,ecld-nodenithy-amoy-pox10-unsafe",
     "TRUSTEDZONE_IMAGES": "ecld-pynithy-amoy-pox10-unsafe:sgx,ecld-nodenithy-amoy-pox10-unsafe:sgx",
 }
-# The NetworkConfig config.parse_networks gives each copy from node/.env.
+# The NetworkConfig config.parse_networks gives each copy from networks.ini.
 LOADED = {
     "bloxberg_testnet_pox10": dict(
         name="bloxberg_testnet_pox10", network_type="MAINNET", rpc_url="https://bloxberg.ethernity.cloud",
@@ -209,8 +209,8 @@ SELECTIONS = [
 REFUSED = [["bloxberg", "polygon"], ["bloxberg", "bloxberg_testnet_pox10"], ["bloxberg_mainnet_pox10"],
            ["polygon_mainnet_pox10"], ["polygon_mainnet_unsafe"], ["bloxberg_testnet_pox10_unsafe_unsafe"], ["pox10"]]
 
-# The program of a process started in node/, where config.py loads .env: it
-# prints the Enclave State Registry config.py names for six networks.
+# The program of a process started in node/: it prints the Enclave State
+# Registry config.py names for six networks.
 ESR_PROGRAM = """
 import sys, types, json
 sys.modules["dependency_manager"] = types.SimpleNamespace(check_dependencies=lambda: None)
@@ -242,11 +242,9 @@ def agent():
 
 def load_all(monkeypatch, networks, environment=None, arguments=()):
     """{name: NetworkConfig} of `networks`, of one family, that
-    config.parse_networks gives from the command line's `arguments` and an
-    environment holding `environment` and, for the variables it lacks,
-    node/.env's."""
+    config.parse_networks gives from the command line's `arguments`, an
+    environment holding `environment` and config.network_table."""
     monkeypatch.setattr(os, "environ", dict(environment or {}))
-    config.load_dotenv(NODE / ".env")
     family = networks[0].split("_")[0].upper()
     parser = argparse.ArgumentParser()
     parser.add_argument("--network", nargs="+")
@@ -262,9 +260,8 @@ def load(monkeypatch, network, environment=None, arguments=()):
 
 def selected(monkeypatch, words):
     """The names config.parse_networks selects for the agent's arguments -k
-    and, unless `words` is None, -n `words`, from node/.env."""
+    and, unless `words` is None, -n `words`, from config.network_table."""
     monkeypatch.setattr(os, "environ", {})
-    config.load_dotenv(NODE / ".env")
     families = list(config.NETWORKS.keys())
     parser = config.parse_arguments(families)
     arguments, _ = parser.parse_known_args(["-k", "none"] + ([] if words is None else ["-n", *words]))
@@ -422,12 +419,14 @@ def test_a_copy_has_no_validator_set_and_the_bloxberg_one_bloxberg_testnets_stat
     assert "POLYGON_AMOY_POX10" not in config.esr_contract_addresses
     assert "POLYGON_AMOY_POX10_UNSAFE" not in config.esr_contract_addresses
     assert "POLYGON_MAINNET" not in config.esr_contract_addresses
+    # No copy or twin has a default of its own for a defaulted field.
+    defaulted = {f.name for f in fields(config.NetworkConfig) if f.default is not MISSING}
     for prefix in ("BLOXBERG_TESTNET_POX10", "POLYGON_AMOY_POX10", "BLOXBERG_TESTNET_POX10_UNSAFE",
                    "POLYGON_AMOY_POX10_UNSAFE"):
-        assert prefix not in config.network_field_defaults
+        assert not defaulted & set(config.network_table[prefix].fields)
 
 
-def test_the_bloxberg_copys_state_registry_has_a_variable_of_its_own():
+def test_no_variable_moves_a_copys_state_registry():
     def started(variables):
         environment = {name: value for name, value in os.environ.items() if "ESR_CONTRACT_ADDRESS" not in name}
         environment.update(variables)
@@ -438,13 +437,11 @@ def test_the_bloxberg_copys_state_registry_has_a_variable_of_its_own():
 
     mainnet = "0x4Bf5cDE3BFD73dd10B707f8B123Ba631D2EBEAD2"
     other = "0x" + "ab" * 20
-    assert started({}) == [BLOXBERG_TESTNET_ESR, BLOXBERG_TESTNET_ESR, mainnet, None, BLOXBERG_TESTNET_ESR, None]
-    assert started({"BLOXBERG_TESTNET_POX10_ESR_CONTRACT_ADDRESS": other}) == [
-        other, BLOXBERG_TESTNET_ESR, mainnet, None, other, None]
-    # ESR_CONTRACT_ADDRESS moves the bloxberg networks that read it, not the
-    # copy or its twin.
-    assert started({"ESR_CONTRACT_ADDRESS": other}) == [BLOXBERG_TESTNET_ESR, other, other, None,
-                                                        BLOXBERG_TESTNET_ESR, None]
+    registries = [BLOXBERG_TESTNET_ESR, BLOXBERG_TESTNET_ESR, mainnet, None, BLOXBERG_TESTNET_ESR, None]
+    assert started({}) == registries
+    assert started({"BLOXBERG_TESTNET_POX10_ESR_CONTRACT_ADDRESS": other}) == registries
+    assert started({"ESR_CONTRACT_ADDRESS": other}) == registries
+    assert started({"POLYGON_AMOY_POX10_ESR_CONTRACT_ADDRESS": other}) == registries
 
 
 def test_the_seed_file_gives_a_copy_and_its_twin_no_gas_figure():

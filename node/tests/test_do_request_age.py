@@ -260,7 +260,6 @@ def test_the_release_file_sets_86400_for_every_network(monkeypatch):
     assert dotenv_values(NODE / ".env")["DO_REQUEST_MAX_AGE_SECONDS"] == "86400"
     assert config.do_request_max_age_seconds_default == 86400
     monkeypatch.setattr(os, "environ", {})
-    config.load_dotenv(NODE / ".env")
     for name in config.available_networks():
         family = name.split("_")[0].upper()
         parser = argparse.ArgumentParser()
@@ -283,9 +282,8 @@ print(" ".join(str(n.do_request_max_age_seconds) for n in config.parse_networks(
 
 def started(variables, *arguments):
     """The do_request_max_age_seconds of polygon_mainnet and polygon_amoy in
-    a process started in node/, where config.py loads .env, with
-    `variables` added to this process's environment and `arguments` after
-    the agent's -k and -n."""
+    a process started in node/ with `variables` added to this process's
+    environment and `arguments` after the agent's -k and -n."""
     environment = {name: value for name, value in os.environ.items() if "DO_REQUEST_MAX_AGE_SECONDS" not in name}
     environment.update(variables)
     done = subprocess.run([sys.executable, "-c", START, "-k", "none", "-n", "polygon_mainnet", "polygon_amoy",

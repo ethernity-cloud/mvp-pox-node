@@ -4,12 +4,11 @@ GAS_PRICE_MEASURE): etny-node.py get_transaction_build, given no fee fields
 of an order, gives a transaction maxFeePerGas int(baseFee * 1.1) plus the
 network's priority fee and raises "Network base fee is too high!" above the
 ceiling, not at it; a network without EIP-1559 is built at its gas price
-whatever its ceiling. node/.env, the release's defaults, gives
+whatever its ceiling. networks.ini, the release's table, gives
 polygon_mainnet 500 gwei over a priority fee of 32 gwei: 308.1 gwei at a
 base fee of 251 gwei, and a base fee up to 425.4 gwei is admitted. A
-variable the process's environment carries stands before the file's (config
-loads node/.env with load_dotenv, which sets the variables the environment
-lacks), and the --<network>_max_fee_per_gas argument before both
+variable the process's environment carries stands before the table's
+value, and the --<network>_max_fee_per_gas argument before both
 (config.parse_networks); a variable or an argument that is no integer is
 refused."""
 import argparse
@@ -31,7 +30,7 @@ GWEI = 10**9
 VARIABLE = "POLYGON_MAINNET_MAX_FEE_PER_GAS"
 ARGUMENT = "--polygon_mainnet_max_fee_per_gas"
 ADDRESS = "0x" + "11" * 20
-# <NETWORK>_MAX_FEE_PER_GAS of node/.env, each in its network's
+# MAX_FEE_PER_GAS of each network in networks.ini, in its network's
 # GAS_PRICE_MEASURE.
 CEILINGS = {
     "polygon_mainnet": 500,
@@ -78,12 +77,9 @@ def agent():
 
 def load(monkeypatch, network, environment=None, arguments=()):
     """The NetworkConfig of `network` that config.parse_networks gives from
-    the command line's `arguments` and an environment holding the variables
-    `environment` and, for the variables it lacks, node/.env's: the helper
-    loads the file into it with load_dotenv, called without override as
-    config.py calls it at import (started runs config.py's own call)."""
+    the command line's `arguments`, an environment holding the variables
+    `environment` and config.network_table."""
     monkeypatch.setattr(os, "environ", dict(environment or {}))
-    config.load_dotenv(NODE / ".env")
     family = network.split("_")[0].upper()
     parser = argparse.ArgumentParser()
     parser.add_argument("--network", nargs="+")
@@ -94,11 +90,11 @@ def load(monkeypatch, network, environment=None, arguments=()):
 
 
 def started(variable=None):
-    """polygon_mainnet's ceiling in a process started in node/, where
-    config.py's own load of .env runs: the process runs START with the
-    agent's arguments -k (required; the text given is no key) and -n, in
-    this process's environment with POLYGON_MAINNET_MAX_FEE_PER_GAS at
-    `variable`, without the variable for None."""
+    """polygon_mainnet's ceiling in a process started in node/: the process
+    runs START with the agent's arguments -k (required; the text given is no
+    key) and -n, in this process's environment with
+    POLYGON_MAINNET_MAX_FEE_PER_GAS at `variable`, without the variable for
+    None."""
     environment = {name: value for name, value in os.environ.items() if name != VARIABLE}
     if variable is not None:
         environment[VARIABLE] = variable
@@ -141,7 +137,7 @@ def test_a_variable_of_the_environment_stands_before_the_files(monkeypatch):
     ceilings = [load(monkeypatch, "polygon_mainnet", environment).max_fee_per_gas
                 for environment in ({}, {VARIABLE: "350"})]
     assert ceilings == [500, 350]
-    # A variable that is no integer is refused: the file's 500 does not stand
+    # A variable that is no integer is refused: the table's 500 does not stand
     # in for it.
     for text in ("abc", "", "500.5"):
         with pytest.raises(EnvironmentError, match="Invalid integer value for POLYGON_MAINNET_MAX_FEE_PER_GAS"):
@@ -154,7 +150,7 @@ def test_the_argument_stands_before_the_environment_and_the_file(monkeypatch):
                                                ({VARIABLE: "350"}, (ARGUMENT, "650")))]
     assert ceilings == [500, 650, 650]
     # An argument that is no integer ends the parse: neither the
-    # environment's 350 nor the file's 500 stands in for it.
+    # environment's 350 nor the table's 500 stands in for it.
     with pytest.raises(SystemExit):
         load(monkeypatch, "polygon_mainnet", {VARIABLE: "350"}, (ARGUMENT, "abc"))
 

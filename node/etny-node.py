@@ -7843,13 +7843,7 @@ if __name__ == '__main__':
     network_names = list(config.NETWORKS.keys())
 
     parser = config.parse_arguments(network_names)
-    args, unknown_args = parser.parse_known_args()
-
-    if unknown_args:
-       # Option names only: the values of the start script's arguments
-       # include the result wallet's private key.
-       config.logger.warning("Ignored unrecognized arguments: "
-                             f"{' '.join(a for a in unknown_args if a.startswith('--'))}")
+    args = config.parse_command_line(parser)
 
     try:
         if config.replication_only:
