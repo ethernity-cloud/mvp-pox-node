@@ -1,19 +1,17 @@
 """utils.result_fields reads fields 12 and 14 of the trustedzone's v5 result
-string (tests/spec/result-v5.json), which _addResultToOrderV2 carries
-verbatim, strictly; utils.result_send_decision holds the result while the
-order's gas wait or the operator's ceiling holds it and abandons it
-RESULT_SEND_GRACE_SECONDS past the deadline (E23)."""
-import json
-import os
-
+string (pox-smart-contract-litvm spec/result-v5.json at SPEC_COMMIT,
+tests/litvm_spec.py; the module skips where no checkout holds the commit),
+which _addResultToOrderV2 carries verbatim, strictly;
+utils.result_send_decision holds the result while the order's gas wait or
+the operator's ceiling holds it and abandons it RESULT_SEND_GRACE_SECONDS
+past the deadline (E23)."""
 import pytest
 
 from constants import RESULT_SEND_GRACE_SECONDS
+from litvm_spec import module_specs
 from utils import result_fields, result_send_decision
 
-FIXTURE = os.path.join(os.path.dirname(__file__), "spec", "result-v5.json")
-with open(FIXTURE, encoding="utf-8") as f:
-    EXAMPLES = json.load(f)["examples"]
+EXAMPLES = module_specs("result-v5.json")["examples"]
 
 NOW = 1_700_000_000
 END = NOW + 600

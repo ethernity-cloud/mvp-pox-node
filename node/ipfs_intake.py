@@ -59,7 +59,8 @@ from utils import looks_like_cid
 
 _PATH = re.compile(r'^/payload/([a-z0-9_]+)/(\d+)/([A-Za-z0-9]+)$')
 
-# IReservationResolver's ERC-165 id (tests/spec/broker-interface-id.json): the
+# IReservationResolver's ERC-165 id (pox-smart-contract-litvm
+# spec/broker-interface-id.json): the
 # XOR of the holderOf(uint256) and handoverOf(uint256) selectors.
 RESOLVER_INTERFACE_ID = bytes.fromhex('3bec051b')
 # What the intake calls on a request owner that is a contract: ERC-165's

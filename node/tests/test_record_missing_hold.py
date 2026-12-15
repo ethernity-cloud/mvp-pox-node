@@ -1,5 +1,5 @@
-"""capability.RecordMissingHold (tests/spec/metadata-keys.md, reason 9
-RecordMissing): after a reason-9 cancel the agent posts no DP request without
+"""capability.RecordMissingHold (pox-smart-contract-litvm spec/metadata-keys.md
+at SPEC_COMMIT, read by tests/litvm_spec.py, reason 9 RecordMissing): after a reason-9 cancel the agent posts no DP request without
 a capability record on that network unless the request names only -unsafe
 trustedzones (capability.unsafe_only, which the validators pass over), posts
 one carrying the record once a record is advertised (the hold cleared), and
@@ -11,14 +11,13 @@ again. capability.cancel_reaction keys the reaction to a cancel on the
 record the cancelled request carried (RecordStore.image_of)."""
 import json
 import re
-from pathlib import Path
 
 import pytest
 
 import capability
+from litvm_spec import spec_text
 from utils import read_cursor, record_key, runnable_trustedzones, write_cursor
 
-SPEC = Path(__file__).resolve().parent / "spec"
 RECORD = {"gflops": 250, "cuv": 4, "t1": 1761724830, "sig_der_hex": "3065AB"}
 ADVERTISED = ("etny-nodenithy-testnet", RECORD)
 CAS = "etny-nodenithy-testnet"
@@ -28,7 +27,7 @@ JOINED = {CAS: "dcap", UNSAFE: "sgx"}
 
 
 def test_the_spec_table_lists_the_agents_reasons():
-    text = (SPEC / "metadata-keys.md").read_text(encoding="utf-8")
+    text = spec_text("metadata-keys.md")
     rows = dict((int(code), name) for code, name in re.findall(r"^\| (\d+) \| `(\w+)` \|", text, re.M))
     assert rows == capability.CANCEL_REASONS
     assert rows[capability.REASON_RECORD_MISSING] == "RecordMissing"

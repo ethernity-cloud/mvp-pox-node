@@ -1,17 +1,17 @@
-"""gas_ledger.relay_plan against tests/spec/session-commits.json: every
+"""gas_ledger.relay_plan against pox-smart-contract-litvm
+spec/session-commits.json at SPEC_COMMIT (tests/litvm_spec.py; the module
+skips where no checkout holds the commit): every
 esr.commit.*.json (a plain task's, the fence's) is relayed as it appears, a
 session.commit.<n>.<key16>.<rn>.json only once a session.output.<seq>.commits
 names it and that etny-so row's receipt is in, one no object names never;
 the 256 cap counts both prefixes."""
 import json
-import os
 
 from constants import ESR_LEDGER_CAP
 from gas_ledger import commit_file_key, relay_plan
+from litvm_spec import module_specs
 
-FIXTURE = os.path.join(os.path.dirname(__file__), "spec", "session-commits.json")
-with open(FIXTURE, encoding="utf-8") as f:
-    SPEC = json.load(f)
+SPEC = module_specs("session-commits.json")
 
 FENCE = SPEC["fence"]["name"]
 ORPHAN = SPEC["orphan"]["name"]

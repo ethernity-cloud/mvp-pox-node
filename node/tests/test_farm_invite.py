@@ -1,18 +1,18 @@
 """broker (PHASE-E-PLAN.md E30, E31, F.3): the farm invitation of
-tests/spec/farm-invite.json parsed from its configuration string and its
-signer recovered with eth_account under the fixture's EIP-712 domain (the
-agent never does this live: the domain is the broker's); the acceptance of
-an announced handover; the refusal record."""
-import json
-from pathlib import Path
-
+pox-smart-contract-litvm spec/farm-invite.json at SPEC_COMMIT
+(tests/litvm_spec.py; the module skips where no checkout holds the commit)
+parsed from its configuration string and its signer recovered with
+eth_account under the fixture's EIP-712 domain (the agent never does this
+live: the domain is the broker's); the acceptance of an announced handover;
+the refusal record."""
 from eth_account import Account
 from eth_account.messages import encode_typed_data
 from eth_utils import keccak
 
 import broker
+from litvm_spec import module_specs
 
-FIXTURE = json.loads((Path(__file__).parent / "spec" / "farm-invite.json").read_text())
+FIXTURE = module_specs("farm-invite.json")
 EXAMPLE = FIXTURE["example"]
 NODE = "0x" + "11" * 20
 FARM = EXAMPLE["farm"]

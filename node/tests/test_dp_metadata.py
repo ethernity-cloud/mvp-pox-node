@@ -1,15 +1,14 @@
 """capability.metadata4 / metadata3 (PHASE-E-PLAN.md E2, C.4): the builders
-reproduce the strings of tests/spec/capability-record.json byte for byte
-from the parsed record, the record's trustedzone first; without a record the
-three keys and the geography alone."""
-import json
+reproduce the strings of pox-smart-contract-litvm spec/capability-record.json
+at SPEC_COMMIT (tests/litvm_spec.py; the module skips where no checkout holds
+the commit) byte for byte from the parsed record, the record's trustedzone
+first; without a record the three keys and the geography alone."""
 import re
-from pathlib import Path
 
 import capability
+from litvm_spec import module_specs, spec_text
 
-SPEC = Path(__file__).parent / "spec"
-FIXTURE = json.loads((SPEC / "capability-record.json").read_text())
+FIXTURE = module_specs("capability-record.json")
 PEER_ID = "12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo"
 RUNNABLE = {"ecld-pynithy-amoy", "ecld-nodenithy-amoy"}
 RECORD_IMAGE = "ecld-nodenithy-amoy"
@@ -104,7 +103,7 @@ def test_no_metadata_value_contains_a_semicolon():
 
 
 def test_the_metadata_keys_examples_equal_the_fixture_values():
-    text = (SPEC / "metadata-keys.md").read_text()
+    text = spec_text("metadata-keys.md")
     examples = re.findall(r"```\n(.*?)\n```", text, re.S)
     assert FIXTURE["metadata4"]["value"] in examples
     assert FIXTURE["metadata3"]["value"] in examples

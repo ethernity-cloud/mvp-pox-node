@@ -367,7 +367,7 @@ in the log). The result of a recorded order is posted with
 Where a network's validators vote on offers, they cancel an offer whose
 record fails a check or whose node's probes deliver below its attested
 GFLOPS, with the reason in `DPRequestCancelled` (1 to 8,
-`node/tests/spec/metadata-keys.md`; the agent logs it by name). The agent
+pox-smart-contract-litvm `spec/metadata-keys.md`; the agent logs it by name). The agent
 reads these cancels for every request of its own, before each add and at
 every idle tick, from a cursor kept in `node/<network>/broker_cursor.json`,
 so a cancel that landed while it was stopped is seen at its start. A reason

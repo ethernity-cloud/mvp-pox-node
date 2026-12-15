@@ -15,9 +15,8 @@ from eth_utils.abi import collapse_if_tuple
 from web3 import Web3
 
 import config
+from litvm_spec import spec_json
 from utils import parse_transaction_bytes_ut
-
-SPEC = Path(__file__).parent / "spec"
 
 # {ABI file: [signature the agent calls or scans]}
 CALLS = {
@@ -188,7 +187,7 @@ def test_the_order_terms_outputs_are_in_the_readers_order():
 
 
 def test_the_resolver_selectors_make_the_fixtures_interface_id():
-    fixture = json.loads((SPEC / "broker-interface-id.json").read_text())
+    fixture = spec_json("broker-interface-id.json")
     found = {sig.partition("(")[0]: sel for sel, sig in selectors(config.resolver_abi_filepath, "function").items()}
     assert {name: "0x" + sel.hex() for name, sel in found.items()} == fixture["resolver"]["selectors"]
     xor = 0
@@ -217,7 +216,7 @@ def signed_result_transaction(abi, order_id, result):
 
 @pytest.mark.parametrize("example", ["plain", "session", "esr", "probed", "transferred", "forced", "replayed"])
 def test_parse_transaction_bytes_ut_yields_the_result_fields_by_position(example):
-    fixture = json.loads((SPEC / "result-v5.json").read_text())
+    fixture = spec_json("result-v5.json")
     case = fixture["examples"][example]
     abi = Path(config.abi_filepath).read_text()
     sender, raw = signed_result_transaction(abi, fixture["constants"]["orderId"], case["result"])

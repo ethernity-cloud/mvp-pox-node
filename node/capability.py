@@ -1,8 +1,8 @@
 """The capability record of a trustedzone's integration test (PHASE-E-PLAN.md
-WS-C, E1-E3, E8, E15, E40; tests/spec/capability-record.json): the two
-integration-bucket objects parsed, the record admitted, persisted per network
-in capability.json, expired, and the DP request's metadata3 and metadata4
-built from it (tests/spec/metadata-keys.md); the validators' cancel reasons
+WS-C, E1-E3, E8, E15, E40; pox-smart-contract-litvm spec/capability-record.json):
+the two integration-bucket objects parsed, the record admitted, persisted per
+network in capability.json, expired, and the DP request's metadata3 and
+metadata4 built from it (pox-smart-contract-litvm spec/metadata-keys.md); the validators' cancel reasons
 and the RecordMissing hold a reason-9 cancel sets."""
 import json
 import os
@@ -59,7 +59,7 @@ CANCEL_REASONS = {
 }
 RETEST_REASONS = frozenset({1, 2, 3, 4, 5, 6, 8, 9})
 # The reason of an offer that carries no capability record and is not passed
-# over (tests/spec/metadata-keys.md): its trustedzones= list names none, names
+# over (pox-smart-contract-litvm spec/metadata-keys.md): its trustedzones= list names none, names
 # a trustedzone that can carry one (without the -unsafe suffix), or the
 # network admits no -unsafe trustedzone.
 REASON_RECORD_MISSING = 9

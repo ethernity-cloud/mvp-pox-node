@@ -1,18 +1,18 @@
 """utils.ledger_rebuild: the ESR ledger pinned by CIDv1 == result field 6 is
 rebuilt, when the staged esr.authorizations.json is ahead of the attested
 ledger (a step cut by the handover window), from the session.commit files
-the staged rows' .commits objects name, in row order (E26); the fixture's
-withCommits step rebuilds to authorizations.afterSteps[0].content and its
-CID, the fence file is never part of it, and a missing record gives a CID
-that does not match, so nothing is pinned."""
+the staged rows' .commits objects name, in row order (E26); the withCommits
+step of pox-smart-contract-litvm spec/session-commits.json at SPEC_COMMIT
+(tests/litvm_spec.py; the module skips where no checkout holds the commit)
+rebuilds to authorizations.afterSteps[0].content and its CID, the fence file
+is never part of it, and a missing record gives a CID that does not match,
+so nothing is pinned."""
 import json
-import os
 
+from litvm_spec import module_specs
 from utils import Storage, ledger_rebuild
 
-FIXTURE = os.path.join(os.path.dirname(__file__), "spec", "session-commits.json")
-with open(FIXTURE, encoding="utf-8") as f:
-    SPEC = json.load(f)
+SPEC = module_specs("session-commits.json")
 
 STEP = SPEC["steps"]["withCommits"]
 CONTENTS = [item["content"] for item in STEP["commitFiles"]]

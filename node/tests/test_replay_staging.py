@@ -5,8 +5,9 @@ signed by another wallet answers nothing, an etny-sw row verifying under
 none of the certificates leaves no wallet and every input replayed, a row
 logged after the bound answers nothing, the set in seq order), with vectors
 built here (eth_account for the rows, cryptography for the P-384
-attestation) and the fixture's replayed example; the certificate walk."""
-import json
+attestation) and the replayed example of pox-smart-contract-litvm
+spec/result-v5.json at SPEC_COMMIT (tests/litvm_spec.py; the tests that read
+a spec file skip where no checkout holds the commit); the certificate walk."""
 from pathlib import Path
 
 from cryptography.hazmat.backends import default_backend
@@ -19,10 +20,7 @@ import broker
 import capability
 import replay
 from constants import RPC_REPLICA_LAG_BLOCKS
-
-RESULT = json.loads((Path(__file__).parent / "spec" / "result-v5.json").read_text())
-FENCE = json.loads((Path(__file__).parent / "spec" / "session-fence.json").read_text())
-RECORD = json.loads((Path(__file__).parent / "spec" / "capability-record.json").read_text())
+from litvm_spec import spec_json
 PREDECESSOR = 4101
 WINDOW = broker.HandoverOf(True, PREDECESSOR, True, 4102, 52_646_900, 52_647_800)
 
@@ -128,8 +126,8 @@ def test_the_task_wallet_is_attested_under_a_registry_certificate():
 
 
 def test_verify_p384_checks_the_fixture_fence_signatures_under_the_trustedzone_key():
-    pem = RECORD["trustedzoneKey"]["publicKeyPem"]
-    for example in FENCE["examples"].values():
+    pem = spec_json("capability-record.json")["trustedzoneKey"]["publicKeyPem"]
+    for example in spec_json("session-fence.json")["examples"].values():
         assert capability.verify_p384(pem, example["signedText"], example["signatureDerHex"])
         assert not capability.verify_p384(pem, example["signedText"] + " ", example["signatureDerHex"])
     assert capability.verify_p384("not a key", "x", "00") is False
@@ -175,8 +173,9 @@ def test_the_set_comes_in_seq_order_and_a_notice_row_answers_too():
 
 
 def test_the_fixture_forced_example_leaves_its_second_input_and_the_successor_answers_it_first():
-    forced = RESULT["examples"]["forced"]["inputs"]
-    replayed = RESULT["examples"]["replayed"]["inputs"]
+    result = spec_json("result-v5.json")
+    forced = result["examples"]["forced"]["inputs"]
+    replayed = result["examples"]["replayed"]["inputs"]
     wallet = forced["taskWallet"].lower()
     outputs = list(enumerate(forced["outputValues"]))
     assert replay.output_row_signer(replay.parse_output_row(forced["outputValues"][0])) == wallet

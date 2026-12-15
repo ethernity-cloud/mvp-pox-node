@@ -1,15 +1,17 @@
-"""capability: the two integration-bucket objects of tests/spec/
-capability-record.json parsed and admitted (PHASE-E-PLAN.md E3, E8, E40),
-the refusals, the expiry and the re-measure bounds."""
+"""capability: the two integration-bucket objects of pox-smart-contract-litvm
+spec/capability-record.json at SPEC_COMMIT (tests/litvm_spec.py; the module
+skips where no checkout holds the commit) parsed and admitted
+(PHASE-E-PLAN.md E3, E8, E40), the refusals, the expiry and the re-measure
+bounds."""
 import json
-from pathlib import Path
 
 import pytest
 
 import capability
 from constants import BENCHMARK_MAX_SECONDS, CU_MAX_GFLOPS, CU_REMEASURE_MARGIN_SECONDS, CU_TTL_SECONDS, CU_VERSION_MIN
+from litvm_spec import module_specs
 
-FIXTURE = json.loads((Path(__file__).parent / "spec" / "capability-record.json").read_text())
+FIXTURE = module_specs("capability-record.json")
 CAPABILITY = FIXTURE["capabilityEtny"]["content"]
 CAPABILITY_TIME = FIXTURE["capabilityTimeEtny"]["content"]
 NODE = FIXTURE["node"]["address"]
