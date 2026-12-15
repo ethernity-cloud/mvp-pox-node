@@ -1,3 +1,58 @@
+v3.8.24
+networks.ini is the table of the networks the agent serves: one section for
+  each of the 15 networks, the installer's menu its numbered sections and
+  polygon_amoy_unsafe the section [POLYGON_AMOY_UNSAFE]. A section holds the
+  network's NETWORK_TYPE, CHAIN_ID, BLOCK_TIME, CONTRACT_ADDRESS,
+  HEARTBEAT_CONTRACT_ADDRESS, IMAGE_REGISTRY_CONTRACT_ADDRESS, TOKEN_NAME,
+  GAS_PRICE_MEASURE, EIP1559, MIDDLEWARE, REWARD_TYPE, NETWORK_FEE,
+  ENCLAVE_FEE, INTEGRATION_TEST_IMAGES and TRUSTEDZONE_IMAGES; its
+  ESR_CONTRACT_ADDRESS, CAS_SESSION_REGISTRY_ADDRESS,
+  VALIDATOR_REGISTRY_ADDRESS and IPFS_ENDPOINTS_ADDRESS where it has them;
+  and its defaults of the operator's settings RPC_URL, RPC_DELAY,
+  MINIMUM_GAS_AT_START, TASK_EXECUTION_PRICE, GAS_PRICE, GAS_LIMIT,
+  MAX_FEE_PER_GAS and MAX_PRIORITY_FEE_PER_GAS, with
+  ESR_RELAY_GAS_BUDGET_WEI 10^18 on polygon_amoy and polygon_amoy_unsafe and
+  LOGS_CHUNK_BLOCKS 3000 on litvm_liteforge and litvm_liteforge_unsafe. The
+  agent reads the file beside node/ in its checkout (config.load_table); a
+  file it cannot read, a line holding ; # a quote or a backslash outside a
+  comment, and a network or a value the file lacks stop the start with
+  "Environment configuration error: <file> ..." naming the line, the
+  section or the network
+a network's operator settings are RPC_URL, RPC_DELAY, MINIMUM_GAS_AT_START,
+  TASK_EXECUTION_PRICE, GAS_PRICE, GAS_LIMIT, MAX_FEE_PER_GAS,
+  MAX_PRIORITY_FEE_PER_GAS, ESR_RELAY_GAS_BUDGET_WEI, LOGS_CHUNK_BLOCKS,
+  DO_REQUEST_MAX_AGE_SECONDS, TIP_PER_CU_HOUR_WEI, ACCEPT_RESERVED,
+  FARM_INVITE and FARM_ACCEPT. Each is read from the argument
+  --<network>_<setting>, which the start script passes for the line
+  <NETWORK>_<SETTING>=<value> of the operator's config, else from the
+  variable <NETWORK>_<SETTING> of the service's environment, else from
+  networks.ini, else from the agent's code
+the settings of no network are read from their variables and arguments,
+  else they are: IPFS_SWARM (--ipfs_swarm) the bootnode
+  ipfs.ethernity.cloud, IPFS_CONNECT_URL (-l) /ip4/127.0.0.1/tcp/5001/http,
+  IPFS_TIMEOUT (-d) 600, IPFS_GATEWAY_URL (--ipfs_gateway_url)
+  https://ipfs.ethernity.cloud, KUBO_URL (-o) the Kubo v0.37.0 linux-amd64
+  release, KUBO_VERSION (-f) 0.36.0, LOG_LEVEL info, SKIP_INTEGRATION_TEST
+  False and DO_REQUEST_MAX_AGE_SECONDS 86400
+every other value of a network is the release's, set by networks.ini
+  alone: the agent defines no argument for it and reads no variable of it,
+  ESR_CONTRACT_ADDRESS, CAS_SESSION_REGISTRY_ADDRESS,
+  VALIDATOR_REGISTRY_ADDRESS, IPFS_ENDPOINTS_ADDRESS and their
+  <NETWORK>_ forms included. A line of one in the operator's config reaches
+  the agent as an argument it does not define, named in the warning
+  "Ignored unrecognized arguments: --<network>_<key>"; a variable of one in
+  the service's environment is named in the warning "Ignored environment
+  variables of values networks.ini sets: <NAME> ...". The warnings name the
+  options and the variables alone, never their values, and the start goes
+  on
+an option is taken by its whole name alone: an option that is a prefix of
+  one the agent defines is an option it does not define
+the agent's version is VERSION of node/version.py, 3.8.24, logged at start
+  ("Initializing Ethernity CLOUD Agent v3.8.24") and sent by the heartbeat
+  as v3.8.24; no variable or argument sets it
+node/.env is not part of the release, and the agent reads no .env file for
+  its configuration
+
 v3.8.23
 an archive the agent fetched (Kubo's get, Kubo's get with archive=true, the
   gateway's ?format=tar and Kubo's release archive) is unpacked only where

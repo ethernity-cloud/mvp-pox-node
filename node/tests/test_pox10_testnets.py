@@ -1,11 +1,11 @@
 """The testnet copies of the mainnets' PoX 1.0 (config.POX10_TESTNETS):
 bloxberg_testnet_pox10, bloxberg mainnet's 1.0 contract code on chain 8995
 beside bloxberg_mainnet and bloxberg_testnet, and polygon_amoy_pox10, Polygon
-mainnet's on Amoy (chain 80002) beside polygon_amoy. node/.env gives each a
-block of the variables its mainnet has: the copy's addresses, token name and
-trustedzones (and, on Amoy, RPC and chain id), every other value the
-mainnet's, NETWORK_TYPE included; and each copy's -unsafe twin a block of the
-copy's values but its -unsafe trustedzones. "all", "auto" and no --network
+mainnet's on Amoy (chain 80002) beside polygon_amoy. networks.ini gives each
+a section of the keys its mainnet's section has: the copy's addresses, token
+name and trustedzones (and, on Amoy, RPC and chain id), every other value the
+mainnet's, NETWORK_TYPE included; and each copy's -unsafe twin a section of
+the copy's values but its -unsafe trustedzones. "all", "auto" and no --network
 select the mainnets and the copies, each copy joined with its twin; "testnet"
 selects bloxberg_testnet_pox10 with its twin; a copy is selected when
 --network names it; "openbeta" and the legacy mainnet names select no copy.
@@ -30,7 +30,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from dotenv import dotenv_values
 from eth_utils import keccak
 from web3 import Web3
 from web3.exceptions import ContractLogicError
@@ -52,7 +51,8 @@ NODE_ADDRESS = Web3.to_checksum_address("0x" + "11" * 20)
 CLIENT = Web3.to_checksum_address("0x" + "22" * 20)
 DP_REQUEST = 7
 
-# The variables of each copy's block in node/.env, without the prefix.
+# The keys and values of each copy's section of networks.ini but the
+# installer's menu keys and the addresses (sections).
 BLOCKS = {
     "BLOXBERG_TESTNET_POX10": {
         "IMAGE_REGISTRY_CONTRACT_ADDRESS": "0x7dBC1b591cc3b7136D863bc7430C6Db50E929665",
@@ -268,20 +268,30 @@ def selected(monkeypatch, words):
     return [network.name for network in config.parse_networks(arguments, parser, families)]
 
 
-def test_the_release_file_holds_exactly_these_variables_for_each_copy_and_twin():
-    file = dotenv_values(NODE / ".env")
+def sections() -> dict:
+    """{shortname: {key: value}} of the sections of networks.ini, read with
+    the keys' case kept, without the installer's menu keys
+    (config.MENU_KEYS) and the addresses (config.ADDRESS_KEYS)."""
+    table = configparser.ConfigParser(interpolation=None)
+    table.optionxform = str
+    table.read(REPOSITORY / "networks.ini", encoding="utf-8")
+    return {table[name]["shortname"]: {key: value for key, value in table[name].items()
+                                       if key not in config.MENU_KEYS and key not in config.ADDRESS_KEYS}
+            for name in table.sections()}
+
+
+def test_the_release_table_holds_exactly_these_values_for_each_copy_and_twin():
+    table = sections()
     for prefix, block in BLOCKS.items():
-        for name, value in block.items():
-            assert file[f"{prefix}_{name}"] == value, f"{prefix}_{name}"
-    # No other variable of the file names a copy or a twin.
-    assert sorted(name for name in file if "POX10" in name) == sorted(
-        f"{prefix}_{name}" for prefix, block in BLOCKS.items() for name in block)
+        assert table[prefix] == block, prefix
+    # No other section names a copy or a twin.
+    assert sorted(shortname for shortname in table if "POX10" in shortname) == sorted(BLOCKS)
 
 
 def test_a_block_holds_the_variables_of_its_mainnets_block():
-    file = dotenv_values(NODE / ".env")
+    table = sections()
     for prefix, mainnet in (("BLOXBERG_TESTNET_POX10", "BLOXBERG_MAINNET"), ("POLYGON_AMOY_POX10", "POLYGON_MAINNET")):
-        assert set(BLOCKS[prefix]) == {name[len(mainnet) + 1:] for name in file if name.startswith(mainnet + "_")}
+        assert set(BLOCKS[prefix]) == set(table[mainnet])
 
 
 def test_a_twins_block_is_its_copys_but_the_trustedzones():
@@ -455,10 +465,9 @@ def test_the_seed_file_gives_a_copy_and_its_twin_no_gas_figure():
         assert gas_profile.load_seed(config.gas_profile_seed_filepath, config.unsafe_twin(name)) == empty
 
 
-def test_the_installers_list_names_each_copy_and_twin_with_the_release_files_rpc_and_gas():
+def test_the_installers_list_names_each_copy_and_twin_with_the_agents_rpc_and_gas():
     listed = configparser.ConfigParser(interpolation=None)
     listed.read(REPOSITORY / "networks.ini", encoding="utf-8")
-    file = dotenv_values(NODE / ".env")
     entries = {listed[section]["shortname"]: (section, listed[section]) for section in listed.sections()}
     assert {shortname.lower() for shortname in entries} <= set(config.available_networks())
     assert [entries[shortname][0] for shortname in ("BLOXBERG_TESTNET_POX10", "POLYGON_AMOY_POX10",
@@ -467,8 +476,8 @@ def test_the_installers_list_names_each_copy_and_twin_with_the_release_files_rpc
     for shortname in ("BLOXBERG_TESTNET_POX10", "POLYGON_AMOY_POX10", "BLOXBERG_TESTNET_POX10_UNSAFE",
                       "POLYGON_AMOY_POX10_UNSAFE"):
         _, entry = entries[shortname]
-        assert entry["RPC_URL"] == file[f"{shortname}_RPC_URL"]
-        assert entry["MINIMUM_GAS_AT_START"] == file[f"{shortname}_MINIMUM_GAS_AT_START"]
+        assert entry["RPC_URL"] == config.network_table[shortname].fields["rpc_url"]
+        assert int(entry["MINIMUM_GAS_AT_START"]) == config.network_table[shortname].fields["minimum_gas_at_start"]
     # The installer cuts a line at ';' or '#' and passes it through xargs,
     # which refuses an apostrophe. Its menu is the numbered sections.
     for shortname, (section, entry) in entries.items():

@@ -1,12 +1,18 @@
 """The release's version (PHASE-E-PLAN.md E39, WS-G): the changelog's top
-entry is the version node/.env carries (config.version, logged at start and
-posted by the heartbeat as v<version>), and the v3.8.0 entry names what an
-operator configures or sees of 3.8.0."""
+entry is version.VERSION, the constant config.version is (logged at start and
+posted by the heartbeat as v<version>), which no variable of the environment
+sets, and each entry names what an operator configures or sees of its
+release."""
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import config
+import version
 
+NODE = Path(__file__).resolve().parents[1]
 CHANGELOG = Path(__file__).resolve().parents[2] / "changelog"
 VERSION_LINE = re.compile(r"^v(\d+\.\d+\.\d+)$")
 
@@ -25,7 +31,34 @@ def entries():
 
 def test_the_changelog_opens_with_the_release():
     top, _ = entries()[0]
-    assert top == "3.8.23"
+    assert top == "3.8.24"
+
+
+def test_the_3824_entry_names_the_table_the_settings_and_the_version():
+    # The entry's text with each line break and indent as one space: the
+    # names and the warnings stand on two lines of the entry.
+    text = " ".join(dict(entries())["3.8.24"].split())
+    for item in ("networks.ini is the table of the networks", "15 networks", "[POLYGON_AMOY_UNSAFE]",
+                 "NETWORK_TYPE", "CHAIN_ID", "BLOCK_TIME", "HEARTBEAT_CONTRACT_ADDRESS",
+                 "IMAGE_REGISTRY_CONTRACT_ADDRESS", "TOKEN_NAME", "GAS_PRICE_MEASURE", "EIP1559", "MIDDLEWARE",
+                 "REWARD_TYPE", "NETWORK_FEE", "ENCLAVE_FEE", "INTEGRATION_TEST_IMAGES", "TRUSTEDZONE_IMAGES",
+                 "ESR_CONTRACT_ADDRESS", "CAS_SESSION_REGISTRY_ADDRESS", "VALIDATOR_REGISTRY_ADDRESS",
+                 "IPFS_ENDPOINTS_ADDRESS", "ESR_RELAY_GAS_BUDGET_WEI 10^18", "LOGS_CHUNK_BLOCKS 3000",
+                 "config.load_table", '"Environment configuration error: <file> ..."',
+                 "RPC_URL, RPC_DELAY, MINIMUM_GAS_AT_START, TASK_EXECUTION_PRICE, GAS_PRICE, GAS_LIMIT, "
+                 "MAX_FEE_PER_GAS, MAX_PRIORITY_FEE_PER_GAS, ESR_RELAY_GAS_BUDGET_WEI, LOGS_CHUNK_BLOCKS, "
+                 "DO_REQUEST_MAX_AGE_SECONDS, TIP_PER_CU_HOUR_WEI, ACCEPT_RESERVED, FARM_INVITE and FARM_ACCEPT",
+                 "--<network>_<setting>", "<NETWORK>_<SETTING>=<value>", "the variable <NETWORK>_<SETTING>",
+                 "else from networks.ini, else from the agent's code", "IPFS_TIMEOUT (-d) 600",
+                 "KUBO_VERSION (-f) 0.36.0", "KUBO_URL (-o) the Kubo v0.37.0", "LOG_LEVEL info",
+                 "SKIP_INTEGRATION_TEST False", "DO_REQUEST_MAX_AGE_SECONDS 86400",
+                 "set by networks.ini alone", "<NETWORK>_ forms",
+                 '"Ignored unrecognized arguments: --<network>_<key>"',
+                 '"Ignored environment variables of values networks.ini sets: <NAME> ..."',
+                 "never their values", "the start goes on", "an option is taken by its whole name alone",
+                 "VERSION of node/version.py, 3.8.24", '"Initializing Ethernity CLOUD Agent v3.8.24"',
+                 "no variable or argument sets it", "node/.env is not part of the release"):
+        assert item in text, item
 
 
 def test_the_3823_entry_names_the_kinds_of_fetched_content():
@@ -305,9 +338,21 @@ def test_the_381_entry_names_the_litvm_rpc_and_the_log_chunk():
         assert item in text, item
 
 
-def test_the_version_file_carries_the_changelogs_top_entry():
+def test_the_version_constant_is_the_changelogs_top_entry():
     top, _ = entries()[0]
-    assert config.version == top
+    assert version.VERSION == top
+    assert config.version is version.VERSION
+
+
+def test_no_variable_of_the_environment_sets_the_version():
+    program = ("import sys, types\n"
+               "sys.modules['dependency_manager'] = types.SimpleNamespace(check_dependencies=lambda: None)\n"
+               "import config\n"
+               "print(config.version)\n")
+    done = subprocess.run([sys.executable, "-c", program], cwd=NODE, env={**os.environ, "VERSION": "9.9.9"},
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == version.VERSION
 
 
 def test_the_380_entry_names_what_the_operator_sees():

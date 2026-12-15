@@ -157,6 +157,48 @@ $ git pull
 $ ./etny-node-installer.sh
 ```
 
+## Configuration
+
+`networks.ini` is the table of the networks the agent serves, one section a
+network: the installer's menu is its numbered sections, and
+`polygon_amoy_unsafe`, no choice of the menu, has the section
+`[POLYGON_AMOY_UNSAFE]`. A section holds, under the key `<SETTING>` of
+`<NETWORK>_<SETTING>`, the network's release facts (`NETWORK_TYPE`,
+`CHAIN_ID`, `BLOCK_TIME`, `CONTRACT_ADDRESS`, `HEARTBEAT_CONTRACT_ADDRESS`,
+`IMAGE_REGISTRY_CONTRACT_ADDRESS`, `TOKEN_NAME`, `GAS_PRICE_MEASURE`,
+`EIP1559`, `MIDDLEWARE`, `REWARD_TYPE`, `NETWORK_FEE`, `ENCLAVE_FEE`,
+`INTEGRATION_TEST_IMAGES`, `TRUSTEDZONE_IMAGES`, and `ESR_CONTRACT_ADDRESS`,
+`CAS_SESSION_REGISTRY_ADDRESS`, `VALIDATOR_REGISTRY_ADDRESS` and
+`IPFS_ENDPOINTS_ADDRESS` where the network has them) and its defaults of the
+operator's settings. The agent reads the file beside `node/` in its
+checkout (`node/config.py` `load_table`); a file it cannot read, a line that
+holds `;`, `#`, a quote or a backslash outside a comment, and a network or a
+value the file lacks stop the start with `Environment configuration error:
+<file> ...`.
+
+The operator's settings of a network are `RPC_URL`, `RPC_DELAY`,
+`MINIMUM_GAS_AT_START`, `TASK_EXECUTION_PRICE`, `GAS_PRICE`, `GAS_LIMIT`,
+`MAX_FEE_PER_GAS`, `MAX_PRIORITY_FEE_PER_GAS`, `ESR_RELAY_GAS_BUDGET_WEI`,
+`LOGS_CHUNK_BLOCKS`, `DO_REQUEST_MAX_AGE_SECONDS`, `TIP_PER_CU_HOUR_WEI`,
+`ACCEPT_RESERVED`, `FARM_INVITE` and `FARM_ACCEPT`. Each is read from the
+argument `--<network>_<setting>` (the start script passes the line
+`<NETWORK>_<SETTING>=<value>` of the operator's `config` as that argument),
+else from the variable `<NETWORK>_<SETTING>` of the service's environment,
+else from `networks.ini`, else from the agent's code. A release fact set by
+the operator changes nothing: its argument is named in the warning `Ignored
+unrecognized arguments: ...` and its variable in the warning `Ignored
+environment variables of values networks.ini sets: ...`, by name alone, and
+the start goes on. The agent takes an option by its whole name alone, never
+by a prefix of it.
+
+The settings of no network are read from their variables and, where they
+have one, their arguments: `IPFS_SWARM` (`--ipfs_swarm`), `IPFS_CONNECT_URL`
+(`-l`), `IPFS_TIMEOUT` (`-d`, 600), `IPFS_GATEWAY_URL`
+(`--ipfs_gateway_url`), `KUBO_URL` (`-o`), `KUBO_VERSION` (`-f`, 0.36.0),
+`LOG_LEVEL` (info), `SKIP_INTEGRATION_TEST` (False) and
+`DO_REQUEST_MAX_AGE_SECONDS` (86400). The agent's version is `VERSION` in
+`node/version.py`.
+
 ## Networks and platforms
 
 `-n`/`--network` names the networks the agent runs (`node/config.py`): the mainnets `bloxberg_mainnet` and `polygon_mainnet`, the testnet copies of their PoX 1.0 `bloxberg_testnet_pox10` and `polygon_amoy_pox10`, the PoX 2.0 testnets `bloxberg_testnet`, `polygon_amoy`, `ethereum_sepolia` and `litvm_liteforge`, `iotex_testnet`, and the `-unsafe` networks `bloxberg_testnet_pox10_unsafe`, `polygon_amoy_pox10_unsafe`, `bloxberg_testnet_unsafe`, `polygon_amoy_unsafe`, `litvm_liteforge_unsafe` and `ethereum_sepolia_unsafe`. The 3.x line of the agent runs PoX 1.0; PoX 2.0 is the 4.x line's. Without `-n`, or with `all` or `auto` (the installer's AUTO), the agent loads the mainnets and the testnet copies of PoX 1.0 (`config.DEFAULT_NETWORKS`), each copy joined with its `-unsafe` twin (`config.with_unsafe_twins`); a twin whose chain, protocol contract or heartbeat contract is not its network's is left out with a warning naming the field (`<twin> does not run with <network>: ...`), and the network runs alone. The legacy name `testnet` loads `bloxberg_testnet_pox10` joined with `bloxberg_testnet_pox10_unsafe`; `openbeta`, `bloxberg` and `polygon` load mainnets, which have no `-unsafe` network. The PoX 2.0 testnets, their `-unsafe` twins and `iotex_testnet` run only when named: a list of network names loads exactly the networks it names, an `-unsafe` network only when it is named.
@@ -189,13 +231,12 @@ The agent runs a copy as it runs the copy's mainnet. The contract answers no
 `pricingVersion()` (`pox=legacy`). `NETWORK_TYPE` is `MAINNET`: a DO
 request's placement waits for the node's turn in a cycle of
 `max(1, nodes // 25)` blocks, the nodes being those the copy's heartbeat
-counts, and the payout line is logged after an order. Every setting of
-`node/.env` but the addresses, the token name, the trustedzones and, on Amoy,
-the RPC and the chain id is the mainnet's: on `polygon_amoy_pox10` the fee
-ceiling is 500 gwei over a priority fee of 32. `bloxberg_testnet_pox10`
-names bloxberg testnet's Enclave State Registry, which its trustedzones bake
-(`BLOXBERG_TESTNET_POX10_ESR_CONTRACT_ADDRESS` sets another);
-`polygon_amoy_pox10` names none.
+counts, and the payout line is logged after an order. Every value of the
+copy's section of `networks.ini` but the addresses, the token name, the
+trustedzones and, on Amoy, the RPC and the chain id is the mainnet's: on
+`polygon_amoy_pox10` the fee ceiling is 500 gwei over a priority fee of 32.
+`bloxberg_testnet_pox10` names bloxberg testnet's Enclave State Registry,
+which its trustedzones bake; `polygon_amoy_pox10` names none.
 
 Since 3.8.21 a copy is run without `-n`, under `all` and `auto`, each
 joined with its `-unsafe` twin, and when `-n` names it; `testnet` runs
@@ -203,7 +244,7 @@ joined with its `-unsafe` twin, and when `-n` names it; `testnet` runs
 names leave the copies out, and a selection that holds `all`, `auto` or
 `openbeta` beside network names takes the word's networks alone. A twin
 (`bloxberg_testnet_pox10_unsafe`, `polygon_amoy_pox10_unsafe`) holds every
-`node/.env` value of its copy, the heartbeat contract included, but the
+value of its copy in `networks.ini`, the heartbeat contract included, but the
 trustedzones: the copy's `-unsafe` ones, registered on the copy's V1 image
 registry. A copy runs from the node's wallet, on the gas the wallet holds on
 the copy's chain, in its own directory `node/<network>/`. The installer
@@ -213,7 +254,7 @@ lists the copies as choices 11 and 12 and their twins as 13 and 14
 ## DO request age (release 3.8.18)
 
 The agent places no order on a DO request created more than
-`DO_REQUEST_MAX_AGE_SECONDS` (86400 in `node/.env`) before the timestamp of
+`DO_REQUEST_MAX_AGE_SECONDS` (86400) before the timestamp of
 the chain's latest block, on every network and whether the request is pinned
 to the node or not; `<NETWORK>_DO_REQUEST_MAX_AGE_SECONDS` or the argument
 `--<network>_do_request_max_age_seconds` sets one network's. A request's
@@ -284,8 +325,8 @@ broker's tick go on; the first advertised record clears it. On a network
 that has not cancelled its offer with reason 9, an agent holding no record
 posts its offer without one.
 
-Settings, per network in `node/.env` or the operator's `config` (every one
-optional; `node/.env.example` documents them all):
+Settings, per network in the operator's `config` (every one optional, read
+as the section "Configuration" says; `node/.env.example` documents them all):
 
 - `<NETWORK>_TIP_PER_CU_HOUR_WEI` (0): the operator's tip in token wei per
   CU-hour, added to the gas the node prices into its offer.

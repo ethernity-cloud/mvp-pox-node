@@ -13,6 +13,8 @@ dependency_manager.check_dependencies()
 import psutil
 from utils import HardwareInfoProvider, UNSAFE_TRUSTEDZONE_SUFFIX
 from minio import Minio
+# The agent's release (node/version.py).
+from version import VERSION as version
 
 # The settings of no network below are each the value of its variable in the
 # process environment, else the value written here.
@@ -27,7 +29,6 @@ handler.setFormatter(formatter)
 logger.addHandler(handler)
 logger.setLevel(logging.DEBUG if log_level == 'debug' else logging.INFO)
 
-version = os.environ.get('VERSION', "LEGACY")
 # The IPFS swarm peers, newline-separated multiaddrs (utils.Storage
 # _swarm_addrs): the bootnode's.
 ipfs_swarm_default = os.environ.get(

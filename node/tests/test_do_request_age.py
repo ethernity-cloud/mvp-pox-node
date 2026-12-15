@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from dotenv import dotenv_values
 from eth_utils import keccak
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
@@ -256,9 +255,10 @@ def test_a_created_at_of_0_is_not_held_and_any_other_implausible_one_unknown():
         do_request_age.boundary(read_word, STORAGE, CLOUD, 1, 2, NOW, DAY)
 
 
-def test_the_release_file_sets_86400_for_every_network(monkeypatch):
-    assert dotenv_values(NODE / ".env")["DO_REQUEST_MAX_AGE_SECONDS"] == "86400"
+def test_the_release_sets_86400_for_every_network(monkeypatch):
     assert config.do_request_max_age_seconds_default == 86400
+    for name, row in config.network_table.items():
+        assert "do_request_max_age_seconds" not in row.fields, name
     monkeypatch.setattr(os, "environ", {})
     for name in config.available_networks():
         family = name.split("_")[0].upper()

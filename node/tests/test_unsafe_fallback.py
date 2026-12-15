@@ -31,7 +31,6 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from dotenv import dotenv_values
 from web3 import Web3
 
 import config
@@ -96,7 +95,9 @@ def handles(monkeypatch, words, environment=None):
 
 
 def file_value(network, field):
-    return dotenv_values(NODE / ".env")[f"{network.upper()}_{field}"]
+    """The value networks.ini gives `network`'s NetworkConfig field `field`
+    (its key)."""
+    return config.network_table[network.upper()].fields[field.lower()]
 
 
 def unsafe_trustedzones(network):
@@ -253,13 +254,11 @@ def test_a_list_naming_a_twin_runs_it_alone_or_joined(monkeypatch, name, twin):
 ])
 def test_a_copys_twin_loads_from_the_release_file_with_the_copys_values_but_its_trustedzones(monkeypatch, copy, twin,
                                                                                               trustedzones):
-    file = dotenv_values(NODE / ".env")
-    copy_block = {name[len(copy) + 1:]: value for name, value in file.items()
-                  if name.startswith(copy.upper() + "_") and not name.startswith(twin.upper() + "_")}
-    twin_block = {name[len(twin) + 1:]: value for name, value in file.items() if name.startswith(twin.upper() + "_")}
-    assert set(twin_block) == set(copy_block)
-    assert {key for key in twin_block if twin_block[key] != copy_block[key]} == {
-        "TRUSTEDZONE_IMAGES", "INTEGRATION_TEST_IMAGES"}
+    copy_row, twin_row = config.network_table[copy.upper()], config.network_table[twin.upper()]
+    assert set(twin_row.fields) == set(copy_row.fields)
+    assert {key for key in twin_row.fields if twin_row.fields[key] != copy_row.fields[key]} == {
+        "trustedzone_images", "integration_test_images"}
+    assert twin_row.addresses == copy_row.addresses
     loaded = handles(monkeypatch, [twin])[twin]
     alone = handles(monkeypatch, [copy])[copy]
     differing = {field for field in vars(loaded) if getattr(loaded, field) != getattr(alone, field)}
@@ -942,10 +941,9 @@ def test_the_installers_auto_writes_the_networks_the_agents_auto_runs_and_the_ga
     gas = [int(line.split(":")[1]) for line in written.splitlines() if line.strip().startswith("minimum_gas_at_start:")]
     assert shortnames == AUTO_SHORTNAMES
     assert dict(zip(shortnames, rpcs)) == AUTO_RPC
-    file = dotenv_values(NODE / ".env")
     for shortname, rpc, minimum in zip(shortnames, rpcs, gas):
-        assert rpc == file[f"{shortname}_RPC_URL"], shortname
-        assert minimum == int(file[f"{shortname}_MINIMUM_GAS_AT_START"]), shortname
+        assert rpc == config.network_table[shortname].fields["rpc_url"], shortname
+        assert minimum == config.network_table[shortname].fields["minimum_gas_at_start"], shortname
     # The agent's AUTO runs these networks, the copies with their twins, on
     # the copies' RPC and gas.
     selected = handles(monkeypatch, ["AUTO"])

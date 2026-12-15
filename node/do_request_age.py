@@ -4,9 +4,9 @@ Every DO request stores createdAt, uint32 of the timestamp of the block that
 added it, and no getter of the PoX returns it: the agent reads it with
 eth_getStorageAt from the contract that holds doRequestsList. Where the PoX
 answers ethStorageAddress(), that is the storage contract it names, laid out
-as CLOUD (EthernityCloudStorage, behind every PoX of node/.env but bloxberg
-mainnet's and bloxberg_testnet_pox10's); where it does not, the PoX itself,
-laid out as V05 (bloxberg mainnet's PoX 1.0 and bloxberg_testnet_pox10's,
+as CLOUD (EthernityCloudStorage, behind every PoX of networks.ini but
+bloxberg mainnet's and bloxberg_testnet_pox10's); where it does not, the PoX
+itself, laid out as V05 (bloxberg mainnet's PoX 1.0 and bloxberg_testnet_pox10's,
 the testnet copy of its code: each proxy holds its storage). A layout is
 taken once its length slot and its newest request's createdAt are plausible
 (bind).
