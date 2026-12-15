@@ -35,17 +35,15 @@ choose_network() {
     declare -a selected_gas_at_start
 
 
-    # Function to trim whitespace
-    trim() {
-        local var="$*"
-        var="${var#"${var%%[![:space:]]*}"}"   # Remove leading whitespace
-        var="${var%"${var##*[![:space:]]}"}"   # Remove trailing whitespace
-        echo -n "$var"
-    }
-
-    # Parse the ini file
+    # Parse the ini file: its section lines and the five keys of the menu.
+    # Every other line, leading white space aside, is passed over before any
+    # command runs for it: it holds a value the agent alone reads.
     current_section=""
     while IFS= read -r line || [ -n "$line" ]; do
+        case "${line#"${line%%[![:space:]]*}"}" in
+            \[*|name=*|shortname=*|description=*|RPC_URL=*|MINIMUM_GAS_AT_START=*) ;;
+            *) continue ;;
+        esac
         # Remove comments and trim
         line=$(echo "$line" | sed 's/[;#].*$//' | xargs)
         [[ -z "$line" ]] && continue
@@ -56,9 +54,12 @@ choose_network() {
         fi
 
         if [[ "$current_section" =~ ^[0-9]+$ ]]; then
-            key=$(echo "$line" | cut -d'=' -f1)
-            value=$(echo "$line" | cut -d'=' -f2-)
-            value=$(trim "$value")
+            # The text before the first '=' and the text after it, without
+            # the white space at its ends; a line without '=' is both.
+            key="${line%%=*}"
+            value="${line#*=}"
+            value="${value#"${value%%[![:space:]]*}"}"
+            value="${value%"${value##*[![:space:]]}"}"
 
             if [[ "$key" == "name" ]]; then
                 networks["$current_section"]="$value"

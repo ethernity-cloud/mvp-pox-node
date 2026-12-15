@@ -56,6 +56,9 @@ at every start the agent checks that each package node/dependency_manager.py
   pins (psutil, minio, web3, bs4, cryptography) stands at its version,
   installs one that is missing or at another version and starts again;
   python-dotenv is none of them
+etny-node-installer.sh reads from networks.ini the section lines and the
+  keys of its menu alone (name, shortname, description, RPC_URL and
+  MINIMUM_GAS_AT_START); its menu lists the numbered sections
 
 v3.8.23
 an archive the agent fetched (Kubo's get, Kubo's get with archive=true, the

@@ -59,7 +59,9 @@ def test_the_3824_entry_names_the_table_the_settings_and_the_version():
                  "VERSION of node/version.py, 3.8.24", '"Initializing Ethernity CLOUD Agent v3.8.24"',
                  "no variable or argument sets it", "node/.env is not part of the release",
                  "at every start the agent checks that each package node/dependency_manager.py pins (psutil, minio, "
-                 "web3, bs4, cryptography) stands at its version", "python-dotenv is none of them"):
+                 "web3, bs4, cryptography) stands at its version", "python-dotenv is none of them",
+                 "etny-node-installer.sh reads from networks.ini the section lines and the keys of its menu alone "
+                 "(name, shortname, description, RPC_URL and MINIMUM_GAS_AT_START)"):
         assert item in text, item
 
 

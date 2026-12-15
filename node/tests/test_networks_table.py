@@ -94,9 +94,9 @@ IOTEX_SECTION_START = "[5]\n"
 
 def installer_reading() -> str:
     """The lines of etny-node-installer.sh choose_network that read
-    networks.ini: its trim function and its loop over the file's lines."""
+    networks.ini: its loop over the file's lines."""
     lines = INSTALLER.read_text(encoding="utf-8").splitlines()
-    start = lines.index("    # Function to trim whitespace")
+    start = [index for index, line in enumerate(lines) if line.startswith("    # Parse the ini file")][0]
     end = lines.index('    done < "$ini_file"', start)
     return "\n".join(lines[start:end + 1])
 
@@ -266,9 +266,10 @@ def test_a_section_lacking_a_release_fact_or_a_field_without_a_default_is_refuse
 
 def test_the_installer_reads_the_menu_it_read_at_7e46eaa(bash, tmp_path):
     reading = installer_reading()
-    # The installer's rule: a line cut at ';' or '#' and passed through
-    # xargs, the numbered sections alone, five keys.
-    for line in ("""line=$(echo "$line" | sed 's/[;#].*$//' | xargs)""",
+    # The installer's rule: the section lines and the five keys alone, each
+    # cut at ';' or '#' and passed through xargs; the numbered sections alone.
+    for line in ("""\\[*|name=*|shortname=*|description=*|RPC_URL=*|MINIMUM_GAS_AT_START=*) ;;""",
+                 """line=$(echo "$line" | sed 's/[;#].*$//' | xargs)""",
                  """if [[ "$current_section" =~ ^[0-9]+$ ]]; then""",
                  """if [[ "$key" == "name" ]]; then""", """elif [[ "$key" == "shortname" ]]; then""",
                  """elif [[ "$key" == "description" ]]; then""", """elif [[ "$key" == "RPC_URL" ]]; then""",
@@ -276,7 +277,7 @@ def test_the_installer_reads_the_menu_it_read_at_7e46eaa(bash, tmp_path):
         assert line in reading, line
     table_with(tmp_path, table_text())
     program = MENU_PROGRAM.format(reading=reading).encode("utf-8")
-    done = subprocess.run([bash, "-s"], input=program, cwd=tmp_path, capture_output=True, timeout=600)
+    done = subprocess.run([bash, "-s"], input=program, cwd=tmp_path, capture_output=True, timeout=120)
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     menu = [tuple(line.split("|")) for line in done.stdout.decode("utf-8").splitlines()]
     assert menu == MENU_7E46EAA
