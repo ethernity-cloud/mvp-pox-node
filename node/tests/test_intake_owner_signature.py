@@ -5,9 +5,7 @@ between committing an input's row and uploading its bytes, and the row
 without bytes held their sessions until the deadline). The owner is the
 request's downer, or the holder a downer answering ERC-165 for
 IReservationResolver names through holderOf (PHASE-E-PLAN.md F.8, E36)."""
-import json
 import logging
-from pathlib import Path
 from types import SimpleNamespace
 
 from eth_account import Account
@@ -17,9 +15,9 @@ from web3.exceptions import ContractLogicError
 
 from ipfs_intake import (IntakeLedger, NO_HOLDER, OWNER_SIGNED_PAYLOADS_PER_REQUEST, PayloadIntake,
                          RESOLVER_INTERFACE_ID, owner_signature_message, signed_by)
+from litvm_spec import spec_json
 
 MESSAGE = owner_signature_message("bloxberg_testnet", 4935)
-SPEC = Path(__file__).parent / "spec" / "broker-interface-id.json"
 CID = "Qm" + "a" * 44
 NETWORK = "polygon_amoy"
 REQUEST = 77
@@ -93,7 +91,7 @@ def lodge(one, account):
 
 
 def test_the_resolver_interface_id_is_the_specs():
-    spec = json.loads(SPEC.read_text())
+    spec = spec_json("broker-interface-id.json")
     assert "0x" + RESOLVER_INTERFACE_ID.hex() == spec["resolver"]["interfaceId"]
 
 

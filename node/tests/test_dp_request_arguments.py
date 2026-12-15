@@ -5,7 +5,9 @@ fixture's two metadata strings, by the signature the PoX's VERSION() names
 contract unchanged; the argument lists match the bundled ABI; each metadata
 string within DP_METADATA_MAX_BYTES for the longest trustedzones list;
 utils.metadata_key / record_key tie a request's metadata4 to the record it
-carries."""
+carries. The record is pox-smart-contract-litvm spec/capability-record.json at
+SPEC_COMMIT (tests/litvm_spec.py; the module skips where no checkout holds the
+commit)."""
 import json
 from pathlib import Path
 
@@ -17,11 +19,11 @@ import bench_record
 import capability
 import config
 import pox20
+from litvm_spec import module_specs
 from utils import (DP_ADD_LEGACY, DP_ADD_V2, DP_ADD_V2_EPC, DP_METADATA_MAX_BYTES, DP_REQUEST_PROTOCOL,
                    dp_request_arguments, metadata_key, record_key)
 
-SPEC = Path(__file__).parent / "spec"
-FIXTURE = json.loads((SPEC / "capability-record.json").read_text())
+FIXTURE = module_specs("capability-record.json")
 PEER_ID = "12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo"
 RUNNABLE = {"ecld-pynithy-amoy", "ecld-nodenithy-amoy"}
 RECORD_IMAGE = "ecld-nodenithy-amoy"

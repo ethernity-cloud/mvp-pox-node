@@ -1,8 +1,9 @@
 """The stored result's grammar (MATCHING-SYNC-PLAN.md A11; OD11 A and the
 agent's (a); pox-smart-contract-litvm spec/matching.md section 17 "The
 stored result" at 2f600f6, the grammar of 52e36e0): utils.stored_result_status
-reads each of the 53 stored vectors of spec/matching/result-fields.json,
-regenerated at 2f600f6 over v6 strings, as PoxMatching's decoder
+reads each of the 53 stored vectors of spec/result-fields.json at SPEC_COMMIT
+2f600f6c (tests/litvm_spec.py; the module skips where no checkout holds the
+commit), regenerated at 2f600f6 over v6 strings, as PoxMatching's decoder
 does, and the stored strings of its accepted and refused vectors as decoded
 with their codes; utils.canonical_transaction_text brings the three
 spellings of the same bytes the grammar refuses (no 0x, 0X, upper-case
@@ -11,16 +12,16 @@ etny-node.py stores the result in that form on a network with matching,
 logs one the grammar does not decode before it is sent, and stores the
 trustedzone's text as it stands elsewhere."""
 import importlib.util
-import json
 import logging
 from pathlib import Path
 
 import pytest
 
+from litvm_spec import module_specs
 from utils import canonical_transaction_text, stored_result_status
 
 NODE = Path(__file__).resolve().parents[1]
-FIELDS = json.loads((Path(__file__).parent / "spec" / "matching" / "result-fields.json").read_text())
+FIELDS = module_specs("result-fields.json")
 ORDER = FIELDS["transaction"]["orderId"]
 STORED = {v["name"]: v for v in FIELDS["stored"]}
 CID = FIELDS["transaction"]["cid"]

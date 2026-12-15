@@ -1,22 +1,22 @@
 """Timed records built for the tests from the fixtures' test keys
-(tests/spec/capability-record.json validator.privateKey, the secp256k1 key a
-seated validator signs time statements with; bench-record.json probeKey,
-the P-384 key that stands for a probe's): the two GET /validator/time
+(pox-smart-contract-litvm spec/capability-record.json validator.privateKey,
+the secp256k1 key a seated validator signs time statements with;
+spec/bench-record.json probeKey, the P-384 key that stands for a probe's),
+read at SPEC_COMMIT by tests/litvm_spec.py (a module that imports this one
+skips where no checkout holds the commit): the two GET /validator/time
 answers of a record signed over the statement the reader rebuilds, the
 trustedzone record line carrying them, and the bench line signed under the
 probe key."""
 import json
-from pathlib import Path
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from eth_keys import keys
 
 import capability
+from litvm_spec import module_specs
 
-SPEC = Path(__file__).parent / "spec"
-RECORD = json.loads((SPEC / "capability-record.json").read_text())
-BENCH = json.loads((SPEC / "bench-record.json").read_text())
+RECORD, BENCH = module_specs("capability-record.json", "bench-record.json")
 CHAIN_ID = RECORD["network"]["chainId"]
 POX = RECORD["network"]["pox"]
 REGISTRY = RECORD["network"]["validatorRegistry"]

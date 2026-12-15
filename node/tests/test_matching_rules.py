@@ -7,17 +7,15 @@ mandated with its two settings, the full-window test on the shared
 fixture's windows, the correction list sent at most once an hour, the
 higher gas price in full blocks, the rewards wallet and the farm step, the
 local list of images and its skip, the 10 minutes of fetching and the
-proof's hints."""
-import json
-from pathlib import Path
-
+proof's hints. pox-smart-contract-litvm spec/matching-rank.json is read at
+SPEC_COMMIT (tests/litvm_spec.py; the tests that read it skip where no
+checkout holds the commit)."""
 import pytest
 
 import matching
 import matching_rules as rules
+from litvm_spec import spec_json
 
-SPEC = Path(__file__).parent / "spec" / "matching"
-RANK = json.loads((SPEC / "matching-rank.json").read_text())
 NODE = "0x8fd495ceeb1bc3345e6729c491b70ea3679ca429"
 OTHER = "0x" + "22" * 20
 WALLET = "0x" + "33" * 20
@@ -145,7 +143,7 @@ def every_period():
         elif isinstance(value, list):
             for inner in value:
                 walk(inner)
-    walk(RANK)
+    walk(spec_json("matching-rank.json"))
     return found
 
 
@@ -325,15 +323,15 @@ def test_the_fill_cuts_the_count_only_for_a_node_mandated_before():
 
 # --------------------------------------------------------- the full blocks
 
-@pytest.mark.parametrize("case", RANK["windows"], ids=[w["name"] for w in RANK["windows"]])
-def test_the_full_window_test_of_the_shared_fixture(case):
-    p = case["parameters"]
-    if case["kind"] == 4:
-        window = rules.block_window(case["blocks"], case["fromBlock"], case["toBlock"])
-    else:
-        window = rules.time_window(case["blocks"], case["end"], p["fullWindowSeconds"])
-    assert [b["number"] for b in window] == case["expected"]["inWindow"]
-    assert rules.window_full(window, p["fullBlockPercent"]) is case["expected"]["full"]
+def test_the_full_window_test_of_the_shared_fixture():
+    for case in spec_json("matching-rank.json")["windows"]:
+        p = case["parameters"]
+        if case["kind"] == 4:
+            window = rules.block_window(case["blocks"], case["fromBlock"], case["toBlock"])
+        else:
+            window = rules.time_window(case["blocks"], case["end"], p["fullWindowSeconds"])
+        assert [b["number"] for b in window] == case["expected"]["inWindow"], case["name"]
+        assert rules.window_full(window, p["fullBlockPercent"]) is case["expected"]["full"], case["name"]
 
 
 def test_the_price_doubles_at_each_full_block_up_to_the_ceiling():

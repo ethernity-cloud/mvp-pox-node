@@ -2,20 +2,20 @@
 pox-smart-contract-litvm 2f600f6 spec/matching.md section 17;
 MATCHING-SYNC-PLAN.md C02): the three fields after the fifteen of v5,
 landedAt, ranUntil and slClass, read on every accepted vector of
-spec/matching/result-fields.json with its values and on no refused one; a
+spec/result-fields.json (read at SPEC_COMMIT 2f600f6c by tests/litvm_spec.py;
+the module skips where no checkout holds the commit) with its values and on
+no refused one; a
 v6 result's task code, commits and gas read as a v5 one's; a result of
 twenty fields or more (the round's writers' and every session status's) read
 as one of eighteen, fields 18 and 19 not read; and the task table with the
 codes of 3.19 (MATCHING-DESIGN.md 7.16)."""
-import json
-from pathlib import Path
-
 import pytest
 
+from litvm_spec import module_specs
 from models import ResultStatus
 from utils import result_end_fields, result_fields
 
-FIELDS = json.loads((Path(__file__).parent / "spec" / "matching" / "result-fields.json").read_text())
+FIELDS = module_specs("result-fields.json")
 
 
 @pytest.mark.parametrize("case", FIELDS["accepted"], ids=[c["name"] for c in FIELDS["accepted"]])

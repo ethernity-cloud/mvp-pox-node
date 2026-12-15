@@ -277,7 +277,7 @@ in the log). The result of a recorded order is posted with
 Where a network's validators vote on offers, they cancel an offer whose
 record fails a check or whose node's probes deliver below its attested
 GFLOPS, with the reason in `DPRequestCancelled` (1 to 8,
-`node/tests/spec/metadata-keys.md`; the agent logs it by name). The agent
+pox-smart-contract-litvm `spec/metadata-keys.md`; the agent logs it by name). The agent
 reads these cancels for every request of its own, before each add and at
 every idle tick, from a cursor kept in `node/<network>/broker_cursor.json`,
 so a cancel that landed while it was stopped is seen at its start. A reason
@@ -341,7 +341,7 @@ leave the network as before, a PoX 1.0 network keeping its rotation.
 - It keeps a copy of the roll in memory only (`matching.py`), rebuilt at
   every start by one paged scan and fed from PoxMatching's `Beat`,
   `Announced`, `Left` and `Skipped` logs, and ranks itself on it with the rule
-  of `spec/matching.md` (copies in `node/tests/spec/matching/`).
+  of pox-smart-contract-litvm `spec/matching.md`.
 - It sends one heartbeat per slot of PoxMatching's `slotSeconds` (one an hour
   on a testnet, two a day on a mainnet) at an offset its address gives, to
   PoxMatching alone; the offer's refresh comes first when it has expired, an

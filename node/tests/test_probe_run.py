@@ -1,6 +1,7 @@
 """The node's memory probe run (MATCHING-SYNC-PLAN.md B02; OD17 A, OD20 A,
-OD22 A; pox-smart-contract-litvm 2f600f6 spec/bench-record.json inputs,
-session, identity): probe_run finds a size's probe in the newest
+OD22 A; pox-smart-contract-litvm spec/bench-record.json inputs, session,
+identity, read at SPEC_COMMIT 2f600f6c by tests/litvm_spec.py; the module
+skips where no checkout holds the commit): probe_run finds a size's probe in the newest
 ECImageRegistryV4 default release that lists the size and the image the
 registry holds under the size's name, tries the listed sizes largest first
 and keeps the first admitted record, and writes only the node's three
@@ -22,10 +23,10 @@ from web3 import exceptions
 import bench_record
 import capability
 import probe_run
+from litvm_spec import module_specs, spec_json
 
 NODE = Path(__file__).resolve().parents[1]
-SPEC = Path(__file__).parent / "spec"
-BENCH = json.loads((SPEC / "bench-record.json").read_text())
+BENCH = module_specs("bench-record.json")
 LISTED = b"\x11" * 32
 NONE = b"\x00" * 32
 PATTERN = "ecld-probe-amoy-{size}g"
@@ -326,6 +327,6 @@ def test_the_bundled_registry_abi_holds_the_v4_release_reads():
     assert [i["type"] for i in names["probeMrenclave"]["inputs"]] == ["uint256", "uint8"]
     assert names["probeMrenclave"]["outputs"][0]["type"] == "bytes32"
     assert names["defaultReleaseCount"]["outputs"][0]["type"] == "uint256"
-    selectors = json.loads((SPEC / "abi-selectors.json").read_text())["entries"]
+    selectors = spec_json("abi-selectors.json")["entries"]
     listed = {e["signature"] for e in selectors if e["abi"] == "IECImageRegistryV4.json"}
     assert {"probeMrenclave(uint256,uint8)", "defaultReleaseCount()"} <= listed

@@ -18,11 +18,10 @@ import pytest
 import config
 import gas_profile
 from constants import GAS_PROFILE_ALPHA
+from litvm_spec import spec_json
 
 AMOY = {"dpRequest": 1158938, "placement": 681380, "startedRow": 110101}
 MEASURED = json.loads((Path(__file__).parent / "gas_seed_measured.json").read_text())
-BENCH = json.loads((Path(__file__).parent / "spec" / "bench-record.json").read_text())
-RECORD = json.loads((Path(__file__).parent / "spec" / "capability-record.json").read_text())
 
 
 def receipt_1559(gas_used, status=1):
@@ -122,11 +121,16 @@ def test_the_seed_file_carries_the_measured_dp_add_of_two_records():
 
 
 def test_the_measured_strings_are_the_fixtures_two_and_one_records():
+    """The two records are pox-smart-contract-litvm spec/bench-record.json and
+    spec/capability-record.json at SPEC_COMMIT (tests/litvm_spec.py; skipped
+    where no checkout holds the commit)."""
+    bench = spec_json("bench-record.json")
+    record = spec_json("capability-record.json")
     sizes = MEASURED["metadataBytes"]
-    assert sizes["twoRecords"] == {"metadata3": len(BENCH["metadata3"]["value"].encode()),
-                                   "metadata4": len(BENCH["metadata4"]["value"].encode())}
-    assert sizes["oneRecord"] == {"metadata3": len(RECORD["metadata3"]["value"].encode()),
-                                  "metadata4": len(RECORD["metadata4"]["value"].encode())}
+    assert sizes["twoRecords"] == {"metadata3": len(bench["metadata3"]["value"].encode()),
+                                   "metadata4": len(bench["metadata4"]["value"].encode())}
+    assert sizes["oneRecord"] == {"metadata3": len(record["metadata3"]["value"].encode()),
+                                  "metadata4": len(record["metadata4"]["value"].encode())}
     rules = MEASURED["ruleSets"]
     assert rules["default"]["twoRecords"] - rules["default"]["oneRecord"] == 569576
     assert rules["istanbul"]["twoRecords"] - rules["istanbul"]["oneRecord"] == 517076

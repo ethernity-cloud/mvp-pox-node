@@ -1,9 +1,8 @@
 """matching (MATCHING-DESIGN.md 4.4, 4.5, 7.5; D183, D191, D198): the ranking
 rule on a copy of the roll, the EPC filter and fit included, against the
-shared fixtures of pox-smart-contract-litvm spec/ at 2f600f6 (ranking.json
-871f3429, matching-rank.json 2ece369d, matching.md fb8dbe67, result-fields.json
-67318ca6; test_spec_manifest.py compares the copies with the source
-commit). spec/ranking.json holds, per ranking case, the inputs the
+shared fixtures of pox-smart-contract-litvm spec/ at SPEC_COMMIT 2f600f6c
+(tests/litvm_spec.py; the module skips where no checkout holds the commit).
+spec/ranking.json holds, per ranking case, the inputs the
 copy holds and the reader's answers on them (candidates read from the top
 of the roll and on with `beyond`, each eligible entry with the band and the
 index of its place, and each roll node's turnOf in one page): the port's
@@ -14,15 +13,13 @@ template bit, the image key, the list hash, the matching count, the stop
 band, the mandated sequence, each listed node's mandate and first allowed
 step, and the steps of the case's blocks."""
 import json
-from pathlib import Path
 
 import pytest
 
 import matching
+from litvm_spec import module_specs
 
-SPEC = Path(__file__).parent / "spec" / "matching"
-RANKING = json.loads((SPEC / "ranking.json").read_text())
-RANK = json.loads((SPEC / "matching-rank.json").read_text())
+RANKING, RANK = module_specs("ranking.json", "matching-rank.json")
 
 
 # ------------------------------------------------------------- the inputs

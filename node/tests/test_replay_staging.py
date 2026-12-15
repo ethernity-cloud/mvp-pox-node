@@ -7,9 +7,10 @@ logged after the bound answers nothing, the set in seq order), with vectors
 built here (eth_account for the rows, cryptography for the P-384
 attestation) and the fixture's replayed example; the attestation's form by
 network kind (MATCHING-SYNC-PLAN.md C03; OD10 B; reserved-prefixes.json at
-pox-smart-contract-litvm 2f600f6); the certificate walk."""
+pox-smart-contract-litvm 2f600f6); the certificate walk. The spec files are
+read at SPEC_COMMIT by tests/litvm_spec.py; the module skips where no
+checkout holds the commit."""
 import hashlib
-import json
 from pathlib import Path
 
 import pytest
@@ -23,11 +24,10 @@ import broker
 import capability
 import replay
 from constants import RPC_REPLICA_LAG_BLOCKS
+from litvm_spec import module_specs
 
-RESULT = json.loads((Path(__file__).parent / "spec" / "result-v5.json").read_text())
-FENCE = json.loads((Path(__file__).parent / "spec" / "session-fence.json").read_text())
-RECORD = json.loads((Path(__file__).parent / "spec" / "capability-record.json").read_text())
-PREFIXES = json.loads((Path(__file__).parent / "spec" / "reserved-prefixes.json").read_text())
+RESULT, FENCE, RECORD, PREFIXES = module_specs("result-v5.json", "session-fence.json", "capability-record.json",
+                                               "reserved-prefixes.json")
 PREDECESSOR = 4101
 WINDOW = broker.HandoverOf(True, PREDECESSOR, True, 4102, 52_646_900, 52_647_800)
 

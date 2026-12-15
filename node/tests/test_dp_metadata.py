@@ -1,19 +1,18 @@
 """capability.metadata4 / metadata3 (PHASE-E-PLAN.md E2, C.4): the builders
-reproduce the strings of tests/spec/capability-record.json byte for byte
-from the parsed record, the record's trustedzone first; without a record the
-three keys and the geography alone; with the bench record's pb keys after
-them, the strings of tests/spec/bench-record.json, and the key of the two
-records a request carries."""
-import json
+reproduce the strings of pox-smart-contract-litvm spec/capability-record.json
+at SPEC_COMMIT (tests/litvm_spec.py; the module skips where no checkout holds
+the commit) byte for byte from the parsed record, the record's trustedzone
+first; without a record the three keys and the geography alone; with the
+bench record's pb keys after them, the strings of spec/bench-record.json, and
+the key of the two records a request carries."""
 import re
-from pathlib import Path
 
 import bench_record
 import capability
+from litvm_spec import module_specs, spec_text
 from utils import record_key
 
-SPEC = Path(__file__).parent / "spec"
-FIXTURE = json.loads((SPEC / "capability-record.json").read_text())
+FIXTURE, BENCH = module_specs("capability-record.json", "bench-record.json")
 PEER_ID = "12D3KooWQYhTNQdmr3ArTeUHRYzFg94BKyTkoWBDWez9kSCVe2Xo"
 RUNNABLE = {"ecld-pynithy-amoy", "ecld-nodenithy-amoy"}
 RECORD_IMAGE = "ecld-nodenithy-amoy"
@@ -107,9 +106,6 @@ def test_no_metadata_value_contains_a_semicolon():
         assert ";" not in str(found[key])
 
 
-BENCH = json.loads((SPEC / "bench-record.json").read_text())
-
-
 def bench():
     found, reason = bench_record.bench_record_from(
         BENCH["probeEtny"]["content"], BENCH["probeTimeEtny"]["content"], BENCH["probeKey"]["sizeGib"],
@@ -145,7 +141,7 @@ def test_the_requests_key_names_both_records_and_either_changing_it():
 
 
 def test_the_metadata_keys_examples_equal_the_fixture_values():
-    text = (SPEC / "metadata-keys.md").read_text()
+    text = spec_text("metadata-keys.md")
     examples = re.findall(r"```\n(.*?)\n```", text, re.S)
     assert FIXTURE["metadata4"]["value"] in examples
     assert FIXTURE["metadata3"]["value"] in examples

@@ -17,14 +17,13 @@ from web3 import Web3
 
 import config
 import matching_node
+from litvm_spec import spec_json
 from utils import parse_transaction_bytes_ut
 
-SPEC = Path(__file__).parent / "spec"
 # The contract repository beside this one, and the commit node/matching.abi
 # and node/match_reader.abi are copied from (MATCHING-SYNC-PLAN.md A01).
 SOURCE = Path(__file__).resolve().parents[3] / "pox-smart-contract-litvm"
 SOURCE_COMMIT = "2f600f6"
-SELECTORS = json.loads((SPEC / "abi-selectors.json").read_text())
 # {bundled ABI file: the abi/ file it is a byte copy of}.
 COPIED_ABIS = {config.matching_abi_filepath: "IPoxMatching.json",
                config.match_reader_abi_filepath: "IPoxMatchReader.json"}
@@ -223,9 +222,10 @@ def test_every_entry_of_the_matching_abis_carries_its_spec_selector(path, source
     """The functions, events and errors of the bundled copy are exactly
     abi-selectors.json's entries of the abi/ file it copies, each with its
     selector (events: topic0)."""
+    entries = spec_json("abi-selectors.json")["entries"]
     for kind, value in (("function", "selector"), ("event", "topic0"), ("error", "selector")):
         found = {(sig, "0x" + sel.hex()) for sel, sig in selectors(path, kind).items()}
-        listed = {(e["signature"], e[value]) for e in SELECTORS["entries"] if e["abi"] == source and e["kind"] == kind}
+        listed = {(e["signature"], e[value]) for e in entries if e["abi"] == source and e["kind"] == kind}
         assert found == listed, kind
 
 
@@ -235,18 +235,19 @@ def test_the_entries_this_line_changed_or_added_that_the_agent_uses_carry_their_
     of PoxMatching, the uint40 DP add beside the uint32 one it replaced,
     farmJoinOf, and the generation signals VERSION() of the PoX and
     matching() of the pricing."""
-    changed = {c["name"]: c for c in SELECTORS["changed"]}
-    added = {a["name"]: a for a in SELECTORS["added"]}
+    spec = spec_json("abi-selectors.json")
+    changed = {c["name"]: c for c in spec["changed"]}
+    added = {a["name"]: a for a in spec["added"]}
     events = {"0x" + sel.hex(): sig for sel, sig in selectors(config.matching_abi_filepath, "event").items()}
     assert changed["Announced"]["now"] == "0xd3b318a1e99c3395d79424d596c72f8fe353d8510372e958846f833dc5ebca59"
     assert changed["Announced"]["now"] in events and changed["Announced"]["beforeValue"] not in events
     assert added["ParametersReplaced"]["value"] in events
     functions = {"0x" + sel.hex() for sel in selectors(config.abi_filepath, "function")}
     assert {changed["addDPRequestV2"]["now"], changed["addDPRequestV2"]["beforeValue"],
-            added["farmJoinOf"]["value"], SELECTORS["signals"]["version"]["selector"]} <= functions
-    assert SELECTORS["signals"]["version"]["answers"][0]["value"] == "2.0"
+            added["farmJoinOf"]["value"], spec["signals"]["version"]["selector"]} <= functions
+    assert spec["signals"]["version"]["answers"][0]["value"] == "2.0"
     pointer = {"0x" + keccak(text=signature(e))[:4].hex() for e in matching_node.POINTER_ABI if e.get("type") == "function"}
-    assert SELECTORS["signals"]["matching"]["selector"] in pointer
+    assert spec["signals"]["matching"]["selector"] in pointer
 
 
 def test_the_order_terms_outputs_are_in_the_readers_order():
@@ -255,7 +256,7 @@ def test_the_order_terms_outputs_are_in_the_readers_order():
 
 
 def test_the_resolver_selectors_make_the_fixtures_interface_id():
-    fixture = json.loads((SPEC / "broker-interface-id.json").read_text())
+    fixture = spec_json("broker-interface-id.json")
     found = {sig.partition("(")[0]: sel for sel, sig in selectors(config.resolver_abi_filepath, "function").items()}
     assert {name: "0x" + sel.hex() for name, sel in found.items()} == fixture["resolver"]["selectors"]
     xor = 0
@@ -284,7 +285,7 @@ def signed_result_transaction(abi, order_id, result):
 
 @pytest.mark.parametrize("example", ["plain", "session", "esr", "probed", "transferred", "forced", "replayed"])
 def test_parse_transaction_bytes_ut_yields_the_result_fields_by_position(example):
-    fixture = json.loads((SPEC / "result-v5.json").read_text())
+    fixture = spec_json("result-v5.json")
     case = fixture["examples"][example]
     abi = Path(config.abi_filepath).read_text()
     sender, raw = signed_result_transaction(abi, fixture["constants"]["orderId"], case["result"])

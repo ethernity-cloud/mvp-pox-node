@@ -1,6 +1,6 @@
-"""capability: the two integration-bucket objects of tests/spec/
-capability-record.json (pox-smart-contract-litvm 2f600f6) parsed and
-admitted (PHASE-E-PLAN.md E3, E8, E40; MATCHING-SYNC-PLAN.md C01, B01), the
+"""capability: the two integration-bucket objects of pox-smart-contract-litvm
+spec/capability-record.json at SPEC_COMMIT 2f600f6c (tests/litvm_spec.py; the
+module skips where no checkout holds the commit) parsed and admitted (PHASE-E-PLAN.md E3, E8, E40; MATCHING-SYNC-PLAN.md C01, B01), the
 refusals, the expiry and the re-measure bounds. The record is v2 (the
 closing statement over n1, the salt in field 8): its closing checks run in
 closingChecks' order and its GFLOPS within the rate bound of rateBound on
@@ -19,9 +19,9 @@ import timed_record
 from constants import (BENCHMARK_FULL_ROUNDS, BENCHMARK_MAX_SECONDS, BENCHMARK_OPS_PER_ROUND, CU_MAX_GFLOPS,
                        CU_REMEASURE_MARGIN_SECONDS, CU_TTL_SECONDS, CU_VERSION_MIN, RATE_ALLOWANCE_SECONDS,
                        RATE_TOLERANCE_PERCENT)
+from litvm_spec import module_specs, spec_json
 
-FIXTURE = json.loads((Path(__file__).parent / "spec" / "capability-record.json").read_text())
-TIME_STATEMENT = json.loads((Path(__file__).parent / "spec" / "time-statement.json").read_text())
+FIXTURE, TIME_STATEMENT = module_specs("capability-record.json", "time-statement.json")
 CAPABILITY = FIXTURE["capabilityEtny"]["content"]
 CAPABILITY_TIME = FIXTURE["capabilityTimeEtny"]["content"]
 NODE = FIXTURE["node"]["address"]
@@ -371,7 +371,7 @@ def test_a_trustedzone_line_whose_last_field_is_not_heap_and_workers_is_refused(
 
 
 def test_a_bench_line_is_no_trustedzone_record():
-    bench = json.loads((Path(__file__).parent / "spec" / "bench-record.json").read_text())
+    bench = spec_json("bench-record.json")
     record, reason = admit(capability_etny=bench["probeEtny"]["content"])
     assert record is None and "not tagged etny-cu|v1, etny-cu|v2" in reason
 

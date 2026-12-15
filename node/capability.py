@@ -1,10 +1,10 @@
 """The capability record of a trustedzone's integration test (PHASE-E-PLAN.md
-WS-C, E1-E3, E8, E15, E40; tests/spec/capability-record.json at
+WS-C, E1-E3, E8, E15, E40; spec/capability-record.json at
 pox-smart-contract-litvm 2f600f6): the two integration-bucket objects parsed,
 the record admitted in its v1 or v2 form by the network kind (the closing
 nonce, the closing checks and the rate bound of a v2 record), persisted per
 network in capability.json, expired, and the DP request's metadata3 and
-metadata4 built from it (tests/spec/metadata-keys.md); the validators' cancel
+metadata4 built from it (pox-smart-contract-litvm spec/metadata-keys.md); the validators' cancel
 reasons 1 to 13, the RecordMissing hold a reason-9 cancel sets, and the
 enclave memory, EPC units and GFLOPS an offer states with the figures a
 reason-10, 12 or 13 cancel refused."""
@@ -120,7 +120,7 @@ EPC_REFUSED = 'epc_refused'
 OFFER_GFLOPS = 'offer_gflops'
 GFLOPS_REFUSED = 'gflops_refused'
 # The reason of an offer that carries no capability record and is not passed
-# over (tests/spec/metadata-keys.md): its trustedzones= list names none, names
+# over (pox-smart-contract-litvm spec/metadata-keys.md): its trustedzones= list names none, names
 # a trustedzone that can carry one (without the -unsafe suffix), or the
 # network admits no -unsafe trustedzone.
 REASON_RECORD_MISSING = 9

@@ -1,5 +1,7 @@
-"""bench_record: the bench record of pox-smart-contract-litvm 2f600f6
-spec/bench-record.json (MATCHING-SYNC-PLAN.md B01, B04, C01): the readings
+"""bench_record: the bench record of pox-smart-contract-litvm
+spec/bench-record.json at SPEC_COMMIT 2f600f6c (tests/litvm_spec.py; the
+module skips where no checkout holds the commit; MATCHING-SYNC-PLAN.md B01,
+B04, C01): the readings
 grammar of the etny-pb line, its accepted and refused fields; the region
 run's fixed work; the members' bench checks of every vector in benchChecks'
 order; the key sets a request carries a record under; the line a validator
@@ -7,17 +9,15 @@ rebuilds from the seventeen pb keys; the probe's two objects admitted as the
 agent reads them, the closing checks of a reader holding both answers'
 bodies; the keys metadata4 and metadata3 carry; the store."""
 import json
-from pathlib import Path
 
 import pytest
 
 import bench_record
 import capability
 import timed_record
+from litvm_spec import module_specs
 
-SPEC = Path(__file__).parent / "spec"
-BENCH = json.loads((SPEC / "bench-record.json").read_text())
-RECORD = json.loads((SPEC / "capability-record.json").read_text())
+BENCH, RECORD = module_specs("bench-record.json", "capability-record.json")
 CHAIN_ID = RECORD["network"]["chainId"]
 POX = RECORD["network"]["pox"]
 REGISTRY = RECORD["network"]["validatorRegistry"]

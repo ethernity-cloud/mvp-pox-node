@@ -2,15 +2,17 @@
 its session.output.<seq>.commits names unlocks the step's session.commit
 files for the relay plan, a row that named none unlocks nothing, relayed
 names are not listed again, and a reloaded ledger (orders/<id>/relay.json)
-keeps the rows, the names, the relayed set and the counter."""
+keeps the rows, the names, the relayed set and the counter; against
+pox-smart-contract-litvm spec/session-commits.json at SPEC_COMMIT
+(tests/litvm_spec.py; the module skips where no checkout holds the
+commit)."""
 import json
 import os
 
 from gas_ledger import OrderGasLedger, OrderTerms, PricingParams
+from litvm_spec import module_specs
 
-FIXTURE = os.path.join(os.path.dirname(__file__), "spec", "session-commits.json")
-with open(FIXTURE, encoding="utf-8") as f:
-    SPEC = json.load(f)
+SPEC = module_specs("session-commits.json")
 
 LISTING = SPEC["relay"]["afterReceipt"]["listing"]
 FENCE = SPEC["fence"]["name"]

@@ -11,7 +11,10 @@ pending list is full, never while banned, on a request marked at its add or
 on one whose parameter set (requestInfo's parameterSet) the copy does not
 hold; the corrections of full blocks and the recount; the skip of an
 image, a 33 on a paid class counted once PoxMatching's early33 judges it,
-the proof of three nodes and the rewards wallet."""
+the proof of three nodes and the rewards wallet. The cases of
+pox-smart-contract-litvm spec/ranking.json and spec/matching-rank.json are
+read at SPEC_COMMIT (tests/litvm_spec.py; the tests that read them skip where
+no checkout holds the commit)."""
 import json
 import logging
 from pathlib import Path
@@ -26,10 +29,8 @@ import config
 import matching
 import matching_node
 import matching_rules as rules
+from litvm_spec import spec_json
 
-SPEC = Path(__file__).parent / "spec" / "matching"
-RANKING = json.loads((SPEC / "ranking.json").read_text())
-RANK = json.loads((SPEC / "matching-rank.json").read_text())
 LOG = logging.getLogger("test")
 WALLET = "0x" + "33" * 20
 ZERO = "0x" + "00" * 20
@@ -582,7 +583,7 @@ def test_the_hold_below_the_runners_default_minimum(tmp_path):
 def example_one(tmp_path, me, settings=SETTINGS, read_block=1000, rounds=None):
     """The chain of ranking.json's example-1 (3.8 Example 1) with the node
     `me` one of its five, read at `read_block`."""
-    case = next(c for c in RANKING["cases"] if c["name"] == "example-1")
+    case = next(c for c in spec_json("ranking.json")["cases"] if c["name"] == "example-1")
     p = params(**{k: (int(v) if isinstance(v, str) else v) for k, v in case["parameterSet"].items()})
     chain = FakeChain(me, slot_seconds=43200, head=read_block + LAG, t=case["readTime"],
                       parameter_sets=[p])
@@ -746,7 +747,7 @@ def test_a_bid_above_two_to_the_128_is_clamped_as_the_round_stamp_stores_it(tmp_
     # of 52e36e0 refuses one at the add; a request the deployed sets hold
     # can carry it): the round the node reads takes the bid 2^128 - 1 and
     # its stamp is the reference's.
-    case = next(c for c in RANK["ranking"] if c["name"] == "bid-above-u128-and-65535-gflops")
+    case = next(c for c in spec_json("matching-rank.json")["ranking"] if c["name"] == "bid-above-u128-and-65535-gflops")
     r, e, q = case["rounds"][0], case["expected"], case["request"]
     chain, node, _, _ = example_one(tmp_path, N1)
     info = {'round': 0, 'roundBlock': r["block"], 'roundTime': r["time"], 'bidWei': int(r["bidWei"]),
@@ -761,7 +762,7 @@ def test_a_bid_above_two_to_the_128_is_clamped_as_the_round_stamp_stores_it(tmp_
 def test_a_claim_states_the_nodes_step_in_every_round(tmp_path):
     # Round 0 at the bid of 1.2, then a raise in block 1010: N3 is mandated
     # for step 4 in both rounds and states 4 for each.
-    case = next(c for c in RANKING["cases"] if c["name"] == "example-1")
+    case = next(c for c in spec_json("ranking.json")["cases"] if c["name"] == "example-1")
     created = case["request"]["createdAt"]
     rounds = [{"block": 1000, "time": created, "bid": 12 * 10**17, "base": 6 * 10**17},
               {"block": 1010, "time": created + 300, "bid": 13 * 10**17, "base": 6 * 10**17}]
