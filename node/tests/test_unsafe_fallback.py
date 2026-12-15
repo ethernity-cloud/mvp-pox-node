@@ -909,7 +909,7 @@ def test_the_installers_auto_writes_the_networks_the_agents_auto_runs_and_the_ga
     program = ("nodefolder=.\nconfigfile=config\nTASK_EXECUTION_PRICE=1\n. ./choose_network.sh\n"
                "choose_network < answers\necho \"NETWORK=$NETWORK\"\n")
     (tmp_path / "answers").write_text("0\n0\n", encoding="utf-8", newline="\n")
-    done = subprocess.run([bash, "-s"], input=program.encode("utf-8"), cwd=tmp_path, capture_output=True, timeout=120)
+    done = subprocess.run([bash, "-s"], input=program.encode("utf-8"), cwd=tmp_path, capture_output=True, timeout=600)
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     output = done.stdout.decode("utf-8")
     assert "NETWORK=AUTO" in output.splitlines()

@@ -19,6 +19,14 @@ from dotenv import load_dotenv
 if os.path.exists('.env'):
     load_dotenv('.env')
 
+# logger
+logger = logging.getLogger("ETNY NODE")
+handler = logging.handlers.RotatingFileHandler('/var/log/etny-node.log', maxBytes=2048000, backupCount=5)
+formatter = logging.Formatter('%(asctime)s [%(levelname)s] %(message)s')
+handler.setFormatter(formatter)
+logger.addHandler(handler)
+logger.setLevel(logging.DEBUG if os.environ.get('LOG_LEVEL') == 'debug' else logging.INFO)
+
 version = os.environ.get('VERSION', "LEGACY")
 ipfs_swarm_default = os.environ.get('IPFS_SWARM', "/dns4/ipfs.ethernity.cloud/tcp/4001/p2p/QmRBc1eBt4hpJQUqHqn6eA8ixQPD3LFcUDsn6coKBQtia5")
 ipfs_connect_url_default = os.environ.get('IPFS_CONNECT_URL', "/ip4/127.0.0.1/tcp/5001/http")
@@ -293,6 +301,137 @@ def join_unsafe_twins(networks: list) -> list:
     return joined
 
 
+def parse_bool(value: str) -> bool:
+    """The bool of a NetworkConfig bool field's text ("0", "false", "no",
+    "1", "true", "yes", ...): strtobool's 0/1 as a bool, which web3 takes
+    for an ABI bool argument (setAcceptsReserved) where an int is refused.
+    A text that is no boolean raises ValueError."""
+    return bool(strtobool(value))
+
+
+# The table of the networks, networks.ini at the repository's root, found
+# from this file's place: etny-node-installer.sh reads its numbered sections
+# for its menu, load_table every section.
+NETWORKS_TABLE = Path(__file__).resolve().parents[1] / "networks.ini"
+# The NetworkConfig fields whose value is the table's alone: no command-line
+# argument is defined for them and no variable of the environment is read
+# for them.
+RELEASE_FIELDS = ("network_type", "chain_id", "block_time", "contract_address", "heartbeat_contract_address",
+                  "image_registry_contract_address", "token_name", "gas_price_measure", "eip1559", "middleware",
+                  "reward_type", "network_fee", "enclave_fee", "integration_test_images", "trustedzone_images")
+# The keys of the addresses the table holds for a network beside its
+# NetworkConfig fields; a network without such an address has no key.
+ADDRESS_KEYS = ("ESR_CONTRACT_ADDRESS", "CAS_SESSION_REGISTRY_ADDRESS", "VALIDATOR_REGISTRY_ADDRESS",
+                "IPFS_ENDPOINTS_ADDRESS")
+# The keys of the installer's menu: they name no setting.
+MENU_KEYS = ("name", "shortname", "description")
+# The characters no line of the table holds but a comment: the installer cuts
+# a line at ';' and '#' and passes it through xargs, which stops at an
+# unmatched quote and takes a backslash as an escape.
+TABLE_REFUSED_CHARACTERS = "#;'\"\\"
+
+
+@dataclass(frozen=True)
+class NetworkRow:
+    """A network's section of the table: its NetworkConfig fields by name,
+    each a value of the field's type, and its addresses by key
+    (ADDRESS_KEYS)."""
+    fields: dict
+    addresses: dict
+
+
+def table_value(field, text: str):
+    """`text` as a value of the NetworkConfig `field`'s type; ValueError
+    when it is none."""
+    if field.type == bool:
+        return parse_bool(text)
+    if field.type == int:
+        return int(text)
+    return text
+
+
+def load_table(path) -> dict:
+    """{<NETWORK>: NetworkRow} of every network of NETWORKS, read from the
+    table at `path`. A blank line, and a line whose first character but
+    white space is '#' or ';', is passed over; every other line is a section
+    "[<name>]" or "KEY=value" in a section, each without the white space at
+    its ends. A section is the network its shortname names; a key is one of
+    MENU_KEYS, the name of a NetworkConfig field but name in capitals, or one
+    of ADDRESS_KEYS. Raises EnvironmentError, naming the file and the line,
+    the section or the network, when the file cannot be read; when a line is
+    none of these, or holds a character of TABLE_REFUSED_CHARACTERS; when a
+    section, a key of a section or a shortname stands twice; when a section
+    has no shortname or one that names no network of NETWORKS; when a value
+    is no value of its field's type; when a network of NETWORKS has no
+    section; and when a section lacks a field of RELEASE_FIELDS or a field
+    without a default."""
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as error:
+        raise EnvironmentError(f"{path}: the table of networks cannot be read: {error}") from error
+    field_of = {field.name.upper(): field for field in fields(NetworkConfig) if field.name != "name"}
+    sections = {}
+    section = None
+    for number, line in enumerate(lines, start=1):
+        text = line.strip()
+        if not text or text[0] in "#;":
+            continue
+        where = f"{path} line {number}"
+        if any(character in text for character in TABLE_REFUSED_CHARACTERS):
+            raise EnvironmentError(f"{where}: holds one of {' '.join(TABLE_REFUSED_CHARACTERS)} outside a comment, "
+                                   f"which etny-node-installer.sh cuts the line at or breaks on")
+        if text.startswith("[") and text.endswith("]"):
+            name = text[1:-1].strip()
+            if name in sections:
+                raise EnvironmentError(f"{where}: section [{name}] stands twice")
+            section = sections[name] = {}
+            continue
+        key, equals, value = text.partition("=")
+        key = key.strip()
+        if section is None or not equals or not key:
+            raise EnvironmentError(f"{where}: neither a section nor KEY=value in a section")
+        if key not in MENU_KEYS and key not in field_of and key not in ADDRESS_KEYS:
+            raise EnvironmentError(f"{where}: unknown key {key}")
+        if key in section:
+            raise EnvironmentError(f"{where}: key {key} stands twice in its section")
+        section[key] = (value.strip(), where)
+    networks = {name.upper() for name in available_networks()}
+    rows = {}
+    for name, keys in sections.items():
+        shortname = keys.get("shortname", ("", None))[0]
+        if shortname not in networks:
+            raise EnvironmentError(f"{path} section [{name}]: its shortname {shortname!r} names no network of "
+                                   f"config.NETWORKS")
+        if shortname in rows:
+            raise EnvironmentError(f"{path} section [{name}]: another section names {shortname}")
+        values, addresses = {}, {}
+        for key, (text, where) in keys.items():
+            if key in ADDRESS_KEYS:
+                addresses[key] = text
+            elif key in field_of:
+                field = field_of[key]
+                try:
+                    values[field.name] = table_value(field, text)
+                except ValueError:
+                    raise EnvironmentError(f"{where}: {key} {text!r} is no {field.type.__name__}") from None
+        lacking = [key for key, field in field_of.items() if field.name not in values
+                   and (field.name in RELEASE_FIELDS or field.default is MISSING)]
+        if lacking:
+            raise EnvironmentError(f"{path} section [{name}]: {shortname} lacks {', '.join(lacking)}")
+        rows[shortname] = NetworkRow(values, addresses)
+    absent = sorted(networks - set(rows))
+    if absent:
+        raise EnvironmentError(f"{path}: no section names {', '.join(absent)}")
+    return rows
+
+
+try:
+    network_table = load_table(NETWORKS_TABLE)
+except EnvironmentError as error:
+    logger.error(f"Environment configuration error: {error}")
+    raise
+
+
 task_price_default = 3
 network = None
 heart_beat_address = None
@@ -496,22 +635,7 @@ enclave_image_trees_kept = int(os.environ.get('ENCLAVE_IMAGE_TREES_KEPT', 5))
 # 105 s to reach its application, against 5.9 s and 18 s alone.
 enclave_start_stagger_seconds = float(os.environ.get('ENCLAVE_START_STAGGER_SECONDS', 90))
 
-# logger
-logger = logging.getLogger("ETNY NODE")
-handler = logging.handlers.RotatingFileHandler('/var/log/etny-node.log', maxBytes=2048000, backupCount=5)
-formatter = logging.Formatter('%(asctime)s [%(levelname)s] %(message)s')
-handler.setFormatter(formatter)
-logger.addHandler(handler)
-logger.setLevel(logging.DEBUG if os.environ.get('LOG_LEVEL') == 'debug' else logging.INFO)
-
 contract_call_frequency = int(os.environ.get('CONTRACT_CALL_FREQUENCY', 43200))
-
-def parse_bool(value: str) -> bool:
-    """The bool of a NetworkConfig bool field's text ("0", "false", "no",
-    "1", "true", "yes", ...): strtobool's 0/1 as a bool, which web3 takes
-    for an ABI bool argument (setAcceptsReserved) where an int is refused.
-    A text that is no boolean raises ValueError."""
-    return bool(strtobool(value))
 
 
 def add_network_override_arguments(parser: argparse.ArgumentParser, network_names: list):

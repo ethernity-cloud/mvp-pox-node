@@ -473,8 +473,10 @@ def test_the_installers_list_names_each_copy_and_twin_with_the_release_files_rpc
         assert entry["RPC_URL"] == file[f"{shortname}_RPC_URL"]
         assert entry["MINIMUM_GAS_AT_START"] == file[f"{shortname}_MINIMUM_GAS_AT_START"]
     # The installer cuts a line at ';' or '#' and passes it through xargs,
-    # which refuses an apostrophe.
-    for shortname, (_, entry) in entries.items():
+    # which refuses an apostrophe. Its menu is the numbered sections.
+    for shortname, (section, entry) in entries.items():
+        if not section.isdigit():
+            continue
         for key in ("name", "description"):
             assert not set(entry[key]) & set(";#'\""), (shortname, key)
     # The installer's AUTO selects the shortnames its case names.
