@@ -21,3 +21,9 @@ node/process_order_data.json
 node/auto_update.etny
 node/heartbeat.etny
 etny-node-installer.log
+
+# Local copies of pox-smart-contract-litvm spec/ files, written by
+# node/tests/litvm_spec.py and never committed: the files of SPEC_COMMIT with
+# that commit's MANIFEST.sha256.
+/node/tests/spec/*
+!/node/tests/spec/.gitattributes
