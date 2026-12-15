@@ -57,7 +57,9 @@ def test_the_3824_entry_names_the_table_the_settings_and_the_version():
                  '"Ignored environment variables of values networks.ini sets: <NAME> ..."',
                  "never their values", "the start goes on", "an option is taken by its whole name alone",
                  "VERSION of node/version.py, 3.8.24", '"Initializing Ethernity CLOUD Agent v3.8.24"',
-                 "no variable or argument sets it", "node/.env is not part of the release"):
+                 "no variable or argument sets it", "node/.env is not part of the release",
+                 "at every start the agent checks that each package node/dependency_manager.py pins (psutil, minio, "
+                 "web3, bs4, cryptography) stands at its version", "python-dotenv is none of them"):
         assert item in text, item
 
 

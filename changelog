@@ -52,6 +52,10 @@ the agent's version is VERSION of node/version.py, 3.8.24, logged at start
   as v3.8.24; no variable or argument sets it
 node/.env is not part of the release, and the agent reads no .env file for
   its configuration
+at every start the agent checks that each package node/dependency_manager.py
+  pins (psutil, minio, web3, bs4, cryptography) stands at its version,
+  installs one that is missing or at another version and starts again;
+  python-dotenv is none of them
 
 v3.8.23
 an archive the agent fetched (Kubo's get, Kubo's get with archive=true, the

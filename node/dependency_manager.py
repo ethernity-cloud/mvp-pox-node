@@ -5,7 +5,6 @@ import os
 # Define the required packages and their specific versions
 REQUIRED_PACKAGES = {
     "psutil": "6.1.1",
-    "python-dotenv": "1.0.1",
     "minio": "7.2.13",
     "web3": "7.6.1",
     "bs4": "0.0.2",
@@ -88,20 +87,10 @@ def ensure_packages():
     else:
         print("All required packages are up to date.")
 
-def handle_import_error():
-    """
-    Handles ImportError by ensuring packages are installed.
-    """
-    ensure_packages()
-
 def check_dependencies():
     """
-    Attempts to import all required modules.
-    If any ImportError occurs, handles it.
+    Ensures every package of REQUIRED_PACKAGES stands at its pinned version
+    (ensure_packages): a package missing or at another version is installed
+    and the agent restarted. config.py calls it at every start of the agent.
     """
-    try:
-        for package in REQUIRED_PACKAGES.keys():
-            __import__(package)
-        print("All required modules are successfully imported.")
-    except ImportError:
-        handle_import_error()
+    ensure_packages()
