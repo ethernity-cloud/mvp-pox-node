@@ -218,6 +218,22 @@ def test_an_option_the_parser_does_not_define_is_named_by_its_name_alone(monkeyp
     assert warnings == [UNKNOWN_OPTIONS + "--polygon_mainnet_chain_id --ipfs_host"]
 
 
+def test_the_readme_documents_the_table_the_settings_their_order_and_the_warnings():
+    repository = NODE.parent
+    readme = (repository / "README.md").read_text(encoding="utf-8")
+    section = readme[readme.index("## Configuration"):readme.index("## Networks and platforms")]
+    for name in [field.upper() for field in config.RELEASE_FIELDS] + list(config.ADDRESS_KEYS) + [
+            field.upper() for field in SETTINGS]:
+        assert f"`{name}`" in section, name
+    for text in ("its command-line arguments, the environment of its service, the table `networks.ini`, and its code",
+                 "`--<network>_<setting>`", "`<NETWORK>_<SETTING>`", "`Ignored unrecognized arguments:",
+                 "`Ignored environment variables of values networks.ini sets:", "never their values",
+                 "`node/version.py`", "IPFS_TIMEOUT` (seconds) | `-d`, `--ipfs_timeout` | 600"):
+        assert text in " ".join(section.split()), text
+    assert "node/.env" not in readme
+    assert not (NODE / ".env.example").exists()
+
+
 def test_an_option_that_is_a_prefix_of_a_defined_one_is_not_taken_as_it(monkeypatch, caplog):
     networks, warnings = started(monkeypatch, caplog, {}, "-n", "polygon_mainnet", "--polygon_mainnet_rpc_del", "5",
                                  "--polygon_mainnet_max_fee", "7")

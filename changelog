@@ -54,6 +54,9 @@ node/.env is not part of the release, and the agent reads no .env file for
   its configuration: the start script's reset of the checkout to the
   release removes a node's node/.env, and a node/.env written there
   afterwards is a file git ignores and the agent does not read
+node/.env.example is not part of the release; README.md's section
+  "Configuration" documents networks.ini, every setting with its argument,
+  variable and default, the order in which they are read and the warnings
 the agent's state files keep their names and paths: those of a network
   under node/<network>/, node/network_cache.txt, node/ipfs_version.txt and
   ~/opt/etny/node/UUID

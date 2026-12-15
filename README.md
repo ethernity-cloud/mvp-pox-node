@@ -159,45 +159,107 @@ $ ./etny-node-installer.sh
 
 ## Configuration
 
-`networks.ini` is the table of the networks the agent serves, one section a
-network: the installer's menu is its numbered sections, and
+The agent takes its settings from four places, in this order: its
+command-line arguments, the environment of its service, the table
+`networks.ini`, and its code. The operator's `config` file reaches it as
+arguments: the start script passes every line `KEY=value` of it but
+`PRIVATE_KEY` (the argument `-k`) and `NETWORK` (`-n`) as the argument
+`--<key in lower case> <value>`. A systemd drop-in of `etny-node.service`
+sets variables of the service's environment. The agent takes an option by
+its whole name alone, never by a prefix of it, and passes over an option it
+does not define, naming it in the warning `Ignored unrecognized arguments:
+...`.
+
+### `networks.ini`, the table of the networks
+
+`networks.ini`, at the repository's root, holds one section for each network
+the agent serves. The installer's menu is its numbered sections, which hold
+`name`, `shortname`, `description`, `RPC_URL` and `MINIMUM_GAS_AT_START`;
 `polygon_amoy_unsafe`, no choice of the menu, has the section
-`[POLYGON_AMOY_UNSAFE]`. A section holds, under the key `<SETTING>` of
-`<NETWORK>_<SETTING>`, the network's release facts (`NETWORK_TYPE`,
-`CHAIN_ID`, `BLOCK_TIME`, `CONTRACT_ADDRESS`, `HEARTBEAT_CONTRACT_ADDRESS`,
-`IMAGE_REGISTRY_CONTRACT_ADDRESS`, `TOKEN_NAME`, `GAS_PRICE_MEASURE`,
-`EIP1559`, `MIDDLEWARE`, `REWARD_TYPE`, `NETWORK_FEE`, `ENCLAVE_FEE`,
-`INTEGRATION_TEST_IMAGES`, `TRUSTEDZONE_IMAGES`, and `ESR_CONTRACT_ADDRESS`,
-`CAS_SESSION_REGISTRY_ADDRESS`, `VALIDATOR_REGISTRY_ADDRESS` and
-`IPFS_ENDPOINTS_ADDRESS` where the network has them) and its defaults of the
-operator's settings. The agent reads the file beside `node/` in its
-checkout (`node/config.py` `load_table`); a file it cannot read, a line that
-holds `;`, `#`, a quote or a backslash outside a comment, and a network or a
-value the file lacks stop the start with `Environment configuration error:
-<file> ...`.
+`[POLYGON_AMOY_UNSAFE]`. The agent reads every section (`node/config.py`
+`load_table`) as the network its `shortname` names; any other key is the
+value of the setting `<NETWORK>_<KEY>` of that network. A section holds:
 
-The operator's settings of a network are `RPC_URL`, `RPC_DELAY`,
-`MINIMUM_GAS_AT_START`, `TASK_EXECUTION_PRICE`, `GAS_PRICE`, `GAS_LIMIT`,
-`MAX_FEE_PER_GAS`, `MAX_PRIORITY_FEE_PER_GAS`, `ESR_RELAY_GAS_BUDGET_WEI`,
-`LOGS_CHUNK_BLOCKS`, `DO_REQUEST_MAX_AGE_SECONDS`, `TIP_PER_CU_HOUR_WEI`,
-`ACCEPT_RESERVED`, `FARM_INVITE` and `FARM_ACCEPT`. Each is read from the
-argument `--<network>_<setting>` (the start script passes the line
-`<NETWORK>_<SETTING>=<value>` of the operator's `config` as that argument),
-else from the variable `<NETWORK>_<SETTING>` of the service's environment,
-else from `networks.ini`, else from the agent's code. A release fact set by
-the operator changes nothing: its argument is named in the warning `Ignored
-unrecognized arguments: ...` and its variable in the warning `Ignored
-environment variables of values networks.ini sets: ...`, by name alone, and
-the start goes on. The agent takes an option by its whole name alone, never
-by a prefix of it.
+- the network's release facts, which the table alone sets: `NETWORK_TYPE`
+  (`MAINNET` or `TESTNET`), `CHAIN_ID`, `BLOCK_TIME` (seconds),
+  `CONTRACT_ADDRESS` (the PoX), `HEARTBEAT_CONTRACT_ADDRESS`,
+  `IMAGE_REGISTRY_CONTRACT_ADDRESS`, `TOKEN_NAME`, `GAS_PRICE_MEASURE` (the
+  unit of the gas settings), `EIP1559`, `MIDDLEWARE`, `REWARD_TYPE`,
+  `NETWORK_FEE`, `ENCLAVE_FEE`, `INTEGRATION_TEST_IMAGES` (the trustedzones
+  the node tests) and `TRUSTEDZONE_IMAGES` (the network's trustedzones, a
+  name followed by `:sgx` for one that runs without a CAS), and where the
+  network has them `ESR_CONTRACT_ADDRESS` (the Enclave State Registry),
+  `CAS_SESSION_REGISTRY_ADDRESS`, `VALIDATOR_REGISTRY_ADDRESS` and
+  `IPFS_ENDPOINTS_ADDRESS` (the ethernity-cas contracts);
+- the network's defaults of the operator's settings below that the table
+  gives.
 
-The settings of no network are read from their variables and, where they
-have one, their arguments: `IPFS_SWARM` (`--ipfs_swarm`), `IPFS_CONNECT_URL`
-(`-l`), `IPFS_TIMEOUT` (`-d`, 600), `IPFS_GATEWAY_URL`
-(`--ipfs_gateway_url`), `KUBO_URL` (`-o`), `KUBO_VERSION` (`-f`, 0.36.0),
-`LOG_LEVEL` (info), `SKIP_INTEGRATION_TEST` (False) and
-`DO_REQUEST_MAX_AGE_SECONDS` (86400). The agent's version is `VERSION` in
-`node/version.py`.
+A line holds no `;`, `#`, quote or backslash but in a comment. A file the
+agent cannot read, a line it cannot read, and a network or a release fact
+the file lacks stop the start with `Environment configuration error: <file>
+...`, naming the line, the section or the network.
+
+A release fact set by the operator changes nothing, and the start goes on:
+a `config` line of one reaches the agent as an option it does not define,
+named in the warning `Ignored unrecognized arguments: ...`; a variable of
+one in the service's environment (`<NETWORK>_<FIELD>` of a release fact,
+`ESR_CONTRACT_ADDRESS`, `CAS_SESSION_REGISTRY_ADDRESS`,
+`VALIDATOR_REGISTRY_ADDRESS`, `IPFS_ENDPOINTS_ADDRESS` and their
+`<NETWORK>_` forms) is named in the one warning `Ignored environment
+variables of values networks.ini sets: ...`. The warnings name options and
+variables alone, never their values.
+
+### The operator's settings of a network
+
+Each is read from the argument `--<network>_<setting>`, else from the
+variable `<NETWORK>_<SETTING>` of the service's environment, else from the
+network's section of `networks.ini`, else from the agent's code
+(`<network>` is the network's name in lower case, as `-n` takes it,
+`<NETWORK>` the same in capitals):
+
+| Setting | Default |
+|---|---|
+| `RPC_URL`: the network's RPC | the table |
+| `RPC_DELAY`: milliseconds slept before most chain calls | the table |
+| `MINIMUM_GAS_AT_START`: the gas the wallet holds before the network starts | the table |
+| `TASK_EXECUTION_PRICE`: the offer's price | the table |
+| `GAS_PRICE`, `GAS_LIMIT`, `MAX_FEE_PER_GAS`, `MAX_PRIORITY_FEE_PER_GAS`: in `GAS_PRICE_MEASURE` | the table |
+| `ESR_RELAY_GAS_BUDGET_WEI`: the relay gas of one order | the table where it sets one, else `ESR_RELAY_GAS_BUDGET_WEI` (10^17 wei) |
+| `LOGS_CHUNK_BLOCKS`: the blocks one `eth_getLogs` call reads | the table where it sets one, else 9000 |
+| `DO_REQUEST_MAX_AGE_SECONDS`: the age past which a DO request takes no order | `DO_REQUEST_MAX_AGE_SECONDS` (86400) |
+| `TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_INVITE`, `FARM_ACCEPT` | the code: 0, true, empty, true |
+
+### The settings of no network
+
+Each is read from its argument where it has one, else from its variable of
+the service's environment, else from the agent's code. A setting without an
+argument is read from the environment alone: a `config` line of it reaches
+the agent as an option it does not define.
+
+| Variable | Argument | Default |
+|---|---|---|
+| `IPFS_SWARM`: the swarm peers, newline-separated multiaddrs | `--ipfs_swarm` | the bootnode `ipfs.ethernity.cloud` |
+| `IPFS_CONNECT_URL` | `-l`, `--ipfs_connect_url` | `/ip4/127.0.0.1/tcp/5001/http` |
+| `IPFS_TIMEOUT` (seconds) | `-d`, `--ipfs_timeout` | 600 |
+| `IPFS_GATEWAY_URL` | `--ipfs_gateway_url` | `https://ipfs.ethernity.cloud` |
+| `KUBO_URL`: the Kubo release archive installed below `KUBO_VERSION` | `-o`, `--kubo_url` | Kubo v0.37.0, linux-amd64 |
+| `KUBO_VERSION` | `-f`, `--kubo_version` | 0.36.0 |
+| `LOG_LEVEL`: `debug` logs at DEBUG | none | info |
+| `SKIP_INTEGRATION_TEST` | none | False |
+| `DO_REQUEST_MAX_AGE_SECONDS` | none | 86400 |
+| `ESR_RELAY_GAS_BUDGET_WEI` | none | 10^17 |
+
+The mirror's settings (`REPLICATION_ONLY`, `IPFS_INTAKE_BIND`) and the
+replication's (`ESR_REPLICATION_INTERVAL_SECONDS`, `ESR_MIN_FREE_STORAGE_GB`,
+`IMAGE_REGISTRY_SCAN_BLOCKS`, `REGISTERED_*`) are variables of the
+environment alone, named in their sections below. The agent's own arguments
+are `-k`/`--privatekey`, `-n`/`--network`, `-c`/`--cpu`, `-m`/`--memory`,
+`-s`/`--storage`, `-b`/`--bandwidth`, `-t`/`--duration`, `-e`/`--endpoint`,
+`-u`/`--access_key`, `-p`/`--secret_key`, `-v`/`--price`, and `--handover`
+and `--appoint` (section "The 1.2 PoX").
+
+The agent's version is `VERSION` in `node/version.py`. The agent reads no
+`.env` file.
 
 ## Networks and platforms
 
@@ -325,8 +387,8 @@ broker's tick go on; the first advertised record clears it. On a network
 that has not cancelled its offer with reason 9, an agent holding no record
 posts its offer without one.
 
-Settings, per network in the operator's `config` (every one optional, read
-as the section "Configuration" says; `node/.env.example` documents them all):
+Settings of a network for the broker items (every one optional, read as the
+section "Configuration" says):
 
 - `<NETWORK>_TIP_PER_CU_HOUR_WEI` (0): the operator's tip in token wei per
   CU-hour, added to the gas the node prices into its offer.

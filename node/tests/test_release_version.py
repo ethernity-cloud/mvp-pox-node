@@ -64,6 +64,7 @@ def test_the_3824_entry_names_the_table_the_settings_and_the_version():
                  "(name, shortname, description, RPC_URL and MINIMUM_GAS_AT_START)",
                  "the start script's reset of the checkout to the release removes a node's node/.env",
                  "a file git ignores and the agent does not read", "the agent's state files keep their names and paths",
+                 "node/.env.example is not part of the release", "README.md's section \"Configuration\" documents",
                  "~/opt/etny/node/UUID"):
         assert item in text, item
 
