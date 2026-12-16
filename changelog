@@ -1,3 +1,27 @@
+v3.8.25
+JSON the agent reads from a registered image tree's manifests, from three
+  objects of an enclave's bucket (a session output's commits, a staged
+  authorization and an integration test's capability.time.etny) and from
+  the answers of a CAS's /validator/identity and of ipinfo.io is read by
+  node/json_bound.py: a text whose arrays and objects nest deeper than 32
+  levels outside its strings is refused before it is parsed, with the
+  refusal its reader gives a text that is no JSON. The scan that finds the
+  depth holds a fixed amount of memory whatever the text's length
+a registered image whose manifest nests deeper is refused: "<repository>:
+  manifest <digest> is not JSON this verification reads"
+a session output's session.output.<seq>.commits that nests deeper is
+  malformed, and the output's row names no commit
+a staged authorization (esr.commit.*.json, session.commit.*.json) that
+  nests deeper is malformed: it is not relayed, and the order does not try
+  it again
+an integration test's capability.time.etny whose time statement nests
+  deeper admits no capability record: "capability.time.etny: time
+  statement <n> is not JSON"
+a CAS whose /validator/identity answer nests deeper is an endpoint that
+  did not answer: the resolver tries the next endpoint, and a kept CAS is
+  resolved again
+an ipinfo.io answer that nests deeper gives no location
+
 v3.8.24
 networks.ini is the table of the networks the agent serves: one section for
   each of the 15 networks, the installer's menu its numbered sections and

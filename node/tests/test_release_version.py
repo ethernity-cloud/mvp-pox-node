@@ -31,7 +31,25 @@ def entries():
 
 def test_the_changelog_opens_with_the_release():
     top, _ = entries()[0]
-    assert top == "3.8.24"
+    assert top == "3.8.25"
+
+
+def test_the_3825_entry_names_the_json_depth_rule_and_what_each_reader_refuses():
+    # The entry's text with each line break and indent as one space: the
+    # readers and the refusal texts stand on two lines of the entry.
+    text = " ".join(dict(entries())["3.8.25"].split())
+    for item in ("a registered image tree's manifests", "a session output's commits", "a staged authorization",
+                 "an integration test's capability.time.etny", "a CAS's /validator/identity", "ipinfo.io",
+                 "node/json_bound.py", "nest deeper than 32 levels outside its strings",
+                 "refused before it is parsed", "with the refusal its reader gives a text that is no JSON",
+                 "holds a fixed amount of memory whatever the text's length",
+                 '"<repository>: manifest <digest> is not JSON this verification reads"',
+                 "session.output.<seq>.commits", "the output's row names no commit",
+                 "esr.commit.*.json, session.commit.*.json", "it is not relayed, and the order does not try it again",
+                 "admits no capability record", '"capability.time.etny: time statement <n> is not JSON"',
+                 "an endpoint that did not answer", "the resolver tries the next endpoint",
+                 "a kept CAS is resolved again", "an ipinfo.io answer that nests deeper gives no location"):
+        assert item in text, item
 
 
 def test_the_3824_entry_names_the_table_the_settings_and_the_version():

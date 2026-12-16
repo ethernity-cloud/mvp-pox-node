@@ -130,7 +130,7 @@ def assert_read_as_3823(loaded, recorded, baseline):
     for key in ("arguments", "settings", "logger_level"):
         assert loaded[key] == recorded[key], key
     assert loaded["address_tables"] == RECORD["address_tables"]
-    assert loaded["version"] == "3.8.24"
+    assert loaded["version"] == "3.8.25"
 
 
 def test_the_config_holds_every_key_the_installer_writes_and_the_readme_names():
@@ -231,7 +231,7 @@ def test_a_hard_reset_to_the_release_leaves_no_node_env_and_a_node_env_written_a
     loaded = started("each", {}, checkout / "node")
     assert loaded["networks"] == RECORD["networks"]
     assert loaded["settings"]["ipfs_timeout_default"] == RECORD["settings"]["IPFS_TIMEOUT"]
-    assert (loaded["version"], loaded["warnings"]) == ("3.8.24", [])
+    assert (loaded["version"], loaded["warnings"]) == ("3.8.25", [])
     # A node/.env the operator writes afterwards is an ignored file, which a
     # reset leaves, and the agent reads none of it.
     (checkout / "node" / ".env").write_text(
@@ -244,7 +244,7 @@ def test_a_hard_reset_to_the_release_leaves_no_node_env_and_a_node_env_written_a
     assert again["networks"] == RECORD["networks"]
     assert again["address_tables"] == RECORD["address_tables"]
     assert (again["settings"]["ipfs_timeout_default"], again["logger_level"]) == (600, "INFO")
-    assert (again["version"], again["warnings"]) == ("3.8.24", [])
+    assert (again["version"], again["warnings"]) == ("3.8.25", [])
 
 
 def where(path, base):
