@@ -24,6 +24,7 @@ from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
 from utils import scone_queues, enclave_compose_env, get_or_generate_uuid, run_subprocess, run_subprocess_status, environment_failure, record_enclave_image_tree, compose_images, compose_services, await_enclave_runtime, tree_image_tag, las_image, passed_las_tag, candidate_las_names, compose_service_block, las_start_lines, las_start_to_apply, compose_with_las_start, revert_reason, wallet_covers, insufficient_funds, transaction_known, placement_block_of, block_ranges, WALLET_GAS_TRANSACTIONS, retry, holds_within, pinned_within, FetchDeferrals, staging_plan, remaining_order_seconds, record_order_placement, order_placed_at, pending_approvals, record_pending_approval, forget_pending_approval, ORDER_STARTED_KEY, order_started_row, ORDER_GRACE_SECONDS, session_wallet_attestation, Storage, Cache, ListCache, ListCacheWithTimestamp, MergedOrdersCache, subprocess, get_node_geo, HardwareInfoProvider, parse_transaction_bytes_ut, looks_like_cid, canonical_cid, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, stale_image_trees, directory_size, remove_tree, removal_leftovers, ArchiveRefused, reusable_entry, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, dp_terms, GFLOPS_PER_CU, tip_per_cu_hour_wei, dp_request_arguments, metadata_key, record_key, resume_admits, has_standing_dp_request, read_cursor, write_cursor, dp_request_disposition, bounded_cancel, do_request_verdict, refusal_cached, do_request_compare, resource_refusal_holds, ResourceRefusals, gas_with_headroom, placement_refusal_disposition, settlement_line, settlement_reward_wei, order_window, order_relay_ledger_path, ledger_rebuild, result_fields, result_send_decision, SESSION_WALLET_KEY, SESSION_OUTPUT_KEY
 import scone_image
+import json_bound
 import pox12
 import capability
 import gas_profile
@@ -6616,7 +6617,7 @@ class EtnyPoXNode:
             okc, commits = self.swift_stream_service.get_file_content(bucket_name, f"session.output.{seq}.commits")
             if okc and commits:
                 try:
-                    names = [str(name) for name in json.loads(commits)]
+                    names = [str(name) for name in json_bound.loads(commits)]
                 except (ValueError, TypeError) as e:
                     logger.error(f"[session] order {order_id}: session.output.{seq}.commits is malformed ({e}); "
                                  f"the row names no commit")

@@ -24,6 +24,7 @@ from collections import namedtuple
 
 from eth_utils import keccak
 
+import json_bound
 from constants import ESR_LEDGER_CAP, RELAY_BATCH_MIN
 
 WEI_PER_TOKEN = 10**18
@@ -154,7 +155,7 @@ def parse_authorization(raw):
     """A staged authorization's fields for commitFor: (enclave, key hash
     bytes, cid, expected version, relay nonce, idempotency nonce, signature
     bytes). Raises on a malformed record."""
-    a = json.loads(raw)
+    a = json_bound.loads(raw)
     return (a['enclave'], bytes.fromhex(a['keyHash'][2:]), str(a['cid']), int(a['expectedVersion']),
             int(a['relayNonce']), int(a['nonce']), bytes.fromhex(a['signature'][2:]))
 

@@ -48,6 +48,7 @@ import gzip
 import threading
 
 from constants import CANCEL_ATTEMPTS, DP_REFRESH_MARGIN_SECONDS, MAX_TIP, RESULT_SEND_GRACE_SECONDS, TIP_HOURS
+import json_bound
 
 upgrade_lock = threading.Lock()
 global_version_lock = threading.Lock()
@@ -1640,7 +1641,7 @@ def retry(func, *func_args, attempts, delay=1, callback=None):
 def get_node_geo():
     try:
         request = urllib.request.urlopen('https://ipinfo.io/json')
-        data = json.loads(request.read().decode(request.info().get_param('charset') or 'utf-8'))
+        data = json_bound.loads(request.read().decode(request.info().get_param('charset') or 'utf-8'))
         location = data.get('loc')
         if (location):
             return location

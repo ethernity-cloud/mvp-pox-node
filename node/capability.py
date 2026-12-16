@@ -18,6 +18,7 @@ from eth_keys import keys
 from eth_keys.exceptions import BadSignature
 from eth_utils import keccak
 
+import json_bound
 from constants import BENCHMARK_MAX_SECONDS, CU_MAX_GFLOPS, CU_REMEASURE_MARGIN_SECONDS, CU_TTL_SECONDS, CU_VERSION_MIN
 from utils import DP_STARTED_ROW_CAPABILITY, UNSAFE_TRUSTEDZONE_SUFFIX, read_cursor, record_key, write_cursor
 
@@ -171,7 +172,7 @@ def parse_capability_etny(text):
 
 def _time_answer(raw, index):
     try:
-        answer = json.loads(raw)
+        answer = json_bound.loads(raw)
     except ValueError:
         raise ValueError(f'time statement {index} is not JSON')
     if not isinstance(answer, dict) or set(answer) != set(TIME_ANSWER_KEYS):
