@@ -15,7 +15,7 @@ from collections import namedtuple
 
 from constants import BROKER_TX_PER_TICK, COMMIT_WINDOW_FACTOR, HANDOVER_REQUEST_TIMEOUT_SECONDS
 from models import OrderStatus, RequestStatus
-from utils import looks_like_cid
+from utils import canonical_cid
 
 DAY = 86400
 # How often the --handover command reads the marker file for the answer.
@@ -103,13 +103,13 @@ def reservation_end(raw):
 
 def template_cids(raw):
     """The CIDs a templateOf(id) struct names: every colon-separated token of
-    its metadata1, metadata2 and metadata3 shaped like a CID, in order, each
-    once."""
+    its metadata1, metadata2 and metadata3, stripped, that is a CID in
+    canonical text (utils.canonical_cid), in order, each once."""
     cids = []
     for name, index in TEMPLATE_METADATA:
         for token in str(_field(raw, name, index) or '').split(':'):
             cid = token.strip()
-            if looks_like_cid(cid) and cid not in cids:
+            if canonical_cid(cid) and cid not in cids:
                 cids.append(cid)
     return cids
 

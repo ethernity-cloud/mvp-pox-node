@@ -38,7 +38,7 @@ import config
 import do_request_age
 import gas_profile
 from models import RequestStatus
-from utils import Cache, ListCache, ResourceRefusals
+from utils import Cache, ListCache, ResourceRefusals, unixfs_cid
 
 NODE = Path(__file__).resolve().parents[1]
 REPOSITORY = NODE.parent
@@ -631,8 +631,11 @@ class Chain:
         return self.read(f"_getDORequest({request})", (CLIENT, 1, 1, 1, 1, 60, 3, RequestStatus.AVAILABLE))
 
     def _getDORequestMetadata(self, request):
-        image = f"v3:QmImage:{self.trustedzones[request]}:QmCompose:QmChallenge:certificate"
-        return self.read(f"_getDORequestMetadata({request})", (CLIENT, image, "", "", ""))
+        # Each string an order of the request fetches is a CID in canonical
+        # text (utils.request_cids); the request has no input.
+        image = (f"v3:{unixfs_cid(b'tree')}:{self.trustedzones[request]}:{unixfs_cid(b'compose')}:"
+                 f"{unixfs_cid(b'challenge')}:certificate")
+        return self.read(f"_getDORequestMetadata({request})", (CLIENT, image, f"v3:{unixfs_cid(b'code')}", "v3:", ""))
 
     def _getDPRequest(self, request):
         return self.read(f"_getDPRequest({request})", (NODE_ADDRESS, 1, 1, 1, 1, 60, 3, RequestStatus.AVAILABLE))
@@ -669,14 +672,16 @@ def serving(agent, monkeypatch, directory, network, chain):
     monkeypatch.setattr(agent, "release_task_slot", lambda name: None)
     monkeypatch.setattr(agent, "do_request_age_logged", {})
     monkeypatch.setattr(agent.config, "skip_integration_test", True)
+    # Docker holds the registry image (etny-node.py held_registry_image).
+    monkeypatch.setattr(agent, "held_registry_image", lambda: "sha256:" + "a" * 64)
     monkeypatch.chdir(directory)
     (directory / "heartbeat.etny").write_text(str(int(time.time())))
     node = bare_node(agent, network, chain)
     node._EtnyPoXNode__etny = chain
     node._EtnyPoXNode__heart_beat = chain
-    node.cache_config = SimpleNamespace(heart_beat_log_file_path=directory / "heartbeat.etny",
+    node.cache_config = SimpleNamespace(base_path=directory, heart_beat_log_file_path=directory / "heartbeat.etny",
                                         accepted_handover_filepath=directory / "accepted.json")
-    node.storage = SimpleNamespace(connect=lambda attempts: True, repo_gc=lambda: None)
+    node.storage = SimpleNamespace(connect=lambda attempts: True, collect_garbage=lambda: None)
     node.orders_cache = Cache(1000, directory / "orders_cache.txt")
     node.doreq_cache = ListCache(1000, directory / "doreq_cache.txt")
     node.resource_refusals = ResourceRefusals(1000, directory / "doreq_resources.json")
@@ -728,7 +733,8 @@ def test_a_node_of_a_copy_places_the_request_naming_its_trustedzone_from_the_cop
     # Every storage word is read from the copy's own holder.
     assert {event for event in chain.events if event.startswith("eth_getStorageAt")} == {f"eth_getStorageAt({holder})"}
     assert node._EtnyPoXNode__do_request_boundary == 1
-    assert f"Skipping DO Request 2: '{mainnets_trustedzone}' is not a trustedzone of this network" in caplog.messages
+    assert (f"Skipping DO Request 2: its trustedzone (metadata1 field 2) '{mainnets_trustedzone}' is not a trustedzone "
+            f"of this network") in caplog.messages
     assert not any(event.startswith(("_getDORequest(0)", "_placeOrder(0", "_placeOrder(2")) for event in chain.events)
     # The placement of request 1 is the loop's one transaction, on the copy's
     # chain.

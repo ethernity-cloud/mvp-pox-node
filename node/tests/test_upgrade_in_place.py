@@ -14,8 +14,10 @@ too. U2: a checkout reset hard from a tree that tracks node/.env to this
 release's holds no node/.env, and the agent started in it loads every
 network as 3.8.23 did with nothing set (config_3823.json); a node/.env
 written there afterwards, an ignored file, is not read. U4: the state files
-keep 3.8.23's paths."""
+keep 3.8.23's paths, and the image record, the tested LAS file and the pin
+cache as 3.8.25 writes them are read by this release."""
 import json
+import logging
 import os
 import re
 import shutil
@@ -26,7 +28,9 @@ from pathlib import Path, PurePath
 import pytest
 
 import config
+import utils
 from cache_config import CacheConfig
+from test_order_run import agent
 
 NODE = Path(__file__).resolve().parents[1]
 REPOSITORY = NODE.parent
@@ -43,7 +47,11 @@ SETTING_ATTRIBUTES = ("ipfs_swarm_default", "ipfs_connect_url_default", "ipfs_ti
                       "registered_image_max_bytes", "registered_compose_max_bytes", "registered_image_scan_max_bytes",
                       "registered_image_inflate_max_bytes", "registered_image_pin_timeout_seconds",
                       "registered_image_pin_stall_seconds", "registered_image_verify_timeout_seconds",
-                      "replication_only", "ipfs_intake_bind")
+                      "replication_only", "ipfs_intake_bind", "enclave_image_trees_kept")
+# The settings of SETTING_ATTRIBUTES no release before this one reads, which
+# config_3823_operator.json does not hold, with the value each takes where
+# the operator's config does not set it.
+NEW_SETTINGS = {"enclave_image_trees_kept": 5}
 # The settings the README names for the operator: those of a network, as
 # <NETWORK>_<SETTING>, and those of no network.
 README_NETWORK_SETTINGS = ("RPC_URL", "RPC_DELAY", "MINIMUM_GAS_AT_START", "TASK_EXECUTION_PRICE", "GAS_PRICE",
@@ -57,6 +65,12 @@ README_SETTINGS = ("IPFS_SWARM", "IPFS_CONNECT_URL", "IPFS_TIMEOUT", "IPFS_GATEW
                    "REGISTERED_IMAGE_INFLATE_MAX_BYTES", "REGISTERED_IMAGE_PIN_TIMEOUT_SECONDS",
                    "REGISTERED_IMAGE_PIN_STALL_SECONDS", "REGISTERED_IMAGE_VERIFY_TIMEOUT_SECONDS",
                    "REPLICATION_ONLY", "IPFS_INTAKE_BIND")
+# The settings of no network the README names that config_3823_operator.json
+# does not hold.
+README_NEW_SETTINGS = ("ENCLAVE_IMAGE_TREES_KEPT", "COMPOSE_API_VERSION", "IPFS_INTAKE_MAX_BYTES",
+                       "IPFS_INTAKE_RETENTION_SECONDS", "IPFS_INTAKE_MAX_BODIES", "IPFS_INTAKE_MAX_CHAIN_READS",
+                       "IPFS_INTAKE_MAX_ROWS", "IPFS_INTAKE_HEADER_SECONDS", "IPFS_INTAKE_READ_SECONDS",
+                       "IPFS_INTAKE_BODY_BYTES_PER_SECOND", "IPFS_INTAKE_UNSIGNED_PER_REQUEST")
 # The agent's start in a process: argv[1] the folders put first on sys.path
 # (JSON), argv[2] the command line (JSON), or "each" for each network named
 # alone. It prints the networks loaded, the IPFS and Kubo arguments and the
@@ -127,8 +141,9 @@ def assert_read_as_3823(loaded, recorded, baseline):
         for field, value in network.items():
             expected = baseline if field in config.RELEASE_FIELDS else recorded
             assert value == expected["networks"][name][field], (name, field)
-    for key in ("arguments", "settings", "logger_level"):
+    for key in ("arguments", "logger_level"):
         assert loaded[key] == recorded[key], key
+    assert loaded["settings"] == {**recorded["settings"], **NEW_SETTINGS}
     assert loaded["address_tables"] == RECORD["address_tables"]
     assert loaded["version"] == "3.8.25"
 
@@ -142,7 +157,7 @@ def test_the_config_holds_every_key_the_installer_writes_and_the_readme_names():
     readme = (REPOSITORY / "README.md").read_text(encoding="utf-8")
     for name in written | set(README_NETWORK_SETTINGS) | set(README_SETTINGS):
         assert name in keys or any(key.endswith(f"_{name}") for key in keys), name
-    for name in README_NETWORK_SETTINGS + README_SETTINGS:
+    for name in README_NETWORK_SETTINGS + README_SETTINGS + README_NEW_SETTINGS:
         assert name in readme, name
     for name in ("ADDRESS", "RESULT_ADDRESS", "RESULT_PRIVATE_KEY"):
         assert f"{name}=" in readme and name in keys, name
@@ -183,6 +198,11 @@ def test_the_config_as_the_services_environment_is_read_as_3823_read_it_but_the_
     assert recorded["address_tables"] != RECORD["address_tables"]
     assert loaded["warnings"] == ["Ignored environment variables of values networks.ini sets: "
                                   + " ".join(sorted(given_release_facts()))]
+
+
+@pytest.mark.parametrize("value", ["0", "-3", "two"])
+def test_a_kept_trees_setting_that_is_no_whole_number_of_at_least_1_is_read_as_5(value):
+    assert started(START, {"ENCLAVE_IMAGE_TREES_KEPT": value})["settings"]["enclave_image_trees_kept"] == 5
 
 
 @pytest.fixture(scope="module")
@@ -272,3 +292,29 @@ def test_the_state_files_keep_the_paths_of_3823(tmp_path):
     log = PurePath(config.handler.baseFilename)
     configured["log_file"] = log.relative_to(log.anchor).as_posix()
     assert configured == OPERATOR["state_paths"]["config"]
+
+
+def test_the_state_files_3825_writes_are_read_by_this_release(agent, tmp_path):
+    """3.8.25's .enclave-images (a JSON list of tree hashes), its
+    las-tested-<trustedzone>.yml (the las service block of the tested
+    compose) and its ipfs_cache.txt (an object of {"timestamp": <seconds>}
+    by CID), each as 3.8.25 writes them: the record gives its trees with no
+    image IDs, so the trustedzone's tested LAS is not kept and its
+    integration test runs again, and every CID in canonical text stays in
+    the pin cache."""
+    cache = CacheConfig(str(tmp_path))
+    trees = ["QmbmhTNmjQbQQRwMpdUZbbVvd3Q3u1qFSRjEYEsXYAKWxN", "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"]
+    with open(tmp_path / utils.ENCLAVE_IMAGES_MARKER, "w") as marker:
+        json.dump(trees, marker)
+    assert utils.enclave_image_record(str(tmp_path)) == [(tree, {}) for tree in trees]
+    cache.tested_las_filepath("etny-pynithy").write_text(
+        "  las:\n    container_name: las\n    image: localhost:5000/etny-las\n", encoding="utf-8")
+    node = object.__new__(agent.EtnyPoXNode)
+    node.cache_config, node.logger = cache, logging.getLogger("test")
+    assert node._EtnyPoXNode__tested_las_kept("etny-pynithy", trees[0]) is False
+    pins = {cid: {"timestamp": 1765000000.5 + index}
+            for index, cid in enumerate([*trees, utils.unixfs_cid(b"a result")])}
+    assert all(utils.canonical_cid(cid) for cid in pins)
+    cache.ipfs_cache_filepath.write_text(json.dumps(pins), encoding="utf-8")
+    loaded = utils.ListCacheWithTimestamp(100, cache.ipfs_cache_filepath, logging.getLogger("test"))
+    assert sorted(loaded.get_values) == sorted(pins)

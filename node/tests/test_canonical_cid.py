@@ -1,8 +1,9 @@
 """utils.canonical_cid against CIDs built here: the text Kubo prints for a CID passes, and every other spelling of
-the same bytes, or bytes go-cid refuses, does not."""
+the same bytes, or bytes go-cid refuses, does not, nor a text longer than utils.CID_TEXT_MAX_LENGTH."""
 import base64
 import hashlib
 
+import utils
 from utils import canonical_cid
 
 BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
@@ -72,3 +73,21 @@ def test_a_cidv1_whose_digest_length_disagrees_with_its_bytes_is_refused():
     assert not canonical_cid(cidv1(uvarint(1) + uvarint(0x70) + uvarint(0x12) + uvarint(32) + DIGEST[:31]))
     assert not canonical_cid(cidv1(uvarint(1) + uvarint(0x70) + multihash() + b"\x00"))
     assert not canonical_cid(cidv1(uvarint(0) + uvarint(0x70) + multihash()))
+
+
+def identity_cid(digest_length):
+    """A CIDv1 of codec raw whose multihash is the identity (code 0) of
+    `digest_length` bytes."""
+    return cidv1(uvarint(1) + uvarint(0x55) + uvarint(0) + uvarint(digest_length) + b"\x07" * digest_length)
+
+
+def test_a_cidv1_text_of_the_longest_length_is_taken_and_a_longer_one_is_not():
+    # 79 bytes are 126.4 base32 characters, 127 with the padding bits: 128 with the 'b'; 80 bytes are 128 characters.
+    longest, longer = identity_cid(75), identity_cid(76)
+    assert len(longest) == utils.CID_TEXT_MAX_LENGTH == 128 and len(longer) == 129
+    assert canonical_cid(longest)
+    assert not canonical_cid(longer)
+    image = f"v3:{longer}:etny-pynithy-testnet:{longest}:{longest}:cert"
+    assert utils.request_cids(("0x", image, f"v3:{longest}", "v3:", "0x")) == (
+        None, "its image tree (metadata1 field 1) is not a CID in canonical text")
+    assert utils.request_cids(("0x", image.replace(longer, longest, 1), f"v3:{longest}", "v3:", "0x"))[1] is None

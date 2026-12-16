@@ -1,0 +1,607 @@
+"""The roads into the pin cache hand Kubo, and the cache, a string only as a
+CID in canonical text, and the cleanup (__clear_ipfs_cache) removes only
+what the cache names after Kubo took its unpin: the replication of DO
+request inputs, protocol results, session rows, reservation templates and
+ESR state, and of the latest CAS session bodies, pins and records a token
+only where it passes canonical_cid; a pin asked of a Storage
+with no IPFS connection is not
+recorded; an entry whose unpin made no call keeps its files and its entry
+until a pass where Kubo answers; a cache file's keys that are no canonical
+CIDs are dropped at its load, and neither Kubo nor Storage.rm is asked for
+them. Driven on EtnyPoXNode and Storage objects built without __init__,
+over a stand-in Kubo; every case compares the whole temporary directory
+before and after."""
+import contextlib
+import importlib.util
+import json
+import logging
+import os
+import stat
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import utils
+from models import OrderStatus, RequestStatus
+from utils import Cache, ListCacheWithTimestamp, Storage
+
+NODE = Path(__file__).resolve().parents[1]
+LOGGER = logging.getLogger("replication-roads")
+# 46 characters that begin Qm and are no CID in canonical text.
+TOKEN = "Qm" + "0" * 44
+CID = utils.unixfs_cid(b"an object a request names")
+OLD_CID = utils.unixfs_cid(b"an object recorded eight days ago")
+SHA = "0" * 64
+CLIENT = "0x" + "22" * 20
+ENCLAVE = "0x" + "33" * 20
+KEY = b"\x01" * 32
+# The agent's state files, compared apart from the tree.
+CACHES = "caches"
+DAY = 86400
+
+
+@pytest.fixture(scope="module")
+def agent():
+    """etny-node.py as a module, loaded from its path (its name is no
+    identifier); its entry point runs under __main__ alone."""
+    spec = importlib.util.spec_from_file_location("etny_node", NODE / "etny-node.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def layout(tmp_path):
+    """The base path tmp_path/repo/node/bloxberg_testnet with an order's
+    folder, the pending pins directory and an entry named TOKEN;
+    tmp_path/CACHES for the agent's state files. Returns the base path."""
+    base = tmp_path / "repo" / "node" / "bloxberg_testnet"
+    (base / "orders" / "12").mkdir(parents=True)
+    (base / "orders" / "12" / "placed_at").write_text("1")
+    (base / "pending_pins").mkdir()
+    (base / TOKEN).write_text("an entry of the token's name")
+    (tmp_path / CACHES).mkdir()
+    return base
+
+
+def snapshot(root):
+    """{relative path: (kind, bytes of a regular file, its mtime in ns)} of
+    everything under `root` but CACHES, no link followed."""
+    found = {}
+    for directory, dirs, files in os.walk(root):
+        if os.path.relpath(directory, root).split(os.sep)[0] == CACHES:
+            continue
+        for name in dirs + files:
+            path = os.path.join(directory, name)
+            relative = os.path.relpath(path, root)
+            if relative == CACHES:
+                continue
+            status = os.lstat(path)
+            regular = stat.S_ISREG(status.st_mode)
+            found[relative] = (stat.S_IFMT(status.st_mode), Path(path).read_bytes() if regular else None,
+                               status.st_mtime_ns if regular else None)
+    return found
+
+
+class Kubo:
+    """A stand-in for Kubo's API (Storage._api_call): each call is recorded
+    as (command, arg); an argument it does not pin answers an error."""
+
+    def __init__(self, pinned=()):
+        self.calls = []
+        self.pinned = set(pinned)
+
+    def __call__(self, command, params=None, **kwargs):
+        arg = (params or {}).get("arg")
+        self.calls.append((command, arg))
+        if command == "pin/ls":
+            if arg in self.pinned:
+                return {"Keys": {arg: {"Type": "recursive"}}}
+            raise Exception(f"IPFS API error: pin/ls 500 - path {arg!r} is not pinned")
+        if command == "pin/add":
+            if not utils.canonical_cid(arg):
+                raise Exception(f"IPFS API error: pin/add 500 - invalid path {arg!r}: not pinned")
+            self.pinned.add(arg)
+            return {"Pins": [arg]}
+        if command == "pin/rm":
+            if arg not in self.pinned:
+                raise Exception(f"IPFS API error: pin/rm 500 - {arg!r} not pinned or pinned indirectly")
+            self.pinned.discard(arg)
+            return {"Pins": [arg]}
+        raise AssertionError(f"no stand-in for {command}")
+
+    def args(self):
+        return [arg for _, arg in self.calls]
+
+
+class Chain:
+    """One DO request, AVAILABLE, and one order of it, of status
+    `order_status`, on the PoX: every CID a road reads is `token`. Its
+    metadata3 opens a session; its etny-si row, its etny-so row and the
+    order's result name `token`."""
+
+    def __init__(self, token, order_status=OrderStatus.PROCESSING):
+        self.token = token
+        self.order_status = order_status
+
+    def caller(self, **kwargs):
+        return self
+
+    def _getDORequestsCount(self):
+        return 1
+
+    def _getDORequest(self, request):
+        return (CLIENT, 1, 1, 1, 1, 1, 1, RequestStatus.AVAILABLE)
+
+    def _getDORequestMetadata(self, request):
+        t = self.token
+        return (CLIENT, f"v3:{t}:etny-pynithy-testnet:{t}:{t}:cert", f"v3:{t}", f"v3s:{t}", "0x" + "00" * 20)
+
+    def _getOrdersCount(self):
+        return 1
+
+    def _getOrder(self, order_id):
+        return (CLIENT, "0x" + "11" * 20, 0, 0, self.order_status)
+
+    def _getResultFromOrder(self, order_id):
+        return f"v3:0xdead:{self.token}"
+
+    def _getMetadataCountForRequest(self, request):
+        return 1
+
+    def _getMetadataValueForRequest(self, request, index):
+        return "etny-si", f"v1:0:0:{self.token}:{SHA}"
+
+    def _getMetadataCountForDPRequest(self, request):
+        return 1
+
+    def _getMetadataValueForDPRequest(self, request, index):
+        return "etny-so", f"v1:0:0:0:ok:0:{self.token}:{SHA}:0xsig"
+
+
+def broker_of(token):
+    """A reservation broker of one reservation, running, whose template
+    names `token` in its three metadata strings."""
+    caller = SimpleNamespace(reservationCount=lambda: 1, reservationOf=lambda rid: {"end": int(time.time()) + DAY},
+                             templateOf=lambda rid: {"metadata1": f"v3:{token}", "metadata2": f"v3:{token}",
+                                                     "metadata3": f"v3:{token}"})
+    return SimpleNamespace(caller=lambda: caller)
+
+
+def cas_session_registry_of(token):
+    """(SessionRegistry, w3): one session registered, whose latest body is
+    `token`."""
+    record = (b"\x01" * 32, CLIENT, "session-a", 1, token, "", 0, 0, True)
+    functions = SimpleNamespace(record=lambda session_hash: SimpleNamespace(call=lambda: record),
+                                latest=lambda name: SimpleNamespace(call=lambda: b"\x01" * 32))
+    registry = SimpleNamespace(address="0x" + "44" * 20, functions=functions)
+    w3 = SimpleNamespace(eth=SimpleNamespace(block_number=100, get_logs=lambda query: [{"topics": [b"t", b"\x01" * 32]}]),
+                         keccak=lambda text: b"\x02" * 32)
+    return registry, w3
+
+
+def esr_of(token):
+    """An Enclave State Registry of one record, version 1, naming `token`."""
+    caller = SimpleNamespace(entryCount=lambda: 1,
+                             getEntriesFrom=lambda start, page: ([ENCLAVE], [KEY], [token], [1], [0], 1))
+    return SimpleNamespace(caller=lambda: caller)
+
+
+def storage_on(base, cache, kubo, connected):
+    s = Storage.__new__(Storage)
+    s.logger = LOGGER
+    s.target = str(base)
+    s.download_directories = (str(base), str(base.parent))
+    s.cache = cache
+    s.connected = connected
+    s.client_connect_url = "/ip4/10.0.0.1/tcp/5001/http"
+    s.gateway = None
+    s._api_call = kubo
+    s._ensure_provider_path = lambda suspect=False: None
+    s.connect = lambda attempts=3, restart=True: False
+    s.removed = []
+    rm = s.rm
+
+    def recorded_rm(cid):
+        s.removed.append(cid)
+        return rm(cid)
+
+    s.rm = recorded_rm
+    return s
+
+
+def node_on(agent, monkeypatch, tmp_path, base, chain, connected=True, kubo=None):
+    """(node, kubo): an EtnyPoXNode of network bloxberg_testnet on the base
+    path `base` and the PoX `chain`, its Storage on the stand-in `kubo`, its
+    pin cache and esr_progress under tmp_path/CACHES; no trustedzone to keep,
+    no ESR, broker or SessionRegistry unless a road sets one; the disk free."""
+    kubo = kubo or Kubo()
+    cache = ListCacheWithTimestamp(10_000, tmp_path / CACHES / "ipfs_cache.txt", LOGGER)
+    node = object.__new__(agent.EtnyPoXNode)
+    node.logger = LOGGER
+    node._EtnyPoXNode__etny = chain
+    node._EtnyPoXNode__esr = None
+    node._EtnyPoXNode__broker = None
+    node._EtnyPoXNode__cas_session_registry = None
+    node._EtnyPoXNode__cas_sessreg_last_block = 0
+    node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", rpc_delay=0, logs_chunk_blocks=1000)
+    node._EtnyPoXNode__trustedzones = {}
+    node._EtnyPoXNode__replication_only = False
+    node.cache_config = SimpleNamespace(base_path=base)
+    node.esr_progress = Cache(10_000, str(tmp_path / CACHES / "esr_progress.json"))
+    node.ipfs_cache = cache
+    node.storage = storage_on(base, cache, kubo, connected)
+    # Every string handed to the bookkept pin or to Storage's pin calls.
+    node.asked = []
+    for owner, name in ((node, "_EtnyPoXNode__repl_pin"), (node.storage, "is_pinned"), (node.storage, "pin_add")):
+        def recorded(cid, *args, call=getattr(owner, name), **kwargs):
+            node.asked.append(cid)
+            return call(cid, *args, **kwargs)
+        setattr(owner, name, recorded)
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_free_storage", staticmethod(lambda: 1000))
+    monkeypatch.setattr(agent, "collect_garbage", lambda storage, logger: None)
+    for name, value in (("esr_min_free_storage_gb", 10), ("ipfs_pin_retention_days_default", 7),
+                        ("image_tree_retention_days_default", 2), ("do_request_scan_requests", 200),
+                        ("esr_result_scan_orders", 200), ("esr_pin_max_attempts", 10),
+                        ("esr_pin_attempts_per_cycle", 2)):
+        monkeypatch.setattr(agent.config, name, value, raising=False)
+    return node, kubo
+
+
+def replicate(node, road, token):
+    """Runs the replication road `road` once, its source naming `token`."""
+    if road == "DO input":
+        node._EtnyPoXNode__replicate_do_request_inputs()
+    elif road == "protocol result":
+        node._EtnyPoXNode__replicate_protocol_results()
+    elif road == "session object":
+        node._EtnyPoXNode__replicate_session_rows()
+    elif road == "reservation template":
+        node._EtnyPoXNode__broker = broker_of(token)
+        node._EtnyPoXNode__replicate_reservation_templates()
+    elif road == "CAS session body":
+        node._EtnyPoXNode__cas_session_registry, node._EtnyPoXNode__w3 = cas_session_registry_of(token)
+        node._EtnyPoXNode__replicate_cas_session_registry()
+    elif road == "ESR state":
+        node._EtnyPoXNode__esr = esr_of(token)
+        node._EtnyPoXNode__replicate_esr_state()
+        node._EtnyPoXNode__esr = None
+
+
+ROADS = ["DO input", "protocol result", "session object", "reservation template", "CAS session body", "ESR state"]
+# The roads that record what they pin in the pin cache: every one.
+RECORDING = ROADS
+
+
+def clean_up(agent, monkeypatch, node, days=0):
+    """Runs the cleanup pass `days` days from now."""
+    real = time.time
+    monkeypatch.setattr(agent, "time", SimpleNamespace(time=lambda: real() + days * DAY, sleep=lambda seconds: None,
+                                                       monotonic=time.monotonic))
+    node._EtnyPoXNode__clear_ipfs_cache()
+    monkeypatch.setattr(agent, "time", time)
+
+
+def cache_file(tmp_path):
+    with open(tmp_path / CACHES / "ipfs_cache.txt", encoding="utf-8") as f:
+        return json.load(f)
+
+
+@pytest.mark.parametrize("road", ROADS)
+def test_a_token_that_only_looks_like_a_cid_reaches_neither_kubo_nor_the_cache_and_the_cleanup_removes_nothing(
+        agent, monkeypatch, tmp_path, road):
+    base = layout(tmp_path)
+    before = snapshot(tmp_path)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(TOKEN))
+    replicate(node, road, TOKEN)
+    assert TOKEN not in node.asked and TOKEN not in kubo.args() and kubo.calls == []
+    assert not node.ipfs_cache.contains(TOKEN) and TOKEN not in cache_file(tmp_path)
+    clean_up(agent, monkeypatch, node, days=8)
+    assert kubo.calls == [] and node.storage.removed == []
+    assert snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("road", RECORDING)
+def test_a_canonical_cid_of_each_road_is_pinned_and_recorded(agent, monkeypatch, tmp_path, road):
+    base = layout(tmp_path)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID))
+    replicate(node, road, CID)
+    assert ("pin/add", CID) in kubo.calls and node.ipfs_cache.contains(CID)
+
+
+@pytest.mark.parametrize("road", ROADS)
+def test_a_pin_asked_with_no_ipfs_connection_is_not_recorded(agent, monkeypatch, tmp_path, road):
+    base = layout(tmp_path)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), connected=False)
+    replicate(node, road, CID)
+    assert kubo.calls == []
+    assert not node.ipfs_cache.contains(CID) and cache_file(tmp_path) == {}
+
+
+def test_an_entry_whose_unpin_made_no_call_keeps_its_files_and_its_entry_until_a_pass_where_kubo_answers(
+        agent, monkeypatch, tmp_path):
+    base = layout(tmp_path)
+    (base / OLD_CID).write_text("fetched eight days ago")
+    before = snapshot(tmp_path)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), connected=False, kubo=Kubo(pinned=[OLD_CID]))
+    node.ipfs_cache.add(OLD_CID)
+    clean_up(agent, monkeypatch, node, days=8)
+    assert kubo.calls == [] and node.storage.removed == []
+    assert node.ipfs_cache.contains(OLD_CID) and snapshot(tmp_path) == before
+    node.storage.connected = True
+    clean_up(agent, monkeypatch, node, days=8)
+    assert kubo.calls == [("pin/rm", OLD_CID)] and node.storage.removed == [OLD_CID]
+    assert not node.ipfs_cache.contains(OLD_CID)
+    assert snapshot(tmp_path) == {path: entry for path, entry in before.items()
+                                  if path != os.path.join("repo", "node", "bloxberg_testnet", OLD_CID)}
+
+
+@pytest.mark.parametrize("form", ["list", "dict"])
+def test_a_cache_files_keys_that_are_no_canonical_cids_are_dropped_and_neither_kubo_nor_rm_is_asked_for_them(
+        agent, monkeypatch, tmp_path, form):
+    base = layout(tmp_path)
+    (base / OLD_CID).write_text("fetched eight days ago")
+    before = snapshot(tmp_path)
+    names = [TOKEN, f"{CID}/docker", CID.upper(), f"{CID} ", "orders", OLD_CID]
+    path = tmp_path / CACHES / "ipfs_cache.txt"
+    if form == "list":
+        path.write_text(json.dumps(names), encoding="utf-8")
+    else:
+        path.write_text(json.dumps({name: {"timestamp": time.time() - 8 * DAY} for name in names}), encoding="utf-8")
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), kubo=Kubo(pinned=[OLD_CID]))
+    assert node.ipfs_cache.get_values == [OLD_CID] and list(cache_file(tmp_path)) == [OLD_CID]
+    clean_up(agent, monkeypatch, node, days=8)
+    assert kubo.calls == [("pin/rm", OLD_CID)] and node.storage.removed == [OLD_CID]
+    assert snapshot(tmp_path) == {path: entry for path, entry in before.items()
+                                  if path != os.path.join("repo", "node", "bloxberg_testnet", OLD_CID)}
+
+
+def cache_writes(monkeypatch, tmp_path):
+    """The contents written as the pin cache's file through
+    utils.write_beside after the call, each written as well."""
+    writes, write_beside, path = [], utils.write_beside, os.fspath(tmp_path / CACHES / "ipfs_cache.txt")
+
+    def recorded(target, text, sync=True):
+        if os.fspath(target) == path:
+            writes.append(json.loads(text))
+        return write_beside(target, text, sync=sync)
+
+    monkeypatch.setattr(utils, "write_beside", recorded)
+    return writes
+
+
+def test_a_cleanup_pass_writes_its_removals_to_the_pin_caches_file_once(agent, monkeypatch, tmp_path):
+    base = layout(tmp_path)
+    old = [utils.unixfs_cid(f"an object fetched eight days ago, {i}".encode()) for i in range(5)]
+    for cid in old:
+        (base / cid).write_text("fetched")
+    (tmp_path / CACHES / "ipfs_cache.txt").write_text(
+        json.dumps({cid: {"timestamp": time.time()} for cid in old + [CID]}), encoding="utf-8")
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), kubo=Kubo(pinned=old + [CID]))
+    writes = cache_writes(monkeypatch, tmp_path)
+    clean_up(agent, monkeypatch, node, days=8)
+    assert sorted(node.storage.removed) == sorted(old + [CID])
+    assert writes == [{}] and cache_file(tmp_path) == {}
+
+
+class RoundEnded(BaseException):
+    """Raised by the stand-in of time.sleep at the replication loop's sleep
+    of its interval: the round is over."""
+
+
+def one_round(agent, monkeypatch, node):
+    """Runs one round of run_esr_replication_loop, ended at the sleep of its
+    interval."""
+    interval = float(getattr(agent.config, "esr_replication_interval_seconds", 300))
+
+    def sleep(seconds):
+        if seconds == interval:
+            raise RoundEnded
+
+    monkeypatch.setattr(agent, "time", SimpleNamespace(time=time.time, sleep=sleep, monotonic=time.monotonic))
+    with pytest.raises(RoundEnded):
+        node.run_esr_replication_loop()
+    monkeypatch.setattr(agent, "time", time)
+
+
+def test_a_replication_round_writes_its_records_to_the_pin_caches_file_once(agent, monkeypatch, tmp_path):
+    base = layout(tmp_path)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID))
+    writes = cache_writes(monkeypatch, tmp_path)
+    one_round(agent, monkeypatch, node)
+    assert node.asked.count(CID) >= 3 and ("pin/add", CID) in kubo.calls
+    assert [list(content) for content in writes] == [[CID]]
+
+
+class EndingKubo(Kubo):
+    """Kubo's stand-in that runs `on_ask` once, at the first pin/ls or
+    pin/add it is asked, before it answers."""
+
+    def __init__(self, pinned=(), on_ask=None):
+        super().__init__(pinned)
+        self.on_ask = on_ask
+
+    def __call__(self, command, params=None, **kwargs):
+        if self.on_ask is not None and command in ("pin/ls", "pin/add"):
+            on_ask, self.on_ask = self.on_ask, None
+            on_ask()
+        return super().__call__(command, params, **kwargs)
+
+
+@pytest.mark.parametrize("road", RECORDING)
+def test_a_fetch_that_ends_while_a_road_holds_its_cid_leaves_the_pin_the_road_records(
+        agent, monkeypatch, tmp_path, road):
+    """A fetch of the CID pinned it (its `made`) and ends without the content
+    while the road asks Kubo about it: the release, left to the road's hold,
+    finds the CID the road recorded and removes no pin."""
+    base = layout(tmp_path)
+    fetch = contextlib.ExitStack()
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID),
+                         kubo=EndingKubo(pinned=[CID], on_ask=fetch.close))
+    fetch.enter_context(node.storage.fetch_of(CID)).add(CID)
+    replicate(node, road, CID)
+    fetch.close()
+    assert kubo.on_ask is None and ("pin/rm", CID) not in kubo.calls and CID in kubo.pinned
+    assert node.ipfs_cache.contains(CID)
+
+
+def test_a_cas_session_body_that_is_no_longer_the_latest_ages_out_and_the_latest_stays(
+        agent, monkeypatch, tmp_path):
+    """The latest body is recorded at each round, so its entry stays young;
+    a body the road does not pin again keeps the time of its last record and the
+    cleanup unpins it after the retention."""
+    base = layout(tmp_path)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID))
+    replicate(node, "CAS session body", CID)
+    assert node.ipfs_cache.contains(CID)
+    node.ipfs_cache.mem[CID]["timestamp"] -= 8 * DAY
+    node._EtnyPoXNode__cas_sessreg_last_block = 0
+    replicate(node, "CAS session body", CID)
+    assert time.time() - node.ipfs_cache.get_timestamp(CID) < DAY
+    node.ipfs_cache.mem[CID]["timestamp"] -= 8 * DAY
+    clean_up(agent, monkeypatch, node)
+    assert not node.ipfs_cache.contains(CID) and ("pin/rm", CID) in kubo.calls
+
+
+def test_a_round_whose_storage_is_not_connected_connects_again_once_without_a_restart(
+        agent, monkeypatch, tmp_path):
+    base = layout(tmp_path)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), connected=False)
+    asked = []
+    node.storage.connect = lambda attempts=3, restart=True: asked.append((attempts, restart)) or True
+    one_round(agent, monkeypatch, node)
+    assert asked == [(1, False)] and node.storage.connected
+    assert ("pin/add", CID) in kubo.calls and node.ipfs_cache.contains(CID)
+
+
+def test_a_round_that_stays_without_a_connection_asks_kubo_nothing_and_says_so_once(
+        agent, monkeypatch, tmp_path, caplog):
+    base = layout(tmp_path)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), connected=False)
+    caplog.set_level(logging.INFO, logger=LOGGER.name)
+    one_round(agent, monkeypatch, node)
+    assert kubo.calls == [] and node.asked == [] and not node.ipfs_cache.contains(CID)
+    assert [record.getMessage() for record in caplog.records if record.name == LOGGER.name] == [
+        "[esr-replication] no IPFS connection; this round asks Kubo nothing"]
+
+
+@pytest.mark.parametrize("connected", [True, False], ids=["Kubo answers the pin", "no IPFS connection"])
+def test_the_cleanup_refreshes_a_kept_entry_only_once_kubo_answered_its_pin(agent, monkeypatch, tmp_path, connected):
+    """A hash to keep (the latest trustedzone's image) is pinned and its
+    entry refreshed where pin_add answered True; where no call was made, the
+    entry keeps its time."""
+    base = layout(tmp_path)
+    recorded = time.time() - 8 * DAY
+    (tmp_path / CACHES / "ipfs_cache.txt").write_text(json.dumps({CID: {"timestamp": recorded}}), encoding="utf-8")
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), connected=connected)
+    node._EtnyPoXNode__trustedzones = {"etny-pynithy-testnet": "dcap"}
+    node._EtnyPoXNode__latest_trustedzone_image = lambda image: (CID, OLD_CID)
+    clean_up(agent, monkeypatch, node, days=0)
+    assert node.ipfs_cache.contains(CID) and node.storage.removed == []
+    if connected:
+        assert kubo.calls == [("pin/add", CID)] and node.ipfs_cache.get_timestamp(CID) > recorded + 7 * DAY
+    else:
+        assert kubo.calls == [] and node.ipfs_cache.get_timestamp(CID) == recorded
+
+
+def test_a_kept_hashs_pin_that_raises_is_logged_and_the_pass_goes_on_to_the_next_entry(
+        agent, monkeypatch, tmp_path, caplog):
+    """The kept hash comes first in the cache; its pin/add raises (a pin
+    that waits behind a collection past IPFS_TIMEOUT); the expired entry
+    after it is still unpinned and removed."""
+    base = layout(tmp_path)
+    recorded = time.time() - 8 * DAY
+    (tmp_path / CACHES / "ipfs_cache.txt").write_text(
+        json.dumps({CID: {"timestamp": recorded}, OLD_CID: {"timestamp": recorded}}), encoding="utf-8")
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID))
+    kubo.pinned.add(OLD_CID)
+    node._EtnyPoXNode__trustedzones = {"etny-pynithy-testnet": "dcap"}
+    node._EtnyPoXNode__latest_trustedzone_image = lambda image: (CID, CID)
+    answer = node.storage._api_call
+
+    def timing_out(command, params=None, **kwargs):
+        if command == "pin/add":
+            kubo.calls.append((command, (params or {}).get("arg")))
+            raise Exception("IPFS API error: pin/add read timed out")
+        return answer(command, params=params, **kwargs)
+
+    node.storage._api_call = timing_out
+    clean_up(agent, monkeypatch, node, days=0)
+    assert kubo.calls == [("pin/add", CID), ("pin/rm", OLD_CID)]
+    assert node.ipfs_cache.get_values == [CID] and node.ipfs_cache.get_timestamp(CID) == recorded
+    assert any("a hash to keep, failed" in record.getMessage() for record in caplog.records)
+
+
+def test_what_a_cleanup_pass_removes_is_not_removed_again_at_the_next_start(agent, monkeypatch, tmp_path, caplog):
+    """Two expired entries whose files stand under the base path, the
+    working directory another network's base path. The processing handle's
+    pass removes them; the replication handle of the same network, which
+    holds the same pin cache object, records a CID after it. The next start
+    loads the file again and its pass removes nothing."""
+    caplog.set_level(logging.INFO, logger=LOGGER.name)
+    base = layout(tmp_path)
+    (base.parent / "polygon_amoy").mkdir()
+    monkeypatch.chdir(base.parent / "polygon_amoy")
+    expired = [CID, OLD_CID]
+    recorded = time.time() - 8 * DAY
+    path = tmp_path / CACHES / "ipfs_cache.txt"
+    path.write_text(json.dumps({cid: {"timestamp": recorded} for cid in expired}), encoding="utf-8")
+    for cid in expired:
+        (base / cid).write_bytes(b"a fetched file")
+
+    def start():
+        node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), kubo=Kubo(pinned=expired))
+        node.ipfs_cache = node.storage.cache = ListCacheWithTimestamp.shared(10_000, path, LOGGER)
+        replication = ListCacheWithTimestamp.shared(10_000, path, LOGGER)
+        return node, kubo, replication
+
+    node, kubo, replication = start()
+    clean_up(agent, monkeypatch, node)
+    replication.add(utils.unixfs_cid(b"a result the replication records"))
+    assert [record.getMessage() for record in caplog.records if "IPFS cleanup removed" in record.getMessage()] == [
+        "IPFS cleanup removed 2 expired pin(s) (retention 168h)"]
+    assert not any((base / cid).exists() for cid in expired) and not set(expired) & set(cache_file(tmp_path))
+    caplog.clear()
+    monkeypatch.setattr(utils, "_shared_pin_caches", {})
+    node, kubo, replication = start()
+    clean_up(agent, monkeypatch, node)
+    assert [record.getMessage() for record in caplog.records if "IPFS cleanup removed" in record.getMessage()] == []
+    assert kubo.calls == []
+
+
+def test_an_esr_pin_asked_with_no_ipfs_connection_counts_no_attempt(agent, monkeypatch, tmp_path):
+    base = layout(tmp_path)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), connected=False)
+    node.esr_progress.add("pin_attempts", {OLD_CID: 3})
+    replicate(node, "ESR state", CID)
+    assert kubo.calls == [] and node.esr_progress.get("pin_attempts") == {OLD_CID: 3}
+    node.esr_progress.add("pin_attempts", {CID: 2})
+    replicate(node, "ESR state", CID)
+    assert node.esr_progress.get("pin_attempts") == {CID: 2}
+
+
+def test_an_entry_whose_timestamp_is_a_text_ages_from_the_load_and_the_cleanup_takes_it_then(
+        agent, monkeypatch, tmp_path):
+    base = layout(tmp_path)
+    (base / OLD_CID).write_text("fetched")
+    (tmp_path / CACHES / "ipfs_cache.txt").write_text(json.dumps({OLD_CID: {"timestamp": "yesterday"}}),
+                                                      encoding="utf-8")
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), kubo=Kubo(pinned=[OLD_CID]))
+    clean_up(agent, monkeypatch, node, days=6)
+    assert kubo.calls == [] and node.ipfs_cache.contains(OLD_CID)
+    clean_up(agent, monkeypatch, node, days=8)
+    assert kubo.calls == [("pin/rm", OLD_CID)] and node.storage.removed == [OLD_CID]
+    assert not node.ipfs_cache.contains(OLD_CID) and not (base / OLD_CID).exists()
+
+
+def test_the_cleanup_drops_an_entry_that_is_no_canonical_cid_with_no_call_for_it(agent, monkeypatch, tmp_path, caplog):
+    base = layout(tmp_path)
+    before = snapshot(tmp_path)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID))
+    # Put in the cache's memory past add and the load, which take no such entry.
+    node.ipfs_cache.mem[TOKEN] = {"timestamp": time.time() - 8 * DAY}
+    clean_up(agent, monkeypatch, node, days=8)
+    assert kubo.calls == [] and node.storage.removed == [] and not node.ipfs_cache.contains(TOKEN)
+    assert f"Dropping {TOKEN!r} from the pin cache: not a CID in canonical text" in caplog.text
+    assert snapshot(tmp_path) == before

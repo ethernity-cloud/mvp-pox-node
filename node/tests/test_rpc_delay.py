@@ -59,9 +59,14 @@ from web3.providers.rpc.utils import ExceptionRetryConfiguration
 import config
 import do_request_age
 from models import OrderStatus, RequestStatus
-from utils import Cache, ListCache, ResourceRefusals
+from utils import Cache, ListCache, ListCacheWithTimestamp, ResourceRefusals, unixfs_cid
 
 NODE = Path(__file__).resolve().parents[1]
+# Metadata 1 to 3 of every DO request: v3, naming the trustedzone
+# ecld-pynithy, each string an order of it fetches a CID in canonical text
+# (utils.request_cids), no input.
+REQUEST_METADATA = (f"v3:{unixfs_cid(b'tree')}:ecld-pynithy:{unixfs_cid(b'compose')}:{unixfs_cid(b'challenge')}:"
+                    f"certificate", f"v3:{unixfs_cid(b'code')}", "v3:")
 VARIABLE = "POLYGON_MAINNET_RPC_DELAY"
 ARGUMENT = "--polygon_mainnet_rpc_delay"
 ADDRESS = "0x" + "11" * 20
@@ -292,7 +297,7 @@ class Chain:
         return self.read(f"_getDORequest({request})", (ADDRESS, 1, 1, 1, 1, 60, 3, status))
 
     def _getDORequestMetadata(self, request):
-        return self.read(f"_getDORequestMetadata({request})", (ADDRESS, "v3:image:ecld-pynithy", "", "", ""))
+        return self.read(f"_getDORequestMetadata({request})", (ADDRESS, *REQUEST_METADATA, ""))
 
     def _getDPRequest(self, request):
         return self.read(f"_getDPRequest({request})", (ADDRESS, 1, 1, 1, 1, 60, 3, RequestStatus.AVAILABLE))
@@ -349,7 +354,8 @@ def replication_round(agent, monkeypatch, directory, network, orders=ITEMS):
     node._EtnyPoXNode__image_pin_thread = None
     node._EtnyPoXNode__peerings_checked = False
     node.esr_progress = Cache(10_000_000, directory / "esr_progress.json")
-    node.storage = SimpleNamespace(recursive_pins=set, reprovide_recent=lambda: None,
+    node.ipfs_cache = ListCacheWithTimestamp(10_000_000, directory / "ipfs_cache.txt", logging.getLogger("test"))
+    node.storage = SimpleNamespace(connected=True, recursive_pins=set, reprovide_recent=lambda: None,
                                    sync_chain_peers=lambda multiaddrs: None)
     with pytest.raises(RoundEnded):
         node.run_esr_replication_loop()
@@ -378,12 +384,14 @@ def idle_node(agent, monkeypatch, directory, network, chain, stop, heartbeat_at,
     monkeypatch.setattr(agent, "stop_event", stop)
     monkeypatch.setattr(agent, "acquire_task_slot", lambda name: None)
     monkeypatch.setattr(agent.config, "skip_integration_test", True)
+    # Docker holds the registry image (etny-node.py held_registry_image).
+    monkeypatch.setattr(agent, "held_registry_image", lambda: "sha256:" + "a" * 64)
     monkeypatch.chdir(directory)
     (directory / "heartbeat.etny").write_text(str(int(heartbeat_at)))
     (directory / "doreq_cache.txt").write_text(json.dumps(list(cached)))
-    node.cache_config = SimpleNamespace(heart_beat_log_file_path=directory / "heartbeat.etny",
+    node.cache_config = SimpleNamespace(base_path=directory, heart_beat_log_file_path=directory / "heartbeat.etny",
                                         accepted_handover_filepath=directory / "accepted.json")
-    node.storage = SimpleNamespace(connect=lambda attempts: True, repo_gc=lambda: None)
+    node.storage = SimpleNamespace(connect=lambda attempts: True, collect_garbage=lambda: None)
     node.orders_cache = Cache(ITEMS, directory / "orders_cache.txt")
     node.doreq_cache = ListCache(ITEMS, directory / "doreq_cache.txt")
     node.resource_refusals = ResourceRefusals(ITEMS, directory / "doreq_resources.json")

@@ -3,8 +3,8 @@ five Phase E files) carry every function, event and error the agent calls or
 scans, at the signature the agent uses (PHASE-E-PLAN.md E6, E12-E36); the reader's
 _getOrderTerms answers its twenty outputs in IPoxReader.sol's order; the
 resolver's two selectors XOR to broker-interface-id.json's id; and
-utils.parse_transaction_bytes_ut decodes a signed _addResultToOrder under
-the 1.2 union, the seven result-v5.json examples' fields by position."""
+utils.result_transaction reads a signed _addResultToOrder encoded under the
+1.2 union, the seven result-v5.json examples' fields by position."""
 import json
 from pathlib import Path
 
@@ -16,7 +16,7 @@ from web3 import Web3
 
 import config
 from litvm_spec import spec_json
-from utils import parse_transaction_bytes_ut
+from utils import result_transaction
 
 # {ABI file: [signature the agent calls or scans]}
 CALLS = {
@@ -201,30 +201,34 @@ def test_the_union_names_the_legacy_entries_of_the_replaced_file():
     assert {"_addDPRequest", "_placeOrder", "_addResultToOrder", "_getOrder", "_getDORequest"} <= names
 
 
+POX = "0x549A6E06BB2084100148D50F51CF77a3436C3Ae7"
+
+
 def signed_result_transaction(abi, order_id, result):
-    """The raw legacy-RLP transaction of _addResultToOrder(order_id, result)
-    signed by a test key, as parse_transaction_bytes_ut takes it."""
+    """The hex text, with 0x, of the legacy transaction of
+    _addResultToOrder(order_id, result) to POX on chain 8995, encoded under
+    `abi` and signed by a test key, as a trustedzone writes
+    transaction.txt."""
     account = Account.from_key("0x" + "ab" * 32)
     contract = Web3().eth.contract(abi=abi)
     data = contract.encode_abi("_addResultToOrder", args=[order_id, result])
     signed = account.sign_transaction({
-        "nonce": 7, "gasPrice": 10**9, "gas": 400000, "value": 0, "chainId": 8995,
-        "to": "0x549A6E06BB2084100148D50F51CF77a3436C3Ae7", "data": data,
+        "nonce": 7, "gasPrice": 10**9, "gas": 400000, "value": 0, "chainId": 8995, "to": POX, "data": data,
     })
-    return account.address, signed.raw_transaction
+    return Web3.to_hex(signed.raw_transaction)
 
 
 @pytest.mark.parametrize("example", ["plain", "session", "esr", "probed", "transferred", "forced", "replayed"])
-def test_parse_transaction_bytes_ut_yields_the_result_fields_by_position(example):
+def test_result_transaction_yields_the_result_fields_by_position(example):
     fixture = spec_json("result-v5.json")
     case = fixture["examples"][example]
     abi = Path(config.abi_filepath).read_text()
-    sender, raw = signed_result_transaction(abi, fixture["constants"]["orderId"], case["result"])
-    decoded = parse_transaction_bytes_ut(abi, raw)
-    assert decoded["from"] == sender
-    assert decoded["function_name"] == "_addResultToOrder"
-    assert decoded["result"] == case["result"]
-    fields = decoded["result"].split(fixture["separator"])
+    order_id = fixture["constants"]["orderId"]
+    text = signed_result_transaction(abi, order_id, case["result"])
+    transaction, rule = result_transaction(text.encode(), order_id, POX, 8995)
+    assert rule is None and transaction.text == text
+    assert transaction.result == case["result"]
+    fields = transaction.result.split(fixture["separator"])
     assert len(fields) == fixture["fieldCount"]
     expected = {f["index"]: f["value"] for f in case["fields"]}
     for index in (1, 4, 6, 12, 14):

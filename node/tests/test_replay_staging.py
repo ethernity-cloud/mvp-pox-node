@@ -19,6 +19,7 @@ from eth_account.messages import encode_defunct
 import broker
 import capability
 import replay
+import utils
 from constants import RPC_REPLICA_LAG_BLOCKS
 from litvm_spec import spec_json
 PREDECESSOR = 4101
@@ -29,8 +30,12 @@ OTHER_KEY = Account.from_key("0x" + "6b" * 32)
 WALLET = TASK_KEY.address.lower()
 
 
-def input_row(seq, order_id=PREDECESSOR):
-    return f"v1:{seq}:{order_id}:bafkreicid{seq}:{'%064x' % seq}"
+def input_cid(seq):
+    return utils.unixfs_cid(f"input {seq}".encode())
+
+
+def input_row(seq, order_id=PREDECESSOR, cid=None):
+    return f"v1:{seq}:{order_id}:{cid or input_cid(seq)}:{'%064x' % seq}"
 
 
 def output_row(seq, ack, signer=TASK_KEY, order_id=PREDECESSOR, status='ok', code=0, sig=None):
@@ -90,7 +95,7 @@ def test_the_reads_are_pinned_eight_blocks_below_the_head():
 # --------------------------------------------------------------- the row parse
 
 def test_the_rows_are_parsed_by_shape():
-    assert replay.parse_input_row(input_row(3)) == replay.InputRow(3, PREDECESSOR, 'bafkreicid3', '%064x' % 3)
+    assert replay.parse_input_row(input_row(3)) == replay.InputRow(3, PREDECESSOR, input_cid(3), '%064x' % 3)
     assert replay.parse_input_row("v1:close:4101") is None
     assert replay.parse_input_row("v2:0:4101:cid:sha") is None
     row = replay.parse_output_row(output_row(2, 1))
@@ -172,6 +177,13 @@ def test_the_set_comes_in_seq_order_and_a_notice_row_answers_too():
     assert seqs(replay.replay_set(PREDECESSOR, inputs, outputs, WALLET, None)) == [0, 1, 3]
 
 
+def test_an_input_row_whose_cid_is_no_canonical_cid_is_left_out_as_a_row_of_another_format():
+    cid = input_cid(1)
+    inputs = [input_row(0), input_row(1, cid="orders"), input_row(2, cid=f"{cid}a"),
+              input_row(3, cid=cid.upper()), input_row(4, cid="Qm" + "0" * 44), input_row(5)]
+    assert seqs(replay.replay_set(PREDECESSOR, inputs, [], None, None)) == [0, 5]
+
+
 def test_the_fixture_forced_example_leaves_its_second_input_and_the_successor_answers_it_first():
     result = spec_json("result-v5.json")
     forced = result["examples"]["forced"]["inputs"]
@@ -209,7 +221,14 @@ def test_the_certificates_are_walked_until_the_enumerator_reverts(monkeypatch):
     assert replay.registry_certificates(lambda *a: (_ for _ in ()).throw(ValueError()), cert_of, 'tz') == []
 
 
-def test_the_spool_path_and_the_digest_check(tmp_path):
+def test_the_spool_path_and_the_digest_check(tmp_path, monkeypatch):
     assert replay.spooled_input_path(str(tmp_path), 4102, 7).endswith(str(Path('4102') / 'replay' / '7'))
-    assert replay.digest_matches(b'abc', 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD')
-    assert not replay.digest_matches(b'abd', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+    (tmp_path / 'abc').write_bytes(b'abc')
+    (tmp_path / 'abd').write_bytes(b'abd')
+    assert replay.digest_matches(str(tmp_path / 'abc'), 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD')
+    assert not replay.digest_matches(str(tmp_path / 'abd'),
+                                     'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+    # The file is read in blocks of DIGEST_READ_BYTES: two bytes a block
+    # give the digest of the whole.
+    monkeypatch.setattr(replay, 'DIGEST_READ_BYTES', 2)
+    assert replay.digest_matches(str(tmp_path / 'abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')

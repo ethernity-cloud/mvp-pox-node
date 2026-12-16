@@ -33,24 +33,31 @@ logger.setLevel(logging.DEBUG if log_level == 'debug' else logging.INFO)
 # _swarm_addrs): the bootnode's.
 ipfs_swarm_default = os.environ.get(
     'IPFS_SWARM', "\n/dns4/ipfs.ethernity.cloud/tcp/4001/p2p/QmRBc1eBt4hpJQUqHqn6eA8ixQPD3LFcUDsn6coKBQtia5\n")
+# The Kubo API every network of the process uses (--ipfs_connect_url): one
+# value for the process, which no network overrides, so one daemon serves
+# the Storage of every network (utils._fetches_holding).
 ipfs_connect_url_default = os.environ.get('IPFS_CONNECT_URL', "/ip4/127.0.0.1/tcp/5001/http")
 ipfs_timeout_default = int(os.environ.get('IPFS_TIMEOUT', 600))
 # The HTTP gateway a download falls back to when the local Kubo cannot fetch
 # a CID (utils.Storage.download): the bootnode's, which serves /ipfs/<cid>
-# from its Kubo's gateway port and holds every artefact the network pins.
+# from its Kubo's gateway port and holds every artefact the network pins. An
+# empty value is no gateway (Storage.gateway None).
 ipfs_gateway_url_default=os.environ.get('IPFS_GATEWAY_URL', 'https://ipfs.ethernity.cloud')
 # How long a locally pinned IPFS object is kept before the periodic cleanup
 # unpins and removes it. Objects the node still needs are exempt regardless of
 # age: the trustedzone images, and any CID that is still the CURRENT ESR state
-# for some enclave/key (only superseded state versions expire).
+# for some enclave/key (only superseded state versions expire). An entry under
+# node/<network>/ named by a CID the pin cache does not name is removed once
+# its own modification time is older than this, unpinning nothing.
 # 0 disables age-based cleanup entirely.
 ipfs_pin_retention_days_default = float(os.environ.get('IPFS_PIN_RETENTION_DAYS', 7))
 # Minimum minutes between cleanup runs. The cleanup is triggered from the
 # order-processing loop (the same place that calls the heartbeat), so this
 # throttles it to at most once per interval.
 ipfs_cleanup_interval_minutes_default = float(os.environ.get('IPFS_CLEANUP_INTERVAL_MINUTES', 60))
-# How long an enclave image tree extracted under node/<network>/<cid>/ (a
-# securelock or trustedzone Docker registry) is kept after an order or
+# How long an enclave image tree extracted under node/<network>/<cid>/, or
+# left by an earlier agent under node/<cid>/, (a securelock or trustedzone
+# Docker registry) is kept after an order or
 # integration test on this node last downloaded or reused it. The
 # latest trustedzone of each configured name is kept regardless. 0 disables the
 # removal, as IPFS_PIN_RETENTION_DAYS=0 does: the sweep runs with the pin
@@ -568,6 +575,53 @@ replication_only = strtobool(os.environ.get('REPLICATION_ONLY', "False"))
 ipfs_intake_bind = os.environ.get('IPFS_INTAKE_BIND', '')
 ipfs_intake_max_bytes = int(os.environ.get('IPFS_INTAKE_MAX_BYTES', 100 * 1024 * 1024))
 ipfs_intake_retention_seconds = int(os.environ.get('IPFS_INTAKE_RETENTION_SECONDS', 24 * 3600))
+# The intake's road for one upload is ipfs_intake.py's module text: for each
+# step what a request holds, its bound and the answer where it ends.
+# The body bytes the intake holds at once, in bodies of IPFS_INTAKE_MAX_BYTES:
+# 4, so at most 4 x IPFS_INTAKE_MAX_BYTES bytes in one count. Each piece of
+# a body enters the count as it arrives and the request's bytes leave it when
+# the request ends, after its add; a piece that finds no room ends its
+# request with 503 and waits for no room.
+ipfs_intake_max_bodies = int(os.environ.get('IPFS_INTAKE_MAX_BODIES', 4))
+# The chain reads the intake makes at once: 32, a chosen value. A request
+# holds a permit for one read alone (its owner's or its metadata's before
+# its body; the count and each row of its rows after it) and gives it back
+# before any wait. The permits are handed over in the order of the wait. A
+# permit is waited for at most what is left of the request's
+# chain wait (60 s), 503 where none comes, and no read of the request's own
+# is begun once the chain wait has passed; where its last read raised, one
+# read of the PoX's count of DO requests follows, its permit waited for at
+# most 5 s (ipfs_intake.py's module text, point 3).
+ipfs_intake_max_chain_reads = int(os.environ.get('IPFS_INTAKE_MAX_CHAIN_READS', 32))
+# How long a request's line and headers may take, in seconds from the taking
+# of its connection: 30, a chosen value; the connection is shut down then.
+ipfs_intake_header_seconds = int(os.environ.get('IPFS_INTAKE_HEADER_SECONDS', 30))
+# The least rate of a body, in bytes a second: 65,536, a chosen value (100 MiB
+# then has 1,630 s, about 0.5 Mbit/s). A body whose bytes delivered since its
+# first read, or since either of two marks of its pace (the newer moved to a
+# piece IPFS_INTAKE_READ_SECONDS or more after it), are fewer than this rate
+# times the seconds since then, less IPFS_INTAKE_READ_SECONDS, is ended at
+# its next piece and answered 408.
+ipfs_intake_body_bytes_per_second = int(os.environ.get('IPFS_INTAKE_BODY_BYTES_PER_SECOND', 64 * 1024))
+# An upload without its owner's signature is taken only while fewer than this
+# many payloads of its request, signed or not, are lodged or counted in
+# flight: 300, the count the owner-signed road takes
+# (OWNER_SIGNED_PAYLOADS_PER_REQUEST: a session's 256 inputs and a task's
+# artefacts, with room).
+ipfs_intake_unsigned_per_request = int(os.environ.get('IPFS_INTAKE_UNSIGNED_PER_REQUEST', 300))
+# The key/value rows of a request read for one upload without a signature
+# whose metadata does not name its CID, its last ones from the newest back,
+# ended at the row that names it, after the body gave the URL's CID: 1024,
+# four times a session's 256 inputs; each row is one chain read. The rows'
+# read ends at the chain wait (60 s from its first read) whatever its reads
+# answer (503, or where a read still raised, the answer of one read of the
+# PoX's count of DO requests, as for the reads that precede the body), and
+# `does not name this cid` (403) is answered only where every row of the
+# bound was read.
+ipfs_intake_max_rows = int(os.environ.get('IPFS_INTAKE_MAX_ROWS', 1024))
+# How long the intake waits for one read of a connection, in seconds: 30, a
+# chosen value; a read that waits longer ends the request with no answer.
+ipfs_intake_read_seconds = int(os.environ.get('IPFS_INTAKE_READ_SECONDS', 30))
 # Probe timeout per endpoint, seconds.
 cas_resolver_probe_timeout = int(os.environ.get('CAS_RESOLVER_PROBE_TIMEOUT', 10))
 
@@ -610,8 +664,29 @@ esr_pin_attempt_timeout_seconds = int(os.environ.get('ESR_PIN_ATTEMPT_TIMEOUT_SE
 # most recently (EtnyPoXNode.__start_enclave_environment). The integration
 # tests' trees count among them, one per trustedzone the node runs, so a node
 # serving two dApps alternately needs four; a tree's images take up to some
-# 8 GB of disk, less where trees share layers.
-enclave_image_trees_kept = int(os.environ.get('ENCLAVE_IMAGE_TREES_KEPT', 5))
+# 8 GB of disk, less where trees share layers. At least 1: the tree an
+# environment starts is recorded before its images run.
+IMAGE_TREES_KEPT_DEFAULT = 5
+
+
+def images_kept_from(text):
+    """The count of kept image trees ENCLAVE_IMAGE_TREES_KEPT's text `text`
+    gives: a whole number of at least 1. Any other text, a number below 1
+    among them, gives IMAGE_TREES_KEPT_DEFAULT, with one warning that names
+    the setting through the agent's logger ("ETNY NODE")."""
+    try:
+        count = int(text)
+    except ValueError:
+        count = 0
+    if count < 1:
+        logging.getLogger("ETNY NODE").warning(
+            f"ENCLAVE_IMAGE_TREES_KEPT is not a whole number of at least 1; docker keeps the images of the "
+            f"{IMAGE_TREES_KEPT_DEFAULT} image trees run last")
+        return IMAGE_TREES_KEPT_DEFAULT
+    return count
+
+
+enclave_image_trees_kept = images_kept_from(os.environ.get('ENCLAVE_IMAGE_TREES_KEPT', str(IMAGE_TREES_KEPT_DEFAULT)))
 
 # An order's securelock container is started once the trustedzone's enclave
 # is created (utils.ENCLAVE_RUNTIME_UP_MARKERS in its output), or after this

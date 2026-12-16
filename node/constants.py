@@ -7,6 +7,38 @@ from fractions import Fraction
 # The trustedzone's integration test: the wait for its result object, which
 # spans the attestation, the two time statements and the benchmark.
 INTEGRATION_TEST_SECONDS = 900
+# The seconds an order has to start its enclaves (etny-node.py __run_order),
+# the start time-out a PoX 2.0 order carries where no parameter set is in
+# force. On a PoX 2.0 network (its PoX answers pricingVersion) it counts from
+# the order's approval on chain less the started row's margin (etny-node.py
+# __order_begun; from the run's begin where the approval's time is not read)
+# and bounds every step up to the enclaves' start, the fetches of the order's
+# files among them. On every other network it counts from the end of the
+# order's fetches (ORDER_FETCH_SECONDS bounds those) and bounds the object
+# store's calls, the registry image's pull, the chain reads and the docker
+# commands. An integration test, on every network, counts it from the end of
+# the test's fetches. A chosen value; measured on docker 29.9.2, an order
+# whose images docker held started its enclaves 94.0 s after it was secured,
+# of which 65.6 s the task data's fetch, and integration tests loaded their
+# images 3.9 to 13.7 s after they began.
+ORDER_START_SECONDS = 900
+# The seconds an order's fetches have on a network that is not PoX 2.0,
+# counted from the order's begin: the bound one swarm pin of a fetch has
+# (utils.Storage.DOWNLOAD_PIN_SECONDS). Each attempt takes what is left of it.
+ORDER_FETCH_SECONDS = 3600
+# The most bytes of an order's image tree on a PoX 2.0 network and of an
+# integration test's registered image tree (etny-node.py
+# __order_limits, __integration_limits): the content the tree's gets write
+# and, for an order, the size its root states (Kubo's files/stat of the root:
+# CumulativeSize of a directory, Size of a file, read before the tree is
+# fetched) are held to it, and an order or a test whose tree passes it is
+# refused. 2 GiB, a chosen value. No setting changes it.
+ORDER_TREE_MAX_BYTES = 2_147_483_648
+# The most bytes of a PoX 2.0 order's code and input together, and of each
+# of its result.txt, state objects and session inputs and outputs
+# (etny-node.py __order_limits, __object_bound). 100 MiB, a chosen value. No
+# setting changes it.
+ORDER_DATA_MAX_BYTES = 104_857_600
 # The longest benchmark run (t1 - t0) a capability record may carry: the
 # validators cancel a request above it (ethernity-cas capability.rs
 # BENCHMARK_MAX_SECONDS, reason RunTooLong).
@@ -55,8 +87,6 @@ RESULT_SEND_GRACE_SECONDS = 3600
 # How many blocks a read is kept below the head, for the RPC's lagging
 # replicas.
 RPC_REPLICA_LAG_BLOCKS = 8
-# How long after the switch the trustedzone fetches a staged replay input.
-REPLAY_FETCH_SECONDS = 120
 # How long, and over how many ticks, the historical state objects of a fence
 # are staged.
 FENCE_STAGE_SECONDS = 120

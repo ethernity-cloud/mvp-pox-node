@@ -1,0 +1,189 @@
+"""What the agent removes of an enclave environment, and when
+(etny-node.py remove_enclave_environment, enclave_environment_left,
+terminate_stale_enclave_containers, __run_order, __enclave_environment_down,
+__pull_enclave_images, __run_integration_test_if_due).
+
+A removal names containers by the agent's fixed names and the project's
+label alone, and reads back what stands: the containers of those names and
+of that label, and the networks of that label, each listing answered. Within
+an order that removal is made, and read back, before the order's bucket is
+cleaned and made; where anything stands, or a listing does not answer, the
+order closes as one whose environment did not start. The end of an
+environment keeps it marked up until a removal's read-back answers that
+nothing stands. The start reads the registry container's removal back
+before any container of the compose starts. An integration test that raises
+removes its environment. Driven on stand-ins for docker's commands (no
+program runs); the same on Windows and on POSIX."""
+import logging
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import utils
+from test_order_bucket import failed
+from test_order_run import ORDER, CHALLENGE_TEXT, agent, order_node, run
+
+LABEL = "label=com.docker.compose.project=etny-enclave"
+
+
+class Docker:
+    """Docker's listing and removal commands over `containers` ({name: ID})
+    and `networks` ({name: ID}), each of the project's label where its name
+    is in `labelled`; `unanswered` names the listings that exit 1. Each
+    command is appended to `commands` with its time limit."""
+
+    def __init__(self, containers=None, networks=None, labelled=(), unanswered=()):
+        self.containers = dict(containers or {})
+        self.networks = dict(networks or {})
+        self.labelled = set(labelled)
+        self.unanswered = set(unanswered)
+        self.commands = []
+
+    def status(self, args, timeout, logger, env=None):
+        self.commands.append((list(args), timeout))
+        if args[:4] == ["docker", "rm", "-f", "-v"]:
+            for ref in args[4:]:
+                for name, found in list(self.containers.items()):
+                    if ref in (name, found):
+                        del self.containers[name]
+        elif args[:3] == ["docker", "network", "rm"]:
+            for name, found in list(self.networks.items()):
+                if found in args[3:]:
+                    del self.networks[name]
+        return 0, ""
+
+    def bounded(self, args, timeout):
+        self.commands.append((list(args), timeout))
+        filters = [args[i + 1] for i, arg in enumerate(args) if arg == "--filter"]
+        if args[:3] == ["docker", "ps", "-aq"]:
+            kind = "names" if filters[0].startswith("name=") else "label"
+            if kind in self.unanswered:
+                return 1, "Cannot connect to the Docker daemon"
+            if kind == "label":
+                return 0, "".join(f"{found}\n" for name, found in self.containers.items() if name in self.labelled)
+            names = [value[len("name=^/?"):-1] for value in filters]
+            return 0, "".join(f"{found}\n" for name, found in self.containers.items() if name in names)
+        if args[:4] == ["docker", "network", "ls", "-q"]:
+            return 0, "".join(f"{found}\n" for name, found in self.networks.items() if name in self.labelled)
+        raise AssertionError(f"no such command {args}")
+
+
+def on(monkeypatch, module, docker):
+    monkeypatch.setattr(module, "run_subprocess_status", docker.status)
+    monkeypatch.setattr(module, "run_subprocess_bounded", docker.bounded)
+
+
+def test_a_removal_names_the_fixed_names_and_the_label_and_reads_back_that_nothing_stands(agent, monkeypatch):
+    docker = Docker({"las": "a" * 12, "etny-enclave-x-1": "b" * 12, "an-operators-container": "c" * 12},
+                    {"etny-enclave_default": "d" * 12}, labelled={"etny-enclave-x-1", "etny-enclave_default"})
+    on(monkeypatch, agent, docker)
+    assert agent.remove_enclave_environment(logging.getLogger("t"), agent.ENVIRONMENT_CONTAINER_NAMES) is None
+    assert docker.containers == {"an-operators-container": "c" * 12} and docker.networks == {}
+    commands = [command for command, _ in docker.commands]
+    assert commands[0] == ["docker", "rm", "-f", "-v", *agent.ENVIRONMENT_CONTAINER_NAMES]
+    assert ["docker", "ps", "-aq", "--filter", "name=^/?etny-securelock$", "--filter", "name=^/?etny-trustedzone$",
+            "--filter", "name=^/?las$", "--filter", "name=^/?registry$"] in commands
+    assert not [arg for command in commands for arg in command if arg.startswith("ancestor=")]
+
+
+@pytest.mark.parametrize("docker, standing", [
+    (Docker(unanswered={"label"}), "docker did not answer the listing of the enclave containers"),
+    (Docker(unanswered={"names"}), "docker did not answer the listing of the enclave containers")],
+    ids=["the label's listing", "the names' listing"])
+def test_a_listing_that_does_not_answer_is_named(agent, monkeypatch, docker, standing):
+    on(monkeypatch, agent, docker)
+    assert agent.remove_enclave_environment(logging.getLogger("t"), ("las",)) == standing
+
+
+def test_a_container_the_removal_leaves_is_named_by_its_id(agent, monkeypatch):
+    docker = Docker({"las": "a" * 12})
+    on(monkeypatch, agent, docker)
+    monkeypatch.setattr(docker, "status", lambda args, timeout, logger, env=None: (1, "Error: removal refused"))
+    monkeypatch.setattr(agent, "run_subprocess_status", docker.status)
+    assert agent.remove_enclave_environment(logging.getLogger("t"), ("las",)) == (
+        f"docker still holds the enclave containers or networks {'a' * 12}")
+
+
+def test_a_removal_takes_what_is_left_of_its_deadline_and_none_is_begun_past_it(agent, monkeypatch):
+    docker = Docker()
+    on(monkeypatch, agent, docker)
+    agent.remove_enclave_environment(logging.getLogger("t"), ("las",), time.monotonic() + 7)
+    assert all(timeout <= 7 for _, timeout in docker.commands)
+    docker.commands.clear()
+    with pytest.raises(utils.DeadlinePassed):
+        agent.remove_enclave_environment(logging.getLogger("t"), ("las",), time.monotonic() - 1)
+    assert docker.commands == []
+
+
+def test_an_earlier_environment_that_stands_closes_the_order_before_its_bucket_is_prepared(
+        agent, monkeypatch, tmp_path):
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
+    node._EtnyPoXNode__dprequest = 7
+    node._EtnyPoXNode__handover_exit = False
+    standing =f"docker still holds the enclave containers or networks {'e' * 12}"
+    monkeypatch.setattr(agent, "remove_enclave_environment",
+                        lambda logger, names=(), deadline=None: events.append(("environment removed", names))
+                        or standing)
+    run(node)
+    assert results == [(ORDER, failed(f"the containers of an earlier environment were not removed ({standing})"))]
+    names = [event[0] for event in events]
+    assert names.index("environment removed") > names.index("object store up")
+    assert not [name for name in names if name in ("delete_bucket", "create_bucket", "upload_file", "start")]
+
+
+def environment_node(agent, up=True):
+    node = object.__new__(agent.EtnyPoXNode)
+    node.logger = logging.getLogger("environment")
+    node._EtnyPoXNode__enclave_up = up
+    return node
+
+
+def test_the_end_of_an_environment_keeps_it_marked_up_until_a_read_back_answers(agent, monkeypatch, caplog):
+    docker = Docker({"etny-enclave-x-1": "b" * 12}, labelled={"etny-enclave-x-1"}, unanswered={"label"})
+    on(monkeypatch, agent, docker)
+    node = environment_node(agent)
+    with caplog.at_level(logging.WARNING):
+        node._EtnyPoXNode__enclave_environment_down()
+    assert node._EtnyPoXNode__enclave_up is True
+    assert "The enclave environment was not removed: docker did not answer the listing" in caplog.text
+    docker.unanswered.clear()
+    node._EtnyPoXNode__enclave_environment_down()
+    assert node._EtnyPoXNode__enclave_up is False and docker.containers == {}
+
+
+@pytest.mark.parametrize("code, listed", [(0, "f" * 12 + "\n"), (1, "")], ids=["still listed", "not answered"])
+def test_a_registry_whose_removal_is_not_read_back_fails_the_start_before_the_compose(
+        agent, monkeypatch, tmp_path, code, listed):
+    node = environment_node(agent, up=False)
+    node.cache_config = SimpleNamespace(base_path=tmp_path)
+    node._EtnyPoXNode__pox_is_12 = False
+    node._EtnyPoXNode__fetch_image_tree = lambda *args, **kwargs: True
+    node._EtnyPoXNode__image_id_read = lambda image: (0, "sha256:" + "1" * 64)
+    node._EtnyPoXNode__drop_enclave_images = lambda dropped: None
+    monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "ab" * 32)
+    monkeypatch.setattr(agent, "registry_answers", lambda host, port, seconds: True)
+    monkeypatch.setattr(agent, "record_enclave_image_tree", lambda *args: [])
+    commands = []
+    monkeypatch.setattr(agent, "run_subprocess_status",
+                        lambda args, timeout, logger, env=None: commands.append(list(args)) or (0, ""))
+    monkeypatch.setattr(agent, "run_subprocess_bounded",
+                        lambda args, timeout: commands.append(list(args)) or (code, listed))
+    with pytest.raises(agent.EnclaveFailed, match="^the docker registry was not removed"):
+        node._EtnyPoXNode__pull_enclave_images(["localhost:5000/etny-trustedzone:latest"],
+                                              "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+                                              time.monotonic() + 300)
+    assert commands[-1] == ["docker", "ps", "-aq", "--filter", "name=^/?registry$"]
+    assert ["docker", "rm", "-f", "-v", "registry"] in commands
+
+
+def test_an_integration_test_that_raises_removes_its_environment(agent, monkeypatch):
+    node = environment_node(agent)
+    node._EtnyPoXNode__run_integration_test = lambda image, deadline: (_ for _ in ()).throw(RuntimeError("no answer"))
+    cleaned = []
+    node._EtnyPoXNode__clean_up_integration_test = lambda: cleaned.append(True)
+    monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "ab" * 32)
+    monkeypatch.setattr(agent, "integration_test_retry", {})
+    monkeypatch.setattr(agent, "integration_test_passed", {})
+    assert node._EtnyPoXNode__run_integration_test_if_due("etny-pynithy") is True
+    assert cleaned == [True]

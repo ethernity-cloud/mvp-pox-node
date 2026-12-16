@@ -384,7 +384,7 @@ def _manifest(open_path, base, digest, repository, scan):
         raise NotAnEnclaveImage(f"{repository}: manifest {digest} is not in the tree")
     try:
         manifest = json_bound.loads(raw)
-    except (ValueError, RecursionError):
+    except ValueError:
         raise NotAnEnclaveImage(f"{repository}: manifest {digest} is not JSON this verification reads")
     if not isinstance(manifest, dict):
         raise NotAnEnclaveImage(f"{repository}: manifest {digest} is not a JSON object")

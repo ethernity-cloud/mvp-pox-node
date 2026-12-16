@@ -1,0 +1,6 @@
+      --build                        Build images before starting containers
+      --no-build                     Don't build an image, even if it's policy
+      --pull string                  Pull image before running
+      --quiet-build                  Suppress the build output
+      --quiet-pull                   Pull without printing progress
+                                     rebuild/refresh containers when

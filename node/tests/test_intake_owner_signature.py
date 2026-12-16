@@ -1,11 +1,11 @@
 """ipfs_intake: a payload lodged before the request names it is taken on the
 request owner's EIP-191 signature of owner_signature_message, counted per
-request in the ledger (bloxberg testnet rig, 2026-10-26: two clients stopped
-between committing an input's row and uploading its bytes, and the row
-without bytes held their sessions until the deadline). The owner is the
+request in the ledger, so that a session's runner lodges an input's bytes
+before it commits the row that names them. The owner is the
 request's downer, or the holder a downer answering ERC-165 for
 IReservationResolver names through holderOf (PHASE-E-PLAN.md F.8, E36)."""
 import logging
+import time
 from types import SimpleNamespace
 
 from eth_account import Account
@@ -13,12 +13,14 @@ from eth_account.messages import encode_defunct
 from web3 import Web3
 from web3.exceptions import ContractLogicError
 
+from intake_requests import post
 from ipfs_intake import (IntakeLedger, NO_HOLDER, OWNER_SIGNED_PAYLOADS_PER_REQUEST, PayloadIntake,
                          RESOLVER_INTERFACE_ID, owner_signature_message, signed_by)
 from litvm_spec import spec_json
+from utils import unixfs_cid
 
 MESSAGE = owner_signature_message("bloxberg_testnet", 4935)
-CID = "Qm" + "a" * 44
+CID = unixfs_cid(b"payload")
 NETWORK = "polygon_amoy"
 REQUEST = 77
 BROKER = "0x" + "bb" * 20
@@ -80,14 +82,22 @@ def fake_backend(downer, code=b"", supports=None, holder=None):
 
 def intake(tmp_path, contract, storage):
     one = PayloadIntake(ledger_path=str(tmp_path / "ledger.json"), bind="127.0.0.1:0",
-                        logger=logging.getLogger("test-intake"), chain_wait_seconds=0)
+                        logger=logging.getLogger("test-intake"), chain_wait_seconds=5)
     one.register_network(NETWORK, contract, storage, logging.getLogger("test-intake"))
     return one
 
 
 def lodge(one, account):
+    """PayloadIntake.upload, the function the handler calls, of b"payload"
+    for REQUEST on `account`'s signature."""
     signature = sign(account, owner_signature_message(NETWORK, REQUEST))
-    return one.accept(NETWORK, REQUEST, CID, b"payload", signature)
+    return post(one, NETWORK, REQUEST, CID, b"payload", signature)
+
+
+def owner_of(one, backend):
+    """The intake's _request_owner of REQUEST over `backend`, within a
+    chain wait of 5 s (no read of the stand-ins raises)."""
+    return one._request_owner(backend, REQUEST, time.monotonic() + 5)
 
 
 def test_the_resolver_interface_id_is_the_specs():
@@ -121,18 +131,15 @@ def test_a_resolver_that_finds_no_holder_lodges_nothing(tmp_path):
                                             holder=(False, "0x" + "00" * 20))
     one = intake(tmp_path, contract, storage)
     assert lodge(one, anyone) == (403, {"error": "the request's owner resolves no holder"})
-    assert PayloadIntake._request_owner(one.backends[NETWORK], REQUEST) == NO_HOLDER
+    assert owner_of(one, one.backends[NETWORK]) == NO_HOLDER
 
 
 def test_a_contract_downer_that_is_no_resolver_signs_itself(tmp_path):
     for supports in (False, ContractLogicError("execution reverted")):
         contract, storage, calls = fake_backend(EOA, code=b"\x60\x80", supports=supports)
-        assert PayloadIntake._request_owner(one_backend(tmp_path, contract, storage), REQUEST) == EOA
+        one = intake(tmp_path, contract, storage)
+        assert owner_of(one, one.backends[NETWORK]) == EOA
         assert all(name == "supportsInterface" for name, _ in calls)
-
-
-def one_backend(tmp_path, contract, storage):
-    return intake(tmp_path, contract, storage).backends[NETWORK]
 
 
 def test_the_message_names_the_network_and_the_request():

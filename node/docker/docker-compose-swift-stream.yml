@@ -6,7 +6,7 @@ services:
     # quay.io/minio/minio:RELEASE.2023-03-13T19-46-17Z, mirrored on 2026-10-13
     # (image id c69ff79d5831): quay.io answers 401 to an anonymous pull of
     # that tag, and the mirror is pulled without credentials.
-    image: registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/minio/minio:RELEASE.2023-03-13T19-46-17Z
+    image: registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/minio/minio@sha256:19fa0d065ec0673bc6016d9fe108a0010ccb4a44d9eda0eb65895e6977a8bc2d # the image of the tag RELEASE.2023-03-13T19-46-17Z
     command: server /data/
     expose:
       - "9000"

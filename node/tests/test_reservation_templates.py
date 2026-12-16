@@ -1,14 +1,16 @@
 """broker.template_cids and template_pins_due (PHASE-E-PLAN.md F.8, E36): the
-mirror pins the artefacts a reservation's template names, every CID token of
-its metadata1 to metadata3, for the reservation's term; a reservation whose
-recorded end has passed is read again (the end moves on by the term's lost
-seconds) and dropped from the record when the fresh end has passed too."""
+mirror pins the artefacts a reservation's template names, every token of its
+metadata1 to metadata3 that is a CID in canonical text, for the
+reservation's term; a reservation whose recorded end has passed is read
+again (the end moves on by the term's lost seconds) and dropped from the
+record when the fresh end has passed too."""
+import utils
 from broker import TEMPLATE_METADATA, template_cids, template_pins_due
 
 IMAGE = "Qm" + "a" * 44
 COMPOSE = "Qm" + "b" * 44
-PAYLOAD = "bafkreib" + "c" * 51
-CHALLENGE = "bafkreib" + "d" * 51
+PAYLOAD = utils.unixfs_cid(b"payload")
+CHALLENGE = utils.unixfs_cid(b"challenge")
 
 
 def template(metadata1, metadata2, metadata3):
@@ -32,6 +34,13 @@ def test_a_mapping_and_tokens_that_are_no_cid():
     raw = {"metadata1": f"name:{IMAGE}", "metadata2": "0xabc:not-a-cid:Qmshort", "metadata3": ""}
     assert template_cids(raw) == [IMAGE]
     assert template_cids(template("", "", "")) == []
+
+
+def test_a_token_that_is_no_cid_in_canonical_text_is_not_named():
+    token = "Qm" + "0" * 44
+    raw = template(f"v3:{token}:{PAYLOAD.upper()}:{PAYLOAD}a", f"v3:{PAYLOAD.upper()}", f"v3: {CHALLENGE} ")
+    assert len(token) == 46
+    assert template_cids(raw) == [CHALLENGE]
 
 
 def test_the_live_reservations_are_pinned_and_the_ended_dropped():

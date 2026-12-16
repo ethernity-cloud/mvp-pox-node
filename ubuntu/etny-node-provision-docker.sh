@@ -38,7 +38,7 @@ apt-get -yq  install docker-ce docker-compose-plugin
 ln -sf /usr/libexec/docker/cli-plugins/docker-compose /usr/local/bin/docker-compose
 # The node runs each order's image registry from this image and keeps it across
 # orders; pulled here so that its first integration test needs no Docker Hub pull.
-docker pull registry:2 || echo "registry:2 was not pulled; the node pulls it when it first runs an integration test"
+docker pull registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373 || echo "the registry image was not pulled; the node agent pulls it at its start"
 
 ufw --force enable
 
