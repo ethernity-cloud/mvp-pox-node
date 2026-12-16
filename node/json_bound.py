@@ -1,7 +1,8 @@
 """The reader of the JSON the agent takes from an image tree's manifests
-(scone_image._manifest), from an order's bucket objects (a session output's
-commits, etny-node.py __session_staged_outputs; a staged authorization,
-gas_ledger.parse_authorization; a capability's time statements,
+(scone_image._manifest), from objects of an enclave's bucket (an order's
+session output's commits, etny-node.py __session_staged_outputs; an
+order's staged authorization, gas_ledger.parse_authorization; an
+integration test's capability time statements,
 capability.parse_capability_time_etny), and from the answers of a CAS's
 REST port (cas_resolver._fetch_identity) and of ipinfo.io
 (utils.get_node_geo).
