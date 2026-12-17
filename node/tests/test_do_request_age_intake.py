@@ -1,6 +1,6 @@
 """The intake loop's age rule (process_dp_request): the agent judges, reads
 and places only the DO requests created within the network's
-do_request_max_age_seconds (DO_REQUEST_MAX_AGE_SECONDS, 86400 in node/.env)
+do_request_max_age_seconds (DO_REQUEST_MAX_AGE_SECONDS, 86400 by default)
 of the latest block's timestamp, the ids from the age boundary on, which it
 establishes from createdAt in the storage of the PoX: a request below the
 boundary is never read nor placed, pinned to this node or not, and a pass
@@ -8,7 +8,7 @@ whose boundary is not established (an RPC failure, a storage that is not
 doRequestsList) places nothing, the next pass trying again.
 
 The node is an EtnyPoXNode built without __init__ on a recorded legacy PoX
-(polygon_mainnet's configuration from node/.env): every read and send is
+(polygon_mainnet's configuration from networks.ini): every read and send is
 appended to the chain's events and every sleep is recorded, not slept. The
 storage is modelled from the contracts' declarations, independently of
 do_request_age: doRequestsList's length at slot 3 and createdAt the low 32
@@ -35,9 +35,14 @@ from web3.exceptions import ContractLogicError
 
 import config
 from models import OrderStatus, RequestStatus
-from utils import Cache, ListCache, ResourceRefusals
+from utils import Cache, ListCache, ResourceRefusals, unixfs_cid
 
 NODE = Path(__file__).resolve().parents[1]
+# Metadata 1 to 3 of every DO request: v3, naming the trustedzone
+# ecld-pynithy, each string an order of it fetches a CID in canonical text
+# (utils.request_cids), no input.
+REQUEST_METADATA = (f"v3:{unixfs_cid(b'tree')}:ecld-pynithy:{unixfs_cid(b'compose')}:{unixfs_cid(b'challenge')}:"
+                    f"certificate", f"v3:{unixfs_cid(b'code')}", "v3:")
 NODE_ADDRESS = Web3.to_checksum_address("0x" + "11" * 20)
 CLIENT = Web3.to_checksum_address("0x" + "22" * 20)
 POX = Web3.to_checksum_address("0x" + "33" * 20)
@@ -159,7 +164,7 @@ class Chain:
 
     def _getDORequestMetadata(self, request):
         pinned_to = NODE_ADDRESS if request in self.pinned else ""
-        return self.read(f"_getDORequestMetadata({request})", (CLIENT, "v3:image:ecld-pynithy", "", "", pinned_to))
+        return self.read(f"_getDORequestMetadata({request})", (CLIENT, *REQUEST_METADATA, pinned_to))
 
     def _getDPRequest(self, request):
         return self.read(f"_getDPRequest({request})", (NODE_ADDRESS, 1, 1, 1, 1, 60, 3, RequestStatus.AVAILABLE))
@@ -189,9 +194,9 @@ def agent():
 
 
 def polygon_mainnet(monkeypatch, environment=None):
-    """polygon_mainnet's NetworkConfig from node/.env and `environment`."""
+    """polygon_mainnet's NetworkConfig from config.network_table and
+    `environment`."""
     monkeypatch.setattr(os, "environ", dict(environment or {}))
-    config.load_dotenv(NODE / ".env")
     parser = argparse.ArgumentParser()
     parser.add_argument("--network", nargs="+")
     config.add_network_override_arguments(parser, ["POLYGON"])
@@ -226,6 +231,8 @@ def run(agent, monkeypatch, directory, chain, passes=None, clock=time.time, netw
     monkeypatch.setattr(agent, "release_task_slot", lambda name: None)
     monkeypatch.setattr(agent, "do_request_age_logged", {}, raising=False)
     monkeypatch.setattr(agent.config, "skip_integration_test", True)
+    # Docker holds the registry image (etny-node.py held_registry_image).
+    monkeypatch.setattr(agent, "held_registry_image", lambda: "sha256:" + "a" * 64)
     monkeypatch.chdir(directory)
     network = network or polygon_mainnet(monkeypatch)
     (directory / "heartbeat.etny").write_text(str(int(clock())))
@@ -236,9 +243,9 @@ def run(agent, monkeypatch, directory, chain, passes=None, clock=time.time, netw
     node._EtnyPoXNode__etny = chain
     node._EtnyPoXNode__w3 = SimpleNamespace(eth=chain, to_wei=Web3.to_wei, from_wei=Web3.from_wei)
     node._EtnyPoXNode__heart_beat = chain
-    node.cache_config = SimpleNamespace(heart_beat_log_file_path=directory / "heartbeat.etny",
+    node.cache_config = SimpleNamespace(base_path=directory, heart_beat_log_file_path=directory / "heartbeat.etny",
                                         accepted_handover_filepath=directory / "accepted.json")
-    node.storage = SimpleNamespace(connect=lambda attempts: True, repo_gc=lambda: None)
+    node.storage = SimpleNamespace(connect=lambda attempts: True, collect_garbage=lambda: None)
     node.orders_cache = Cache(1000, directory / "orders_cache.txt")
     node.doreq_cache = ListCache(1000, directory / "doreq_cache.txt")
     node.resource_refusals = ResourceRefusals(1000, directory / "doreq_resources.json")

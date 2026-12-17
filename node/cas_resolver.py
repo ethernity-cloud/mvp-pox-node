@@ -37,10 +37,10 @@ Both ranges are chosen to be forwardable as a block (9081-9091 and
 resolves to an endpoint no node can dial.
 """
 
-import json
 import random
 import re
-import urllib.request
+
+import json_bound
 
 # DCAP quote layout (fixed offsets, version 3 ECDSA quote):
 #   [0:48]    quote header
@@ -155,10 +155,20 @@ def rest_port_for(enclave_port):
     return rest if 1 <= rest <= 65535 else None
 
 
+# The most bytes of a CAS's answer to /validator/identity the resolver reads:
+# 65,536, a chosen value, about six times an identity document (one flat
+# object of six to ten fields, the largest the hex of a DCAP quote, about
+# 10 KB).
+CAS_IDENTITY_MAX_BYTES = 65536
+
+
 def _fetch_identity(host, timeout, rest_port=CAS_REST_PORT):
+    """The identity document the CAS at `host` serves on its REST port, read
+    within `timeout` seconds and CAS_IDENTITY_MAX_BYTES
+    (json_bound.load_answer): ValueError for an answer longer than that or
+    no JSON the reader takes, TimeoutError for one not read by then."""
     url = f'http://{host}:{rest_port}/validator/identity'
-    with urllib.request.urlopen(url, timeout=timeout) as r:
-        return json.loads(r.read().decode('utf-8', 'replace'))
+    return json_bound.load_answer(url, CAS_IDENTITY_MAX_BYTES, timeout)
 
 
 def _chain(call, attempts=3, delay=2):

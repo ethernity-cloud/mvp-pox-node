@@ -3,8 +3,8 @@ MAINNET-UPGRADE.md: decision D3 and the name test of stage 3.1). Four
 networks run PoX 1.0: bloxberg_mainnet, polygon_mainnet and the testnet
 copies bloxberg_testnet_pox10 and polygon_amoy_pox10. Pinned here for each:
 the --network words that select it; its chain id, its PoX, image registry and
-heartbeat contracts, its token name and its trustedzones, which node/.env
-gives under the prefix of the network's name; the Enclave State Registry
+heartbeat contracts, its token name and its trustedzones, which networks.ini
+gives in the section of the network's name; the Enclave State Registry
 config.py names for it and the validator-set tables that name none; its entry
 in the installer's list; the object-store buckets of its trustedzones and the
 name and version its image registry is read under; and the selectors of the
@@ -12,12 +12,12 @@ calls the agent makes on a legacy PoX, a V1 image registry and a heartbeat.
 The addresses and the trustedzone names are those of that document's
 current-state table (the mainnets) and table T (the copies)."""
 import configparser
+import contextlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from dotenv import dotenv_values
 from eth_utils import keccak
 from eth_utils.abi import collapse_if_tuple
 from web3 import Web3
@@ -25,8 +25,8 @@ from web3 import Web3
 import config
 import constants
 import utils
-from test_enclave_compose_runs import TREE, TREE_COMPOSE, agent, compose_of, recorded_node  # noqa: F401
-from test_pox10_testnets import NODE, REPOSITORY, load, selected
+from test_enclave_compose_runs import COMPOSE, TREE, TREE_COMPOSE, agent, recorded_node  # noqa: F401
+from test_pox10_testnets import NODE, REPOSITORY, load, sections, selected
 
 # {network name: its identifiers}: the generation word (the name itself for a
 # copy), the installer's choice, the chain id, the three contracts in checksum
@@ -115,7 +115,7 @@ def test_the_words_that_end_in_pox10():
     assert {word: name for word, name in config.GENERATION_WORDS.items() if word.endswith("_pox10")} == {
         "bloxberg_pox10": "bloxberg_mainnet", "polygon_pox10": "polygon_mainnet"}
     words = config.available_networks() + list(config.GENERATION_WORDS)
-    assert sorted(word for word in words if "pox10" in word) == sorted(
+    assert sorted(word for word in words if word.endswith("_pox10")) == sorted(
         identifiers["word"] for identifiers in POX10.values())
     for name, identifiers in POX10.items():
         assert config.network_name(identifiers["word"]) == name
@@ -133,8 +133,9 @@ def test_the_shorthands_select_the_mainnets_of_pox_10(monkeypatch):
     assert selected(monkeypatch, ["bloxberg"]) == ["bloxberg_mainnet"]
     assert selected(monkeypatch, ["polygon"]) == ["polygon_mainnet"]
     assert selected(monkeypatch, ["openbeta"]) == ["polygon_mainnet", "bloxberg_mainnet"]
-    # The third shorthand selects bloxberg testnet's PoX 2.0 network.
-    assert selected(monkeypatch, ["testnet"]) == ["bloxberg_testnet"]
+    # The third shorthand selects bloxberg testnet's copy of PoX 1.0, joined
+    # with its -unsafe twin.
+    assert selected(monkeypatch, ["testnet"]) == ["bloxberg_testnet_pox10"]
 
 
 @pytest.mark.parametrize("name", POX10)
@@ -149,12 +150,12 @@ def test_a_network_of_pox_10_loads_its_identifiers_from_the_variables_of_its_nam
     tested, untested = identifiers["trustedzones"]
     assert config.trustedzone_requirements(network.trustedzone_images) == {tested: "dcap", untested: "dcap"}
     assert config.integration_test_images(network) == [tested]
-    # The variables are the ones named <NAME>_<FIELD> in node/.env.
-    file = dotenv_values(NODE / ".env")
-    prefix = name.upper()
-    assert int(file[f"{prefix}_CHAIN_ID"]) == network.chain_id
+    # The values are the keys <FIELD> of the section of the network's name in
+    # networks.ini.
+    section = sections()[name.upper()]
+    assert int(section["CHAIN_ID"]) == network.chain_id
     for field in ADDRESS_FIELDS + ("token_name", "trustedzone_images", "integration_test_images"):
-        assert file[f"{prefix}_{field.upper()}"] == getattr(network, field), field
+        assert section[field.upper()] == getattr(network, field), field
 
 
 def test_no_two_networks_of_pox_10_on_a_chain_share_a_contract_or_a_trustedzone():
@@ -169,7 +170,7 @@ def test_config_names_the_state_registry_of_a_network_of_pox_10_and_no_validator
     for name, identifiers in POX10.items():
         assert config.esr_contract_addresses.get(name.upper()) == identifiers["esr"], name
         for table in (config.cas_session_registry_addresses, config.validator_registry_addresses,
-                      config.ipfs_endpoints_addresses, config.network_field_defaults):
+                      config.ipfs_endpoints_addresses):
             assert name.upper() not in table, name
 
 
@@ -200,24 +201,29 @@ def test_the_buckets_of_the_trustedzones_of_pox_10():
 def test_an_integration_test_reads_the_registry_under_the_trustedzones_name_and_runs_in_the_integration_bucket(
         agent, monkeypatch, tmp_path, name):
     tested = POX10[name]["trustedzones"][0]
-    node, _ = recorded_node(agent, monkeypatch, tmp_path, False, "integration_test")
+    node, _ = recorded_node(agent, monkeypatch, tmp_path, False)
     read, buckets = [], []
 
     def latest(image, version):
         read.append((image, version))
         return [TREE, "certificate", TREE_COMPOSE]
 
-    def prerequisites(bucket_name, order_id, docker_compose_file):
+    def prerequisites(bucket_name, order_id, compose, deadline):
         buckets.append(bucket_name)
-        node.order_docker_compose_file = compose_of(order_id)
+        node._EtnyPoXNode__write_order_compose(order_id, compose)
 
     def waited(bucket_name, object_name, timeout):
         buckets.append(bucket_name)
         return True
 
-    def content(bucket_name, object_name):
+    def read_object(bucket_name, object_name, max_bytes, path=None):
         buckets.append(bucket_name)
-        return True, "written"
+        return True, b"written"
+
+    def download_many(hashes, kind, attempts, delay, **bounds):
+        if hashes == [TREE_COMPOSE]:
+            (tmp_path / TREE_COMPOSE).write_text(COMPOSE)
+        return True
 
     node._EtnyPoXNode__image_registry = SimpleNamespace(
         caller=lambda: SimpleNamespace(getLatestTrustedZoneImageCertPublicKey=latest))
@@ -226,8 +232,9 @@ def test_an_integration_test_reads_the_registry_under_the_trustedzones_name_and_
     node._EtnyPoXNode__trustedzones = {tested: "dcap"}
     node.build_prerequisites_integration_test = prerequisites
     node.wait_for_enclave_v2 = waited
-    node.storage = SimpleNamespace(download_many=lambda hashes, attempts, delay: True)
-    node.swift_stream_service = SimpleNamespace(get_file_content=content, delete_bucket=buckets.append)
+    node.storage = SimpleNamespace(download_many=download_many)
+    node.swift_stream_service = SimpleNamespace(read_object=read_object, delete_bucket=buckets.append,
+                                                within=lambda deadline: contextlib.nullcontext())
     assert node._EtnyPoXNode__run_integration_test(tested) == (TREE, "written", "written")
     assert read == [(tested, "v3")]
     # The prerequisites, the wait, the result, the two capability objects and

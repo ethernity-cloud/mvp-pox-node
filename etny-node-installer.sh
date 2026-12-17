@@ -35,17 +35,15 @@ choose_network() {
     declare -a selected_gas_at_start
 
 
-    # Function to trim whitespace
-    trim() {
-        local var="$*"
-        var="${var#"${var%%[![:space:]]*}"}"   # Remove leading whitespace
-        var="${var%"${var##*[![:space:]]}"}"   # Remove trailing whitespace
-        echo -n "$var"
-    }
-
-    # Parse the ini file
+    # Parse the ini file: its section lines and the five keys of the menu.
+    # Every other line, leading white space aside, is passed over before any
+    # command runs for it: it holds a value the agent alone reads.
     current_section=""
     while IFS= read -r line || [ -n "$line" ]; do
+        case "${line#"${line%%[![:space:]]*}"}" in
+            \[*|name=*|shortname=*|description=*|RPC_URL=*|MINIMUM_GAS_AT_START=*) ;;
+            *) continue ;;
+        esac
         # Remove comments and trim
         line=$(echo "$line" | sed 's/[;#].*$//' | xargs)
         [[ -z "$line" ]] && continue
@@ -56,9 +54,12 @@ choose_network() {
         fi
 
         if [[ "$current_section" =~ ^[0-9]+$ ]]; then
-            key=$(echo "$line" | cut -d'=' -f1)
-            value=$(echo "$line" | cut -d'=' -f2-)
-            value=$(trim "$value")
+            # The text before the first '=' and the text after it, without
+            # the white space at its ends; a line without '=' is both.
+            key="${line%%=*}"
+            value="${line#*=}"
+            value="${value#"${value%%[![:space:]]*}"}"
+            value="${value%"${value##*[![:space:]]}"}"
 
             if [[ "$key" == "name" ]]; then
                 networks["$current_section"]="$value"
@@ -86,13 +87,15 @@ choose_network() {
     echo ""
     echo "##########################  NETWORK SETTINGS  ##########################"
     echo "Please select one or more networks (separated by spaces or commas):"
-    echo "0. AUTO (Select all networks except the UNSAFE and the PoX 1.0 testnet ones)"
+    echo "0. AUTO (Select the mainnets and the PoX 1.0 testnets; each PoX 1.0 testnet runs with its UNSAFE twin)"
     echo "   When AUTO is selected, the node will operate on"
-    echo "   all available networks. An UNSAFE network runs"
-    echo "   trustedzones without a CAS and is run only when"
-    echo "   selected by its number. A PoX 1.0 testnet network"
-    echo "   is a testnet copy of a mainnet's PoX 1.0 and is"
-    echo "   run only when selected by its number."
+    echo "   Polygon Mainnet, bloxberg Mainnet and the PoX 1.0"
+    echo "   testnets, the testnet copies of the mainnets' PoX"
+    echo "   1.0. An UNSAFE network runs trustedzones without a"
+    echo "   CAS; under AUTO each PoX 1.0 testnet runs its"
+    echo "   UNSAFE twin with its own, on the PoX 1.0 testnet's"
+    echo "   RPC, wallet and gas. The other testnets run PoX"
+    echo "   2.0 and are run only when selected by their number."
     for key in $(echo "${!networks[@]}" | tr ' ' '\n' | sort -n); do
         echo "$key. ${networks[$key]}"
     done
@@ -119,14 +122,16 @@ choose_network() {
 
         # Check if AUTO is selected
         if [[ " ${choices[@]} " =~ " 0 " ]]; then
-            echo "You selected: AUTO (All Networks except the UNSAFE and the PoX 1.0 testnet ones)"
-            # Select every network key but those of the -unsafe networks and
-            # of the testnet copies of PoX 1.0, which the agent's AUTO does
-            # not run either.
+            echo "You selected: AUTO (The mainnets and the PoX 1.0 testnets; each PoX 1.0 testnet runs with its UNSAFE twin)"
+            # Select the keys of the networks the agent's AUTO runs: the
+            # mainnets and the testnet copies of PoX 1.0. The copies' -unsafe
+            # twins run with them on the copies' RPC, wallet and gas, which
+            # the copies' entries set, so the gas check reads the node's
+            # wallet on bloxberg for bloxberg Mainnet and its copy, on
+            # Polygon for Polygon Mainnet and on Amoy for its copy.
             selected_keys=($(for key in "${!networks[@]}"; do
                 case "${shortnames[$key]}" in
-                    *_UNSAFE|BLOXBERG_TESTNET_POX10|POLYGON_AMOY_POX10) ;;
-                    *) echo "$key" ;;
+                    POLYGON_MAINNET|BLOXBERG_MAINNET|BLOXBERG_TESTNET_POX10|POLYGON_AMOY_POX10) echo "$key" ;;
                 esac
             done | sort -n))
             for key in "${selected_keys[@]}"; do

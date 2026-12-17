@@ -16,11 +16,12 @@ FEED bytes at a time. A tree that does not show the library within these bounds 
 change, so a refusal stands for these bounds; an error while reading (a timeout, a stream cut short) is not a refusal,
 and neither is a layer this module cannot decompress (CannotVerify).
 """
-import json
 import math
 import re
 import time
 import zlib
+
+import json_bound
 
 BINARY_FS = "lib/libbinary-fs.so"
 SCONE_MARKER = b"SCONE_"
@@ -382,8 +383,8 @@ def _manifest(open_path, base, digest, repository, scan):
     except FileNotFoundError:
         raise NotAnEnclaveImage(f"{repository}: manifest {digest} is not in the tree")
     try:
-        manifest = json.loads(raw)
-    except (ValueError, RecursionError):
+        manifest = json_bound.loads(raw)
+    except ValueError:
         raise NotAnEnclaveImage(f"{repository}: manifest {digest} is not JSON this verification reads")
     if not isinstance(manifest, dict):
         raise NotAnEnclaveImage(f"{repository}: manifest {digest} is not a JSON object")

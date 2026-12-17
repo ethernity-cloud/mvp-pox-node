@@ -1,5 +1,6 @@
 """pox20 (PHASE-E-PLAN.md E6, B.1): pricingVersion() answering makes the
-contract 2.0, a revert or an undecodable answer legacy; chain_handles binds
+contract 2.0, a revert legacy, and an undecodable answer is no answer (it
+propagates, so the probe is read again); chain_handles binds
 the reader, the pricing, the broker and its token, None for a zero address
 and no token without a broker."""
 from types import SimpleNamespace
@@ -31,9 +32,10 @@ def test_a_reverting_call_is_legacy():
     assert pox20.pox_generation(raising(ContractLogicError("execution reverted"))) is False
 
 
-def test_an_undecodable_answer_is_legacy():
-    assert pox20.pox_generation(raising(InsufficientDataBytes("0 bytes"))) is False
-    assert pox20.pox_generation(raising(BadFunctionCallOutput("no code"))) is False
+@pytest.mark.parametrize("error", [InsufficientDataBytes("0 bytes"), BadFunctionCallOutput("no code")])
+def test_an_undecodable_answer_is_no_answer_and_propagates(error):
+    with pytest.raises(type(error)):
+        pox20.pox_generation(raising(error))
 
 
 def test_an_rpc_failure_propagates():

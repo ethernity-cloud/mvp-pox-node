@@ -1,10 +1,7 @@
 """utils.Storage.sync_chain_peers keeps Kubo's peering list carrying the
 configured IPFS_SWARM peers and the validators' IPFS peers: a configured peer
 the list lacks is added as a validator's is, and only validators' peers that
-left the set are removed (bloxberg testnet rig, 2026-10-26: the daemon ten
-nodes share listed no peers of its own, so its connection to the bootnode was
-an ordinary one the connection manager trimmed, and results reached clients
-17 minutes after their orders completed)."""
+left the set are removed."""
 import logging
 
 from utils import Storage

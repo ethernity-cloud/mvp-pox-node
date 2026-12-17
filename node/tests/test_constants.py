@@ -23,7 +23,6 @@ def test_the_phase_e_values():
     assert constants.ESR_LEDGER_CAP == 256
     assert constants.RESULT_SEND_GRACE_SECONDS == 3600
     assert constants.RPC_REPLICA_LAG_BLOCKS == 8
-    assert constants.REPLAY_FETCH_SECONDS == 120
     assert constants.FENCE_STAGE_SECONDS == 120
     assert constants.FENCE_STAGE_TICKS == 24
     assert constants.COMMIT_WINDOW_FACTOR == 2

@@ -1,13 +1,13 @@
 """The capability record of a trustedzone's integration test (PHASE-E-PLAN.md
-WS-C, E1-E3, E8, E15, E40; spec/capability-record.json at
-pox-smart-contract-litvm 2f600f6): the two integration-bucket objects parsed,
-the record admitted in its v1 or v2 form by the network kind (the closing
-nonce, the closing checks and the rate bound of a v2 record), persisted per
-network in capability.json, expired, and the DP request's metadata3 and
-metadata4 built from it (pox-smart-contract-litvm spec/metadata-keys.md); the validators' cancel
-reasons 1 to 13, the RecordMissing hold a reason-9 cancel sets, and the
-enclave memory, EPC units and GFLOPS an offer states with the figures a
-reason-10, 12 or 13 cancel refused."""
+WS-C, E1-E3, E8, E15, E40; pox-smart-contract-litvm 2f600f6 spec/capability-record.json):
+the two integration-bucket objects parsed, the record admitted in its v1 or v2
+form by the network kind (the closing nonce, the closing checks and the rate
+bound of a v2 record), persisted per network in capability.json, expired, and
+the DP request's metadata3 and metadata4 built from it (pox-smart-contract-litvm
+spec/metadata-keys.md); the validators' cancel reasons 1 to 13, the
+RecordMissing hold a reason-9 cancel sets, and the enclave memory, EPC units
+and GFLOPS an offer states with the figures a reason-10, 12 or 13 cancel
+refused."""
 import json
 import os
 import re
@@ -22,6 +22,7 @@ from eth_keys import keys
 from eth_keys.exceptions import BadSignature
 from eth_utils import keccak
 
+import json_bound
 import offer_shape
 from constants import (BENCHMARK_FULL_ROUNDS, BENCHMARK_MAX_SECONDS, BENCHMARK_OPS_PER_ROUND, CU_MAX_GFLOPS,
                        CU_REMEASURE_MARGIN_SECONDS, CU_TTL_SECONDS, CU_VERSION_MIN, RATE_ALLOWANCE_SECONDS,
@@ -500,7 +501,7 @@ def closing_check(statements, bodies, chain_id, registry, node, validator, n0, s
 
 def _time_answer(raw, index):
     try:
-        answer = json.loads(raw)
+        answer = json_bound.loads(raw)
     except ValueError:
         raise ValueError(f'time statement {index} is not JSON')
     if not isinstance(answer, dict) or set(answer) != set(TIME_ANSWER_KEYS):

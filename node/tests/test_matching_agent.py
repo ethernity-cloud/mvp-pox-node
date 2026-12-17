@@ -12,9 +12,14 @@ the trustedzone record (an -unsafe-only offer its readings), and a request
 of a trustedzone record without a bench record is held where the pricing
 names a PoxMatching; the refresh keeps the period's tip while a claim stands; no
 integration test starts while a claim can be approved, and an approved
-order ends a running one; an order's objects are fetched for 10 minutes
-after its approval, the validators' nodes read again between attempts,
-and content the node refuses ends the fetch at once; the farm step names no payout and waits for the rewards wallet's approval."""
+order ends a running one; an order's fetches keep the released sequence,
+and one whose content was not found is made again, the validators' nodes
+read again first, until fetchTrySeconds after the order's approval by the
+chain's time or the order's deadline, whichever comes first, while content
+the node refuses, a bound reached, the deadline and a fetch ended for
+another cause end it at once (the order run of test_order_run with
+stand-ins for the chain's reads); the farm step names no payout and waits for
+the rewards wallet's approval."""
 import importlib.util
 import logging
 import time
@@ -30,6 +35,8 @@ import matching
 import matching_node
 import test_do_request_age_intake as intake
 import utils
+from test_order_bucket import failed
+from test_order_run import CHALLENGE, CHALLENGE_TEXT, CODE, COMPOSE, INPUT, ORDER, TREE, Chain, order_node, run
 
 NODE = Path(__file__).resolve().parents[1]
 ADDRESS = intake.NODE_ADDRESS
@@ -551,67 +558,110 @@ def test_an_approved_order_ends_a_running_integration_test(agent, monkeypatch):
 
 # ------------------------------------------------------------ fetching
 
-def fetch_node(agent, monkeypatch, stub, outcomes, approved_at, head_times):
-    node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("test")
-    node._EtnyPoXNode__matching = stub
-    attempts = []
-
-    def download_many(hashes, attempts=5, delay=3, artefacts=False):
-        result = outcomes[min(len(attempts_made), len(outcomes) - 1)]
-        attempts_made.append(artefacts)
-        return result
-    attempts_made = attempts
-    node.storage = SimpleNamespace(download_many=download_many)
-    node._EtnyPoXNode__etny = SimpleNamespace(caller=lambda: SimpleNamespace(orderApprovedAt=lambda o: approved_at))
-    times = iter(head_times)
+def matching_fetch(agent, monkeypatch, tmp_path, tree_answers, matching=True, fetch_seconds=600,
+                   heads=(100, 300, 599, 600)):
+    """(node, events, results, tree_fetches, synced, waits): test_order_run's
+    order on a PoX 2.0 network, with matching (StubMatching of
+    `fetch_seconds`) where `matching`, its approval now by the chain's clock
+    and the latest block's times `heads` seconds after it. The tree's
+    fetches answer `tree_answers` in turn, the last one again: True fetches
+    it, False finds no content, 'ended' notes the tree on its FetchLimit as a
+    fetch ended for another cause and answers False, an exception is raised.
+    Each fetch of the tree, each read of the validators' IPFS nodes (with
+    the count of the tree's fetches before it) and each wait is recorded."""
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
+    approved = int(time.time())
+    monkeypatch.setattr(Chain, "orderApprovedAt", lambda self, order_id: approved, raising=False)
+    # The order's deadline counts from the run's begin (__order_begun).
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__order_begun", lambda self, order_id: agent.time.monotonic())
+    times = iter(approved + t for t in heads)
     node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(
         get_block=lambda tag: SimpleNamespace(timestamp=next(times))))
-    synced = []
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__maybe_sync_ipfs_peers", lambda self: synced.append(1))
-    monkeypatch.setattr(agent, "stop_event", SimpleNamespace(wait=lambda s: False))
-    return node, attempts, synced
+    node._EtnyPoXNode__matching = StubMatching(fetch_seconds=fetch_seconds) if matching else None
+    tree_fetches, synced, waits = [], [], []
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__maybe_sync_ipfs_peers",
+                        lambda self: synced.append(len(tree_fetches)))
+    monkeypatch.setattr(agent, "stop_event", SimpleNamespace(wait=lambda seconds: waits.append(seconds) or False))
+    fetch = node.storage.download_many
+
+    def answering(hashes, kind, attempts, delay, artefacts=False, deadline=None, limit=None):
+        if list(hashes) != [TREE]:
+            return fetch(hashes, kind, attempts, delay, artefacts, deadline, limit)
+        answer = tree_answers[min(len(tree_fetches), len(tree_answers) - 1)]
+        tree_fetches.append(kind)
+        if isinstance(answer, BaseException):
+            raise answer
+        if answer == 'ended':
+            limit.ended.add(TREE)
+            return False
+        return fetch(hashes, kind, attempts, delay, artefacts, deadline, limit) if answer else False
+
+    node.storage.download_many = answering
+    return node, events, results, tree_fetches, synced, waits
 
 
-def test_an_order_is_fetched_for_ten_minutes_after_its_approval(agent, monkeypatch):
-    node, attempts, synced = fetch_node(agent, monkeypatch, StubMatching(), [False], 10_000,
-                                        [10_000 + t for t in (100, 300, 599, 600)])
-    assert node._EtnyPoXNode__fetch_order_objects(1, ["a"], ["b"]) is False
-    assert len(synced) == 3
+NOT_FETCHED = "Error: cannot download files from IPFS"
 
 
-def test_a_fetch_that_lands_inside_the_ten_minutes_runs_the_order(agent, monkeypatch):
-    node, attempts, synced = fetch_node(agent, monkeypatch, StubMatching(), [False, False, True], 10_000,
-                                        [10_000 + t for t in (100, 300, 599)])
-    assert node._EtnyPoXNode__fetch_order_objects(1, ["a"], ["b"]) is True
-    assert len(synced) == 2
+def test_a_tree_found_at_the_second_try_after_the_peers_are_read_again_runs_the_order(agent, monkeypatch, tmp_path):
+    node, events, results, tree_fetches, synced, waits = matching_fetch(agent, monkeypatch, tmp_path,
+                                                                        [False, True])
+    run(node)
+    assert results == [] and events[-2][0] == "start"
+    assert tree_fetches == [utils.DIRECTORY_KIND] * 2 and synced == [1] and waits == [agent.FETCH_AGAIN_SECONDS]
+    # The released sequence: the challenge, the compose, the tree (its second
+    # try fetched it), then the code and the input.
+    assert [event[1] for event in events if event[0] == "download_many"] == [(CHALLENGE,), (COMPOSE,), (TREE,),
+                                                                              (CODE, INPUT)]
 
 
-def test_without_matching_a_failed_fetch_closes_at_once(agent, monkeypatch):
-    node, attempts, synced = fetch_node(agent, monkeypatch, None, [False], 10_000, [])
-    assert node._EtnyPoXNode__fetch_order_objects(1, ["a"], ["b"]) is False
-    assert synced == []
+def test_a_fetch_is_given_up_fetch_try_seconds_after_the_approval(agent, monkeypatch, tmp_path, caplog):
+    node, events, results, tree_fetches, synced, waits = matching_fetch(agent, monkeypatch, tmp_path, [False])
+    caplog.set_level(logging.INFO)
+    run(node)
+    assert results == [(ORDER, NOT_FETCHED)]
+    # The heads 100, 300 and 599 s after the approval let a try more each;
+    # the head at 600 s ends the fetch.
+    assert len(tree_fetches) == 4 and synced == [1, 2, 3] and len(waits) == 3
+    assert f"Order {ORDER}: its files were not fetched 600 s after its approval" in caplog.text
 
 
-def test_content_the_node_refuses_ends_the_fetch_at_once(agent, monkeypatch):
-    # The first attempt fails; the second meets content the node refuses
-    # (utils.ArchiveRefused), which is raised as it is, inside the ten
-    # minutes, with no further attempt, peer sync or wait.
-    node, attempts, synced = fetch_node(agent, monkeypatch, StubMatching(), [False], 10_000,
-                                        [10_000 + t for t in (100, 300, 599, 600)])
-    asked = []
+def test_a_fetch_is_given_up_at_the_orders_deadline_where_that_is_earlier(agent, monkeypatch, tmp_path):
+    node, events, results, tree_fetches, synced, waits = matching_fetch(
+        agent, monkeypatch, tmp_path, [False], fetch_seconds=10**6, heads=range(0, 10**6, 100))
+    # The order's one deadline half a second from the run's begin; the wait
+    # before the next try sleeps what is left of it.
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__order_begun",
+                        lambda self, order_id: agent.time.monotonic() - agent.ORDER_START_SECONDS + 0.5)
+    monkeypatch.setattr(agent, "stop_event", SimpleNamespace(wait=lambda seconds: time.sleep(seconds) or False))
+    run(node)
+    assert results == [(ORDER, failed(f"the enclave environment did not start within {agent.ORDER_START_SECONDS} s"))]
+    assert len(tree_fetches) == 1 and synced == []
 
-    def download_many(hashes, attempts=5, delay=3, artefacts=False):
-        asked.append(list(hashes))
-        if len(asked) > 1:
-            raise utils.ArchiveRefused("a", "the member 'a/link' of a is no regular file or directory")
-        return False
-    node.storage = SimpleNamespace(download_many=download_many)
-    with pytest.raises(utils.ArchiveRefused) as refused:
-        node._EtnyPoXNode__fetch_order_objects(1, ["a"], ["b"])
-    assert refused.value.cid == "a"
-    assert asked == [["a"], ["a"]]
-    assert len(synced) == 1
+
+@pytest.mark.parametrize("answer, result", [
+    (utils.ArchiveRefused(TREE, "the member 'x/link' of the tree is no regular file or directory"),
+     "[Warn] Order refused by the node: its image tree (metadata1 field 1) names content the node refuses"),
+    (utils.BoundReached(TREE, "its image tree (metadata1 field 1) holds more than 2147483648 bytes"),
+     "[Warn] Order refused by the node: its image tree (metadata1 field 1) holds more than 2147483648 bytes"),
+    (utils.DeadlinePassed(f"the fetch of {TREE}: the deadline passed"),
+     failed("the enclave environment did not start within 900 s")),
+    ('ended', NOT_FETCHED)],
+    ids=["content the node refuses", "a bound reached", "the deadline", "a fetch ended for another cause"])
+def test_a_refusal_a_bound_the_deadline_and_another_end_stop_the_fetch_at_once(agent, monkeypatch, tmp_path, answer,
+                                                                                result):
+    node, events, results, tree_fetches, synced, waits = matching_fetch(agent, monkeypatch, tmp_path, [answer])
+    run(node)
+    assert results == [(ORDER, result)]
+    assert len(tree_fetches) == 1 and synced == [] and waits == []
+
+
+def test_without_matching_a_fetch_that_finds_no_content_closes_the_order_at_once(agent, monkeypatch, tmp_path):
+    node, events, results, tree_fetches, synced, waits = matching_fetch(agent, monkeypatch, tmp_path, [False],
+                                                                        matching=False)
+    run(node)
+    assert results == [(ORDER, NOT_FETCHED)]
+    assert len(tree_fetches) == 1 and synced == [] and waits == []
 
 
 # -------------------------------------------------------------- the farm

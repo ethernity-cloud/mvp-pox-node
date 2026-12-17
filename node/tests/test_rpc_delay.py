@@ -1,12 +1,11 @@
 """The delay between an agent's chain calls (config.NetworkConfig rpc_delay,
 <NETWORK>_RPC_DELAY in milliseconds): etny-node.py sleeps rpc_delay / 1000
-seconds in its loops, before most of their chain calls. node/.env, the
-release's defaults, gives polygon_mainnet 200 ms, the delay of every network
+seconds in its loops, before most of their chain calls. networks.ini, the
+release's table, gives polygon_mainnet 200 ms, the delay of every network
 but the bloxberg testnet pair (0). A variable the process's environment
-carries stands before the file's (config loads node/.env with load_dotenv,
-which sets the variables the environment lacks), and the
---<network>_rpc_delay argument before both (config.parse_networks); a
-variable or an argument that is no integer is refused.
+carries stands before the table's value, and the --<network>_rpc_delay
+argument before both (config.parse_networks); a variable or an argument
+that is no integer is refused.
 
 The loops run on an EtnyPoXNode built without __init__ whose chain records
 each read and send and whose sleeps are recorded, not slept; the loop of an
@@ -60,24 +59,31 @@ from web3.providers.rpc.utils import ExceptionRetryConfiguration
 import config
 import do_request_age
 from models import OrderStatus, RequestStatus
-from utils import Cache, ListCache, ResourceRefusals
+from utils import Cache, ListCache, ListCacheWithTimestamp, ResourceRefusals, unixfs_cid
 
 NODE = Path(__file__).resolve().parents[1]
+# Metadata 1 to 3 of every DO request: v3, naming the trustedzone
+# ecld-pynithy, each string an order of it fetches a CID in canonical text
+# (utils.request_cids), no input.
+REQUEST_METADATA = (f"v3:{unixfs_cid(b'tree')}:ecld-pynithy:{unixfs_cid(b'compose')}:{unixfs_cid(b'challenge')}:"
+                    f"certificate", f"v3:{unixfs_cid(b'code')}", "v3:")
 VARIABLE = "POLYGON_MAINNET_RPC_DELAY"
 ARGUMENT = "--polygon_mainnet_rpc_delay"
 ADDRESS = "0x" + "11" * 20
 # The storage ethStorageAddress() of the recorded PoX names.
 STORAGE_CHECKSUM = Web3.to_checksum_address("0x" + "44" * 20)
-# <NETWORK>_RPC_DELAY of node/.env, in milliseconds.
+# RPC_DELAY of each network in networks.ini, in milliseconds.
 DELAYS = {
     "polygon_mainnet": 200,
     "polygon_amoy": 200,
     "polygon_amoy_unsafe": 200,
     "polygon_amoy_pox10": 200,
+    "polygon_amoy_pox10_unsafe": 200,
     "bloxberg_mainnet": 200,
     "bloxberg_testnet": 0,
     "bloxberg_testnet_unsafe": 0,
     "bloxberg_testnet_pox10": 200,
+    "bloxberg_testnet_pox10_unsafe": 200,
     "iotex_testnet": 200,
     "ethereum_sepolia": 200,
     "ethereum_sepolia_unsafe": 200,
@@ -99,7 +105,7 @@ SCANNED_TO = HEAD - 300
 # createdAt, a minute before it.
 HEAD_TIMESTAMP = 1795178400
 CREATED_AT = HEAD_TIMESTAMP - 60
-# The requests polygon_mainnet's RPC of node/.env,
+# The requests polygon_mainnet's RPC of networks.ini,
 # https://polygon-bor-rpc.publicnode.com, serves an address in 60 s.
 LIMIT = 1200
 # The sleeps an idle node's loop records before its sleep raises Stuck: the
@@ -196,12 +202,9 @@ def posts():
 
 def load(monkeypatch, network, environment=None, arguments=()):
     """The NetworkConfig of `network` that config.parse_networks gives from
-    the command line's `arguments` and an environment holding the variables
-    `environment` and, for the variables it lacks, node/.env's: the helper
-    loads the file into it with load_dotenv, called without override as
-    config.py calls it at import (started runs config.py's own call)."""
+    the command line's `arguments`, an environment holding the variables
+    `environment` and config.network_table."""
     monkeypatch.setattr(os, "environ", dict(environment or {}))
-    config.load_dotenv(NODE / ".env")
     family = network.split("_")[0].upper()
     parser = argparse.ArgumentParser()
     parser.add_argument("--network", nargs="+")
@@ -212,11 +215,10 @@ def load(monkeypatch, network, environment=None, arguments=()):
 
 
 def started(variable=None):
-    """polygon_mainnet's delay in a process started in node/, where
-    config.py's own load of .env runs: the process runs START with the
-    agent's arguments -k (required; the text given is no key) and -n, in
-    this process's environment with POLYGON_MAINNET_RPC_DELAY at `variable`,
-    without the variable for None."""
+    """polygon_mainnet's delay in a process started in node/: the process
+    runs START with the agent's arguments -k (required; the text given is no
+    key) and -n, in this process's environment with POLYGON_MAINNET_RPC_DELAY
+    at `variable`, without the variable for None."""
     environment = {name: value for name, value in os.environ.items() if name != VARIABLE}
     if variable is not None:
         environment[VARIABLE] = variable
@@ -295,7 +297,7 @@ class Chain:
         return self.read(f"_getDORequest({request})", (ADDRESS, 1, 1, 1, 1, 60, 3, status))
 
     def _getDORequestMetadata(self, request):
-        return self.read(f"_getDORequestMetadata({request})", (ADDRESS, "v3:image:ecld-pynithy", "", "", ""))
+        return self.read(f"_getDORequestMetadata({request})", (ADDRESS, *REQUEST_METADATA, ""))
 
     def _getDPRequest(self, request):
         return self.read(f"_getDPRequest({request})", (ADDRESS, 1, 1, 1, 1, 60, 3, RequestStatus.AVAILABLE))
@@ -352,7 +354,8 @@ def replication_round(agent, monkeypatch, directory, network, orders=ITEMS):
     node._EtnyPoXNode__image_pin_thread = None
     node._EtnyPoXNode__peerings_checked = False
     node.esr_progress = Cache(10_000_000, directory / "esr_progress.json")
-    node.storage = SimpleNamespace(recursive_pins=set, reprovide_recent=lambda: None,
+    node.ipfs_cache = ListCacheWithTimestamp(10_000_000, directory / "ipfs_cache.txt", logging.getLogger("test"))
+    node.storage = SimpleNamespace(connected=True, recursive_pins=set, reprovide_recent=lambda: None,
                                    sync_chain_peers=lambda multiaddrs: None)
     with pytest.raises(RoundEnded):
         node.run_esr_replication_loop()
@@ -381,12 +384,14 @@ def idle_node(agent, monkeypatch, directory, network, chain, stop, heartbeat_at,
     monkeypatch.setattr(agent, "stop_event", stop)
     monkeypatch.setattr(agent, "acquire_task_slot", lambda name: None)
     monkeypatch.setattr(agent.config, "skip_integration_test", True)
+    # Docker holds the registry image (etny-node.py held_registry_image).
+    monkeypatch.setattr(agent, "held_registry_image", lambda: "sha256:" + "a" * 64)
     monkeypatch.chdir(directory)
     (directory / "heartbeat.etny").write_text(str(int(heartbeat_at)))
     (directory / "doreq_cache.txt").write_text(json.dumps(list(cached)))
-    node.cache_config = SimpleNamespace(heart_beat_log_file_path=directory / "heartbeat.etny",
+    node.cache_config = SimpleNamespace(base_path=directory, heart_beat_log_file_path=directory / "heartbeat.etny",
                                         accepted_handover_filepath=directory / "accepted.json")
-    node.storage = SimpleNamespace(connect=lambda attempts: True, repo_gc=lambda: None)
+    node.storage = SimpleNamespace(connect=lambda attempts: True, collect_garbage=lambda: None)
     node.orders_cache = Cache(ITEMS, directory / "orders_cache.txt")
     node.doreq_cache = ListCache(ITEMS, directory / "doreq_cache.txt")
     node.resource_refusals = ResourceRefusals(ITEMS, directory / "doreq_resources.json")
@@ -484,7 +489,7 @@ def test_a_variable_of_the_environment_stands_before_the_files(monkeypatch):
     delays = [load(monkeypatch, "polygon_mainnet", environment).rpc_delay
               for environment in ({}, {VARIABLE: "50"}, {VARIABLE: "0"})]
     assert delays == [200, 50, 0]
-    # A variable that is no integer is refused: the file's 200 does not stand
+    # A variable that is no integer is refused: the table's 200 does not stand
     # in for it.
     for text in ("abc", "", "0.2"):
         with pytest.raises(EnvironmentError, match="Invalid integer value for POLYGON_MAINNET_RPC_DELAY"):
@@ -497,7 +502,7 @@ def test_the_argument_stands_before_the_environment_and_the_file(monkeypatch):
                                              ({VARIABLE: "50"}, (ARGUMENT, "0")))]
     assert delays == [200, 350, 350, 0]
     # An argument that is no integer ends the parse: neither the
-    # environment's 50 nor the file's 200 stands in for it.
+    # environment's 50 nor the table's 200 stands in for it.
     with pytest.raises(SystemExit):
         load(monkeypatch, "polygon_mainnet", {VARIABLE: "50"}, (ARGUMENT, "abc"))
 

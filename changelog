@@ -1,3 +1,357 @@
+v4.0.0
+a network whose PoX answers pricingVersion() is logged "pox=2.0
+  version=<its VERSION()>", any other "pox=legacy"
+--network takes the generation words polygon_pox10 (polygon_mainnet),
+  bloxberg_pox10 (bloxberg_mainnet), polygon_amoy_pox20,
+  polygon_amoy_unsafe_pox20, bloxberg_testnet_pox20 and
+  bloxberg_testnet_unsafe_pox20 (each the network named without _pox20),
+  each selecting its network; the selections of 3.8.26 stand
+the operator settings of PoX 2.0 matching, each <NETWORK>_<SETTING> as the
+  other settings of a network: PAYOUT_ADDRESS (none), CLAIM_AHEAD_BLOCKS
+  (networks.ini 2 on the bloxberg testnet pair, else 0), CLAIM_SPREAD_NODES
+  (8), CLAIM_STAND_LIMIT (2), CLAIM_HOLD_BACK (false), CLAIM_MARKED_IMAGES
+  (false), TIP_KEEP_PERCENT (10), FEE_CEILING_PAUSE_PERCENT (80),
+  MINIMUM_SCORE_HOLD (true), MATCHING_LAG_BLOCKS (1), ENCLAVE_MEMORY_GIB (0)
+  and EPC_MIB (0); OFFER_MEMORY_RESERVE_GIB (1) and OFFER_STORAGE_RESERVE_GIB
+  (20) of no network. A value that is not of the setting's type, or below 0,
+  is read as its default with one warning naming the setting
+networks.ini sets BEAT_GAS_ALLOWANCE (690000 on the bloxberg testnet pair,
+  else 1200000), MATCHING_PAGE_ENTRIES (650 on the bloxberg testnet pair, 1450
+  on the LiteForge pair, else 800) and PROBE_IMAGE (none)
+the memory probe runs where the PoX's pricing names a PoxMatching, the
+  network a ValidatorRegistry and PROBE_IMAGE a probe: as an integration test
+  runs, in the same task slot after the due tests
+
+v3.8.26
+at the first start of this release the image tree of each trustedzone with a
+  LAS that the node tests is fetched again and its integration test runs
+  again. The node places no order on a network before that network's tests
+  have run; a test that fails leaves the pass the node holds. A dApp's image
+  tree is fetched again at its first order
+docker keeps the images of the ENCLAVE_IMAGE_TREES_KEPT (5) image trees a
+  network ran last; a value that is no whole number of at least 1 is read as
+  5, with one warning that names the setting. node/<network>/.enclave-images
+  holds the image IDs of each, by which the tree's later orders run without
+  a pull. The agent removes the images of a tree no longer kept and runs no
+  docker prune. A tree's images are pulled once the local registry answers
+  GET /v2/, at most 30 s after its start ("the docker registry did not
+  start - it did not answer GET /v2/ within 30 s" where it does not); a pull
+  that fails is run once more 2 s later. An integration test whose
+  environment did not start logs that reason; "produced no result: this
+  platform does not run it" is logged where its enclaves started
+the registry image is
+  registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373,
+  its ID kept in node/registry-image.id. Where docker does not hold it the
+  agent pulls it from Docker Hub, at most once in 900 s, and places no order
+  and runs no integration test until docker holds it; the log says each
+  change. The object store's image is named by its digest: its container is
+  made again at the first start, its data kept
+an order's compose is held to the form the SDKs write (node/compose_form.py):
+  the services las, etny-securelock and etny-trustedzone under
+  localhost:5000, at most 16,384 bytes and 400 lines. An order of another
+  compose is closed: "[Warn] Order refused by the node: its compose
+  (metadata1 field 3) is not in the form (<rule>)". A trustedzone's
+  registered compose is held to the same form before its integration test.
+  An order's docker-compose.yml under node/<network>/orders/ gives every
+  service restart on-failure:20 and binds the LAS to IPv4
+a DO request is taken only where its image tree, compose, challenge, code
+  and input are CIDs in canonical text of at most 128 characters; another
+  request is skipped, the field named in the log
+a request names its challenge by the raw CIDv1 of its bytes, or on a PoX 1.0
+  network by the CIDv0 of its bytes as one block. An order of another is
+  closed: "[Warn] Order refused by the node: its challenge (metadata1 field
+  4) is not the raw CIDv1 or the one-block CIDv0 of its bytes", on a PoX 2.0
+  network "... is not the raw CIDv1 of its bytes"
+an order's files are fetched within 3,600 s of its begin and its enclaves
+  started within 900 s after that; past it the order is closed: "Task
+  execution failed, the order's files were not fetched within 3600 s" or
+  "..., the enclave environment did not start within 900 s". On a PoX 2.0
+  network both end within 900 s, counted from the order's approval less
+  120 s
+the agent's docker and docker-compose commands have a time limit: 15 s a
+  read, 120 s a change and an order's up, 600 s the pull of the registry
+  image and the object store's up. The containers and networks of an order
+  carry the compose project etny-enclave; while one stands after its removal
+  the node places no order and removes it again every 300 s
+at its start the agent removes every container whose compose project is an
+  order's folder
+docker-compose's version and the options of its up are read at the start and
+  logged: an order's up runs with --pull never --no-build, and where
+  docker-compose takes no --pull (1.25.5, which a node installed before
+  2026-10-01 holds) with --no-build. It is given PATH, HOME, DOCKER_CONFIG,
+  DOCKER_HOST, DOCKER_CONTEXT, DOCKER_TLS_VERIFY and DOCKER_CERT_PATH of the
+  service's environment, and COMPOSE_API_VERSION where that is auto or a
+  version number; docker-compose 1.25.5 needs auto on a docker whose least
+  API version is above 1.25 (set in a systemd drop-in of etny-node.service
+  in the VM)
+an order whose bucket the object store does not prepare is closed: "Task
+  execution failed, the object store did not prepare the order's bucket
+  (<step> did not answer Ok)". Until the failed step is answered Ok, tried
+  every 300 s, no order of that trustedzone is placed
+an order whose transaction.txt or result.txt the agent does not take is
+  closed: "Task execution failed, its transaction.txt ..." or "..., its
+  result.txt ...", the rule named. A result mined without success is sent at
+  most 20 times, the order read before each
+the send of an order's result that the RPC refuses because another
+  transaction of the wallet holds its nonce is made again every 30 s for at
+  most 1,800 s, those refusals not counted among its 20
+a transaction of an order's rows or of its state commits whose receipt does
+  not come within 180 s is kept and settled before another row of the
+  session, or another commit of its key, is sent. The log says when one is
+  kept, once a minute while it is, and how it ended; README.md's section
+  "The 1.2 PoX" says how it is settled
+the IPFS daemon is restarted at most once a minute
+an image tree whose fetch its deadline ended keeps its blocks in Kubo for
+  24 h under the MFS folder /ecld-held, at most 4 trees and 3 GiB, so that
+  a later fetch goes on from them
+node/<network>/ipfs_cache.txt: a file that does not parse is kept beside it
+  as ipfs_cache.txt.<nanoseconds>.unreadable. The cleanup also removes files
+  under node/<network>/ named by a CID the cache does not name once they are
+  older than IPFS_PIN_RETENTION_DAYS, and leftovers of a stopped fetch once
+  they are an hour old
+the payload intake of a mirror (IPFS_INTAKE_BIND) reads seven more settings
+  of the service's environment, IPFS_INTAKE_MAX_BODIES,
+  IPFS_INTAKE_MAX_CHAIN_READS, IPFS_INTAKE_MAX_ROWS,
+  IPFS_INTAKE_HEADER_SECONDS, IPFS_INTAKE_READ_SECONDS,
+  IPFS_INTAKE_BODY_BYTES_PER_SECOND and IPFS_INTAKE_UNSIGNED_PER_REQUEST;
+  README.md's section "Configuration" documents each. Its socket listens
+  with a queue of 128 connections. A request whose chain read still raises
+  after 60 s is answered 404 "DO request <id> not found on chain" where its
+  id is at or above the PoX's count of DO requests, read once then, and
+  503 "the chain did not answer; try again" where the id is below it or the
+  count is not read. A network the agent was started with whose handle has
+  not come up yet is answered 503 "network <name> is not served yet; try
+  again"
+README.md: on the host an upgrade is git fetch origin and git reset --hard
+  origin/master before the installer is run
+the agent's state files keep their names and paths. New beside them:
+  node/registry-image.id, and in node/<network>/ .extracted-image-trees,
+  .enclave-images-leaving and las-tested-<trustedzone>.id. No setting of an
+  earlier release changes its name or its default
+
+v3.8.25
+JSON the agent reads from a registered image tree's manifests, from three
+  objects of an enclave's bucket (a session output's commits, a staged
+  authorization and an integration test's capability.time.etny) and from
+  the answers of a CAS's /validator/identity and of ipinfo.io is read by
+  node/json_bound.py: a text whose arrays and objects nest deeper than 32
+  levels outside its strings is refused before it is parsed, with the
+  refusal its reader gives a text that is no JSON. The scan that finds the
+  depth holds a fixed amount of memory whatever the text's length
+a registered image whose manifest nests deeper is refused: "<repository>:
+  manifest <digest> is not JSON this verification reads"
+a session output's session.output.<seq>.commits that nests deeper is
+  malformed, and the output's row names no commit
+a staged authorization (esr.commit.*.json, session.commit.*.json) that
+  nests deeper is malformed: it is not relayed, and the order does not try
+  it again
+an integration test's capability.time.etny whose time statement nests
+  deeper admits no capability record: "capability.time.etny: time
+  statement <n> is not JSON"
+a CAS whose /validator/identity answer nests deeper is an endpoint that
+  did not answer: the resolver tries the next endpoint, and a kept CAS is
+  resolved again
+an ipinfo.io answer that nests deeper gives no location
+
+v3.8.24
+networks.ini is the table of the networks the agent serves: one section for
+  each of the 15 networks, the installer's menu its numbered sections and
+  polygon_amoy_unsafe the section [POLYGON_AMOY_UNSAFE]. A section holds the
+  network's NETWORK_TYPE, CHAIN_ID, BLOCK_TIME, CONTRACT_ADDRESS,
+  HEARTBEAT_CONTRACT_ADDRESS, IMAGE_REGISTRY_CONTRACT_ADDRESS, TOKEN_NAME,
+  GAS_PRICE_MEASURE, EIP1559, MIDDLEWARE, REWARD_TYPE, NETWORK_FEE,
+  ENCLAVE_FEE, INTEGRATION_TEST_IMAGES and TRUSTEDZONE_IMAGES; its
+  ESR_CONTRACT_ADDRESS, CAS_SESSION_REGISTRY_ADDRESS,
+  VALIDATOR_REGISTRY_ADDRESS and IPFS_ENDPOINTS_ADDRESS where it has them;
+  and its defaults of the operator's settings RPC_URL, RPC_DELAY,
+  MINIMUM_GAS_AT_START, TASK_EXECUTION_PRICE, GAS_PRICE, GAS_LIMIT,
+  MAX_FEE_PER_GAS and MAX_PRIORITY_FEE_PER_GAS, with
+  ESR_RELAY_GAS_BUDGET_WEI 10^18 on polygon_amoy and polygon_amoy_unsafe and
+  LOGS_CHUNK_BLOCKS 3000 on litvm_liteforge and litvm_liteforge_unsafe. The
+  agent reads the file beside node/ in its checkout (config.load_table); a
+  file it cannot read, a line holding ; # a quote or a backslash outside a
+  comment, and a network or a value the file lacks stop the start with
+  "Environment configuration error: <file> ..." naming the line, the
+  section or the network
+a network's operator settings are RPC_URL, RPC_DELAY, MINIMUM_GAS_AT_START,
+  TASK_EXECUTION_PRICE, GAS_PRICE, GAS_LIMIT, MAX_FEE_PER_GAS,
+  MAX_PRIORITY_FEE_PER_GAS, ESR_RELAY_GAS_BUDGET_WEI, LOGS_CHUNK_BLOCKS,
+  DO_REQUEST_MAX_AGE_SECONDS, TIP_PER_CU_HOUR_WEI, ACCEPT_RESERVED,
+  FARM_INVITE and FARM_ACCEPT. Each is read from the argument
+  --<network>_<setting>, which the start script passes for the line
+  <NETWORK>_<SETTING>=<value> of the operator's config, else from the
+  variable <NETWORK>_<SETTING> of the service's environment, else from
+  networks.ini, else from the agent's code
+the settings of no network are read from their variables and arguments,
+  else they are: IPFS_SWARM (--ipfs_swarm) the bootnode
+  ipfs.ethernity.cloud, IPFS_CONNECT_URL (-l) /ip4/127.0.0.1/tcp/5001/http,
+  IPFS_TIMEOUT (-d) 600, IPFS_GATEWAY_URL (--ipfs_gateway_url)
+  https://ipfs.ethernity.cloud, KUBO_URL (-o) the Kubo v0.37.0 linux-amd64
+  release, KUBO_VERSION (-f) 0.36.0, LOG_LEVEL info, SKIP_INTEGRATION_TEST
+  False and DO_REQUEST_MAX_AGE_SECONDS 86400
+every other value of a network is the release's, set by networks.ini
+  alone: the agent defines no argument for it and reads no variable of it,
+  ESR_CONTRACT_ADDRESS, CAS_SESSION_REGISTRY_ADDRESS,
+  VALIDATOR_REGISTRY_ADDRESS, IPFS_ENDPOINTS_ADDRESS and their
+  <NETWORK>_ forms included. A line of one in the operator's config reaches
+  the agent as an argument it does not define, named in the warning
+  "Ignored unrecognized arguments: --<network>_<key>"; a variable of one in
+  the service's environment is named in the warning "Ignored environment
+  variables of values networks.ini sets: <NAME> ...". The warnings name the
+  options and the variables alone, never their values, and the start goes
+  on
+an option is taken by its whole name alone: an option that is a prefix of
+  one the agent defines is an option it does not define
+the agent's version is VERSION of node/version.py, 3.8.24, logged at start
+  ("Initializing Ethernity CLOUD Agent v3.8.24") and sent by the heartbeat
+  as v3.8.24; no variable or argument sets it
+node/.env is not part of the release, and the agent reads no .env file for
+  its configuration: the start script's reset of the checkout to the
+  release removes a node's node/.env, and a node/.env written there
+  afterwards is a file git ignores and the agent does not read
+node/.env.example is not part of the release; README.md's section
+  "Configuration" documents networks.ini, every setting with its argument,
+  variable and default, the order in which they are read and the warnings
+the agent's state files keep their names and paths: those of a network
+  under node/<network>/, node/network_cache.txt, node/ipfs_version.txt and
+  ~/opt/etny/node/UUID
+at every start the agent checks that each package node/dependency_manager.py
+  pins (psutil, minio, web3, bs4, cryptography) stands at its version,
+  installs one that is missing or at another version and starts again;
+  python-dotenv is none of them
+etny-node-installer.sh reads from networks.ini the section lines and the
+  keys of its menu alone (name, shortname, description, RPC_URL and
+  MINIMUM_GAS_AT_START); its menu lists the numbered sections
+
+v3.8.23
+an archive the agent fetched (Kubo's get, Kubo's get with archive=true, the
+  gateway's ?format=tar and Kubo's release archive) is unpacked only where
+  every member is a regular file or a directory. An archive with a member
+  of any other type (a symbolic or a hard link, a device, a FIFO, any
+  other) is content the node refuses: none of its members is written, the
+  downloaded archive and the directory made to unpack it into are removed,
+  and the fetch of that CID ends with no other attempt, no other source and
+  no IPFS restart; a refused release archive ends the IPFS upgrade as a
+  failed upgrade ends it. A gateway's answer of the media type inode/symlink,
+  to its probe or to the fetch, is content the node refuses in the same
+  way: nothing is written, flagged in the cache, added or pinned for it.
+  Content refused while an order's run fetches it closes the order with
+  "[Warn] Order refused by the node: its <field> names content the node
+  refuses", <field> being image tree (metadata1 field 1), compose
+  (metadata1 field 3), challenge (metadata1 field 4), code
+  (metadata2 field 1) or input (metadata3 field 1)
+an order's challenge is read only where its name holds a regular file,
+  opened without following a link (O_NOFOLLOW); any other entry, or none,
+  closes the order with "[Warn] Order refused by the node: its challenge
+  (metadata1 field 4) is not a file", on the run that fetches nothing too
+a fetched file or directory under the network's cache directory is reused
+  only as a regular file or a directory; an entry of any other kind is
+  removed as itself and its CID fetched again; an order's run that fetches
+  nothing removes such an entry and fetches nothing
+
+v3.8.22
+an order's challenge is read as bytes and written as the value of
+  ETNY_CLIENT_CHALLENGE, byte for byte, on one line of the order's .env
+  only where it is at most 65,536 bytes of strict standard base64 (RFC
+  4648: a length that is a multiple of 4, the 64 characters of the
+  alphabet, one or two '=' at its end alone, zero bits under the padding).
+  Any other challenge closes the order with "[Warn] Order refused by the
+  node: its challenge (metadata1 field 4) is not standard base64", or "is
+  longer than 65536 bytes", before the object store or docker is asked
+  anything for it and before an .env is written
+every value of an enclave's .env stands on one line: a value that holds a
+  line end or a NUL raises before anything is uploaded; the order's folder
+  and its .env are written before its buckets are asked anything
+
+v3.8.21
+the 3.x line runs PoX 1.0: "all", "auto" (the installer's AUTO) and an agent
+  started without --network select bloxberg_mainnet, polygon_mainnet,
+  bloxberg_testnet_pox10 and polygon_amoy_pox10 (config.DEFAULT_NETWORKS),
+  each testnet copy of PoX 1.0 joined with its -unsafe twin as one handle
+  (config.with_unsafe_twins, config.join_unsafe_twins); the legacy name
+  "testnet" selects bloxberg_testnet_pox10 joined with
+  bloxberg_testnet_pox10_unsafe. The PoX 2.0 testnets bloxberg_testnet,
+  polygon_amoy, ethereum_sepolia and litvm_liteforge, their -unsafe twins
+  and iotex_testnet run only when a list of network names names them.
+  "openbeta", "bloxberg", "polygon" and a list of network names select what
+  they selected in 3.8.20. config.is_pox10_testnet is removed
+two networks, the -unsafe twins of the testnet copies of PoX 1.0:
+  bloxberg_testnet_pox10_unsafe, trustedzones
+  etny-pynithy-testnet-pox10-unsafe and etny-nodenithy-testnet-pox10-unsafe,
+  and polygon_amoy_pox10_unsafe, trustedzones ecld-pynithy-amoy-pox10-unsafe
+  and ecld-nodenithy-amoy-pox10-unsafe. They are debug-signed, self-sign
+  their certificate from MRENCLAVE and contact no CAS (requirement sgx, any
+  hardware SGX platform); the integration test runs both of each twin.
+  Every other value of node/.env is its copy's: chain, RPC, PoX, V1 image
+  registry, heartbeat contract, token, NETWORK_TYPE MAINNET and the gas
+  settings. bloxberg_testnet_pox10_unsafe names bloxberg testnet's Enclave
+  State Registry 0x0Ea1728EAE108FD3B9340ae91451348E2Cc6b4E4
+  (BLOXBERG_TESTNET_POX10_ESR_CONTRACT_ADDRESS) and node/gas_profile_seed.json
+  gives it bloxberg_testnet_pox10's empty seed; polygon_amoy_pox10_unsafe
+  names no registry
+on an unsafe-only platform the default selection's mainnets stop, and the
+  joined copies of PoX 1.0 run their -unsafe trustedzones and send their
+  heartbeat (logCall) to the copies' heartbeat contracts,
+  0x4426C87484038F9B720a6012A1191DA73bDa0ad3 on bloxberg and
+  0x937F74419E31c1200e86B6D2439D9f12b3Fa12c9 on Amoy, which the staking
+  rewards count
+etny-node-installer.sh: AUTO selects Polygon Mainnet, bloxberg Mainnet and
+  the two PoX 1.0 testnets (choices 1, 3, 11 and 12), and its menu and
+  confirmation say so. Its gas check (roles/validate_config_file) reads the
+  node's wallet on bloxberg for bloxberg Mainnet and bloxberg Testnet PoX
+  1.0, on Polygon for Polygon Mainnet and on Amoy for Polygon Amoy PoX 1.0,
+  and fails only when none of them holds its MINIMUM_GAS_AT_START;
+  roles/validate_config_file/vars/main.yml holds AUTO's list. networks.ini
+  lists the twins as choices 13 and 14; the descriptions of choices 8, 9 and
+  10 hold no apostrophe or semicolon, at which the installer's parse cut
+  them short
+
+v3.8.20
+"all", "auto" (the installer's AUTO), an agent started without --network and
+  the legacy name "testnet" select each selected network's -unsafe twin with
+  it (config.with_unsafe_twins): bloxberg_testnet_unsafe, polygon_amoy_unsafe,
+  ethereum_sepolia_unsafe and litvm_liteforge_unsafe, each joined to the
+  network it is named after as one handle (config.join_unsafe_twins) that
+  runs both networks' trustedzones and integration tests. A list of network
+  names selects an -unsafe network only when it names it; "openbeta",
+  "bloxberg", "polygon" and the testnet copies of PoX 1.0 select no -unsafe
+  network
+a joined handle sends its heartbeat to its network's heartbeat contract
+  (bloxberg testnet 0x9B105aefF69Cd26050798d575db17ffc2eAC4E4d) once any of
+  its trustedzones is runnable, its -unsafe ones included
+a twin whose chain, protocol contract or heartbeat contract differs from its
+  network's (config.twin_mismatch) does not run under "all", "auto", no
+  --network or "testnet": with_unsafe_twins leaves it out and logs a warning
+  naming the field and its variable ("<twin> does not run with <network>:
+  its heartbeat contract (<TWIN>_HEARTBEAT_CONTRACT_ADDRESS ...) is not
+  <network>'s (...)"), and the network runs alone. A list of network names
+  that names both stops the start with an EnvironmentError ("<twin> must
+  name the heartbeat contract of <network> (...), not ...")
+an unsafe-only platform (utils.unsafe_only_platform): an integration test of
+  an -unsafe trustedzone passed, and every other integration test of the
+  handles the rule counts failed at least once, holds no pass and is not due
+  to run again. A handle counts once it is past its start-up gas wait
+  (count_test_images); a handle waiting for its MINIMUM_GAS_AT_START, one
+  whose RPC does not answer, and one whose construction raised
+  (process_network, forget_test_images) do not. On an unsafe-only platform
+  a handle without an -unsafe trustedzone (bloxberg_mainnet,
+  polygon_mainnet, bloxberg_testnet_pox10, polygon_amoy_pox10,
+  iotex_testnet) stops: no heartbeat, no DP request and no integration test
+  until the agent's next start or scheduler restart, logged once per handle.
+  The decision is made from the first check at which the rule holds and
+  holds until TaskManager.start_threads clears it and the counted handles
+  at the agent's start and at each scheduler restart
+  (reset_unsafe_only_decision); it is never made under
+  SKIP_INTEGRATION_TEST
+a joined handle uses its network's chain, RPC, wallet and
+  MINIMUM_GAS_AT_START: it waits for that gas at start as the network does
+  alone. A network that ends its handle, for gas or an error, is started
+  again on its own thread
+etny-node-installer.sh writes the config file's NETWORK value in double
+  quotes: the start script sources the file, and the menu's choice of
+  several networks is one space-separated value. Its AUTO menu says each
+  testnet runs with its UNSAFE twin, on the testnet's RPC, wallet and gas
+
 v3.8.19
 two networks, the testnet copies of the mainnets' PoX 1.0:
   bloxberg_testnet_pox10, bloxberg mainnet's 1.0 contract code on chain 8995

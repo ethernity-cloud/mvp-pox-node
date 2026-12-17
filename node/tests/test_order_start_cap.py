@@ -42,7 +42,13 @@ def test_the_run_sends_no_started_row_for_a_cap_of_zero(agent, monkeypatch, tmp_
     node.logger = logging.getLogger("test")
     node.cache_config = SimpleNamespace(process_orders_cache_filepath=tmp_path / "process_order.json")
     node.process_order_data = {}
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__read_order_terms", lambda self, order_id: order_terms)
+    node._EtnyPoXNode__pox_is_20 = True
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__order_begun", lambda self, order_id: agent.time.monotonic())
+    deadlines = []
+    # The terms are read within the fetches' deadline, the order's one
+    # deadline on a PoX 2.0 network.
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__read_order_terms",
+                        lambda self, order_id, deadline=None: deadlines.append(deadline) or order_terms)
 
     def send_order_started(self, order_id):
         raise Started(order_id)
@@ -55,3 +61,5 @@ def test_the_run_sends_no_started_row_for_a_cap_of_zero(agent, monkeypatch, tmp_
     else:
         node._EtnyPoXNode__run_order(41, metadata)
         assert any("gasPriceCapWei is 0" in m for m in caplog.messages)
+    assert len(deadlines) == 1
+    assert 0 < deadlines[0] - agent.time.monotonic() <= agent.ORDER_START_SECONDS

@@ -4,17 +4,20 @@ in the generation of its network's PoX, _pox10 or _pox20, selects the network
 its name selects. bloxberg_pox10 and polygon_pox10 are the mainnets,
 bloxberg_testnet_pox20, polygon_amoy_pox20 and the two *_unsafe_pox20 the
 PoX 2.0 testnets; the testnet copies of PoX 1.0 are named by their generation
-words; iotex_testnet, ethereum_sepolia, litvm_liteforge and the two -unsafe
-twins of the latter have none. A network keeps one name whatever word selects
-it: the NetworkConfig, the prefix of its variables and arguments and the
-directory of the --handover command are the name's. A word adds no network
-the selection names otherwise, by its name or by an earlier word; a name is
-selected at each place it is given. Every selection of 3.8.19 selects what it
+words; iotex_testnet, ethereum_sepolia, litvm_liteforge, the -unsafe twins
+of the latter two and those of the copies have none. A network keeps one
+name whatever word selects it: the NetworkConfig, the prefix of its
+variables and arguments and the directory of the --handover command are the
+name's. In a list of network names a word adds no network the list names
+otherwise, by its name or by an earlier word; a name is selected at each
+place it is given; beside "all", "auto" or "openbeta" a word changes
+nothing of their selection. Every selection of 3.8.26 selects what it
 selected (test_pox10_testnets.py SELECTIONS). networks.ini ends the name of
 each network that has a generation word with that word, and the installer
 writes the shortnames, the networks' names, as the NETWORK value."""
 import configparser
 import importlib.util
+import os
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +25,7 @@ from types import SimpleNamespace
 import pytest
 
 import config
-from test_pox10_testnets import NODE, REPOSITORY, SERVED_3818, SERVED_ALL, load, load_all, selected
+from test_pox10_testnets import NODE, REPOSITORY, SERVED_DEFAULT, load, load_all, selected
 
 WORDS = {
     "polygon_pox10": "polygon_mainnet",
@@ -34,7 +37,7 @@ WORDS = {
 }
 # The networks without a generation word.
 WORDLESS = ["iotex_testnet", "ethereum_sepolia", "ethereum_sepolia_unsafe", "litvm_liteforge",
-            "litvm_liteforge_unsafe"]
+            "litvm_liteforge_unsafe", "bloxberg_testnet_pox10_unsafe", "polygon_amoy_pox10_unsafe"]
 # (--network words, the networks selected).
 SELECTIONS = [([word], [name]) for word, name in WORDS.items()] + [
     ([word.upper()], [name]) for word, name in WORDS.items()] + [
@@ -61,10 +64,20 @@ SELECTIONS = [([word], [name]) for word, name in WORDS.items()] + [
     (["polygon_amoy_unsafe_pox20", "polygon_amoy_pox20"], ["polygon_amoy"]),
     (["polygon_amoy_unsafe_pox20", "polygon_amoy_pox10"], ["polygon_amoy_unsafe", "polygon_amoy_pox10"]),
     # "all", "auto" and "openbeta" beside a generation word select what they
-    # select alone.
-    (["all", "bloxberg_testnet_unsafe_pox20"], SERVED_ALL),
-    (["auto", "bloxberg_pox10"], SERVED_3818),
+    # select alone: no --network, "all" and "auto" the mainnets and the
+    # testnet copies of PoX 1.0, each copy joined with its -unsafe twin.
+    (None, SERVED_DEFAULT),
+    (["all"], SERVED_DEFAULT),
+    (["auto"], SERVED_DEFAULT),
+    (["all", "bloxberg_testnet_unsafe_pox20"], SERVED_DEFAULT),
+    (["auto", "bloxberg_pox10"], SERVED_DEFAULT),
+    (["auto", "polygon_amoy_pox20", "bloxberg_testnet_pox20"], SERVED_DEFAULT),
     (["openbeta", "polygon_amoy_pox20"], ["polygon_mainnet", "bloxberg_mainnet"]),
+    # A network's own name that ends in _pox10 selects that network, joined
+    # with its -unsafe twin where the list names the twin too.
+    (["bloxberg_testnet_pox10"], ["bloxberg_testnet_pox10"]),
+    (["bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe"], ["bloxberg_testnet_pox10"]),
+    (["polygon_amoy_pox10", "polygon_amoy_pox10_unsafe"], ["polygon_amoy_pox10"]),
 ]
 # Words that name no network, and a legacy name beside a generation word.
 REFUSED = [["bloxberg_pox20"], ["polygon_pox20"], ["bloxberg_mainnet_pox10"], ["polygon_mainnet_pox10"],
@@ -119,9 +132,30 @@ def test_a_word_gives_the_name_of_its_network():
         assert config.network_name(word.upper()) == word
 
 
-@pytest.mark.parametrize("words, networks", SELECTIONS, ids=" ".join)
+@pytest.mark.parametrize("words, networks", SELECTIONS, ids=lambda value: " ".join(value) if value else "none")
 def test_a_selection_selects(monkeypatch, words, networks):
     assert selected(monkeypatch, words) == networks
+
+
+@pytest.mark.parametrize("words", [["bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe"], ["testnet"],
+                                   ["auto"], ["auto", "bloxberg_testnet_pox20"]])
+def test_the_copy_of_pox10_runs_with_its_twin_where_the_selection_takes_the_twin(monkeypatch, words):
+    """The handle of bloxberg_testnet_pox10 runs its twin's trustedzones
+    beside its own (config.join_unsafe_twins)."""
+    monkeypatch.setattr(os, "environ", {})
+    families = list(config.NETWORKS)
+    parser = config.parse_arguments(families)
+    arguments, _ = parser.parse_known_args(["-k", "none", "-n", *words])
+    handles = {network.name: network for network in config.parse_networks(arguments, parser, families)}
+    trustedzones = config.trustedzone_requirements(handles["bloxberg_testnet_pox10"].trustedzone_images)
+    assert "etny-pynithy-testnet-pox10-unsafe" in trustedzones and "etny-pynithy-testnet-pox10" in trustedzones
+
+
+def test_the_generation_word_of_bloxberg_testnet_selects_bloxberg_testnet_and_not_its_copy(monkeypatch):
+    assert selected(monkeypatch, ["bloxberg_testnet_pox20"]) == ["bloxberg_testnet"]
+    assert config.network_name("bloxberg_testnet_pox10") == "bloxberg_testnet_pox10"
+    assert "bloxberg_testnet_pox10" in config.available_networks()
+    assert "bloxberg_testnet_pox20" not in config.available_networks()
 
 
 @pytest.mark.parametrize("words", REFUSED, ids=" ".join)
@@ -225,12 +259,16 @@ def test_the_installers_list_ends_a_networks_name_with_its_generation_word():
     generations = {"_pox10": "PoX 1.0", "_pox20": "PoX 2.0"}
     for section in listed.sections():
         entry = listed[section]
+        # A section outside the installer's menu holds no name.
+        if "name" not in entry:
+            assert not section.isdigit(), section
+            continue
         # The shortname is the network's name: the prefix of the lines the
         # installer writes into the node's config, and its NETWORK word.
         name = entry["shortname"].lower()
         assert name in config.available_networks(), section
         if name in WORDLESS:
-            assert "pox" not in entry["name"].lower(), section
+            assert not entry["name"].lower().endswith(("_pox10", "_pox20")), section
             continue
         word = word_of[name]
         assert entry["name"].endswith(f", {word}"), section

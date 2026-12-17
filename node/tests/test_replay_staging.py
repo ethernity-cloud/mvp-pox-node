@@ -5,11 +5,11 @@ signed by another wallet answers nothing, an etny-sw row verifying under
 none of the certificates leaves no wallet and every input replayed, a row
 logged after the bound answers nothing, the set in seq order), with vectors
 built here (eth_account for the rows, cryptography for the P-384
-attestation) and the fixture's replayed example; the attestation's form by
-network kind (MATCHING-SYNC-PLAN.md C03; OD10 B; reserved-prefixes.json at
-pox-smart-contract-litvm 2f600f6); the certificate walk. The spec files are
-read at SPEC_COMMIT by tests/litvm_spec.py; the module skips where no
-checkout holds the commit."""
+attestation) and the replayed example of pox-smart-contract-litvm
+spec/result-v5.json at SPEC_COMMIT (tests/litvm_spec.py; the tests that read
+a spec file skip where no checkout holds the commit); the attestation's form
+by network kind (MATCHING-SYNC-PLAN.md C03; OD10 B; reserved-prefixes.json at
+pox-smart-contract-litvm 2f600f6); the certificate walk."""
 import hashlib
 from pathlib import Path
 
@@ -23,11 +23,9 @@ from eth_account.messages import encode_defunct
 import broker
 import capability
 import replay
+import utils
 from constants import RPC_REPLICA_LAG_BLOCKS
-from litvm_spec import module_specs
-
-RESULT, FENCE, RECORD, PREFIXES = module_specs("result-v5.json", "session-fence.json", "capability-record.json",
-                                               "reserved-prefixes.json")
+from litvm_spec import spec_json
 PREDECESSOR = 4101
 WINDOW = broker.HandoverOf(True, PREDECESSOR, True, 4102, 52_646_900, 52_647_800)
 
@@ -36,8 +34,12 @@ OTHER_KEY = Account.from_key("0x" + "6b" * 32)
 WALLET = TASK_KEY.address.lower()
 
 
-def input_row(seq, order_id=PREDECESSOR):
-    return f"v1:{seq}:{order_id}:bafkreicid{seq}:{'%064x' % seq}"
+def input_cid(seq):
+    return utils.unixfs_cid(f"input {seq}".encode())
+
+
+def input_row(seq, order_id=PREDECESSOR, cid=None):
+    return f"v1:{seq}:{order_id}:{cid or input_cid(seq)}:{'%064x' % seq}"
 
 
 def output_row(seq, ack, signer=TASK_KEY, order_id=PREDECESSOR, status='ok', code=0, sig=None):
@@ -101,7 +103,7 @@ def test_the_reads_are_pinned_eight_blocks_below_the_head():
 # --------------------------------------------------------------- the row parse
 
 def test_the_rows_are_parsed_by_shape():
-    assert replay.parse_input_row(input_row(3)) == replay.InputRow(3, PREDECESSOR, 'bafkreicid3', '%064x' % 3)
+    assert replay.parse_input_row(input_row(3)) == replay.InputRow(3, PREDECESSOR, input_cid(3), '%064x' % 3)
     assert replay.parse_input_row("v1:close:4101") is None
     assert replay.parse_input_row("v2:0:4101:cid:sha") is None
     row = replay.parse_output_row(output_row(2, 1))
@@ -149,7 +151,8 @@ def test_on_a_matching_network_only_the_statement_form_attests_the_wallet():
     assert replay.wallet_attested_by(statement, PREDECESSOR, [pem_of(private)], True) == WALLET
     assert replay.wallet_attested_by(plain, PREDECESSOR, [pem_of(private)], True) is None
     assert replay.attested_wallet([wallet_row(private)], PREDECESSOR, [pem_of(private)], True) is None
-    rule = {r["statement"]: r for r in PREFIXES["statementForm"]["cutRule"]["rows"]}["etny-sw row"]
+    prefixes = spec_json("reserved-prefixes.json")
+    rule = {r["statement"]: r for r in prefixes["statementForm"]["cutRule"]["rows"]}["etny-sw row"]
     assert (rule["matchingNetwork"], rule["otherNetwork"]) == (
         "the statement form only", "the plain form and the statement form")
 
@@ -161,9 +164,10 @@ def test_the_spec_statement_vectors_verify_in_their_form(matching_network):
     statement form verify on every network; the plain-form signature of the
     v2 line verifies as a statement on none; the v2 line's cusig verifies
     over its statement bytes and not as plain text."""
-    pem = RECORD["trustedzoneKey"]["publicKeyPem"]
-    examples = {e["name"]: e for e in PREFIXES["statementForm"]["examples"]}
-    assert capability.STATEMENT_PREFIX.hex() == PREFIXES["statementForm"]["prefixHex"] == RECORD["statementPrefixHex"]
+    record, prefixes = spec_json("capability-record.json"), spec_json("reserved-prefixes.json")
+    pem = record["trustedzoneKey"]["publicKeyPem"]
+    examples = {e["name"]: e for e in prefixes["statementForm"]["examples"]}
+    assert capability.STATEMENT_PREFIX.hex() == prefixes["statementForm"]["prefixHex"] == record["statementPrefixHex"]
     sw = examples["etny-sw"]
     assert hashlib.sha256(capability.statement_bytes(sw["statement"])).hexdigest() == sw["statementBytesSha256"]
     assert capability.verify_statement(pem, sw["statement"], sw["signatureDerHex"], matching_network)
@@ -171,18 +175,18 @@ def test_the_spec_statement_vectors_verify_in_their_form(matching_network):
     row = replay.WalletRow(int(order), wallet, sig)
     assert replay.wallet_attested_by(row, int(order), [pem], matching_network) == wallet.lower()
     v2 = examples["etny-cu-v2"]
-    assert v2["statement"] == RECORD["line"] and v2["signatureDerHex"] == RECORD["signatureDerHex"]
+    assert v2["statement"] == record["line"] and v2["signatureDerHex"] == record["signatureDerHex"]
     assert capability.verify_statement(pem, v2["statement"], v2["signatureDerHex"], matching_network)
-    assert capability.verify_p384(pem, capability.statement_bytes(RECORD["line"]), RECORD["signatureDerHex"])
-    assert not capability.verify_p384(pem, RECORD["line"], RECORD["signatureDerHex"])
+    assert capability.verify_p384(pem, capability.statement_bytes(record["line"]), record["signatureDerHex"])
+    assert not capability.verify_p384(pem, record["line"], record["signatureDerHex"])
     plain = examples["etny-cu-v2-plain"]
     assert capability.verify_p384(pem, plain["statement"], plain["signatureDerHex"])
     assert not capability.verify_p384(pem, capability.statement_bytes(plain["statement"]), plain["signatureDerHex"])
 
 
 def test_verify_p384_checks_the_fixture_fence_signatures_under_the_trustedzone_key():
-    pem = RECORD["trustedzoneKey"]["publicKeyPem"]
-    for example in FENCE["examples"].values():
+    pem = spec_json("capability-record.json")["trustedzoneKey"]["publicKeyPem"]
+    for example in spec_json("session-fence.json")["examples"].values():
         assert capability.verify_p384(pem, example["signedText"], example["signatureDerHex"])
         assert not capability.verify_p384(pem, example["signedText"] + " ", example["signatureDerHex"])
     assert capability.verify_p384("not a key", "x", "00") is False
@@ -227,9 +231,17 @@ def test_the_set_comes_in_seq_order_and_a_notice_row_answers_too():
     assert seqs(replay.replay_set(PREDECESSOR, inputs, outputs, WALLET, None)) == [0, 1, 3]
 
 
+def test_an_input_row_whose_cid_is_no_canonical_cid_is_left_out_as_a_row_of_another_format():
+    cid = input_cid(1)
+    inputs = [input_row(0), input_row(1, cid="orders"), input_row(2, cid=f"{cid}a"),
+              input_row(3, cid=cid.upper()), input_row(4, cid="Qm" + "0" * 44), input_row(5)]
+    assert seqs(replay.replay_set(PREDECESSOR, inputs, [], None, None)) == [0, 5]
+
+
 def test_the_fixture_forced_example_leaves_its_second_input_and_the_successor_answers_it_first():
-    forced = RESULT["examples"]["forced"]["inputs"]
-    replayed = RESULT["examples"]["replayed"]["inputs"]
+    result = spec_json("result-v5.json")
+    forced = result["examples"]["forced"]["inputs"]
+    replayed = result["examples"]["replayed"]["inputs"]
     wallet = forced["taskWallet"].lower()
     outputs = list(enumerate(forced["outputValues"]))
     assert replay.output_row_signer(replay.parse_output_row(forced["outputValues"][0])) == wallet
@@ -289,7 +301,14 @@ def test_the_agent_walks_the_registry_by_its_hash_view():
     assert "registry.trustedZoneVersions," not in source
 
 
-def test_the_spool_path_and_the_digest_check(tmp_path):
+def test_the_spool_path_and_the_digest_check(tmp_path, monkeypatch):
     assert replay.spooled_input_path(str(tmp_path), 4102, 7).endswith(str(Path('4102') / 'replay' / '7'))
-    assert replay.digest_matches(b'abc', 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD')
-    assert not replay.digest_matches(b'abd', 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+    (tmp_path / 'abc').write_bytes(b'abc')
+    (tmp_path / 'abd').write_bytes(b'abd')
+    assert replay.digest_matches(str(tmp_path / 'abc'), 'BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD')
+    assert not replay.digest_matches(str(tmp_path / 'abd'),
+                                     'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+    # The file is read in blocks of DIGEST_READ_BYTES: two bytes a block
+    # give the digest of the whole.
+    monkeypatch.setattr(replay, 'DIGEST_READ_BYTES', 2)
+    assert replay.digest_matches(str(tmp_path / 'abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')

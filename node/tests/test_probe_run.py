@@ -8,9 +8,18 @@ and keeps the first admitted record, and writes only the node's three
 inputs to the integration bucket's .env; etny-node.py runs it on a network
 whose pricing names a PoxMatching and that names a ValidatorRegistry, in
 the task slot after the integration tests, never while an order holds the
-slot or a claim can be approved, reads both objects before the bucket is
-wiped, keeps the admitted record, and backs off on the same claim after a
-run that admits none. The containers are stubs."""
+slot or a claim can be approved, waits while docker holds no registry image,
+keeps the admitted record, backs off on the same claim after a run that
+admits none, and leaves tests_settled to the tests. A run takes the
+integration test's road: its compose fetched within the compose's bound and
+held to the form, its tree within ORDER_TREE_MAX_BYTES, both within
+ORDER_FETCH_SECONDS, the bucket prepared by the agent's own steps with the
+probe's .env, the compose the agent writes started within
+ORDER_START_SECONDS, both objects read within 4,096 and 1,024 bytes before
+the bucket is removed; a compose outside the form, a tree past its bound
+and a start that fails end it, each logged, the environment and the bucket
+removed. The fetches, docker and the store are stand-ins."""
+import contextlib
 import importlib.util
 import json
 import logging
@@ -22,7 +31,9 @@ from web3 import exceptions
 
 import bench_record
 import capability
+import compose_form
 import probe_run
+import utils
 from litvm_spec import module_specs, spec_json
 
 NODE = Path(__file__).resolve().parents[1]
@@ -158,6 +169,8 @@ def probe_node(agent, monkeypatch, tmp_path, matching_network=True, registry="0x
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__advertised_record", lambda self: advertised)
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__offer_figures",
                         lambda self, bench: SimpleNamespace(memory_gib=20, storage_gib=100))
+    # Docker holds the registry image (held_registry_image).
+    monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "a" * 64)
     return node
 
 
@@ -240,62 +253,209 @@ def test_an_unreadable_claim_runs_no_probe(agent, monkeypatch, tmp_path):
     assert node._EtnyPoXNode__probe_retry[0] == 1
 
 
-class Bucket:
-    """The swift-stream service of a probe run: the objects the probe wrote,
-    every read and the bucket's deletion, in order."""
+# A probe's registered compose in the form (compose_form) and one outside it,
+# a service of the developer's own.
+PROBE_COMPOSE = ("services:\n  etny-securelock:\n    image: localhost:5000/etny-securelock\n"
+                 "  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n"
+                 "networks:\n  ethernity:\n    external: true\n")
+OUTSIDE_COMPOSE = PROBE_COMPOSE.replace("networks:", "  web:\n    image: localhost:5000/web\nnetworks:")
+PROBE_ADDRESS = "0x470D8B388f4a0AE6bD512b74038c7e87957bb8FE"
 
-    def __init__(self, objects):
+
+class ProbeStore:
+    """The object store of a probe run: the objects the probe wrote, held to
+    the bound each read names as SwiftStreamService.read_object holds them;
+    each call is appended to `events`, an upload with its file's bytes."""
+
+    def __init__(self, events, objects):
+        self.events = events
         self.objects = objects
-        self.calls = []
 
-    def get_file_content(self, bucket, name):
-        self.calls.append(("read", bucket, name))
-        return (name in self.objects, self.objects.get(name))
+    @contextlib.contextmanager
+    def within(self, deadline):
+        yield
+
+    def delete_bucket(self, bucket):
+        self.events.append(("delete_bucket", bucket))
+        return True, ""
+
+    def create_bucket(self, bucket):
+        self.events.append(("create_bucket", bucket))
+        return True, ""
+
+    def upload_file(self, bucket, name, path):
+        self.events.append(("upload_file", bucket, name, Path(path).read_bytes()))
+        return True, ""
+
+    def read_object(self, bucket, name, max_bytes, path=None):
+        self.events.append(("read_object", bucket, name, max_bytes))
+        if name not in self.objects:
+            return False, "is not in the bucket"
+        if len(self.objects[name]) > max_bytes:
+            return False, f"holds more than {max_bytes} bytes"
+        return True, self.objects[name]
 
 
-def test_the_run_writes_the_inputs_and_reads_both_objects_before_the_wipe(agent, monkeypatch, tmp_path):
+def run_node(agent, monkeypatch, tmp_path, compose=PROBE_COMPOSE, objects=None, written=True, tree_bound=False,
+             start_failure=None):
+    """(node, events): a probe_node whose fetches, object store, docker
+    steps, enclave wait and removals are stand-ins appending to `events`:
+    the compose `compose` stored as fetched, the tree fetched or past its
+    bound (`tree_bound`), the store holding `objects`, the start raising
+    EnclaveFailed(`start_failure`) where given and the wait answering
+    `written`. The bucket's preparation is the agent's own
+    (build_prerequisites_integration_test)."""
     node = probe_node(agent, monkeypatch, tmp_path)
-    node._EtnyPoXNode__address = "0x470D8B388f4a0AE6bD512b74038c7e87957bb8FE"
-    node.cache_config = SimpleNamespace(base_path=tmp_path)
-    node.storage = SimpleNamespace(download_many=lambda hashes, attempts, delay: hashes == ["QmProbe2", "QmCompose"])
-    bucket = Bucket({"probe.2.etny": "line\nsig\nplatform\n", "probe.time.2.etny": "a\nb\n"})
-    node.swift_stream_service = bucket
-    prepared, started = [], []
-    monkeypatch.setattr(agent, "run_subprocess", lambda argv, logger: None)
+    base = tmp_path / "base"
+    base.mkdir()
+    events = []
+    node._EtnyPoXNode__address = PROBE_ADDRESS
+    node._EtnyPoXNode__number_of_cpus = 8
+    node._EtnyPoXNode__pox_is_20 = True
+    node.cache_config = SimpleNamespace(base_path=base)
+
+    def download_many(hashes, kind, attempts, delay, artefacts=False, deadline=None, limit=None):
+        events.append(("download_many", tuple(hashes), kind, limit.bound, round(deadline - agent.time.monotonic())))
+        for cid in hashes:
+            (base / cid).write_bytes(compose.encode())
+        return True
+
+    def fetch_tree(self, image_hash, attempts, delay, deadline=None, limit=None):
+        events.append(("tree", image_hash, limit.bound, round(deadline - agent.time.monotonic())))
+        if tree_bound:
+            raise utils.BoundReached(image_hash, limit.refusal)
+        return True
+
+    def start(self, image_hash, values, deadline, trustedzones=()):
+        events.append(("start", image_hash, sorted(values.services), self.order_docker_compose_file,
+                       round(deadline - agent.time.monotonic())))
+        if start_failure is not None:
+            raise agent.EnclaveFailed(start_failure)
+
+    node.storage = SimpleNamespace(download_many=download_many)
+    node.swift_stream_service = ProbeStore(events, objects or {})
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__fetch_image_tree", fetch_tree)
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__start_enclave_environment", start)
+    monkeypatch.setattr(agent.EtnyPoXNode, "wait_for_enclave_v2", lambda self, bucket, name, timeout: (
+        events.append(("wait", bucket, name, timeout)) or written))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__clean_up_integration_test",
+                        lambda self: events.append(("removed", self.integration_bucket_name)))
+    monkeypatch.setattr(agent, "object_store_up", lambda logger, timeout: events.append(("object store up",)))
+    monkeypatch.setattr(agent, "remove_enclave_environment",
+                        lambda logger, names=(), deadline=None: events.append(("environment removed",)))
+    monkeypatch.setattr(agent, "_buckets_unprepared", {})
     monkeypatch.setattr(agent.HardwareInfoProvider, "get_storage_bytes", staticmethod(lambda path: (500, 37 * 2**30)))
-    monkeypatch.setattr(agent.EtnyPoXNode, "build_prerequisites_integration_test",
-                        lambda self, bucket_name, order_id, compose, env: prepared.append((bucket_name, compose, env)))
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__start_enclave_environment",
-                        lambda self, image_hash: started.append(image_hash))
-    monkeypatch.setattr(agent.EtnyPoXNode, "wait_for_enclave_v2", lambda self, bucket_name, name, timeout: True)
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__clean_up_integration_test",
-                        lambda self: bucket.calls.append(("wipe",)))
-    texts = node._EtnyPoXNode__run_probe(probe(2), 1024)
-    assert texts == ("line\nsig\nplatform\n", "a\nb\n")
-    assert prepared == [(agent.INTEGRATION_BUCKET, f"{tmp_path}/QmCompose",
-                         {"ETNY_NODE_ADDRESS": "0x470d8b388f4a0ae6bd512b74038c7e87957bb8fe",
-                          "ETNY_STORAGE_FREE_BYTES": 37 * 2**30, "ETNY_EPC_MIB": 1024})]
-    assert started == ["QmProbe2"]
-    assert bucket.calls == [("read", agent.INTEGRATION_BUCKET, "probe.2.etny"),
-                            ("read", agent.INTEGRATION_BUCKET, "probe.time.2.etny"), ("wipe",)]
+    return node, events
 
 
-def test_a_probe_that_writes_no_record_gives_no_objects(agent, monkeypatch, tmp_path):
-    node = probe_node(agent, monkeypatch, tmp_path)
-    node._EtnyPoXNode__address = "0x" + "47" * 20
-    node.cache_config = SimpleNamespace(base_path=tmp_path)
-    node.storage = SimpleNamespace(download_many=lambda hashes, attempts, delay: True)
-    bucket = Bucket({})
-    node.swift_stream_service = bucket
-    monkeypatch.setattr(agent, "run_subprocess", lambda argv, logger: None)
-    monkeypatch.setattr(agent.HardwareInfoProvider, "get_storage_bytes", staticmethod(lambda path: (500, 100)))
-    monkeypatch.setattr(agent.EtnyPoXNode, "build_prerequisites_integration_test", lambda self, *a: None)
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__start_enclave_environment", lambda self, image_hash: None)
-    monkeypatch.setattr(agent.EtnyPoXNode, "wait_for_enclave_v2", lambda self, bucket_name, name, timeout: False)
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__clean_up_integration_test",
-                        lambda self: bucket.calls.append(("wipe",)))
+def fetched(agent, compose=PROBE_COMPOSE):
+    """The events of the probe's two fetches: its compose as a file within
+    the compose's bound, its tree within ORDER_TREE_MAX_BYTES, both ending
+    ORDER_FETCH_SECONDS from the run's begin."""
+    return [("download_many", ("QmCompose",), utils.FILE_KIND, compose_form.COMPOSE_MAX_BYTES + 1,
+             agent.ORDER_FETCH_SECONDS),
+            ("tree", "QmProbe2", agent.ORDER_TREE_MAX_BYTES, agent.ORDER_FETCH_SECONDS)]
+
+
+def test_a_run_that_gives_a_record_runs_on_the_integration_tests_road(agent, monkeypatch, tmp_path, caplog):
+    objects = {"probe.2.etny": b"line\nsig\nplatform\n", "probe.time.2.etny": b"a\nb\n"}
+    node, events = run_node(agent, monkeypatch, tmp_path, objects=objects)
+    caplog.set_level(logging.INFO)
+    assert node._EtnyPoXNode__run_probe(probe(2), 1024) == ("line\nsig\nplatform\n", "a\nb\n")
+    folder = Path(node.orders_dir()) / "probe_2"
+    env = (folder / "etny-order-probe_2" / ".env").read_bytes()
+    assert env == (f"ETNY_NODE_ADDRESS={PROBE_ADDRESS.lower()}\nETNY_STORAGE_FREE_BYTES={37 * 2**30}\n"
+                   f"ETNY_EPC_MIB=1024\n").encode()
+    assert events == fetched(agent) + [
+        ("object store up",), ("environment removed",),
+        ("delete_bucket", agent.INTEGRATION_BUCKET), ("create_bucket", agent.INTEGRATION_BUCKET),
+        ("upload_file", agent.INTEGRATION_BUCKET, ".env", env),
+        ("start", "QmProbe2", ["etny-securelock", "etny-trustedzone"], str(folder / "docker-compose.yml"),
+         agent.ORDER_START_SECONDS),
+        ("wait", agent.INTEGRATION_BUCKET, "probe.2.etny", agent.INTEGRATION_TEST_SECONDS),
+        ("read_object", agent.INTEGRATION_BUCKET, "probe.2.etny", 4096),
+        ("read_object", agent.INTEGRATION_BUCKET, "probe.time.2.etny", 1024),
+        ("removed", agent.INTEGRATION_BUCKET)]
+    assert (agent.CAPABILITY_OBJECT_MAX_BYTES, agent.CAPABILITY_TIME_OBJECT_MAX_BYTES) == (4096, 1024)
+    written = (folder / "docker-compose.yml").read_text()
+    assert "localhost:5000/etny-trustedzone" in written and "restart: on-failure:20" in written
+    assert "Probe 2 GiB (ecld-probe-amoy-2g): image QmProbe2, compose QmCompose" in caplog.text
+
+
+def test_a_compose_outside_the_form_runs_no_probe(agent, monkeypatch, tmp_path, caplog):
+    node, events = run_node(agent, monkeypatch, tmp_path, compose=OUTSIDE_COMPOSE)
     assert node._EtnyPoXNode__run_probe(probe(2), 1024) is None
-    assert bucket.calls == [("wipe",)]
+    assert events == fetched(agent)[:1] + [("removed", agent.INTEGRATION_BUCKET)]
+    assert ("Probe 2 GiB: its registered compose is not in the form "
+            f"({compose_form.RULES['service-name']})") in caplog.text
+    assert not Path(node.orders_dir()).exists()
+
+
+def test_a_tree_past_its_bound_runs_no_probe(agent, monkeypatch, tmp_path, caplog):
+    node, events = run_node(agent, monkeypatch, tmp_path, tree_bound=True)
+    assert node._EtnyPoXNode__run_probe(probe(2), 1024) is None
+    assert events == fetched(agent) + [("removed", agent.INTEGRATION_BUCKET)]
+    assert (f"Probe 2 GiB: its registered image tree holds more than {agent.ORDER_TREE_MAX_BYTES} bytes"
+            in caplog.text)
+
+
+@pytest.mark.parametrize("objects, texts", [
+    ({"probe.2.etny": b"x" * 4097, "probe.time.2.etny": b"a\nb\n"}, None),
+    ({"probe.2.etny": b"line\n", "probe.time.2.etny": b"t" * 1025}, ("line\n", None)),
+    ({"probe.time.2.etny": b"a\nb\n"}, None)],
+    ids=["probe.2.etny past 4096 bytes", "probe.time.2.etny past 1024 bytes", "no probe.2.etny"])
+def test_an_object_past_its_bound_is_taken_as_one_not_written(agent, monkeypatch, tmp_path, objects, texts):
+    node, events = run_node(agent, monkeypatch, tmp_path, objects=objects)
+    assert node._EtnyPoXNode__run_probe(probe(2), 1024) == texts
+    assert [event[:3] for event in events if event[0] == "read_object"] == [
+        ("read_object", agent.INTEGRATION_BUCKET, "probe.2.etny"),
+        ("read_object", agent.INTEGRATION_BUCKET, "probe.time.2.etny")]
+    assert events[-1] == ("removed", agent.INTEGRATION_BUCKET)
+
+
+def test_a_start_that_fails_reads_no_object_and_removes_the_environment(agent, monkeypatch, tmp_path, caplog):
+    failure = "the enclave containers did not start - docker answered no"
+    node, events = run_node(agent, monkeypatch, tmp_path, start_failure=failure,
+                            objects={"probe.2.etny": b"line\n", "probe.time.2.etny": b"a\nb\n"})
+    assert node._EtnyPoXNode__run_probe(probe(2), 1024) is None
+    assert [event[0] for event in events][-3:] == ["upload_file", "start", "removed"]
+    assert f"Probe 2 GiB: {failure}" in caplog.text
+
+
+def test_the_probe_waits_while_docker_holds_no_registry_image(agent, monkeypatch, tmp_path, caplog):
+    node = probe_node(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: None)
+    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: pytest.fail("the claim was read"))
+    node._EtnyPoXNode__run_probe_if_due()
+    failures, due_at = node._EtnyPoXNode__probe_retry
+    assert failures == 0 and due_at > agent.time.monotonic() + agent.REGISTRY_TEST_WAIT_SECONDS - 5
+    assert "The memory probe waits: docker holds no registry image" in caplog.text
+
+
+def test_a_probe_that_raises_removes_its_environment_and_backs_off(agent, monkeypatch, tmp_path):
+    node = probe_node(agent, monkeypatch, tmp_path)
+    removed = []
+    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe", lambda self, size: probe(size))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe",
+                        lambda self, p, claim: (_ for _ in ()).throw(OSError("disk")))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__clean_up_integration_test",
+                        lambda self: removed.append(True))
+    node._EtnyPoXNode__run_probe_if_due()
+    assert removed == [True] and node._EtnyPoXNode__probe_retry[0] == 1
+
+
+def test_the_probe_alone_leaves_tests_settled_as_it_stands(agent, monkeypatch, tmp_path):
+    node = probe_node(agent, monkeypatch, tmp_path)
+    ran = []
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe_if_due", lambda self: ran.append(True))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__mark_stale_integration_tests", lambda self, images: set())
+    monkeypatch.setattr(agent, "get_task_running_on", lambda: None)
+    monkeypatch.setattr(agent, "acquire_task_slot", lambda name: None)
+    monkeypatch.setattr(agent, "release_task_slot", lambda name: None)
+    monkeypatch.setattr(agent, "integration_tests_settled", {})
+    node._EtnyPoXNode__maybe_retry_integration_tests()
+    assert ran == [True] and not agent.tests_settled("polygon_amoy").is_set()
 
 
 def test_the_registry_finds_the_newer_releases_probe_and_none_on_a_registry_before_v4(agent, monkeypatch, tmp_path):

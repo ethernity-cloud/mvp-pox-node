@@ -1,7 +1,7 @@
 """The PoX contract's generation and the contracts a 2.0 PoX names.
 
 A 2.0 PoX answers pricingVersion(); a legacy one (1.0, 1.1) has no such
-function, so the call reverts or its answer does not decode. On 2.0 the
+function, so the call reverts. On 2.0 the
 contract names its reader, its pricing and its reservation broker (the zero
 address for none), and the broker names the ECLD token. Its VERSION() names
 the form of its adds and of doStamp (EPC_VERSION)."""
@@ -22,11 +22,15 @@ EPC_VERSION = "2.0"
 
 
 def pox_generation(call):
-    """True when `call()` answers (a 2.0 PoX), False when it reverts or its
-    answer does not decode (a legacy PoX). Any other failure propagates."""
+    """True when `call()` answers (a 2.0 PoX), False when it reverts (a
+    legacy PoX: its implementation behind the proxy has no such function and
+    no fallback, pox-smart-contract testnet Ethernity.sol). An answer that
+    does not decode (an empty one, as an address holding no code gives) is
+    no answer that the contract is legacy: it propagates with every other
+    failure, so that the caller reads the probe again."""
     try:
         call()
-    except FUNCTION_ABSENT:
+    except ContractLogicError:
         return False
     return True
 

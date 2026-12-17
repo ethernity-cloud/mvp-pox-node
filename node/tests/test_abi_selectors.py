@@ -3,8 +3,8 @@ five Phase E files) carry every function, event and error the agent calls or
 scans, at the signature the agent uses (PHASE-E-PLAN.md E6, E12-E36); the reader's
 _getOrderTerms answers its twenty outputs in IPoxReader.sol's order; the
 resolver's two selectors XOR to broker-interface-id.json's id; and
-utils.parse_transaction_bytes_ut decodes a signed _addResultToOrder under
-the 2.0 union, the seven result-v5.json examples' fields by position."""
+utils.result_transaction reads a signed _addResultToOrder encoded under the
+2.0 union, the seven result-v5.json examples' fields by position."""
 import json
 import subprocess
 from pathlib import Path
@@ -18,7 +18,7 @@ from web3 import Web3
 import config
 import matching_node
 from litvm_spec import spec_json
-from utils import parse_transaction_bytes_ut
+from utils import result_transaction
 
 # The contract repository beside this one, and the commit node/matching.abi
 # and node/match_reader.abi are copied from (MATCHING-SYNC-PLAN.md A01).
@@ -209,12 +209,18 @@ def test_the_union_holds_both_v2_dp_adds_and_the_three_value_stamp():
 
 @pytest.mark.parametrize("path, source", list(COPIED_ABIS.items()), ids=list(COPIED_ABIS.values()))
 def test_the_matching_abis_are_the_source_commits_byte_for_byte(path, source):
+    """The bundled copy as git stores it (git hash-object, which takes off
+    the CR a checkout with core.autocrlf writes before each LF) is the
+    source commit's blob."""
     if not (SOURCE / ".git").exists():
         pytest.skip(f"{SOURCE} is not checked out beside this repository")
-    shown = subprocess.run(["git", "-C", str(SOURCE), "show", f"{SOURCE_COMMIT}:abi/{source}"], capture_output=True)
+    shown = subprocess.run(["git", "-C", str(SOURCE), "rev-parse", f"{SOURCE_COMMIT}:abi/{source}"],
+                           capture_output=True, text=True)
     if shown.returncode != 0:
         pytest.skip(f"{SOURCE} holds no commit {SOURCE_COMMIT}")
-    assert Path(path).read_bytes() == shown.stdout
+    stored = subprocess.run(["git", "-C", str(Path(path).parent), "hash-object", str(path)], capture_output=True,
+                            text=True, check=True)
+    assert stored.stdout.strip() == shown.stdout.strip()
 
 
 @pytest.mark.parametrize("path, source", list(COPIED_ABIS.items()), ids=list(COPIED_ABIS.values()))
@@ -270,30 +276,34 @@ def test_the_union_names_the_legacy_entries_of_the_replaced_file():
     assert {"_addDPRequest", "_placeOrder", "_addResultToOrder", "_getOrder", "_getDORequest"} <= names
 
 
+POX = "0x549A6E06BB2084100148D50F51CF77a3436C3Ae7"
+
+
 def signed_result_transaction(abi, order_id, result):
-    """The raw legacy-RLP transaction of _addResultToOrder(order_id, result)
-    signed by a test key, as parse_transaction_bytes_ut takes it."""
+    """The hex text, with 0x, of the legacy transaction of
+    _addResultToOrder(order_id, result) to POX on chain 8995, encoded under
+    `abi` and signed by a test key, as a trustedzone writes
+    transaction.txt."""
     account = Account.from_key("0x" + "ab" * 32)
     contract = Web3().eth.contract(abi=abi)
     data = contract.encode_abi("_addResultToOrder", args=[order_id, result])
     signed = account.sign_transaction({
-        "nonce": 7, "gasPrice": 10**9, "gas": 400000, "value": 0, "chainId": 8995,
-        "to": "0x549A6E06BB2084100148D50F51CF77a3436C3Ae7", "data": data,
+        "nonce": 7, "gasPrice": 10**9, "gas": 400000, "value": 0, "chainId": 8995, "to": POX, "data": data,
     })
-    return account.address, signed.raw_transaction
+    return Web3.to_hex(signed.raw_transaction)
 
 
 @pytest.mark.parametrize("example", ["plain", "session", "esr", "probed", "transferred", "forced", "replayed"])
-def test_parse_transaction_bytes_ut_yields_the_result_fields_by_position(example):
+def test_result_transaction_yields_the_result_fields_by_position(example):
     fixture = spec_json("result-v5.json")
     case = fixture["examples"][example]
     abi = Path(config.abi_filepath).read_text()
-    sender, raw = signed_result_transaction(abi, fixture["constants"]["orderId"], case["result"])
-    decoded = parse_transaction_bytes_ut(abi, raw)
-    assert decoded["from"] == sender
-    assert decoded["function_name"] == "_addResultToOrder"
-    assert decoded["result"] == case["result"]
-    fields = decoded["result"].split(fixture["separator"])
+    order_id = fixture["constants"]["orderId"]
+    text = signed_result_transaction(abi, order_id, case["result"])
+    transaction, rule = result_transaction(text.encode(), order_id, POX, 8995)
+    assert rule is None and transaction.text == text
+    assert transaction.result == case["result"]
+    fields = transaction.result.split(fixture["separator"])
     assert len(fields) == fixture["fieldCount"]
     expected = {f["index"]: f["value"] for f in case["fields"]}
     for index in (1, 4, 6, 12, 14):

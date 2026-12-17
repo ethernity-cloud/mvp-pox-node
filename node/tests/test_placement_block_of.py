@@ -1,8 +1,6 @@
 """utils.placement_block_of: the block of this node's placement of an order
 among its _placeOrderEV logs, for an order resumed without a placement
-record (bloxberg testnet rig, 2026-10-26: two agents that had taken their
-placements for failed resumed the orders after a restart with a fresh full
-window, twice)."""
+record, so that its window counts from its placement on chain."""
 from utils import placement_block_of
 
 

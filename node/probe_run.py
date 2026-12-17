@@ -3,11 +3,14 @@
 2f600f6 spec/bench-record.json inputs, session and identity): which probe
 the agent runs at which enclave size, and the inputs it writes to the
 integration bucket's .env; etny-node.py runs each under the task slot as it
-runs an integration test, from the image's own compose (its entrypoint, the
-EDMM and memory settings the compose registered with the image holds, the
-key /private/ecld-probe/key.pem the network's CAS gives the size's session),
-reads probe.<g>.etny and probe.time.<g>.etny before the bucket is wiped, and
-keeps the record bench_record.bench_record_from admits.
+runs an integration test (__run_probe): the probe's registered compose
+fetched within compose_form.COMPOSE_MAX_BYTES and one and held to the
+compose form, its image tree fetched within ORDER_TREE_MAX_BYTES, the
+integration bucket prepared with these inputs, the compose the agent writes
+from the form's values (compose_form.compose_file_text) started and removed
+as an integration test's is, then probe.<g>.etny read within 4,096 bytes
+and probe.time.<g>.etny within 1,024 before the bucket is wiped; it keeps
+the record bench_record.bench_record_from admits.
 
 A size's probe is found as a trustedzone is: the newest ECImageRegistryV4
 default release that lists a probe measurement of the size

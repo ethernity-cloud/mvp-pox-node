@@ -1,10 +1,10 @@
 """config.NetworkConfig.logs_chunk_blocks: the widest eth_getLogs block
 range one scan of the agent requests from a network's RPC. 9000 without
 <NETWORK>_LOGS_CHUNK_BLOCKS, which sets it (the --<network>_logs_chunk_blocks
-argument too); litvm_liteforge and litvm_liteforge_unsafe take
-config.network_field_defaults' 3000 without the variable (the LiteForge RPC,
-rpc.testnet.liteforge.zeeve.net, refuses a range of more than 3000 blocks);
-a value below 1 block or no integer is refused."""
+argument too); litvm_liteforge and litvm_liteforge_unsafe take their
+LOGS_CHUNK_BLOCKS in networks.ini, 3000, without the variable (the LiteForge
+RPC, rpc.testnet.liteforge.zeeve.net, refuses a range of more than 3000
+blocks); a value below 1 block or no integer is refused."""
 import argparse
 from dataclasses import MISSING, fields
 
@@ -14,8 +14,9 @@ import config
 
 
 def required_values(network):
-    """{<PREFIX>_<FIELD>: value} for every field without a default, as
-    parse_networks reads them from the environment; an -unsafe network's
+    """{<PREFIX>_<FIELD>: value} for every field without a default, in the
+    environment, where parse_networks reads those of the operator's settings
+    and passes over those of RELEASE_FIELDS; an -unsafe network's
     trustedzone carries the -unsafe suffix and the sgx requirement."""
     prefix = network.upper()
     if config.is_unsafe_network(network):
@@ -79,8 +80,8 @@ def test_the_variable_sets_the_field(monkeypatch):
 @pytest.mark.parametrize("network", ["litvm_liteforge", "litvm_liteforge_unsafe"])
 def test_the_litvm_pair_takes_3000_without_the_variable(monkeypatch, network):
     assert load(monkeypatch, network).logs_chunk_blocks == 3000
-    assert config.network_field_defaults[network.upper()] == {"logs_chunk_blocks": 3000,
-                                                               "matching_page_entries": 1450}
+    assert config.network_table[network.upper()].fields["logs_chunk_blocks"] == 3000
+    assert config.network_table[network.upper()].fields["matching_page_entries"] == 1450
 
 
 def test_the_litvm_variable_overrides_the_pairs_default(monkeypatch):

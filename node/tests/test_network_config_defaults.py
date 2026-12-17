@@ -11,8 +11,9 @@ import config
 
 
 def required_values(prefix):
-    """{<PREFIX>_<FIELD>: value} for every field without a default, as
-    parse_networks reads them from the environment."""
+    """{<PREFIX>_<FIELD>: value} for every field without a default, in the
+    environment, where parse_networks reads those of the operator's settings
+    and passes over those of RELEASE_FIELDS."""
     values = {}
     for f in fields(config.NetworkConfig):
         if f.default is not MISSING or f.name == "name":

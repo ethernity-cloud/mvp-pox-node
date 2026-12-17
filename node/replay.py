@@ -17,7 +17,7 @@ from eth_account.messages import encode_defunct
 
 import capability
 from constants import RPC_REPLICA_LAG_BLOCKS
-from utils import SESSION_INPUT_KEY, SESSION_OUTPUT_KEY, SESSION_WALLET_KEY
+from utils import SESSION_INPUT_KEY, SESSION_OUTPUT_KEY, SESSION_WALLET_KEY, canonical_cid, uint256_of
 
 WIRE = 'v1'
 # The fence kinds the trustedzone writes (session-fence.json).
@@ -79,40 +79,72 @@ def trustedzone_name(image_metadata):
     return fields[TRUSTEDZONE_FIELD]
 
 
+# The most input rows a session holds: the trustedzones answer the seqs 0 to
+# 255 and end a session whose next seq is 256 (MAX_SESSION_MESSAGES of
+# etny-nodenithy v3/build/trustedzone/src/etny_session.js and of
+# etny-pynithy v3/build/trustedzone/src/etny_session.py).
+SESSION_ROWS_MAX = 256
+# A seq in the text the session's rows carry, an input row's seq and an
+# output row's seq and ack: a decimal number of the ASCII digits, with no
+# leading zero, of at most three digits. Every row's order id is read as
+# utils.uint256_of reads it, and an output row's code as STATUS_CODE_TEXT.
+_SESSION_SEQ = re.compile(r'0|[1-9][0-9]{0,2}')
+# An output row's code: an optional '-' and 1 to 10 ASCII digits (the
+# trustedzones write 0, the securelock's codes and the notices 50 to 54).
+STATUS_CODE_TEXT = re.compile(r'-?[0-9]{1,10}')
+
+
+def session_row_seq(text):
+    """The seq of a session's row from its field `text` (an input row's
+    seq, an output row's seq and ack): a decimal number of ASCII digits with
+    no leading zero, below SESSION_ROWS_MAX, read with that bound before
+    int(); None for any other text (a sign, a blank, an underscore, a digit
+    outside ASCII, a number of more digits)."""
+    if not isinstance(text, str) or not _SESSION_SEQ.fullmatch(text):
+        return None
+    seq = int(text)
+    return seq if seq < SESSION_ROWS_MAX else None
+
+
 def parse_input_row(value):
-    """InputRow from an etny-si value v1:<seq>:<orderId>:<cid>:<sha256hex>;
-    None for any other value (a close row included)."""
+    """InputRow from an etny-si value v1:<seq>:<orderId>:<cid>:<sha256hex>,
+    its seq as session_row_seq reads it and its order id as
+    utils.uint256_of; None for any other value (a close row and a row whose
+    seq or order id those do not read included)."""
     parts = str(value or '').strip().split(':')
     if len(parts) != 5 or parts[0] != WIRE:
         return None
-    try:
-        return InputRow(int(parts[1]), int(parts[2]), parts[3].strip(), parts[4].strip().lower())
-    except ValueError:
+    seq, order_id = session_row_seq(parts[1]), uint256_of(parts[2])
+    if seq is None or order_id is None:
         return None
+    return InputRow(seq, order_id, parts[3].strip(), parts[4].strip().lower())
 
 
 def parse_output_row(value):
     """OutputRow from an etny-so value
-    v1:<seq>:<orderId>:<ack>:<status>:<code>:<cid>:<sha256hex>:<sig>."""
+    v1:<seq>:<orderId>:<ack>:<status>:<code>:<cid>:<sha256hex>:<sig>, its
+    seq and ack as session_row_seq reads them, its order id as
+    utils.uint256_of and its code as STATUS_CODE_TEXT; None for any other
+    value. A row whose ack is not read acknowledges no input."""
     parts = str(value or '').strip().split(':')
     if len(parts) != 9 or parts[0] != WIRE:
         return None
-    try:
-        return OutputRow(int(parts[1]), int(parts[2]), int(parts[3]), parts[4], int(parts[5]), parts[6],
-                         parts[7].lower(), parts[8])
-    except ValueError:
+    seq, order_id, ack = session_row_seq(parts[1]), uint256_of(parts[2]), session_row_seq(parts[3])
+    if seq is None or order_id is None or ack is None or not STATUS_CODE_TEXT.fullmatch(parts[5]):
         return None
+    return OutputRow(seq, order_id, ack, parts[4], int(parts[5]), parts[6], parts[7].lower(), parts[8])
 
 
 def parse_wallet_row(value):
-    """WalletRow from an etny-sw value v1:<orderId>:<taskWallet>:<sigDerHex>."""
+    """WalletRow from an etny-sw value v1:<orderId>:<taskWallet>:<sigDerHex>,
+    its order id as utils.uint256_of reads it; None for any other value."""
     parts = str(value or '').strip().split(':')
     if len(parts) != 4 or parts[0] != WIRE:
         return None
-    try:
-        return WalletRow(int(parts[1]), parts[2], parts[3])
-    except ValueError:
+    order_id = uint256_of(parts[1])
+    if order_id is None:
         return None
+    return WalletRow(order_id, parts[2], parts[3])
 
 
 def output_row_message(row):
@@ -171,7 +203,9 @@ def replay_set(predecessor, input_values, output_rows, wallet, first_late):
     etny-so row of its DP request (`output_rows`: (row number, value)
     pairs) numbered below `first_late` (None: none landed late), naming the
     predecessor, signed by `wallet` and acknowledging its seq; in seq order.
-    A None wallet answers nothing, so every input is replayed."""
+    A None wallet answers nothing, so every input is replayed. An input row
+    whose CID is no CID in canonical text (utils.canonical_cid) is left out,
+    as a row of another format is: the agent fetches nothing for it."""
     answered = set()
     if wallet is not None:
         for row_number, value in output_rows:
@@ -184,7 +218,8 @@ def replay_set(predecessor, input_values, output_rows, wallet, first_late):
                 continue
             answered.add(output.ack)
     replays = [row for row in (parse_input_row(value) for value in input_values)
-               if row is not None and row.order_id == int(predecessor) and row.seq not in answered]
+               if row is not None and row.order_id == int(predecessor) and row.seq not in answered
+               and canonical_cid(row.cid)]
     return sorted(replays, key=lambda row: row.seq)
 
 
@@ -218,8 +253,18 @@ def spooled_input_path(orders_dir, order_id, seq):
     return os.path.join(str(orders_dir), str(order_id), 'replay', str(seq))
 
 
-def digest_matches(blob, sha_hex):
-    return hashlib.sha256(blob).hexdigest() == str(sha_hex).lower()
+# The most bytes digest_matches reads from a file at a time.
+DIGEST_READ_BYTES = 1 << 20
+
+
+def digest_matches(path, sha_hex):
+    """Whether the SHA-256 of the bytes of the file `path`, read
+    DIGEST_READ_BYTES at a time, is the hex digest `sha_hex` (any case)."""
+    digest = hashlib.sha256()
+    with open(path, 'rb') as fh:
+        for block in iter(lambda: fh.read(DIGEST_READ_BYTES), b''):
+            digest.update(block)
+    return digest.hexdigest() == str(sha_hex).lower()
 
 
 def fence_state_cids(logs_after_bound, logs_at_or_before, bound):

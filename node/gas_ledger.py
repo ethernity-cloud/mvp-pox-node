@@ -20,10 +20,12 @@ order.
 Every amount is an int of wei."""
 import json
 import os
+import re
 from collections import namedtuple
 
 from eth_utils import keccak
 
+import json_bound
 from constants import ESR_LEDGER_CAP, RELAY_BATCH_MIN
 
 WEI_PER_TOKEN = 10**18
@@ -109,18 +111,35 @@ def capped_fee_fields(cap_wei, priority_fee_wei, ceiling_wei):
     return max_fee, {'type': 2, 'maxFeePerGas': max_fee, 'maxPriorityFeePerGas': priority}
 
 
+# The numbers of a staged authorization: 1 to 78 ASCII digits in a name,
+# and in its record a JSON integer or such a text, of at most UINT256_MAX.
+NUMBER_TEXT = re.compile(r'[0-9]{1,78}')
+UINT256_MAX = 2**256 - 1
+
+
+def authorization_number(value):
+    """The number `value` of a staged authorization names: a JSON integer
+    (an int that is no bool) or a str of NUMBER_TEXT, from 0 to UINT256_MAX.
+    Raises ValueError for any other value."""
+    if isinstance(value, str) and NUMBER_TEXT.fullmatch(value):
+        value = int(value)
+    if type(value) is not int or not 0 <= value <= UINT256_MAX:
+        raise ValueError("an authorization's number is no integer of 0 to 2^256 - 1")
+    return value
+
+
 def commit_file_key(name):
     """(key16, relay nonce) of a staged authorization's name, which orders the
     relay within a key: session.commit.<n>.<key16>.<rn>.json and
-    esr.commit.<key16>.<rn>.json; esr.commit.<rn>.json gives ('', rn); a name
-    of another shape sorts last."""
+    esr.commit.<key16>.<rn>.json; esr.commit.<rn>.json gives ('', rn), the
+    relay nonce a text of NUMBER_TEXT; a name of another shape sorts last."""
     parts = name.split('.')
     try:
         if len(parts) == 6:
-            return (parts[3], int(parts[4]))
+            return (parts[3], authorization_number(parts[4]))
         if len(parts) == 5:
-            return (parts[2], int(parts[3]))
-        return ('', int(parts[2]))
+            return (parts[2], authorization_number(parts[3]))
+        return ('', authorization_number(parts[2]))
     except (ValueError, IndexError):
         return ('~', 0)
 
@@ -151,19 +170,16 @@ def relay_room(relayed):
     return max(0, ESR_LEDGER_CAP - len(relayed))
 
 
-def relay_plan(names, commits_by_row, rows_landed, relayed):
-    """The authorizations to relay now (relay_candidates), at most the
-    order's room under ESR_LEDGER_CAP."""
-    return relay_candidates(names, commits_by_row, rows_landed, relayed)[:relay_room(relayed)]
-
-
 def parse_authorization(raw):
     """A staged authorization's fields for commitFor: (enclave, key hash
     bytes, cid, expected version, relay nonce, idempotency nonce, signature
-    bytes). Raises on a malformed record."""
-    a = json.loads(raw)
-    return (a['enclave'], bytes.fromhex(a['keyHash'][2:]), str(a['cid']), int(a['expectedVersion']),
-            int(a['relayNonce']), int(a['nonce']), bytes.fromhex(a['signature'][2:]))
+    bytes), the three numbers read by authorization_number. Raises on a
+    malformed record, a text nested deeper than json_bound reads among
+    them."""
+    a = json_bound.loads(raw)
+    return (a['enclave'], bytes.fromhex(a['keyHash'][2:]), str(a['cid']), authorization_number(a['expectedVersion']),
+            authorization_number(a['relayNonce']), authorization_number(a['nonce']),
+            bytes.fromhex(a['signature'][2:]))
 
 
 def batch_plan(relayable, enclave_of):
@@ -255,6 +271,10 @@ class OrderGasLedger:
         # The commits whose estimate stands in the counter until their
         # receipt replaces it: {name: estimated cost}.
         self.estimates = {}
+        # The order's row and commit transactions handed to the RPC whose
+        # outcome is not known (KeptSend), in the order they were handed;
+        # held in memory, not in the file.
+        self.kept = []
         if path is not None:
             self._load()
 
@@ -338,8 +358,14 @@ class OrderGasLedger:
 
     def admits(self, cost):
         """Whether a relay costing `cost` keeps the counter, with the result's
-        reserve, within the budget."""
-        return self.total(cost) <= self.budget_wei()
+        reserve and what the kept transactions are charged once they land
+        (kept_cost), within the budget."""
+        return self.total(cost + self.kept_cost()) <= self.budget_wei()
+
+    def kept_cost(self):
+        """What the kept transactions (KeptSend) are charged once they
+        land."""
+        return sum(sum(kept.costs) for kept in self.kept)
 
     def charge(self, cost):
         """Adds a row transaction's cost."""
@@ -381,9 +407,10 @@ class OrderGasLedger:
         self._write()
 
     def plan(self, bucket_names):
-        """relay_plan over the bucket listing with this ledger's state; the
-        due names it leaves beyond ESR_LEDGER_CAP are counted in
-        beyond_cap."""
+        """The authorizations to relay now of the bucket listing
+        `bucket_names` with this ledger's state (relay_candidates), at most
+        the order's room under ESR_LEDGER_CAP (relay_room); the due names it
+        leaves beyond the cap are counted in beyond_cap."""
         relayed = set(self.relayed)
         candidates = relay_candidates(bucket_names, self.commits_by_row, self.rows_landed, relayed)
         plan = candidates[:relay_room(relayed)]
@@ -397,3 +424,45 @@ class OrderGasLedger:
                     f"{self.terms.gas_price_cap_wei} wei/gas (rows {self.params.gas_per_row}, result "
                     f"{self.params.gas_per_result} gas, priority {self.params.priority_fee_wei} wei)")
         return f"order {self.order_id}: legacy relay budget {self.legacy_budget_wei} wei of gas"
+
+
+class KeptSend:
+    """A transaction of an order's DP-request rows or ESR commits that was
+    handed to the RPC and whose outcome is not known: its receipt did not
+    come within the send's wait, after a send the RPC took or answered that
+    its pool holds already, or the call failed in a way that does not tell
+    whether the bytes reached a pool or were mined (EtnyPoXNode.__hand_over).
+    It stays in the order's ledger (OrderGasLedger.kept) until it is settled
+    (EtnyPoXNode.__settle_kept).
+
+    `raw` is the signed transaction, `tx_hash` its hash in hex, `nonce` its
+    nonce and `label` the text the log names it by. `costs` is what the
+    counter is charged once it lands: one sum for rows, one estimate a
+    commit. A rows transaction carries `rows`, its (key, value) pairs, and
+    `seqs`, (seq, commit names) of each output row among them; a commits
+    transaction carries `names`, its commit files, `records`, their
+    parse_authorization records by name, `head`, the chain's head read
+    before it was handed, and `price`, the price per gas it was built at,
+    which stands for its receipt's effectiveGasPrice where the receipt names
+    none. `now` (time.monotonic()) is when it was handed.
+    The settlement keeps `handed_at`, when its bytes were last handed;
+    `logged_at`, when it was last logged; and `used_head`, the first block
+    at which the wallet's count was read past its nonce (None until then)."""
+
+    def __init__(self, raw, tx_hash, nonce, label, costs, now, rows=(), seqs=(), names=(), records=None, head=None,
+                 price=0):
+        self.raw = raw
+        self.tx_hash = tx_hash
+        self.nonce = int(nonce)
+        self.label = label
+        self.costs = [int(cost) for cost in costs]
+        self.rows = list(rows)
+        self.seqs = list(seqs)
+        self.names = list(names)
+        self.records = dict(records or {})
+        self.head = head
+        self.price = int(price)
+        self.kept_at = now
+        self.handed_at = now
+        self.logged_at = now
+        self.used_head = None
