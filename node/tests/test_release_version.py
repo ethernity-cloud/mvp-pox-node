@@ -31,7 +31,50 @@ def entries():
 
 def test_the_changelog_opens_with_the_release():
     top, _ = entries()[0]
-    assert top == "3.8.25"
+    assert top == "3.8.26"
+
+
+def test_the_3826_entry_names_its_rules_their_limits_and_texts_and_the_new_state_files():
+    # The entry's text with each line break and indent as one space: the
+    # names, figures and texts stand on two lines of the entry.
+    text = " ".join(dict(entries())["3.8.26"].split())
+    for item in ("its integration test runs again", "a test that fails leaves the pass the node holds",
+                 "ENCLAVE_IMAGE_TREES_KEPT (5)", "a value that is no whole number of at least 1 is read as 5",
+                 "node/<network>/.enclave-images", "runs no docker prune",
+                 "A tree's images are pulled once the local registry answers GET /v2/, at most 30 s after its start",
+                 '"the docker registry did not start - it did not answer GET /v2/ within 30 s"',
+                 "a pull that fails is run once more 2 s later",
+                 "An integration test whose environment did not start logs that reason",
+                 '"produced no result: this platform does not run it" is logged where its enclaves started',
+                 "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373",
+                 "node/registry-image.id", "at most once in 900 s",
+                 "The object store's image is named by its digest", "node/compose_form.py",
+                 "the services las, etny-securelock and etny-trustedzone under localhost:5000",
+                 "at most 16,384 bytes and 400 lines",
+                 '"[Warn] Order refused by the node: its compose (metadata1 field 3) is not in the form (<rule>)"',
+                 "restart on-failure:20", "CIDs in canonical text of at most 128 characters",
+                 "is not the raw CIDv1 or the one-block CIDv0 of its bytes", "within 3,600 s of its begin",
+                 "the order's files were not fetched within 3600 s",
+                 "the enclave environment did not start within 900 s", "counted from the order's approval less 120 s",
+                 "15 s a read, 120 s a change and an order's up, 600 s the pull of the registry image",
+                 "the compose project etny-enclave", "removes it again every 300 s",
+                 "at its start the agent removes every container whose compose project is an order's folder",
+                 "--pull never --no-build", "COMPOSE_API_VERSION",
+                 "(set in a systemd drop-in of etny-node.service in the VM)",
+                 "the object store did not prepare the order's bucket (<step> did not answer Ok)",
+                 "Task execution failed, its transaction.txt ...", "sent at most 20 times",
+                 "is made again every 30 s for at most 1,800 s, those refusals not counted among its 20",
+                 "whose receipt does not come within 180 s is kept and settled",
+                 "the IPFS daemon is restarted at most once a minute", "/ecld-held, at most 4 trees and 3 GiB",
+                 "ipfs_cache.txt.<nanoseconds>.unreadable", "IPFS_INTAKE_MAX_BODIES",
+                 "IPFS_INTAKE_UNSIGNED_PER_REQUEST", "Its socket listens with a queue of 128 connections",
+                 '404 "DO request <id> not found on chain" where its id is at or above the PoX\'s count of DO '
+                 'requests, read once then',
+                 '503 "the chain did not answer; try again" where the id is below it or the count is not read',
+                 '503 "network <name> is not served yet; try again"',
+                 "git fetch origin and git reset --hard origin/master before the installer is run",
+                 ".extracted-image-trees", ".enclave-images-leaving", "las-tested-<trustedzone>.id"):
+        assert item in text, item
 
 
 def test_the_3825_entry_names_the_json_depth_rule_and_what_each_reader_refuses():

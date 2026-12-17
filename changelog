@@ -1,3 +1,110 @@
+v3.8.26
+at the first start of this release the image tree of each trustedzone with a
+  LAS that the node tests is fetched again and its integration test runs
+  again. The node places no order on a network before that network's tests
+  have run; a test that fails leaves the pass the node holds. A dApp's image
+  tree is fetched again at its first order
+docker keeps the images of the ENCLAVE_IMAGE_TREES_KEPT (5) image trees a
+  network ran last; a value that is no whole number of at least 1 is read as
+  5, with one warning that names the setting. node/<network>/.enclave-images
+  holds the image IDs of each, by which the tree's later orders run without
+  a pull. The agent removes the images of a tree no longer kept and runs no
+  docker prune. A tree's images are pulled once the local registry answers
+  GET /v2/, at most 30 s after its start ("the docker registry did not
+  start - it did not answer GET /v2/ within 30 s" where it does not); a pull
+  that fails is run once more 2 s later. An integration test whose
+  environment did not start logs that reason; "produced no result: this
+  platform does not run it" is logged where its enclaves started
+the registry image is
+  registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373,
+  its ID kept in node/registry-image.id. Where docker does not hold it the
+  agent pulls it from Docker Hub, at most once in 900 s, and places no order
+  and runs no integration test until docker holds it; the log says each
+  change. The object store's image is named by its digest: its container is
+  made again at the first start, its data kept
+an order's compose is held to the form the SDKs write (node/compose_form.py):
+  the services las, etny-securelock and etny-trustedzone under
+  localhost:5000, at most 16,384 bytes and 400 lines. An order of another
+  compose is closed: "[Warn] Order refused by the node: its compose
+  (metadata1 field 3) is not in the form (<rule>)". A trustedzone's
+  registered compose is held to the same form before its integration test.
+  An order's docker-compose.yml under node/<network>/orders/ gives every
+  service restart on-failure:20 and binds the LAS to IPv4
+a DO request is taken only where its image tree, compose, challenge, code
+  and input are CIDs in canonical text of at most 128 characters; another
+  request is skipped, the field named in the log
+a request names its challenge by the raw CIDv1 of its bytes, or on a PoX 1.0
+  network by the CIDv0 of its bytes as one block. An order of another is
+  closed: "[Warn] Order refused by the node: its challenge (metadata1 field
+  4) is not the raw CIDv1 or the one-block CIDv0 of its bytes", on a PoX 2.0
+  network "... is not the raw CIDv1 of its bytes"
+an order's files are fetched within 3,600 s of its begin and its enclaves
+  started within 900 s after that; past it the order is closed: "Task
+  execution failed, the order's files were not fetched within 3600 s" or
+  "..., the enclave environment did not start within 900 s". On a PoX 2.0
+  network both end within 900 s, counted from the order's approval less
+  120 s
+the agent's docker and docker-compose commands have a time limit: 15 s a
+  read, 120 s a change and an order's up, 600 s the pull of the registry
+  image and the object store's up. The containers and networks of an order
+  carry the compose project etny-enclave; while one stands after its removal
+  the node places no order and removes it again every 300 s
+at its start the agent removes every container whose compose project is an
+  order's folder
+docker-compose's version and the options of its up are read at the start and
+  logged: an order's up runs with --pull never --no-build, and where
+  docker-compose takes no --pull (1.25.5, which a node installed before
+  2026-10-01 holds) with --no-build. It is given PATH, HOME, DOCKER_CONFIG,
+  DOCKER_HOST, DOCKER_CONTEXT, DOCKER_TLS_VERIFY and DOCKER_CERT_PATH of the
+  service's environment, and COMPOSE_API_VERSION where that is auto or a
+  version number; docker-compose 1.25.5 needs auto on a docker whose least
+  API version is above 1.25 (set in a systemd drop-in of etny-node.service
+  in the VM)
+an order whose bucket the object store does not prepare is closed: "Task
+  execution failed, the object store did not prepare the order's bucket
+  (<step> did not answer Ok)". Until the failed step is answered Ok, tried
+  every 300 s, no order of that trustedzone is placed
+an order whose transaction.txt or result.txt the agent does not take is
+  closed: "Task execution failed, its transaction.txt ..." or "..., its
+  result.txt ...", the rule named. A result mined without success is sent at
+  most 20 times, the order read before each
+the send of an order's result that the RPC refuses because another
+  transaction of the wallet holds its nonce is made again every 30 s for at
+  most 1,800 s, those refusals not counted among its 20
+a transaction of an order's rows or of its state commits whose receipt does
+  not come within 180 s is kept and settled before another row of the
+  session, or another commit of its key, is sent. The log says when one is
+  kept, once a minute while it is, and how it ended; README.md's section
+  "The 1.2 PoX" says how it is settled
+the IPFS daemon is restarted at most once a minute
+an image tree whose fetch its deadline ended keeps its blocks in Kubo for
+  24 h under the MFS folder /ecld-held, at most 4 trees and 3 GiB, so that
+  a later fetch goes on from them
+node/<network>/ipfs_cache.txt: a file that does not parse is kept beside it
+  as ipfs_cache.txt.<nanoseconds>.unreadable. The cleanup also removes files
+  under node/<network>/ named by a CID the cache does not name once they are
+  older than IPFS_PIN_RETENTION_DAYS, and leftovers of a stopped fetch once
+  they are an hour old
+the payload intake of a mirror (IPFS_INTAKE_BIND) reads seven more settings
+  of the service's environment, IPFS_INTAKE_MAX_BODIES,
+  IPFS_INTAKE_MAX_CHAIN_READS, IPFS_INTAKE_MAX_ROWS,
+  IPFS_INTAKE_HEADER_SECONDS, IPFS_INTAKE_READ_SECONDS,
+  IPFS_INTAKE_BODY_BYTES_PER_SECOND and IPFS_INTAKE_UNSIGNED_PER_REQUEST;
+  README.md's section "Configuration" documents each. Its socket listens
+  with a queue of 128 connections. A request whose chain read still raises
+  after 60 s is answered 404 "DO request <id> not found on chain" where its
+  id is at or above the PoX's count of DO requests, read once then, and
+  503 "the chain did not answer; try again" where the id is below it or the
+  count is not read. A network the agent was started with whose handle has
+  not come up yet is answered 503 "network <name> is not served yet; try
+  again"
+README.md: on the host an upgrade is git fetch origin and git reset --hard
+  origin/master before the installer is run
+the agent's state files keep their names and paths. New beside them:
+  node/registry-image.id, and in node/<network>/ .extracted-image-trees,
+  .enclave-images-leaving and las-tested-<trustedzone>.id. No setting of an
+  earlier release changes its name or its default
+
 v3.8.25
 JSON the agent reads from a registered image tree's manifests, from three
   objects of an enclave's bucket (a session output's commits, a staged
