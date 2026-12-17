@@ -413,9 +413,8 @@ def agent():
     return module
 
 
-@pytest.mark.parametrize("matching_network, dropped", [(True, True), (False, False)])
-def test_a_stored_v1_record_is_dropped_at_load_where_a_poxmatching_judges(agent, monkeypatch, tmp_path,
-                                                                         matching_network, dropped):
+def test_a_stored_v1_record_is_dropped_at_load(agent, monkeypatch, tmp_path):
+    dropped = True
     record, _ = admit(LEGACY_CAPABILITY, LEGACY_TIME, now=LEGACY["measurement"]["t1"] + 60)
     store = capability.RecordStore(tmp_path / "capability.json")
     store.put("a-tz", "QmA", LEGACY["measurement"]["t1"], record)
@@ -425,7 +424,6 @@ def test_a_stored_v1_record_is_dropped_at_load_where_a_poxmatching_judges(agent,
     node._EtnyPoXNode__trustedzones = {"a-tz": "dcap"}
     node._EtnyPoXNode__record_store = store
     node._EtnyPoXNode__record_missing_hold = capability.RecordMissingHold(tmp_path / "broker_cursor.json")
-    node._EtnyPoXNode__matching_network = matching_network
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__mark_stale_integration_tests", lambda self, images: set())
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__tested_las_kept", lambda self, image, tree: True)
     monkeypatch.setattr(agent.time, "time", lambda: LEGACY["measurement"]["t1"] + 60)

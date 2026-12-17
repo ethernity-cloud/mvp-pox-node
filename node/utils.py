@@ -2610,7 +2610,7 @@ def standard_base64(text):
     return padding == 0 or (BASE64_ALPHABET.index(body[-1]) & ((1 << (2 * padding)) - 1)) == 0
 
 
-def order_challenge(stored, cid, read_error=None, cidv0=False):
+def order_challenge(stored, cid, read_error=None):
     """(challenge, None): the bytes `stored` of an order's challenge file,
     nothing trimmed, cut or changed, as the text of the value of
     ETNY_CLIENT_CHALLENGE in the order's .env, where they hold clause 1 of
@@ -2619,14 +2619,10 @@ def order_challenge(stored, cid, read_error=None, cidv0=False):
     base64 (standard_base64), and where `cid`, the challenge's field of the
     request (metadata1 field 4), is the raw CIDv1 of the bytes: the CIDv1
     of the bytes as one raw block with their sha2-256 digest, 'b' and the
-    lowercase base32 of 0x01 0x55 0x12 0x20 and the digest; with `cidv0`,
-    the agent's rule on a
-    network that is not PoX 2.0, also where `cid` is the CIDv0 Kubo's
-    default add gives the bytes as one chunk (dag_pb_file_cidv0), as runner
-    releases before 2026-10-01 name a challenge. `cid` is compared whole: a
-    CID with anything around it is refused (request_cids refuses it before
-    the fetch). Such a text is ASCII and holds no white space, line end,
-    NUL, '#' or quote.
+    lowercase base32 of 0x01 0x55 0x12 0x20 and the digest. `cid` is
+    compared whole: a CID with anything around it is refused (request_cids
+    refuses it before the fetch). Such a text is ASCII and holds no white
+    space, line end, NUL, '#' or quote.
     (None, why) for any other bytes, in the order parse_stored judges them:
     more than CHALLENGE_MAX_BYTES bytes, then any text that is no such
     base64; then for a `cid` of any other form, or of other bytes; for
@@ -2643,10 +2639,8 @@ def order_challenge(stored, cid, read_error=None, cidv0=False):
         return None, f"its {field} is longer than {CHALLENGE_MAX_BYTES} bytes"
     if not standard_base64(stored):
         return None, f"its {field} is not standard base64"
-    if cid == _cid_b32(_pb_raw_cid(stored)) or (cidv0 and cid == dag_pb_file_cidv0(stored)):
+    if cid == _cid_b32(_pb_raw_cid(stored)):
         return stored.decode('ascii'), None
-    if cidv0:
-        return None, f"its {field} is not the raw CIDv1 or the one-block CIDv0 of its bytes"
     return None, f"its {field} is not the raw CIDv1 of its bytes"
 
 
@@ -2860,22 +2854,18 @@ def write_cursor(path, name, value):
 # floor SCONE accepts.
 SCONE_QUEUES_MIN = 4
 SCONE_QUEUES_MAX = 64
-# An enclave image signed without --tcs takes at most eight queues; the
-# trustedzones of the networks on a legacy PoX are such images.
-SCONE_QUEUES_LEGACY_MAX = 8
 
 
-def scone_queues(cpus, legacy=False):
+def scone_queues(cpus):
     """The SCONE queue count (enclave threads) of the trustedzone and the
     securelock on a node with `cpus` CPUs: twice the CPUs, at least
-    SCONE_QUEUES_MIN and at most SCONE_QUEUES_LEGACY_MAX on a network whose
-    PoX is legacy (`legacy`), SCONE_QUEUES_MAX on one whose PoX is 2.0. The
-    compose the agent writes gives it as SCONE_QUEUES to each enclave whose
-    compose names SCONE_QUEUES (compose_form.compose_file_text); inside the
-    enclave the SCONE runtime
-    reports that count as the CPUs, so the trustedzone's benchmark runs the
-    same count of workers (benchmark.json workersPerCpu 1, workersMax 64)."""
-    return max(SCONE_QUEUES_MIN, min(SCONE_QUEUES_LEGACY_MAX if legacy else SCONE_QUEUES_MAX, 2 * int(cpus)))
+    SCONE_QUEUES_MIN and at most SCONE_QUEUES_MAX. The compose the agent
+    writes gives it as SCONE_QUEUES to each enclave whose compose names
+    SCONE_QUEUES (compose_form.compose_file_text); inside the enclave the
+    SCONE runtime reports that count as the CPUs, so the trustedzone's
+    benchmark runs the same count of workers (benchmark.json workersPerCpu
+    1, workersMax 64)."""
+    return max(SCONE_QUEUES_MIN, min(SCONE_QUEUES_MAX, 2 * int(cpus)))
 
 
 # The variables of the process's environment a docker-compose run on an

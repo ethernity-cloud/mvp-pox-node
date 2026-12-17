@@ -353,33 +353,28 @@ def test_a_get_that_reaches_its_bound_is_a_refusal_no_gateway_and_no_further_att
 
 # ------------------------------------------------------- the order's run
 
-@pytest.mark.parametrize("pox_is_20", [True, False], ids=["PoX 2.0", "another network"])
-def test_an_orders_gets_carry_their_bounds_in_bytes_and_the_fetches_deadline(agent, monkeypatch, tmp_path, pox_is_20):
-    """On a PoX 2.0 network the tree's bound is ORDER_TREE_MAX_BYTES, held
-    to the size its root states too, and the code's and the input's
-    ORDER_DATA_MAX_BYTES, whatever the mirror's REGISTERED_IMAGE_MAX_BYTES
-    and the intake's IPFS_INTAKE_MAX_BYTES hold (both set to 1 here); the
-    challenge and the compose carry theirs."""
+def test_an_orders_gets_carry_their_bounds_in_bytes_and_the_fetches_deadline(agent, monkeypatch, tmp_path):
+    """The tree's bound is ORDER_TREE_MAX_BYTES, held to the size its root
+    states too, and the code's and the input's ORDER_DATA_MAX_BYTES,
+    whatever the mirror's REGISTERED_IMAGE_MAX_BYTES and the intake's
+    IPFS_INTAKE_MAX_BYTES hold (both set to 1 here); the challenge and the
+    compose carry theirs."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
-    node._EtnyPoXNode__pox_is_20 = pox_is_20
     monkeypatch.setattr(agent.config, "registered_image_max_bytes", 1)
     monkeypatch.setattr(agent.config, "ipfs_intake_max_bytes", 1)
     run(node)
     bounds = {cids: (deadline, limit) for cids, deadline, limit in node.storage.fetch_bounds}
     assert {cids: limit and limit.bound for cids, (deadline, limit) in bounds.items()} == {
         (CHALLENGE,): utils.CHALLENGE_MAX_BYTES + 1, (COMPOSE,): 16385,
-        (TREE,): 2_147_483_648 if pox_is_20 else None, (CODE, INPUT): 104_857_600 if pox_is_20 else None}
+        (TREE,): 2_147_483_648, (CODE, INPUT): 104_857_600}
     assert agent.ORDER_TREE_MAX_BYTES == 2_147_483_648 and agent.ORDER_DATA_MAX_BYTES == 104_857_600
-    assert (bounds[(TREE,)][1].stated if pox_is_20 else bounds[(TREE,)][1]) == (True if pox_is_20 else None)
+    assert bounds[(TREE,)][1].stated is True
     assert len({deadline for deadline, limit in bounds.values()}) == 1
 
 
-@pytest.mark.parametrize("pox_is_20, passed", [(True, STARTED_LATE),
-                                               (False, "the order's files were not fetched within 3600 s")],
-                         ids=["PoX 2.0", "another network"])
-def test_a_deadline_that_passes_during_a_fetch_closes_the_order_then(agent, monkeypatch, tmp_path, pox_is_20, passed):
+def test_a_deadline_that_passes_during_a_fetch_closes_the_order_then(agent, monkeypatch, tmp_path):
+    passed = STARTED_LATE
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
-    node._EtnyPoXNode__pox_is_20 = pox_is_20
     fetched = node.storage.download_many
 
     def ends_at_the_tree(hashes, kind, attempts, delay, artefacts=False, deadline=None, limit=None):
@@ -488,14 +483,10 @@ def test_held_registry_image_pulls_for_the_seconds_it_is_given(agent, monkeypatc
     assert ran == [(["docker", "pull", "--", agent.REGISTRY_IMAGE], 42.5)]
 
 
-@pytest.mark.parametrize("pox_is_20", [True, False], ids=["PoX 2.0", "another network"])
-def test_the_fetches_and_the_start_take_their_networks_deadlines(agent, monkeypatch, tmp_path, pox_is_20):
-    """The fetch of the code and the input takes 3,000 s of the clock: on a
-    PoX 2.0 network the order's one deadline has passed by then and the order
-    closes; on another network the fetches had 3,600 s and the start's
-    deadline counts 900 s from their end."""
+def test_the_fetches_and_the_start_take_the_orders_one_deadline(agent, monkeypatch, tmp_path):
+    """The fetch of the code and the input takes 3,000 s of the clock: the
+    order's one deadline has passed by then and the order closes."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
-    node._EtnyPoXNode__pox_is_20 = pox_is_20
     clock = clock_at(monkeypatch, 7_000.0)
     fetched = node.storage.download_many
     started = []
@@ -515,9 +506,5 @@ def test_the_fetches_and_the_start_take_their_networks_deadlines(agent, monkeypa
     node._EtnyPoXNode__dprequest = 7
     run(node)
     deadlines = {deadline for cids, deadline, limit in node.storage.fetch_bounds}
-    if pox_is_20:
-        assert deadlines == {7_000.0 + agent.ORDER_START_SECONDS}
-        assert started == [] and results == [(ORDER, failed(STARTED_LATE))]
-    else:
-        assert deadlines == {7_000.0 + agent.ORDER_FETCH_SECONDS}
-        assert started == [10_000.0 + agent.ORDER_START_SECONDS]
+    assert deadlines == {7_000.0 + agent.ORDER_START_SECONDS}
+    assert started == [] and results == [(ORDER, failed(STARTED_LATE))]

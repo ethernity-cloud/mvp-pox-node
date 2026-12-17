@@ -165,18 +165,16 @@ def spool_storage(folder, queued=None):
     return storage, pins
 
 
-def bucket_reader(agent, objects, folder=None, bucket=BUCKET, pox_is_20=True, queued=None):
-    """(node, client, pins): an EtnyPoXNode of a PoX 2.0 network (another
-    where `pox_is_20` is False), over the agent's SwiftStreamService over a
-    client stand-in whose bucket `bucket` holds `objects`, and, where
-    `folder` is given, over spool_storage(`folder`, `queued`): the order's
-    folder is `folder`/order, and `pins` holds (name, the bytes) of each add
-    of a pin."""
+def bucket_reader(agent, objects, folder=None, bucket=BUCKET, queued=None):
+    """(node, client, pins): an EtnyPoXNode over the agent's
+    SwiftStreamService over a client stand-in whose bucket `bucket` holds
+    `objects`, and, where `folder` is given, over spool_storage(`folder`,
+    `queued`): the order's folder is `folder`/order, and `pins` holds (name,
+    the bytes) of each add of a pin."""
     client = Client({bucket: dict(objects)})
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = agent.logger
     node.swift_stream_service = store_over(client)
-    node._EtnyPoXNode__pox_is_20 = pox_is_20
     pins = []
     node.storage = SimpleNamespace()
     if folder is not None:
@@ -204,19 +202,6 @@ def test_a_state_object_or_its_cid_past_its_bound_is_passed_over_and_its_body_no
     else:
         assert served == {} and pins == []
         assert not asked_for(client, beyond)
-
-
-def test_the_bound_of_a_state_object_or_an_output_follows_its_network(
-        agent, monkeypatch, tmp_path):
-    monkeypatch.setattr(agent, "ORDER_DATA_MAX_BYTES", 4)
-    cid = utils.unixfs_cid(BLOB).encode()
-    node, client, pins = bucket_reader(agent, {"state.k.enc": BLOB, "state.k.cid": cid}, tmp_path, pox_is_20=False)
-    assert node.serve_esr_state_pins(BUCKET, 1e18) == {"state.k.enc": cid.decode()}
-    assert pins == [("state.k.enc", BLOB)]
-    objects = output_objects()
-    node, client, pins = bucket_reader(agent, objects, tmp_path, pox_is_20=False)
-    assert len(node._EtnyPoXNode__session_staged_outputs(BUCKET, ORDER, {"proof_next": 0})) == 1
-    assert pins == [(f"session-output-{ORDER}-0", objects["session.output.0.bin"])]
 
 
 def test_a_state_object_whose_bytes_do_not_give_its_cid_is_not_read_again_in_the_order(agent, tmp_path):
@@ -368,7 +353,7 @@ def integration_node(agent, monkeypatch, tmp_path, objects):
     integration test runs to its end on the tree TREE, its enclave having
     written `objects` into the integration bucket of the agent's
     SwiftStreamService over a client stand-in."""
-    node, calls = recorded_node(agent, monkeypatch, tmp_path, True)
+    node, calls = recorded_node(agent, monkeypatch, tmp_path)
 
     def download_many(hashes, kind, attempts, delay, **bounds):
         if hashes == [TREE_COMPOSE]:

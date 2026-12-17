@@ -35,7 +35,6 @@ from web3 import Web3
 from web3.exceptions import ContractLogicError
 
 import config
-import do_request_age
 import gas_profile
 from models import RequestStatus
 from utils import Cache, ListCache, ResourceRefusals, unixfs_cid
@@ -408,12 +407,6 @@ def test_a_selection_selects(monkeypatch, words, networks):
     assert selected(monkeypatch, words) == networks
 
 
-@pytest.mark.parametrize("words", REFUSED, ids=" ".join)
-def test_a_selection_naming_no_network_is_refused(monkeypatch, words):
-    with pytest.raises(SystemExit):
-        selected(monkeypatch, words)
-
-
 def test_the_automatic_words_select_the_mainnets_and_the_copies_and_the_shorthands_their_networks(monkeypatch):
     for words in (None, ["all"], ["auto"]):
         assert selected(monkeypatch, words) == SERVED_DEFAULT, words
@@ -718,34 +711,3 @@ def serving(agent, monkeypatch, directory, network, chain):
     return node
 
 
-@pytest.mark.parametrize("network, layout, mainnets_trustedzone, own_trustedzone", [
-    ("bloxberg_testnet_pox10", "v05", "etny-pynithy", "etny-nodenithy-testnet-pox10"),
-    ("polygon_amoy_pox10", "cloud", "ecld-pynithy", "ecld-pynithy-amoy-pox10"),
-])
-def test_a_node_of_a_copy_places_the_request_naming_its_trustedzone_from_the_copys_storage(
-        agent, monkeypatch, tmp_path, caplog, network, layout, mainnets_trustedzone, own_trustedzone):
-    caplog.set_level(logging.INFO)
-    copy = load(monkeypatch, network)
-    pox = Web3.to_checksum_address(copy.contract_address)
-    # Request 0 is older than the limit, request 1 names one of the copy's
-    # trustedzones, request 2 the mainnet's; the loop judges the newest first.
-    chain = Chain(pox, layout, AMOY_COPY_STORAGE, [NOW - 2 * DAY, NOW - 3600, NOW - 60],
-                  ["x", own_trustedzone, mainnets_trustedzone])
-    node = serving(agent, monkeypatch, tmp_path, copy, chain)
-    with pytest.raises(Sent):
-        node.process_dp_request()
-    holder = pox if layout == "v05" else AMOY_COPY_STORAGE
-    layouts = {"v05": do_request_age.V05, "cloud": do_request_age.CLOUD}
-    assert node._EtnyPoXNode__do_request_ages == (holder, layouts[layout])
-    assert f"DO request ages: createdAt is read from {holder} (layout {layout})" in caplog.messages
-    # Every storage word is read from the copy's own holder.
-    assert {event for event in chain.events if event.startswith("eth_getStorageAt")} == {f"eth_getStorageAt({holder})"}
-    assert node._EtnyPoXNode__do_request_boundary == 1
-    assert (f"Skipping DO Request 2: its trustedzone (metadata1 field 2) '{mainnets_trustedzone}' is not a trustedzone "
-            f"of this network") in caplog.messages
-    assert not any(event.startswith(("_getDORequest(0)", "_placeOrder(0", "_placeOrder(2")) for event in chain.events)
-    # The placement of request 1 is the loop's one transaction, on the copy's
-    # chain.
-    assert chain.events[-2:] == [f"_placeOrder(1, {DP_REQUEST}) built", "sent"]
-    assert len(chain.built) == 1
-    assert chain.built[0]["chainId"] == copy.chain_id

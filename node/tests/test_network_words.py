@@ -158,12 +158,6 @@ def test_the_generation_word_of_bloxberg_testnet_selects_bloxberg_testnet_and_no
     assert "bloxberg_testnet_pox20" not in config.available_networks()
 
 
-@pytest.mark.parametrize("words", REFUSED, ids=" ".join)
-def test_a_selection_naming_no_network_is_refused(monkeypatch, words):
-    with pytest.raises(SystemExit):
-        selected(monkeypatch, words)
-
-
 @pytest.mark.parametrize("word, name", WORDS.items())
 def test_a_network_selected_by_its_word_is_the_network_of_its_name(monkeypatch, word, name):
     by_word = load_all(monkeypatch, [word])
@@ -188,26 +182,6 @@ def test_the_variables_and_arguments_of_a_network_are_those_of_its_name(monkeypa
     assert not [option for option in options if "pox20" in option]
     assert sorted({option.split("_pox10_")[0] for option in options if "pox10" in option}) == [
         "--bloxberg_testnet", "--polygon_amoy"]
-
-
-def test_a_refusal_lists_the_names_and_the_generation_words(monkeypatch, capsys):
-    with pytest.raises(SystemExit):
-        selected(monkeypatch, ["bloxberg_pox20"])
-    message = capsys.readouterr().err
-    assert "Invalid network(s) specified: bloxberg_pox20." in message
-    assert f"Available networks are: {', '.join(config.available_networks())}." in message
-    assert ("Generation words: polygon_pox10 (polygon_mainnet), polygon_amoy_pox20 (polygon_amoy), "
-            "polygon_amoy_unsafe_pox20 (polygon_amoy_unsafe), bloxberg_pox10 (bloxberg_mainnet), "
-            "bloxberg_testnet_pox20 (bloxberg_testnet), bloxberg_testnet_unsafe_pox20 (bloxberg_testnet_unsafe).") \
-        in message
-
-
-def test_the_refusal_of_a_family_without_a_generation_word_lists_none(monkeypatch, capsys):
-    assert config.generation_words_text(["iotex_testnet"]) == "none"
-    assert config.generation_words_text(["bloxberg_testnet", "x"]) == "bloxberg_testnet_pox20 (bloxberg_testnet)"
-    with pytest.raises(SystemExit):
-        load_all(monkeypatch, ["iotex_mainnet"])
-    assert "Available networks are: iotex_testnet. Generation words: none." in capsys.readouterr().err
 
 
 def test_the_help_of_network_names_each_generation_word_with_its_network():

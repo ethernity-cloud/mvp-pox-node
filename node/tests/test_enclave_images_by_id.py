@@ -1653,6 +1653,7 @@ def test_a_start_whose_test_the_missing_registry_image_holds_back_leaves_the_net
     monkeypatch.setattr(agent.config, "skip_integration_test", False)
     started = []
     node._EtnyPoXNode__network = "bloxberg_testnet"
+    node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", probe_image="")
     node._EtnyPoXNode__replication_only = False
     node._EtnyPoXNode__load_passed_integration_tests = lambda: None
     node._EtnyPoXNode__stopped_on_unsafe_only_platform = lambda: False

@@ -61,7 +61,7 @@ def unanswered():
 
 def test_the_cas_resolution_ends_by_the_deadline_and_no_compose_is_written(agent, monkeypatch, tmp_path, unanswered):
     call, _ = unanswered
-    node, _ = recorded_node(agent, monkeypatch, tmp_path, True)
+    node, _ = recorded_node(agent, monkeypatch, tmp_path)
     node._EtnyPoXNode__resolve_cas_for_task = call
     begun = time.monotonic()
     with pytest.raises(utils.DeadlinePassed, match="the resolution of the task's CAS"):
@@ -71,7 +71,7 @@ def test_the_cas_resolution_ends_by_the_deadline_and_no_compose_is_written(agent
 
 
 def test_a_cas_resolved_within_the_deadline_is_written(agent, monkeypatch, tmp_path):
-    node, _ = recorded_node(agent, monkeypatch, tmp_path, True)
+    node, _ = recorded_node(agent, monkeypatch, tmp_path)
     node._EtnyPoXNode__resolve_cas_for_task = lambda: {"scone_cas_addr": "cas2.example:19765", "address": "0x01"}
     node._EtnyPoXNode__write_order_compose(ORDER, CAS_COMPOSE, time.monotonic() + 30)
     assert "SCONE_CAS_ADDR=cas2.example:19765" in (tmp_path / "orders" / str(ORDER) / "docker-compose.yml").read_text()
@@ -176,7 +176,7 @@ def test_the_backstops_retest_takes_the_orders_fetch_deadline(agent, monkeypatch
 
 
 def test_a_retest_passes_the_orders_deadline_to_each_test(agent, monkeypatch, tmp_path):
-    node, _ = recorded_node(agent, monkeypatch, tmp_path, True)
+    node, _ = recorded_node(agent, monkeypatch, tmp_path)
     monkeypatch.setattr(agent.config, "skip_integration_test", False)
     monkeypatch.setattr(agent, "integration_test_passed", {})
     monkeypatch.setattr(agent, "integration_test_retry", {})
@@ -190,7 +190,7 @@ def test_a_retest_passes_the_orders_deadline_to_each_test(agent, monkeypatch, tm
 
 
 def test_a_retests_fetches_start_and_wait_end_by_the_orders_deadline(agent, monkeypatch, tmp_path):
-    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path, False)
+    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path)
     waits = []
     node.wait_for_enclave_v2 = lambda bucket_name, object_name, timeout: waits.append(timeout) or True
     order_deadline = BEGIN + 500
@@ -202,7 +202,7 @@ def test_a_retests_fetches_start_and_wait_end_by_the_orders_deadline(agent, monk
 
 
 def test_a_retest_whose_fetch_the_orders_deadline_ends_is_failed_and_says_so(agent, monkeypatch, tmp_path, caplog):
-    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path, False, (TREE, "deadline"))
+    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path, (TREE, "deadline"))
     monkeypatch.setattr(agent, "integration_test_passed", {})
     monkeypatch.setattr(agent, "integration_test_remeasure", set())
     monkeypatch.setattr(agent, "integration_test_retry", {})
@@ -216,7 +216,7 @@ def test_a_retest_whose_fetch_the_orders_deadline_ends_is_failed_and_says_so(age
 def test_a_retest_whose_registry_read_does_not_answer_ends_at_the_orders_deadline(
         agent, monkeypatch, tmp_path, unanswered):
     call, _ = unanswered
-    node, _ = recorded_node(agent, monkeypatch, tmp_path, False)
+    node, _ = recorded_node(agent, monkeypatch, tmp_path)
     monkeypatch.setattr(agent, "integration_test_passed", {})
     monkeypatch.setattr(agent, "integration_test_remeasure", set())
     monkeypatch.setattr(agent, "integration_test_retry", {})
@@ -232,7 +232,7 @@ def test_a_retest_whose_registry_read_does_not_answer_ends_at_the_orders_deadlin
 
 def test_a_retest_past_the_orders_deadline_pulls_no_registry_image_and_leaves_its_retry_as_it_stood(
         agent, monkeypatch, tmp_path):
-    node, _ = recorded_node(agent, monkeypatch, tmp_path, False)
+    node, _ = recorded_node(agent, monkeypatch, tmp_path)
     monkeypatch.setattr(agent, "integration_test_passed", {})
     monkeypatch.setattr(agent, "integration_test_remeasure", set())
     monkeypatch.setattr(agent, "integration_test_retry", {IMAGE: (2, 0.0)})
@@ -244,7 +244,7 @@ def test_a_retest_past_the_orders_deadline_pulls_no_registry_image_and_leaves_it
 
 
 def test_the_registry_image_pull_of_a_retest_takes_what_is_left(agent, monkeypatch, tmp_path):
-    node, _ = recorded_node(agent, monkeypatch, tmp_path, False)
+    node, _ = recorded_node(agent, monkeypatch, tmp_path)
     monkeypatch.setattr(agent, "integration_test_passed", {})
     monkeypatch.setattr(agent, "integration_test_remeasure", set())
     monkeypatch.setattr(agent, "integration_test_retry", {})

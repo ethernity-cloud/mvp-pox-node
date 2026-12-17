@@ -29,19 +29,37 @@ from types import SimpleNamespace
 import pytest
 from web3.exceptions import ContractLogicError
 
+import argparse
+import os
+
+from web3 import Web3
+
 import bench_record
 import capability
+import config
 import matching
 import matching_node
-import test_do_request_age_intake as intake
 import utils
 from test_order_bucket import failed
 from test_order_run import CHALLENGE, CHALLENGE_TEXT, CODE, COMPOSE, INPUT, ORDER, TREE, Chain, order_node, run
 
 NODE = Path(__file__).resolve().parents[1]
-ADDRESS = intake.NODE_ADDRESS
+ADDRESS = Web3.to_checksum_address("0x" + "11" * 20)
 MATCHING = "0x" + "5a" * 20
 READER = "0x" + "5b" * 20
+NETWORK = "polygon_amoy"
+
+
+def network_config(monkeypatch):
+    """The NetworkConfig of NETWORK from config.network_table, with no
+    variable of the environment."""
+    monkeypatch.setattr(os, "environ", {})
+    family = NETWORK.split("_")[0].upper()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--network", nargs="+")
+    config.add_network_override_arguments(parser, [family])
+    (network,) = config.parse_networks(parser.parse_args(["--network", NETWORK]), parser, [family])
+    return network
 
 
 @pytest.fixture(scope="module")
@@ -116,64 +134,6 @@ class StubMatching:
         return self.farm_ready
 
 
-def served_run(agent, monkeypatch, tmp_path, stub, chain, passes=None):
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__matching", stub)
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__matching_offer",
-                        lambda self: matching_node.Offer(intake.DP_REQUEST, True, False, 1, False))
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__matching_terms", lambda self, request_id: {})
-    return intake.run(agent, monkeypatch, tmp_path, chain, passes=passes)
-
-
-def test_a_request_served_by_claims_is_claimed_and_never_placed(agent, monkeypatch, tmp_path):
-    chain = intake.Chain([intake.NOW - intake.HOUR])
-    stub = StubMatching('claimed')
-    node = served_run(agent, monkeypatch, tmp_path, stub, chain, passes=3)
-    assert ('serve', 0) in stub.calls
-    assert intake.placed(chain) == []
-    assert node.doreq_cache.get(0) == 0
-    # The heartbeat went to PoxMatching: the matching tick ran, ECHeartBeat
-    # was never called.
-    assert ('follow',) in stub.calls and not any(e.startswith("logCall") for e in chain.events)
-
-
-def test_a_request_not_served_by_claims_is_placed_as_today(agent, monkeypatch, tmp_path):
-    chain = intake.Chain([intake.NOW - intake.HOUR])
-    stub = StubMatching('placement')
-    served_run(agent, monkeypatch, tmp_path, stub, chain)
-    assert stub.calls.count(('serve', 0)) == 1
-    assert intake.placed(chain) == [0]
-
-
-def test_a_request_that_waits_is_neither_placed_nor_cached(agent, monkeypatch, tmp_path):
-    chain = intake.Chain([intake.NOW - intake.HOUR])
-    stub = StubMatching('wait')
-    node = served_run(agent, monkeypatch, tmp_path, stub, chain, passes=3)
-    assert stub.calls.count(('serve', 0)) >= 2
-    assert intake.placed(chain) == []
-    assert node.doreq_cache.get(0) is None
-
-
-def test_a_pinned_request_is_placed_as_today_unless_the_node_is_banned(agent, monkeypatch, tmp_path):
-    chain = intake.Chain([intake.NOW - intake.HOUR], pinned=(0,))
-    stub = StubMatching('claimed')
-    served_run(agent, monkeypatch, tmp_path, stub, chain)
-    assert ('serve', 0) not in stub.calls
-    assert intake.placed(chain) == [0]
-    banned = tmp_path / "banned"
-    banned.mkdir()
-    chain = intake.Chain([intake.NOW - intake.HOUR], pinned=(0,))
-    served_run(agent, monkeypatch, banned, StubMatching('claimed', banned=True), chain, passes=3)
-    assert intake.placed(chain) == []
-
-
-def test_without_matching_the_rotation_places_as_today(agent, monkeypatch, tmp_path):
-    chain = intake.Chain([intake.NOW - intake.HOUR])
-    assert agent.EtnyPoXNode._EtnyPoXNode__matching is None
-    intake.run(agent, monkeypatch, tmp_path, chain)
-    assert intake.placed(chain) == [0]
-    assert "getNodesCount" in chain.events
-
-
 # ------------------------------------------------------------ the binding
 
 class View:
@@ -196,48 +156,36 @@ class View:
         return SimpleNamespace(**{self.name: lambda: SimpleNamespace(call=call)})
 
 
-def bound(agent, monkeypatch, pointer, reader=READER):
-    """The MatchingNode __bind_matching binds when the pricing's matching()
-    answers `pointer` and PoxMatching's reader() answers `reader`."""
+def bound(agent, monkeypatch, reader=READER):
+    """The MatchingNode __bind_matching binds on the matching contract
+    MATCHING the PoX names, whose reader() answers `reader`."""
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
 
     def contract(address, abi):
-        if abi is matching_node.POINTER_ABI:
-            return View("matching", pointer)
         if address == MATCHING:
             return View("reader", reader, address)
         return SimpleNamespace(address=address, functions=None)
     node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(contract=contract), to_checksum_address=lambda a: a)
-    node._EtnyPoXNode__pricing = SimpleNamespace(address="0x" + "20" * 20)
     node._EtnyPoXNode__etny = SimpleNamespace(address="0x" + "21" * 20)
     node._EtnyPoXNode__address = ADDRESS
     node._EtnyPoXNode__network = "polygon_amoy"
-    node._EtnyPoXNode__network_config = intake.polygon_mainnet(monkeypatch)
-    node._EtnyPoXNode__pox_epc_forms = True
+    node._EtnyPoXNode__network_config = network_config(monkeypatch)
     monkeypatch.setattr(agent, "retry", lambda fn, *args, **kwargs: (True, fn(*args)))
-    node._EtnyPoXNode__bind_matching()
+    node._EtnyPoXNode__bind_matching(MATCHING)
     return node._EtnyPoXNode__matching
-
-
-def test_a_pricing_without_matching_leaves_the_network_as_today(agent, monkeypatch):
-    assert bound(agent, monkeypatch, "0x" + "00" * 20) is None
-    assert bound(agent, monkeypatch, ContractLogicError("execution reverted")) is None
 
 
 def test_a_matching_contract_whose_reader_is_not_written_is_logged_and_unbound(agent, monkeypatch, caplog):
     caplog.set_level(logging.WARNING)
-    assert bound(agent, monkeypatch, MATCHING, reader="0x" + "00" * 20) is None
+    assert bound(agent, monkeypatch, reader="0x" + "00" * 20) is None
     assert any("whose reader() names no reader" in m for m in caplog.messages)
 
 
-def test_the_pointer_and_the_reader_on_chain_bind_matching(agent, monkeypatch):
-    m = bound(agent, monkeypatch, MATCHING)
+def test_the_poxs_matching_contract_and_its_reader_bind_matching(agent, monkeypatch):
+    m = bound(agent, monkeypatch)
     assert isinstance(m, matching_node.MatchingNode)
     assert m.chain.matching.address == MATCHING and m.chain.reader.address == READER
-    # The PoX's VERSION() names the EPC forms: doStamp is read through the
-    # PoX's own handle, the union ABI's three outputs.
-    assert m.chain.epc_forms is True and m.chain.stamps is m.chain.pox
     assert "match_reader_address" not in agent.config.NetworkConfig.__dataclass_fields__
     assert m.settings.claim_spread_nodes == 8 and m.settings.claim_stand_limit == 2
 
@@ -255,11 +203,10 @@ def params_node(agent, monkeypatch, tmp_path, stub, record, memory=(64 * GIB, 60
     pricing names a PoxMatching when `stub` is a MatchingNode stand-in."""
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
-    network = intake.polygon_mainnet(monkeypatch)
+    network = network_config(monkeypatch)
     node._EtnyPoXNode__network_config = network.__class__(**{**network.__dict__, "enclave_memory_gib": 0,
                                                              "epc_mib": epc_mib})
     node._EtnyPoXNode__matching = stub
-    node._EtnyPoXNode__matching_network = stub is not None
     node._EtnyPoXNode__bench_store = bench_record.BenchStore(tmp_path / "bench.json")
     if bench is not None:
         node._EtnyPoXNode__bench_store.put(bench, "QmProbe", bench["t1"])
@@ -275,8 +222,6 @@ def params_node(agent, monkeypatch, tmp_path, stub, record, memory=(64 * GIB, 60
     node._EtnyPoXNode__duration = 24
     node._EtnyPoXNode__uuid = "uuid"
     node._EtnyPoXNode__node_geo = "geo"
-    node._EtnyPoXNode__pox_is_20 = True
-    node._EtnyPoXNode__pox_epc_forms = True
     node._EtnyPoXNode__broker = None
     monkeypatch.setattr(agent, "HardwareInfoProvider", SimpleNamespace(
         get_number_of_cpus=lambda: 8, get_free_memory=lambda: 16, get_free_storage=lambda: 100,
@@ -337,45 +282,15 @@ def test_the_dp_request_carries_the_bench_records_keys_after_the_cu_keys(agent, 
     assert ";encmem=" not in arguments[10] and ";custorage=" not in arguments[10]
 
 
-@pytest.mark.parametrize("epc_forms, wanted", [(True, utils.DP_ADD_V2_EPC), (False, utils.DP_ADD_V2)])
-def test_the_dp_add_is_bound_by_the_signature_the_poxs_version_names(agent, monkeypatch, tmp_path, epc_forms,
-                                                                       wanted):
+def test_the_dp_add_is_bound_by_the_signature_of_the_epc_forms(agent, monkeypatch, tmp_path):
     node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD, bench={**BENCH, "encmem": 8, "epc": 0})
-    node._EtnyPoXNode__pox_epc_forms = epc_forms
     bound_to = []
     node._EtnyPoXNode__etny = SimpleNamespace(
         get_function_by_signature=lambda signature: (lambda *args: bound_to.append(signature) or signature))
     monkeypatch.setattr(bench_record, "share_holds", lambda bench, cugflops: True)
     fn, arguments = node._EtnyPoXNode__dp_request_function()
-    assert fn == wanted and bound_to == [wanted]
+    assert fn == utils.DP_ADD_V2_EPC and bound_to == [utils.DP_ADD_V2_EPC]
     assert arguments[5] == 250 | (8 << 16)
-
-
-def answering(value):
-    """A contract function whose call() answers `value`, or raises it."""
-    def call():
-        if isinstance(value, Exception):
-            raise value
-        return value
-    return lambda: SimpleNamespace(call=call)
-
-
-@pytest.mark.parametrize("version, epc_forms", [
-    ("2.0", True), ("1.2", False), (ContractLogicError("execution reverted"), False)])
-def test_the_poxs_version_names_the_form_of_its_adds(agent, monkeypatch, version, epc_forms):
-    node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("test")
-    node._EtnyPoXNode__replication_only = False
-    node._EtnyPoXNode__w3 = None
-    node._EtnyPoXNode__etny = SimpleNamespace(address="0x" + "21" * 20, functions=SimpleNamespace(
-        pricingVersion=answering(2), VERSION=answering(version)))
-    monkeypatch.setattr(agent, "retry", lambda fn, *args, **kwargs: (True, fn(*args)))
-    monkeypatch.setattr(agent.pox20, "chain_handles",
-                        lambda pox, w3, abis: {"reader": None, "pricing": None, "broker": None, "token": None})
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__read_fee_percents", lambda self: (5, 5))
-    node._EtnyPoXNode__bind_pox_generation()
-    assert node._EtnyPoXNode__pox_is_20 is True
-    assert node._EtnyPoXNode__pox_epc_forms is epc_forms
 
 
 def test_the_offer_states_the_reserved_figures_at_most_the_bench_records_readings(agent, monkeypatch, tmp_path):
@@ -457,14 +372,6 @@ def test_an_offer_without_a_record_naming_a_cas_trustedzone_states_no_readings(a
     assert arguments[5] == 0
 
 
-def test_without_matching_the_offer_is_todays(agent, monkeypatch, tmp_path):
-    node = params_node(agent, monkeypatch, tmp_path, None, RECORD, bench=BENCH)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[:4] == [8, 16, 100, 100]
-    assert arguments[5] == 250
-    assert ";pb" not in arguments[10]
-
-
 def test_no_offer_is_posted_while_a_figure_is_below_one_gb(agent, monkeypatch, tmp_path):
     node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD, bench=BENCH, storage=(15 * GIB, 15 * GIB))
     assert node._EtnyPoXNode__dp_request_held() is True
@@ -495,7 +402,7 @@ class RefreshPox:
 def refreshed_tip(agent, monkeypatch, stub, computed):
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
-    network = intake.polygon_mainnet(monkeypatch)
+    network = network_config(monkeypatch)
     node._EtnyPoXNode__network_config = network
     node._EtnyPoXNode__matching = stub
     pox = RefreshPox()
@@ -529,6 +436,7 @@ def test_no_integration_test_starts_while_a_claim_can_be_approved(agent, monkeyp
     node._EtnyPoXNode__last_registry_check_at = agent.time.monotonic()
     node._EtnyPoXNode__integration_images = ["img"]
     node._EtnyPoXNode__replication_only = False
+    node._EtnyPoXNode__network_config = SimpleNamespace(name="network", probe_image="")
     monkeypatch.setattr(agent.config, "skip_integration_test", False)
     taken = []
     monkeypatch.setattr(agent, "integration_tests_due", lambda *args: ["img"])
@@ -693,7 +601,7 @@ INVITE = f"{FARM}:1900000000:0x" + "ab" * 65
 def farm_node(agent, monkeypatch, tmp_path, stub, payout, refuse):
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
-    network = intake.polygon_mainnet(monkeypatch)
+    network = network_config(monkeypatch)
     node._EtnyPoXNode__network_config = network.__class__(**{**network.__dict__, "farm_invite": INVITE})
     node._EtnyPoXNode__network = "polygon_amoy"
     node._EtnyPoXNode__matching = stub

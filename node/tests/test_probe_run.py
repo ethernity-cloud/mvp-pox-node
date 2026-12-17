@@ -151,11 +151,9 @@ def agent():
 ADVERTISED = ("ecld-nodenithy-amoy", {"gflops": 250, "sig_der_hex": "3065ab"})
 
 
-def probe_node(agent, monkeypatch, tmp_path, matching_network=True, registry="0x" + "70" * 20,
-               pattern=PATTERN, advertised=ADVERTISED):
+def probe_node(agent, monkeypatch, tmp_path, registry="0x" + "70" * 20, pattern=PATTERN, advertised=ADVERTISED):
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
-    node._EtnyPoXNode__matching_network = matching_network
     node._EtnyPoXNode__matching = None
     node._EtnyPoXNode__network = "polygon_amoy"
     node._EtnyPoXNode__network_config = SimpleNamespace(probe_image=pattern, epc_mib=0, name="polygon_amoy",
@@ -176,12 +174,11 @@ def probe_node(agent, monkeypatch, tmp_path, matching_network=True, registry="0x
 
 @pytest.mark.parametrize("changes, due", [
     ({}, True),
-    ({"matching_network": False}, False),
     ({"registry": ""}, False),
     ({"pattern": ""}, False),
     ({"advertised": None}, False),
 ])
-def test_the_probe_is_due_only_on_a_matching_cas_network_with_a_name_and_a_trustedzone_record(
+def test_the_probe_is_due_only_on_a_cas_network_with_a_name_and_a_trustedzone_record(
         agent, monkeypatch, tmp_path, changes, due):
     node = probe_node(agent, monkeypatch, tmp_path, **changes)
     assert node._EtnyPoXNode__probe_due(1_800_000_000, 0.0) is due

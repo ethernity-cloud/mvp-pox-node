@@ -1,6 +1,5 @@
-"""The node agent's side of PoX 2.0 matching on a network whose PoX is 2.0
-and whose pricing names a matching contract (MATCHING-DESIGN.md section 7;
-D183): the copy of the roll rebuilt at start and fed from the logs, the
+"""The node agent's side of PoX 2.0 matching on the matching contract a
+network's PoX names (MATCHING-DESIGN.md section 7; D183): the copy of the roll rebuilt at start and fed from the logs, the
 heartbeat once per slot at the node's offset, the announce and the pause,
 the claim with the round's stamp and the stated steps, the corrections of
 full blocks, the local list of images with its skip, the proof of three
@@ -26,18 +25,6 @@ JUDGED_EVENTS = ('ListJudged',)
 # added, and the last one replaced while its effectAt is ahead; the copy reads
 # every set again at either.
 PARAMETER_EVENTS = ('ParametersAdded', 'ParametersReplaced')
-# The pricing's matching pointer (IPoxPricing.matching), which the agent's
-# pricing ABI does not carry, and the price stamp of a request as a PoX whose
-# VERSION() is "1.2" answers it: two values. The PoX whose VERSION() is "2.0"
-# answers a third, the request's minimum EPC, under the union ABI's doStamp
-# (pox20.EPC_VERSION); a decode of that answer under two outputs drops the
-# third value without an error, so the decode follows the version.
-POINTER_ABI = [{"type": "function", "name": "matching", "stateMutability": "view", "inputs": [],
-                "outputs": [{"name": "", "type": "address"}]}]
-STAMP_ABI_TWO_VALUES = [{"type": "function", "name": "doStamp", "stateMutability": "view",
-                         "inputs": [{"name": "id", "type": "uint256"}],
-                         "outputs": [{"name": "basePriceWei", "type": "uint128"},
-                                     {"name": "escrowGflops", "type": "uint16"}]}]
 # The claim word a reader answers (PoxMatchingState.Claim): its offer, block,
 # time, round, state and stated steps, and the tip it was admitted at.
 Claim = namedtuple('Claim', 'dp_request_id block time round state steps tip')
@@ -87,18 +74,15 @@ def mined(receipt):
 class ChainAdapter:
     """PoxMatching (`matching_contract`), PoxMatchReader (`reader`) and the
     PoX (`pox`, under the union ABI) as the driver reads them, a call
-    answered at `block` when one is named; `epc_forms` whether the PoX's
-    VERSION() names the EPC forms (pox20.takes_epc_forms). The node's
-    transactions go through `transact(fn, label, gas, full_streak)`, the
-    agent's sender, which answers the receipt."""
+    answered at `block` when one is named. The node's transactions go
+    through `transact(fn, label, gas, full_streak)`, the agent's sender,
+    which answers the receipt."""
 
-    def __init__(self, w3, matching_contract, reader, pox, address, transact, logs_chunk_blocks, epc_forms):
+    def __init__(self, w3, matching_contract, reader, pox, address, transact, logs_chunk_blocks):
         self.w3 = w3
         self.matching = matching_contract
         self.reader = reader
         self.pox = pox
-        self.epc_forms = bool(epc_forms)
-        self.stamps = pox if self.epc_forms else w3.eth.contract(address=pox.address, abi=STAMP_ABI_TWO_VALUES)
         self.address = address
         self.transact = transact
         self.logs_chunk_blocks = int(logs_chunk_blocks)
@@ -210,15 +194,9 @@ class ChainAdapter:
         return matching.uint(word & (2**248 - 1), 31), word >> 248
 
     def stamp(self, request_id):
-        """(basePriceWei, escrowGflops, epcUnits) of the PoX's doStamp:
-        three values where the PoX takes the EPC forms, two elsewhere, whose
-        requests state no minimum EPC (0)."""
-        answer = self.stamps.functions.doStamp(int(request_id)).call()
-        if self.epc_forms:
-            base, g, epc = answer
-            return int(base), int(g), int(epc)
-        base, g = answer
-        return int(base), int(g), 0
+        """(basePriceWei, escrowGflops, epcUnits) of the PoX's doStamp."""
+        base, g, epc = self.pox.functions.doStamp(int(request_id)).call()
+        return int(base), int(g), int(epc)
 
     def claimers(self, request_id):
         nodes, claims, approvable = self.reader.functions.claimersOf(int(request_id), 0, 2**16).call()

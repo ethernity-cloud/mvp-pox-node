@@ -370,6 +370,15 @@ def generation_words_text(names: list) -> str:
     return ', '.join(f"{word} ({name})" for word, name in GENERATION_WORDS.items() if name in names) or "none"
 
 
+def not_held_line(word: str) -> str:
+    """The line that passes over the --network word `word`, which names no
+    network of the table: this agent runs the PoX 2.0 networks, the 3.8
+    line of the agent the PoX 1.0 ones."""
+    return (f"{word} is no network of this agent, which runs the PoX 2.0 networks "
+            f"({', '.join(available_networks())}); the 3.8 line of the agent runs the PoX 1.0 networks. "
+            f"{word} is passed over")
+
+
 def check_trustedzone_names(network_config) -> None:
     """An -unsafe network's trustedzones all end in -unsafe and no other
     network's does, so a CAS-less trustedzone runs only where it was chosen."""
@@ -969,15 +978,10 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
         for word, name in zip(given, lower_networks):
             if word != name and (name in given or name in selected_networks):
                 continue
+            if name not in AVAILABLE_NETWORKS:
+                logger.warning(not_held_line(word))
+                continue
             selected_networks.append(name)
-        # Validate selected networks
-        invalid_networks = set(selected_networks) - set(AVAILABLE_NETWORKS)
-        if invalid_networks:
-            parser.error(
-                f"Invalid network(s) specified: {', '.join(invalid_networks)}. "
-                f"Available networks are: {', '.join(AVAILABLE_NETWORKS)}. "
-                f"Generation words: {generation_words_text(AVAILABLE_NETWORKS)}."
-           )
 
     def load(network_suffix):
         """The NetworkConfig of `network_suffix`: a field of RELEASE_FIELDS

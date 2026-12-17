@@ -2,8 +2,8 @@
 one pin cache object of its file (ListCacheWithTimestamp.shared), and the
 handle's Storage keeps that object as its cache. Two replication-only
 handles of one network are built through __init__, with stand-ins for the
-arguments, the chain client and the key, the hardware probe, the probe of
-the PoX's generation, the node's UUID file and Storage, and the network's
+arguments, the chain client and the key, the hardware probe, the binding of
+the PoX, the node's UUID file and Storage, and the network's
 folder under tmp_path: no RPC, no key, no Kubo, no file of the repository
 written. The same on Windows and on POSIX."""
 import importlib.util
@@ -71,12 +71,11 @@ def test_every_handle_of_a_network_holds_the_one_pin_cache_of_its_file_and_its_s
         return made
 
     def bind(node):
-        node._EtnyPoXNode__pox_is_20 = False
         node._EtnyPoXNode__reader = node._EtnyPoXNode__pricing = node._EtnyPoXNode__broker = None
-        node._EtnyPoXNode__token = node._EtnyPoXNode__fee_percents = None
+        node._EtnyPoXNode__token = None
 
     monkeypatch.setattr(agent.EtnyPoXNode, "parse_arguments", lambda node, arguments, parser: None)
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__bind_pox_generation", bind)
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__bind_pox", bind)
     monkeypatch.setattr(agent, "Web3", Web3)
     monkeypatch.setattr(agent.Account, "from_key", staticmethod(lambda key: SimpleNamespace(address=ADDRESS)))
     monkeypatch.setattr(agent, "get_node_geo", lambda: "geo")

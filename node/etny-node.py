@@ -600,8 +600,6 @@ class EtnyPoXNode:
     # The network's PoX 2.0 matching (matching_node.MatchingNode), None on a
     # network without it (__bind_matching).
     __matching = None
-    # Whether the network's pricing names a PoxMatching (__bind_matching).
-    __matching_network = False
     # The offer figures last logged as below what the PoX admits
     # (__dp_request_held), None while they are not.
     __offer_figures_logged = None
@@ -704,11 +702,22 @@ class EtnyPoXNode:
 
             self.__acct = Account.from_key(self.__privatekey)
             self.__address = self.__acct.address
-            self.__etny = self.__w3.eth.contract(
-                address=self.__w3.to_checksum_address(self.__network_config.contract_address),
-                abi=self.__contract_abi
-            )
+        except Exception as e:
+            logger.info(f"Error: {e}")
+            raise Exception(e)
 
+        # The PoX is bound before anything else is read or sent: a network
+        # whose table names no PoX of the release is passed over
+        # (pox20.NotRelease, which process_network takes).
+        if not self.__network_config.contract_address:
+            raise pox20.NotRelease("is not named: networks.ini holds no CONTRACT_ADDRESS for this network")
+        self.__etny = self.__w3.eth.contract(
+            address=self.__w3.to_checksum_address(self.__network_config.contract_address),
+            abi=self.__contract_abi
+        )
+        self.__bind_pox()
+
+        try:
             balance = self.__w3.eth.get_balance(self.__address)
 
             # A replication-only handle sends no transactions and does not wait
@@ -788,12 +797,10 @@ class EtnyPoXNode:
             self.__esr = None
             logger.warning(f"Could not initialise the Enclave State Registry: {e}")
 
-        self.__bind_pox_generation()
         # The SCONE_QUEUES count of the composes the agent writes for this
         # network (__write_order_compose).
-        logger.info("SCONE queues for the enclaves: "
-                    f"{scone_queues(self.__number_of_cpus, legacy=not self.__pox_is_20)} "
-                    f"({self.__number_of_cpus} CPUs, pox={'2.0' if self.__pox_is_20 else 'legacy'})")
+        logger.info(f"SCONE queues for the enclaves: {scone_queues(self.__number_of_cpus)} "
+                    f"({self.__number_of_cpus} CPUs)")
 
         # ethernity-cas SessionRegistry -- same wiring pattern as the ESR
         # above: resolved per network, and never allowed to stop the node.
@@ -2970,19 +2977,18 @@ class EtnyPoXNode:
                     time.sleep(self.__network_config.rpc_delay/1000)
                     req = DPRequest(self.__etny.caller()._getDPRequest(req_id))
                     if req.status == RequestStatus.AVAILABLE:
-                        if self.__pox_is_20:
-                            # The request's terms (utils.resume_admits): one
-                            # added through a legacy call has none and is
-                            # replaced; one about to expire is refreshed first.
-                            terms = dp_terms(self.__etny.caller().dpTerms(req_id))
-                            action = resume_admits(terms, time.time())
-                            if action == 'cancel':
-                                logger.info(f"DP Request {req_id} has no terms on the 2.0 contract; cancelled, a new one follows")
-                                self.cancel_dp_request(req_id)
-                                self.dpreq_cache.add(req_id)
-                                continue
-                            if action == 'refresh':
-                                self.__refresh_dp_request(req_id, terms)
+                        # The request's terms (utils.resume_admits): one
+                        # added without terms is replaced; one about to
+                        # expire is refreshed first.
+                        terms = dp_terms(self.__etny.caller().dpTerms(req_id))
+                        action = resume_admits(terms, time.time())
+                        if action == 'cancel':
+                            logger.info(f"DP Request {req_id} has no terms on the 2.0 contract; cancelled, a new one follows")
+                            self.cancel_dp_request(req_id)
+                            self.dpreq_cache.add(req_id)
+                            continue
+                        if action == 'refresh':
+                            self.__refresh_dp_request(req_id, terms)
                         logger.info(f"DP Request {req_id} resumed. Unlocking the value of decentralization. ")
                         self.__adopt_dp_request(req_id, None)
                         self.process_dp_request()
@@ -3000,22 +3006,18 @@ class EtnyPoXNode:
     def __advertised_record(self):
         """(image, record) of the capability record this node's DP request
         carries (capability.RecordStore.advertised: the newest among the
-        runnable trustedzones' admitted records), None without one and on a
-        legacy contract, whose requests carry no capability keys."""
-        if not self.__pox_is_20:
-            return None
+        runnable trustedzones' admitted records), None without one."""
         return self.__record_store.advertised(self.__runnable_trustedzones(), time.time())
 
     def __advertised_bench(self, record):
         """The bench record this node's DP request carries beside the
-        trustedzone record `record` (MATCHING-SYNC-PLAN.md B04; OD1 A): on a
-        network whose pricing names a PoxMatching, the stored bench record
-        (bench_record.BenchStore) younger than CU_TTL_SECONDS whose share and
-        floor checks pass beside `record`'s GFLOPS (bench_record.share_holds);
-        None otherwise, and always without `record` (a request never carries
-        the bench record alone). A want of one on such a network is logged
-        once until one is carried."""
-        if not self.__matching_network or record is None:
+        trustedzone record `record` (MATCHING-SYNC-PLAN.md B04; OD1 A): the
+        stored bench record (bench_record.BenchStore) younger than
+        CU_TTL_SECONDS whose share and floor checks pass beside `record`'s
+        GFLOPS (bench_record.share_holds); None otherwise, and always without
+        `record` (a request never carries the bench record alone). A want of
+        one is logged once until one is carried."""
+        if record is None:
             return None
         bench = self.__bench_store.record(time.time())
         if bench is not None and not bench_record.share_holds(bench, record['gflops']):
@@ -3110,7 +3112,7 @@ class EtnyPoXNode:
         if gflops and self.__broker is not None:
             gflops = broker.bounded_gflops(gflops, self.__accepted_handover())
         self.__offer_gflops_sent = gflops
-        tip = self.__current_tip(gflops) if self.__pox_is_20 else 0
+        tip = self.__current_tip(gflops)
         # On a network with matching the offer states the node's enclave
         # memory and EPC above its GFLOPS (7.24, D146, D167, D191): the
         # largest listed size the bench record states, the operator's setting
@@ -3136,11 +3138,11 @@ class EtnyPoXNode:
             self.__offer_epc_sent = capability.offer_epc_units(units, self.__network_config.epc_mib,
                                                                self.__offer_epc.refused(key))
             argument = matching_rules.gflops_argument(gflops, self.__offer_enclave_memory_sent, self.__offer_epc_sent)
-        return dp_request_arguments(not self.__pox_is_20, resources, self.__duration, self.__price, argument, tip,
+        return dp_request_arguments(False, resources, self.__duration, self.__price, argument, tip,
                                     self.__uuid,
                                     capability.metadata3(self.__node_geo, record) + bench_record.metadata3_keys(bench),
                                     self.__dp_metadata4(advertised) + bench_record.metadata4_keys(bench),
-                                    epc_forms=self.__pox_epc_forms)
+                                    epc_forms=True)
 
     def __offer_figures(self, bench):
         """The memory and storage of the offer on a network with matching
@@ -3178,9 +3180,7 @@ class EtnyPoXNode:
         replaces the request when a record is advertised."""
         self.__dprequest = req_id
         self.__cancel_scan_from = block
-        self.__dprequest_record_key = None
-        if self.__pox_is_20:
-            self.__dprequest_record_key = self.__dp_request_record_key(req_id)
+        self.__dprequest_record_key = self.__dp_request_record_key(req_id)
 
     def __dp_request_from_receipt(self, receipt):
         """Makes the DP request a confirmed add receipt created this node's
@@ -3210,7 +3210,7 @@ class EtnyPoXNode:
         adds), once per process start: the contract has no getter for it. The
         call is simulated, sent and awaited; a failure propagates and the
         setting is tried again before the next request."""
-        if not self.__pox_is_20 or self.__broker is None or self.__accepts_reserved_set:
+        if self.__broker is None or self.__accepts_reserved_set:
             return
         accepts = bool(self.__network_config.accept_reserved)
         fn = self.__etny.functions.setAcceptsReserved(accepts)
@@ -3267,8 +3267,8 @@ class EtnyPoXNode:
         hold keeps it back); the loop then ends, so the return is (True,
         terms). A request whose refresh is due is refreshed
         (__refresh_dp_request). Returns (False, terms) otherwise, terms None
-        on a legacy contract or when the read failed."""
-        if not self.__pox_is_20 or not has_standing_dp_request(self.__dprequest):
+        when the read failed."""
+        if not has_standing_dp_request(self.__dprequest):
             return False, None
         logger = self.logger
         try:
@@ -3320,7 +3320,7 @@ class EtnyPoXNode:
         2.0 contract, while this node's current DP request is AVAILABLE and
         its refresh is due, it is refreshed; nothing is read for a request an
         order holds. A read that fails is logged at debug."""
-        if not self.__pox_is_20 or not has_standing_dp_request(self.__dprequest):
+        if not has_standing_dp_request(self.__dprequest):
             return
         try:
             request = DPRequest(self.__etny.caller()._getDPRequest(self.__dprequest))
@@ -3543,7 +3543,7 @@ class EtnyPoXNode:
         started reservations are kept in broker_cursor.json, whose
         'broker_events' cursor passes their logs, so a process start finds
         them."""
-        if self.__broker is None or not self.__pox_is_20:
+        if self.__broker is None:
             return sent
         logger = self.logger
         cursor = self.__scan_cursor('broker_events')
@@ -3739,8 +3739,7 @@ class EtnyPoXNode:
         a network with matching the approval of the node's claim is such a
         PROCESSING order: the node holds no task slot waiting for it and runs
         it when it appears (7.7)."""
-        if (not self.__pox_is_20 or (self.__broker is None and self.__matching is None)
-                or not has_standing_dp_request(self.__dprequest)):
+        if (self.__broker is None and self.__matching is None) or not has_standing_dp_request(self.__dprequest):
             return False
         logger = self.logger
         try:
@@ -3870,8 +3869,6 @@ class EtnyPoXNode:
         tick at every pass. Returns whether the standing request was
         cancelled; a scan the RPC does not answer returns False and keeps
         the cursor."""
-        if not self.__pox_is_20:
-            return False
         start = self.__scan_cursor('dp_request_cancelled')
         if start is None:
             start = self.__cancel_scan_from
@@ -4011,12 +4008,10 @@ class EtnyPoXNode:
         it (__advertised_bench, which logs it): the validators judge its
         storage against 0 there (reason 11), so the request waits for the
         probe's record."""
-        if not self.__pox_is_20:
-            return False
         if self.__matching is not None:
             advertised = self.__advertised_record()
             bench = self.__advertised_bench(advertised[1] if advertised else None)
-            if advertised is not None and bench is None and self.__matching_network:
+            if advertised is not None and bench is None:
                 return True
             figures = self.__offer_figures(bench)
             short = min(figures) < offer_shape.OFFER_RESOURCE_MIN
@@ -4523,10 +4518,8 @@ class EtnyPoXNode:
         # The challenge's stored bytes, nothing trimmed, cut or changed, are
         # the value of ETNY_CLIENT_CHALLENGE in the order's .env only where
         # they hold clause 1 of the validators' form of a stored challenge
-        # and the request names them by their raw CIDv1, or, on
-        # a network that is not PoX 2.0, by the CIDv0 of one chunk runner
-        # releases before 2026-10-01 name it by (utils.order_challenge). Any
-        # other bytes, and bytes named by another CID, close the order with a
+        # and the request names them by their raw CIDv1
+        # (utils.order_challenge). Any other bytes, and bytes named by another CID, close the order with a
         # refusal, as the check of the request's strings above closes one,
         # before the image tree, the compose, the code or the input is
         # fetched and before the object store or docker is asked anything for
@@ -4540,7 +4533,7 @@ class EtnyPoXNode:
         except OSError as e:
             logger.warning(f"Order {order_id}: its challenge {challenge_file} is not read ({e})")
             read_error = e
-        challenge_content, refusal = order_challenge(stored, challenge_hash, read_error, cidv0=not self.__pox_is_20)
+        challenge_content, refusal = order_challenge(stored, challenge_hash, read_error)
         if refusal:
             logger.error(f"Refusing order {order_id}: {refusal}")
             self.add_result_to_order(order_id, f"[Warn] Order refused by the node: {refusal}")
@@ -4568,13 +4561,11 @@ class EtnyPoXNode:
                     limit=limits['code']))], fetch_passed, limits, fetch_deadline):
             return
 
-        # The start's deadline: on a PoX 2.0 network the order's one
-        # deadline, on any other ORDER_START_SECONDS from the end of the
-        # fetches (__order_start_deadline). It bounds the object store's
-        # start and calls, the chain reads below, the registry image's pull
-        # and every docker command of the start; the order closes when it
-        # passes in any of them.
-        start_deadline = fetch_deadline if self.__pox_is_20 else self.__order_start_deadline(time.monotonic())
+        # The start's deadline is the order's one deadline. It bounds the
+        # object store's start and calls, the chain reads below, the
+        # registry image's pull and every docker command of the start; the
+        # order closes when it passes in any of them.
+        start_deadline = fetch_deadline
         start_passed = f"the enclave environment did not start within {ORDER_START_SECONDS} s"
 
         payload_file = f'{self.cache_config.base_path}/{payload_hash}'
@@ -4926,7 +4917,7 @@ class EtnyPoXNode:
                  'fence_scanned_to': None,
                  # supervise sent, and the earliest time of its next try.
                  'supervised': False, 'supervise_after': 0}
-        if self.__broker is not None and self.__pox_is_20:
+        if self.__broker is not None:
             try:
                 found, reservation = read_within(lambda: self.__broker.caller().orderReservation(int(order_id)),
                                                  deadline, "the read of the order's reservation")
@@ -5341,7 +5332,7 @@ class EtnyPoXNode:
         registry = self.__image_registry.caller()
         certs = replay.registry_certificates(registry.trustedZoneVersionsHash,
                                              registry.getTrustedZoneImageCertPublicKey, predecessor['trustedzone'])
-        wallet = replay.attested_wallet(wallet_values, predecessor['order'], certs, self.__matching_network)
+        wallet = replay.attested_wallet(wallet_values, predecessor['order'], certs, True)
         rows = replay.replay_set(predecessor['order'], input_values, output_rows, wallet, replay.first_late_row(logs))
         logger.info(f"Order {order_id}: predecessor {predecessor['order']} at block {at_block}: {len(input_values)} input "
                     f"row(s), {len(output_rows)} output row(s), wallet {wallet or 'unattested'}, {len(rows)} to replay")
@@ -5484,11 +5475,9 @@ class EtnyPoXNode:
             self.logger.info(f"Order {order_id}: supervise({reservation}) failed ({e})")
 
     def __order_placed_at_on_chain(self, order_id):
-        """The placement time the 2.0 PoX recorded for `order_id`
-        (orderPlacedAt); 0 on a legacy PoX, for an order it did not record
-        and when the read fails."""
-        if not self.__pox_is_20:
-            return 0
+        """The placement time the PoX recorded for `order_id`
+        (orderPlacedAt); 0 for an order it did not record and when the read
+        fails."""
         try:
             return int(self.__etny.caller().orderPlacedAt(int(order_id)))
         except Exception as e:
@@ -5496,12 +5485,9 @@ class EtnyPoXNode:
             return 0
 
     def __read_order_terms(self, order_id, deadline=None):
-        """gas_ledger.order_terms of orderTerms(order_id) on a 2.0 PoX; None
-        on legacy, for an order without terms, and when the read fails or
-        does not answer by `deadline` (time.monotonic(), None for none;
-        utils.read_within)."""
-        if not self.__pox_is_20:
-            return None
+        """gas_ledger.order_terms of orderTerms(order_id); None for an order
+        without terms, and when the read fails or does not answer by
+        `deadline` (time.monotonic(), None for none; utils.read_within)."""
         try:
             return gas_ledger.order_terms(read_within(lambda: self.__etny.caller().orderTerms(int(order_id)),
                                                       deadline, "the read of the order's terms"))
@@ -5696,29 +5682,26 @@ class EtnyPoXNode:
     def __order_start_deadline(self, begun):
         """The time.monotonic() value by which an environment's start counted
         from `begun` ends: `begun` plus ORDER_START_SECONDS, the start
-        time-out a PoX 2.0 order carries where no parameter set is in force. An
-        integration test and an order on a network that is not PoX 2.0 count
-        it from the end of their fetches (__run_integration_test,
-        __run_order)."""
+        time-out a PoX 2.0 order carries where no parameter set is in force.
+        An integration test and the memory probe count it from the end of
+        their fetches (__run_integration_test, __run_probe)."""
         return begun + ORDER_START_SECONDS
 
     def __order_begun(self, order_id):
-        """The time.monotonic() value an order's deadline counts from. On a
-        PoX 2.0 network, for the run that sends the order's started row
-        (one of an order whose row is not recorded: no
-        orders/<id>/started_row where the run begins), the order's approval
-        on chain less STARTED_ROW_MARGIN_SECONDS: the approval's time read
-        from the PoX (orderApprovedAt, within APPROVAL_READ_SECONDS) and set
-        on this node's clock (time.time()), never later than now. A row sent whose receipt this node did not
-        record is not recorded, and its run counts from the approval. A run
-        of an order whose started row is recorded (one that takes the order
-        up again after a restart of the process, or after a send of its
-        result that did not confirm) counts from its own begin, with no
-        margin. Where the approval's read does not answer, or answers 0, and
-        on every other network: now, the run's begin."""
+        """The time.monotonic() value an order's deadline counts from. For
+        the run that sends the order's started row (one of an order whose
+        row is not recorded: no orders/<id>/started_row where the run
+        begins), the order's approval on chain less
+        STARTED_ROW_MARGIN_SECONDS: the approval's time read from the PoX
+        (orderApprovedAt, within APPROVAL_READ_SECONDS) and set on this
+        node's clock (time.time()), never later than now. A row sent whose
+        receipt this node did not record is not recorded, and its run counts
+        from the approval. A run of an order whose started row is recorded
+        (one that takes the order up again after a restart of the process,
+        or after a send of its result that did not confirm) counts from its
+        own begin, with no margin. Where the approval's read does not
+        answer, or answers 0: now, the run's begin."""
         now = time.monotonic()
-        if not self.__pox_is_20:
-            return now
         if os.path.exists(self.order_path(order_id, 'started_row')):
             self.logger.info(f"Order {order_id}: its started row is recorded; its deadline counts from this run's "
                              f"begin")
@@ -5736,48 +5719,40 @@ class EtnyPoXNode:
 
     def __fetch_deadline(self, begun):
         """(deadline, text) of the fetches of an order begun at `begun`
-        (time.monotonic()): on a PoX 2.0 network, told by its PoX answering
-        pricingVersion() when the handle was built (__bind_pox_generation),
-        the order's one deadline, `begun` plus ORDER_START_SECONDS, which
-        bounds every step up to the enclaves' start; on every other network
-        `begun` plus ORDER_FETCH_SECONDS. `text` is what the order closes
-        with where a fetch ends at the deadline, with no ':'."""
-        if self.__pox_is_20:
-            return begun + ORDER_START_SECONDS, f"the enclave environment did not start within {ORDER_START_SECONDS} s"
-        return begun + ORDER_FETCH_SECONDS, f"the order's files were not fetched within {ORDER_FETCH_SECONDS} s"
+        (time.monotonic()): the order's one deadline, `begun` plus
+        ORDER_START_SECONDS, which bounds every step up to the enclaves'
+        start. `text` is what the order closes with where a fetch ends at the
+        deadline, with no ':'."""
+        return begun + ORDER_START_SECONDS, f"the enclave environment did not start within {ORDER_START_SECONDS} s"
 
     def __object_bound(self):
         """The bound in bytes of each of an order's objects that is no
         challenge, compose or image tree (its result.txt, a state object, a
-        session's output and a session's input): ORDER_DATA_MAX_BYTES on a
-        PoX 2.0 network; None where the network has none."""
-        return ORDER_DATA_MAX_BYTES if self.__pox_is_20 else None
+        session's output and a session's input): ORDER_DATA_MAX_BYTES."""
+        return ORDER_DATA_MAX_BYTES
 
     def __order_limits(self):
         """{object: utils.FetchLimit or None} of an order's gets, each bound
         counted on the bytes a get writes: the challenge CHALLENGE_MAX_BYTES
         and one (utils.order_challenge refuses a longer one by its own
         text), the compose compose_form.COMPOSE_MAX_BYTES and one (the
-        form's size rule refuses a longer one). On a PoX 2.0 network the
-        image tree ORDER_TREE_MAX_BYTES, which also bounds the size its root
-        states (FetchLimit `stated`: Kubo's files/stat of the root, read
-        before the tree's first get), and the code and the input together
+        form's size rule refuses a longer one), the image tree
+        ORDER_TREE_MAX_BYTES, which also bounds the size its root states
+        (FetchLimit `stated`: Kubo's files/stat of the root, read before the
+        tree's first get), and the code and the input together
         ORDER_DATA_MAX_BYTES (one FetchLimit under 'code' and 'input', which
-        one fetch of both takes). The tree, the code and the input are None
-        where the network has none."""
+        one fetch of both takes)."""
         limits = {
             'challenge': FetchLimit(CHALLENGE_MAX_BYTES + 1, f"its challenge (metadata1 field 4) holds more than "
                                                              f"{CHALLENGE_MAX_BYTES + 1} bytes"),
             'compose': FetchLimit(compose_form.COMPOSE_MAX_BYTES + 1, f"its compose (metadata1 field 3) holds more "
                                                                       f"than {compose_form.COMPOSE_MAX_BYTES + 1} bytes"),
-            'tree': None, 'code': None, 'input': None,
+            'tree': FetchLimit(ORDER_TREE_MAX_BYTES, f"its image tree (metadata1 field 1) holds more than "
+                                                     f"{ORDER_TREE_MAX_BYTES} bytes", stated=True),
         }
-        if self.__pox_is_20:
-            limits['tree'] = FetchLimit(ORDER_TREE_MAX_BYTES, f"its image tree (metadata1 field 1) holds more than "
-                                                              f"{ORDER_TREE_MAX_BYTES} bytes", stated=True)
-            limits['code'] = limits['input'] = FetchLimit(
-                ORDER_DATA_MAX_BYTES, f"its code (metadata2 field 1) and input (metadata3 field 1) hold more than "
-                                      f"{ORDER_DATA_MAX_BYTES} bytes together")
+        limits['code'] = limits['input'] = FetchLimit(
+            ORDER_DATA_MAX_BYTES, f"its code (metadata2 field 1) and input (metadata3 field 1) hold more than "
+                                  f"{ORDER_DATA_MAX_BYTES} bytes together")
         return limits
 
     @staticmethod
@@ -7099,11 +7074,8 @@ class EtnyPoXNode:
                 time.sleep(RESULT_SEND_RETRY_SECONDS)
 
     def __order_recorded(self, order_id):
-        """Whether the 2.0 PoX recorded `order_id` (orderReport.recorded):
-        False on legacy and when the read fails, which sends the legacy
-        call."""
-        if not self.__pox_is_20:
-            return False
+        """Whether the PoX recorded `order_id` (orderReport.recorded): False
+        when the read fails, which sends the legacy call."""
         try:
             return bool(self.__etny.caller().orderReport(int(order_id))[1])
         except Exception as e:
@@ -7373,8 +7345,7 @@ class EtnyPoXNode:
             else:
                 self.logger.warning(f"The CAS resolved from chain (validator {resolved['address']}) is no address of "
                                     f"the form; the compose's address stands")
-        text = compose_form.compose_file_text(
-            compose, scone_queues(self.__number_of_cpus, legacy=not self.__pox_is_20), cas_address)
+        text = compose_form.compose_file_text(compose, scone_queues(self.__number_of_cpus), cas_address)
         self.order_docker_compose_file = self.order_path(order_id, 'docker-compose.yml')
         os.makedirs(os.path.dirname(self.order_docker_compose_file), exist_ok=True)
         with open(self.order_docker_compose_file, 'w', newline='\n') as fh:
@@ -8495,106 +8466,72 @@ class EtnyPoXNode:
         if previous != current:
             marker.write_text(current)
 
-    def __bind_pox_generation(self):
-        """Probes the protocol contract for pricingVersion() and binds the 2.0
-        handles when it answers: the reader, the pricing, the broker and its
-        token (pox20.chain_handles), None each for a zero address. A legacy
-        contract, told by the probe's revert alone (pox20.pox_generation),
-        leaves every handle None and the generation legacy. The probe and
-        the address reads are each tried ten times, three seconds apart, on
-        an RPC failure and, for the probe, on an answer that does not decode;
-        past that a node handle raises, and serves no order, as the
-        balance read in __init__ does, and a replication-only handle takes
-        the contract as legacy and logs the failed step. Bound to the
-        contract the handle is built on (a changed contract address builds a
-        new handle). A replication-only handle makes the probe and the
-        address reads (its intake and its template replication read the
-        broker), reads no fee percents (it judges no DO request) and sends
-        nothing. A 2.0 PoX's VERSION() is read once (pox20.pox_version): the
-        add form of the DP request and doStamp's arity follow it
-        (pox20.takes_epc_forms)."""
+    def __bind_pox(self):
+        """Binds the PoX of this network's table and the contracts it names
+        (pox20.release_addresses): the reader, the pricing, the reservation
+        broker (None where the PoX names none) and the token, each under its
+        ABI, the approvals contract's address, and, on a handle that is not
+        replication-only, matching on the matching contract the PoX names
+        (__bind_matching). Raises pox20.NotRelease where the PoX is not the
+        release's, after the reads that tell it and before any other. The
+        reads are tried ten times, three seconds apart, on an RPC failure;
+        past that the handle raises. Bound to the contract the handle is
+        built on (a changed contract address builds a new handle)."""
         logger = self.logger
         address = self.__etny.address
-        self.__pox_is_20 = False
-        self.__pox_version = ''
-        self.__pox_epc_forms = False
-        self.__reader = self.__pricing = self.__broker = self.__token = None
         self.__matching = None
-        # Whether the pricing names a PoxMatching (matching() not zero): the
-        # network kind of the record forms' admission (pox-smart-contract-litvm
-        # 2f600f6 spec/capability-record.json admission, reserved-prefixes.json
-        # statementForm.cutRule), set by __bind_matching.
-        self.__matching_network = False
-        # (NETWORK_FEE_PERCENT, VALIDATOR_FEE_PERCENT) of a 2.0 contract, the
-        # legacy DO requests' fee-inclusive compare; None on a replication-only
-        # handle.
-        self.__fee_percents = None
-        percents = None
-        step = 'pricingVersion probe'
-        answered, is_20 = retry(pox20.pox_generation, self.__etny.functions.pricingVersion().call, attempts=10, delay=3)
-        if answered and is_20:
-            abis = {}
-            for name, path in (('reader', config.reader_abi_filepath), ('pricing', config.pricing_abi_filepath),
-                               ('broker', config.broker_abi_filepath), ('erc20', config.erc20_abi_filepath)):
-                with open(path) as f:
-                    abis[name] = f.read()
-            step = 'readerAddress, pricingAddress, reservationBrokerAddress and token reads'
-            answered, handles = retry(pox20.chain_handles, self.__etny, self.__w3, abis, attempts=10, delay=3)
-            if answered:
-                step = 'VERSION read'
-                answered, version = retry(pox20.pox_version, self.__etny.functions.VERSION().call, attempts=10,
-                                          delay=3)
-            if answered and not self.__replication_only:
-                step = 'NETWORK_FEE_PERCENT and VALIDATOR_FEE_PERCENT reads'
-                answered, percents = retry(self.__read_fee_percents, attempts=10, delay=3)
-            if answered:
-                self.__pox_is_20 = True
-                self.__pox_version = version
-                self.__pox_epc_forms = pox20.takes_epc_forms(version)
-                self.__reader = handles['reader']
-                self.__pricing = handles['pricing']
-                self.__broker = handles['broker']
-                self.__token = handles['token']
-                self.__fee_percents = percents
-        if not answered:
-            if not self.__replication_only:
-                raise Exception(f"Protocol contract {address}: the {step} failed on the RPC")
-            logger.warning(f"Protocol contract {address}: the {step} failed on the RPC; taken as legacy")
-        if self.__pox_is_20:
-            named = {name: handle.address for name, handle in
-                     (('reader', self.__reader), ('pricing', self.__pricing),
-                      ('broker', self.__broker), ('token', self.__token)) if handle is not None}
-            fees = (f" fees=network {self.__fee_percents[0]}% validator {self.__fee_percents[1]}%"
-                    if self.__fee_percents is not None else "")
-            logger.info(f"Protocol contract {address}: pox=2.0 version={self.__pox_version or 'none'} "
-                        + ' '.join(f"{name}={value}" for name, value in named.items()) + fees)
-            if self.__reader is None and not self.__replication_only:
-                logger.info(f"Protocol contract {address}: no reader; the DO requests are compared as on a legacy contract")
-            if not self.__replication_only and self.__pricing is not None:
-                self.__bind_matching()
-        else:
-            logger.info(f"Protocol contract {address}: pox=legacy")
 
-    def __bind_matching(self):
-        """Binds PoX 2.0 matching (MATCHING-DESIGN.md section 7) when the
-        pricing names a matching contract and that contract's reader() names
-        its PoxMatchReader: a matching_node.MatchingNode over PoxMatching,
-        the reader and the PoX, sending through __matching_transact. A
-        pricing that answers no matching() (one from before matching), and
-        the zero address, leave the network without matching, served as
-        today; a matching contract whose reader() is the zero address (its
-        owner has not written it) is logged and leaves it so too. Each read
-        is tried ten times, three seconds apart; past that the handle
-        raises."""
-        logger = self.logger
-        pointer = self.__w3.eth.contract(address=self.__pricing.address, abi=matching_node.POINTER_ABI)
-        answered, address = retry(self.__matching_pointer, pointer, attempts=10, delay=3)
+        def read():
+            try:
+                return pox20.release_addresses(self.__w3, self.__etny)
+            except pox20.NotRelease as answer:
+                return answer
+
+        answered, named = retry(read, attempts=10, delay=3)
         if not answered:
-            raise Exception(f"Pricing {self.__pricing.address}: the matching() read failed on the RPC")
-        if address is None or int(address, 16) == 0:
-            logger.info(f"Pricing {self.__pricing.address}: no matching contract; requests are placed as today")
-            return
-        self.__matching_network = True
+            raise Exception(f"Protocol contract {address}: its VERSION() and the contracts it names were not read on "
+                            f"the RPC")
+        if isinstance(named, pox20.NotRelease):
+            raise named
+        abis = {}
+        for name, path in (('reader', config.reader_abi_filepath), ('pricing', config.pricing_abi_filepath),
+                           ('broker', config.broker_abi_filepath), ('token', config.erc20_abi_filepath)):
+            with open(path) as f:
+                abis[name] = f.read()
+        self.__reader = pox20.bind(self.__w3, named['reader'], abis['reader'])
+        self.__pricing = pox20.bind(self.__w3, named['pricing'], abis['pricing'])
+        self.__broker = pox20.bind(self.__w3, named['broker'], abis['broker'])
+        self.__token = pox20.bind(self.__w3, named['token'], abis['token'])
+        self.__approvals_address = named['approvals']
+        # (NETWORK_FEE_PERCENT, VALIDATOR_FEE_PERCENT), the fee-inclusive
+        # compare of the DO requests without terms; None on a
+        # replication-only handle.
+        self.__fee_percents = None
+        if not self.__replication_only:
+            answered, self.__fee_percents = retry(self.__read_fee_percents, attempts=10, delay=3)
+            if not answered:
+                raise Exception(f"Protocol contract {address}: NETWORK_FEE_PERCENT and VALIDATOR_FEE_PERCENT were not "
+                                f"read on the RPC")
+        logger.info(f"Protocol contract {address}: VERSION() {pox20.RELEASE_VERSION} "
+                    + ' '.join(f"{name}={value}" for name, value in named.items()))
+        if not self.__replication_only:
+            self.__bind_matching(named['matching'])
+
+    def __read_fee_percents(self):
+        """(NETWORK_FEE_PERCENT, VALIDATOR_FEE_PERCENT) of the PoX."""
+        return (int(self.__etny.functions.NETWORK_FEE_PERCENT().call()),
+                int(self.__etny.functions.VALIDATOR_FEE_PERCENT().call()))
+
+    def __bind_matching(self, address):
+        """Binds PoX 2.0 matching (MATCHING-DESIGN.md section 7) on the
+        matching contract `address` the PoX names, where that contract's
+        reader() names its PoxMatchReader: a matching_node.MatchingNode over
+        PoxMatching, the reader and the PoX, sending through
+        __matching_transact. A matching contract whose reader() is the zero
+        address (its owner has not written it) is logged and leaves the
+        network without matching. The read is tried ten times, three seconds
+        apart; past that the handle raises."""
+        logger = self.logger
         with open(config.matching_abi_filepath) as f:
             matching_abi = f.read()
         with open(config.match_reader_abi_filepath) as f:
@@ -8604,14 +8541,13 @@ class EtnyPoXNode:
         if not answered:
             raise Exception(f"PoxMatching {address}: the reader() read failed on the RPC")
         if int(reader_address, 16) == 0:
-            logger.warning(f"Pricing {self.__pricing.address} names the matching contract {address}, whose reader() "
-                           f"names no reader: requests are placed as today and no heartbeat is sent to PoxMatching")
+            logger.warning(f"The PoX names the matching contract {address}, whose reader() names no reader: no "
+                           f"heartbeat is sent to PoxMatching")
             return
         chain = matching_node.ChainAdapter(
             self.__w3, matching_contract,
             self.__w3.eth.contract(address=self.__w3.to_checksum_address(reader_address), abi=reader_abi),
-            self.__etny, self.__address, self.__matching_transact, self.__network_config.logs_chunk_blocks,
-            self.__pox_epc_forms)
+            self.__etny, self.__address, self.__matching_transact, self.__network_config.logs_chunk_blocks)
         settings = matching_node.Settings(
             self.__network_config.claim_ahead_blocks, self.__network_config.claim_spread_nodes,
             self.__network_config.claim_stand_limit, self.__network_config.claim_hold_back,
@@ -8624,15 +8560,6 @@ class EtnyPoXNode:
         # When the idle tick last ran the corrections, the skips and the proofs.
         self.__matching_duties_at = 0.0
         logger.info(f"Protocol contract {self.__etny.address}: matching={address} match_reader={reader_address}")
-
-    @staticmethod
-    def __matching_pointer(pointer):
-        """The pricing's matching() address, None for a pricing that has no
-        such function."""
-        try:
-            return pointer.functions.matching().call()
-        except pox20.FUNCTION_ABSENT:
-            return None
 
     def __start_matching(self):
         """Starts matching on a network that has it: the slot length, the
@@ -8802,11 +8729,6 @@ class EtnyPoXNode:
             self.__matching.note_order_end(order_id, request_id, image, code, paid_class)
         except Exception as e:
             self.logger.warning(f"Matching: the end of order {order_id} was not noted ({e})")
-
-    def __read_fee_percents(self):
-        """(NETWORK_FEE_PERCENT, VALIDATOR_FEE_PERCENT) of the 2.0 contract."""
-        return (int(self.__etny.functions.NETWORK_FEE_PERCENT().call()),
-                int(self.__etny.functions.VALIDATOR_FEE_PERCENT().call()))
 
     def get_transaction_build(self, existing_nonce=None, fee_fields=None):
         """The transaction fields of this wallet's next transaction. On an
@@ -9445,7 +9367,7 @@ class EtnyPoXNode:
         if not staged:
             return
         one_by_one = st.pop('one_by_one', False)
-        if self.__pox_is_20 and len(staged) >= RELAY_BATCH_MIN and not one_by_one:
+        if len(staged) >= RELAY_BATCH_MIN and not one_by_one:
             label = f"output rows {staged[0][0]} to {staged[-1][0]}"
             outcome = self.__session_broadcast_rows(order_id, st, [(SESSION_OUTPUT_KEY, proof) for _, proof, _, _ in staged],
                                                     ledger, label, seqs=[(seq, names) for seq, _, _, names in staged])
@@ -10202,7 +10124,7 @@ class EtnyPoXNode:
                 time.time(), self.__network_config.chain_id, self.__network_config.contract_address, registry,
                 lambda address: read_within(lambda: self.__is_seated(address), deadline,
                                             "the read of the validator's seat"),
-                matching_network=self.__matching_network)
+                matching_network=True)
         except (Exception, DeadlinePassed) as e:
             record, reason = None, f"the validator seat could not be read ({e})"
         if record is None:
@@ -10234,7 +10156,7 @@ class EtnyPoXNode:
                     self.logger.info(f"The capability record of {image} reached CU_TTL_SECONDS; dropped")
                     self.__record_store.drop_record(image)
                 elif (entry.get('record') is not None
-                      and not capability.record_admitted_on(entry['record'], self.__matching_network)):
+                      and not capability.record_admitted_on(entry['record'], True)):
                     self.logger.info(f"The capability record of {image} is v1, which the pricing's PoxMatching does "
                                      f"not admit; dropped, and the integration test runs again")
                     self.__record_store.drop_record(image)
@@ -10307,15 +10229,13 @@ class EtnyPoXNode:
 
     def __probe_due(self, now, monotonic):
         """Whether the memory probe runs (MATCHING-SYNC-PLAN.md B02): on a
-        network whose pricing names a PoxMatching and that names a
-        ValidatorRegistry (our CAS gives the probe its key), with a probe
-        name set (config probe_image) and a trustedzone record advertised
-        (a bench record proves nothing beside none), while the stored bench
-        record is due (bench_record.BenchStore.remeasure_due: none, or its
-        re-measure margin reached) and the backoff after a run that admitted
-        none has passed."""
-        if not (self.__matching_network and self.__validator_registry_address()
-                and self.__network_config.probe_image):
+        network that names a ValidatorRegistry (our CAS gives the probe its
+        key), with a probe name set (config probe_image) and a trustedzone
+        record advertised (a bench record proves nothing beside none), while
+        the stored bench record is due (bench_record.BenchStore.remeasure_due:
+        none, or its re-measure margin reached) and the backoff after a run
+        that admitted none has passed."""
+        if not (self.__validator_registry_address() and self.__network_config.probe_image):
             return False
         if self.__advertised_record() is None or not self.__bench_store.remeasure_due(now):
             return False
@@ -10837,7 +10757,7 @@ class EtnyPoXNode:
                 logger.info('Skipping hearbeat on inactive network...');
                 return
 
-            logger.info(f"Calling hearbeat... pox={'2.0' if self.__pox_is_20 else 'legacy'}")
+            logger.info("Calling hearbeat...")
             params = [
                 "v" + config.version
             ]
@@ -10881,6 +10801,31 @@ class SGXDriver:
         except Exception as e:
             pass
 
+# How long after a read of a network's PoX that found no PoX of the release
+# the PoX is read again, in seconds: ten minutes, a chosen value.
+UNBOUND_READ_SECONDS = 600
+# What the last read of each network's PoX answered where it found no PoX of
+# the release, {network: text}, so that each answer is logged once.
+_unbound_said = {}
+_unbound_said_lock = threading.Lock()
+
+
+def say_unbound(network, answer):
+    """Logs one line naming `network` (a NetworkConfig) and `answer`, the
+    text of a pox20.NotRelease, where it is not the answer last logged for
+    the network; None, the PoX bound, forgets the last answer."""
+    with _unbound_said_lock:
+        if answer is None:
+            _unbound_said.pop(network.name, None)
+            return
+        if _unbound_said.get(network.name) == answer:
+            return
+        _unbound_said[network.name] = answer
+    where = f"at {network.contract_address}" if network.contract_address else "of this network"
+    logger.warning(f"[{network.name}] The PoX {where} {answer}; nothing is sent on this network, and its PoX is read "
+                   f"again every {UNBOUND_READ_SECONDS // 60} minutes")
+
+
 def answer_drained_handover_request(network_name):
     """A --handover request in the marker file of a network whose agent
     drains (a handover announced already) is answered refused."""
@@ -10916,14 +10861,22 @@ def process_network(network):
 
     app = None
     try:
-        try:
-            app = EtnyPoXNode(network)
-        except Exception:
-            # A handle that could not be built does not count in the
-            # unsafe-only rule; its next construction counts it again once
-            # past the gas wait.
-            forget_test_images(network.name)
-            raise
+        while app is None:
+            try:
+                app = EtnyPoXNode(network)
+            except pox20.NotRelease as answer:
+                # A PoX that is not the release's: nothing is sent on the
+                # network, and its PoX is read again.
+                say_unbound(network, str(answer))
+                if stop_event.wait(UNBOUND_READ_SECONDS):
+                    return
+            except Exception:
+                # A handle that could not be built does not count in the
+                # unsafe-only rule; its next construction counts it again once
+                # past the gas wait.
+                forget_test_images(network.name)
+                raise
+        say_unbound(network, None)
         app.cache_dp_requests()
         app.resume_pending_dp_requests()
         app.resume_available_dp_requests()
@@ -11388,6 +11341,9 @@ def start_esr_replication_for_network(network):
         while node is None:
             try:
                 node = EtnyPoXNode(network, replication_only=True)
+            except pox20.NotRelease as answer:
+                say_unbound(network, str(answer))
+                time.sleep(UNBOUND_READ_SECONDS)
             except Exception as e:
                 config.logger.warning(f"[esr-replication:{net_name}] could not start ({e}); trying again in {retry_in}s")
                 time.sleep(retry_in)
@@ -11560,11 +11516,18 @@ if __name__ == '__main__':
     args = config.parse_command_line(parser)
 
     try:
+        # The networks the command line names that the table holds; a word
+        # that names none is passed over with one line (config.parse_networks)
+        # and, with no network left, the process ends.
+        network_configs = config.parse_networks(args, parser, network_names)
+        if not network_configs:
+            logger.warning("No network of this agent is named; the agent ends")
+            sys.exit(0)
+
         if config.replication_only:
             # A mirror: no SGX driver, no enclave containers, no order loop.
             # Every configured network gets its replication thread, and the
             # payload intake when IPFS_INTAKE_BIND is set.
-            network_configs = config.parse_networks(args, parser, network_names)
             if config.ipfs_intake_bind:
                 import ipfs_intake
                 _payload_intake = ipfs_intake.PayloadIntake(
@@ -11588,7 +11551,6 @@ if __name__ == '__main__':
                 time.sleep(1)
 
         sgx = SGXDriver()
-        network_configs = config.parse_networks(args, parser, network_names)
 
         # Remove the enclave containers a previous run left, before any
         # network thread starts an order's enclaves.

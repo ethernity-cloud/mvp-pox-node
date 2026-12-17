@@ -8,9 +8,7 @@ argument before both (config.parse_networks); a variable or an argument
 that is no integer is refused.
 
 The loops run on an EtnyPoXNode built without __init__ whose chain records
-each read and send and whose sleeps are recorded, not slept; the loop of an
-idle node that reaches neither its stop nor its send ends at its SLEEPS_MAX-th
-sleep. On polygon_mainnet, a legacy PoX without an Enclave State Registry, a
+each read and whose sleeps are recorded, not slept. On polygon_mainnet, a legacy PoX without an Enclave State Registry, a
 CAS session registry or a broker, a round of run_esr_replication_loop reads
 the newest 200 orders for their results, the newest 200 DO requests and 200
 orders for their inputs, and 200 orders, each with its DO request's metadata,
@@ -22,22 +20,7 @@ none of them OPEN, PROCESSING or AVAILABLE, a round reads the contract
 800 sleeps from 200 orders, 160 s of sleep at 200 ms where 10 ms gives 8 s.
 web3 posts three requests for a contract read (eth_chainId, eth_call,
 eth_chainId) and one for a balance, the block number or logs: 3,014 requests a
-round from 200 orders. The idle tick of a standing offer with no DO request to
-judge (process_dp_request) sleeps block_time - 1.3 s, reads the balance,
-sleeps the delay and reads the DO request count. A tick with a DO request to
-judge establishes the age boundary first, sleeping the delay before each
-read: the latest block, then on a handle's first boundary ethStorageAddress()
-and the storage's length and newest request, then the storage word of the
-boundary before (a request created within do_request_max_age_seconds
-leaves it in place). The tick that places a new DO request sleeps the delay
-twice more before the placement is sent, a due heartbeat is built after the
-delay, and the first pass of a node without doreq_cache.txt reads, after the
-boundary, each DO request and its metadata and, for one it may place, the
-block number, then sleeps the delay and reads the request again: 10 requests
-a sleep. A round's result and input scans post at most 15
-requests a second and its session scan 30 if the RPC answered at once; beside
-the idle tick the session scan keeps to 1,200 requests in 60 s once a request
-takes 29 ms, where 10 ms needs 62 ms and 400 ms no time."""
+round from 200 orders."""
 import argparse
 import importlib.util
 import json
@@ -45,7 +28,6 @@ import logging
 import os
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,9 +39,8 @@ from web3.middleware import ExtraDataToPOAMiddleware
 from web3.providers.rpc.utils import ExceptionRetryConfiguration
 
 import config
-import do_request_age
 from models import OrderStatus, RequestStatus
-from utils import Cache, ListCache, ListCacheWithTimestamp, ResourceRefusals, unixfs_cid
+from utils import Cache, ListCacheWithTimestamp, unixfs_cid
 
 NODE = Path(__file__).resolve().parents[1]
 # Metadata 1 to 3 of every DO request: v3, naming the trustedzone
@@ -105,13 +86,6 @@ SCANNED_TO = HEAD - 300
 # createdAt, a minute before it.
 HEAD_TIMESTAMP = 1795178400
 CREATED_AT = HEAD_TIMESTAMP - 60
-# The requests polygon_mainnet's RPC of networks.ini,
-# https://polygon-bor-rpc.publicnode.com, serves an address in 60 s.
-LIMIT = 1200
-# The sleeps an idle node's loop records before its sleep raises Stuck: the
-# tests' loops reach their stop or send within 250 (241 of them in a first
-# pass over the DO requests).
-SLEEPS_MAX = 1000
 # The lines of etny-node.py's entry point that load the networks, after
 # conftest.py's stand-in for dependency_manager: the program of a process
 # started in node/ with the agent's arguments, which prints the delay of the
@@ -128,21 +102,9 @@ print(network.rpc_delay)
 """
 
 
-class Sent(BaseException):
-    """Raised by the recorded send: it ends a loop at its first transaction,
-    which the agent's retries (except Exception) do not catch."""
-
-
 class RoundEnded(BaseException):
     """Raised by the recorded sleep of the replication interval: it ends
     run_esr_replication_loop after its first round."""
-
-
-class Stuck(BaseException):
-    """Raised by an idle node's recorded sleep at its SLEEPS_MAX-th sleep,
-    with the last events recorded: it ends a loop that reaches neither its
-    stop nor its send, past the tick's except Exception, which logs a
-    failure and starts the next tick."""
 
 
 @pytest.fixture(scope="module")
@@ -278,10 +240,6 @@ class Chain:
         return self.read("eth_getBlockByNumber", SimpleNamespace(number=HEAD, timestamp=HEAD_TIMESTAMP,
                                                                  baseFeePerGas=100 * 10**9))
 
-    def get_storage_at(self, address, slot):
-        word = self.requests if (address, slot) == (STORAGE_CHECKSUM, do_request_age.CLOUD.length_slot) else CREATED_AT
-        return self.read("eth_getStorageAt", word.to_bytes(32, "big"))
-
     def _getOrdersCount(self):
         return self.read("_getOrdersCount", self.orders)
 
@@ -362,84 +320,6 @@ def replication_round(agent, monkeypatch, directory, network, orders=ITEMS):
     return chain.events
 
 
-def idle_node(agent, monkeypatch, directory, network, chain, stop, heartbeat_at, cached=range(ITEMS)):
-    """An EtnyPoXNode of `network` whose process_dp_request runs the idle
-    loop of a standing offer (DP request DP_REQUEST) on the recorded `chain`
-    until `stop` is set, working in `directory`: no order of its own, the DO
-    requests `cached` in its doreq_cache.txt, no approval awaited, the IPFS
-    cleanup and peer sync done now, the heartbeat last sent at
-    `heartbeat_at`, SKIP_INTEGRATION_TEST set and no SGX driver conflict.
-    The task slot is taken in name only, no DO request age boundary is
-    established yet, a send is appended to the chain's events as 'sent' and
-    raises Sent, and the SLEEPS_MAX-th sleep raises Stuck."""
-    slept = []
-
-    def sleep(seconds):
-        chain.events.append(seconds)
-        slept.append(seconds)
-        if len(slept) == SLEEPS_MAX:
-            raise Stuck(f"{SLEEPS_MAX} sleeps without the loop's stop or send; the last events: {chain.events[-12:]}")
-
-    node = node_on(agent, monkeypatch, network, chain, sleep)
-    monkeypatch.setattr(agent, "stop_event", stop)
-    monkeypatch.setattr(agent, "acquire_task_slot", lambda name: None)
-    monkeypatch.setattr(agent.config, "skip_integration_test", True)
-    # Docker holds the registry image (etny-node.py held_registry_image).
-    monkeypatch.setattr(agent, "held_registry_image", lambda: "sha256:" + "a" * 64)
-    monkeypatch.chdir(directory)
-    (directory / "heartbeat.etny").write_text(str(int(heartbeat_at)))
-    (directory / "doreq_cache.txt").write_text(json.dumps(list(cached)))
-    node.cache_config = SimpleNamespace(base_path=directory, heart_beat_log_file_path=directory / "heartbeat.etny",
-                                        accepted_handover_filepath=directory / "accepted.json")
-    node.storage = SimpleNamespace(connect=lambda attempts: True, collect_garbage=lambda: None)
-    node.orders_cache = Cache(ITEMS, directory / "orders_cache.txt")
-    node.doreq_cache = ListCache(ITEMS, directory / "doreq_cache.txt")
-    node.resource_refusals = ResourceRefusals(ITEMS, directory / "doreq_resources.json")
-    node._EtnyPoXNode__address = ADDRESS
-    node._EtnyPoXNode__acct = SimpleNamespace(address=ADDRESS)
-    node._EtnyPoXNode__dprequest = DP_REQUEST
-    node._EtnyPoXNode__heart_beat = chain
-    node._EtnyPoXNode__replication_only = False
-    node._EtnyPoXNode__trustedzones = config.trustedzone_requirements(network.trustedzone_images)
-    node._EtnyPoXNode__pox_is_20 = False
-    node._EtnyPoXNode__reader = None
-    node._EtnyPoXNode__broker = None
-    node._EtnyPoXNode__started_row_pending = None
-    node._EtnyPoXNode__do_requests_build_pending = False
-    node._EtnyPoXNode__last_ipfs_cleanup_at = time.time()
-    node._EtnyPoXNode__last_ipfs_peer_sync_at = time.time()
-    node._EtnyPoXNode__do_request_ages = None
-    node._EtnyPoXNode__do_request_boundary = 0
-    monkeypatch.setattr(agent, "do_request_age_logged", {})
-
-    def send(transaction):
-        chain.events.append("sent")
-        raise Sent
-
-    node.send_transaction = send
-    node._check_installed_drivers = lambda: False
-    return node
-
-
-def idle_ticks(agent, monkeypatch, directory, network, ticks, cached=range(ITEMS)):
-    """The events of process_dp_request on an idle node of `network`
-    (idle_node, its heartbeat sent now, the DO requests `cached` in its
-    doreq_cache.txt), the loop stopped at the `ticks`-th read of the DO
-    request count."""
-    stop = threading.Event()
-    counts = []
-
-    def counted():
-        counts.append(None)
-        if len(counts) == ticks:
-            stop.set()
-
-    chain = Chain(counted=counted)
-    idle_node(agent, monkeypatch, directory, network, chain, stop, heartbeat_at=time.time(),
-              cached=cached).process_dp_request()
-    return chain.events
-
-
 def scan(delay, *reads):
     """The events of a scan of the SCANNED newest of ITEMS orders or DO
     requests, the newest first: a sleep of `delay` seconds before each, then
@@ -460,17 +340,6 @@ def posted(read, posts):
     """The requests web3 posts for a recorded read: those of its method for
     a read of web3's eth namespace, those of a contract read otherwise."""
     return len(posts[read] if read in posts else posts["read"])
-
-
-def in_60_s(events, posts, answer):
-    """The requests a loop posts in 60 s while it repeats `events` and a
-    request takes `answer` seconds to answer. The model: a loop posts one
-    request at a time, so it repeats `events` in the sum of their sleeps and
-    of their requests' answer times; the rates of two loops add; the RPC's
-    limit is a sustained rate of LIMIT requests in 60 s, which every request
-    posted counts against."""
-    count = sum(posted(read, posts) for read in reads(events))
-    return 60 * count / (sum(sleeps(events)) + count * answer)
 
 
 def test_the_releases_file_gives_each_network_its_delay(monkeypatch):
@@ -555,149 +424,3 @@ def test_a_round_sleeps_200_times_for_the_do_requests_and_3_times_for_each_order
     assert sum(sleeps(replication_round(agent, monkeypatch, tmp_path, network, 150)[:-1])) == pytest.approx(6.5)
 
 
-def test_the_idle_tick_reads_the_balance_and_the_count_after_0_7_s_and_the_delay(agent, monkeypatch, tmp_path):
-    events = idle_ticks(agent, monkeypatch, tmp_path, load(monkeypatch, "polygon_mainnet"), ticks=3)
-    assert events == (["_getMyDOOrders", 0.2, f"_getDPRequest({DP_REQUEST})", "getNodesCount"]
-                      + [0.7, "eth_getBalance", 0.2, "_getDORequestsCount"] * 3)
-    assert sum(sleeps(events[-4:])) == pytest.approx(0.9)
-    # The same ticks at 10 ms, given through the environment.
-    events = idle_ticks(agent, monkeypatch, tmp_path, load(monkeypatch, "polygon_mainnet", {VARIABLE: "10"}), ticks=3)
-    assert events[4:] == [0.7, "eth_getBalance", 0.01, "_getDORequestsCount"] * 3
-    assert sum(sleeps(events[-4:])) == pytest.approx(0.71)
-
-
-def test_the_tick_that_places_a_new_do_request_sleeps_the_delay_before_each_read_up_to_the_send(
-        agent, monkeypatch, tmp_path):
-    def placing(environment, bound):
-        """The events of the first tick, which finds DO request ITEMS new,
-        AVAILABLE and unpinned, through the send of its placement; the
-        storage of the DO requests' ages is bound before the tick when
-        `bound`."""
-        chain = Chain(requests=ITEMS + 1, available={ITEMS})
-        node = idle_node(agent, monkeypatch, tmp_path, load(monkeypatch, "polygon_mainnet", environment), chain,
-                         threading.Event(), heartbeat_at=time.time())
-        if bound:
-            node._EtnyPoXNode__do_request_ages = (STORAGE_CHECKSUM, do_request_age.CLOUD)
-        with pytest.raises(Sent):
-            node.process_dp_request()
-        return chain.events[4:]
-
-    placement = f"_placeOrder({ITEMS}, {DP_REQUEST})"
-    request = [f"_getDORequest({ITEMS})", f"_getDORequestMetadata({ITEMS})", "eth_blockNumber",
-               0.2, f"_getDORequest({ITEMS})",
-               0.2, f"{placement} simulated", "eth_getTransactionCount", "eth_getBlockByNumber",
-               f"{placement} built", "sent"]
-    # A handle's first boundary: the latest block, ethStorageAddress(), the
-    # storage's length and newest request, then request 0, the boundary
-    # before, created within the limit.
-    events = placing({}, bound=False)
-    assert events == [0.7, "eth_getBalance", 0.2, "_getDORequestsCount",
-                      0.2, "eth_getBlockByNumber", 0.2, "ethStorageAddress", 0.2, "eth_getStorageAt",
-                      0.2, "eth_getStorageAt", 0.2, "eth_getStorageAt"] + request
-    # A bound handle: the latest block and the boundary before.
-    bound = placing({}, bound=True)
-    assert bound == [0.7, "eth_getBalance", 0.2, "_getDORequestsCount",
-                     0.2, "eth_getBlockByNumber", 0.2, "eth_getStorageAt"] + request
-
-    # After the tick's 0.7 s: the delay before the count, before each read
-    # of the boundary, before the request's status and before the
-    # placement's simulation; all but the first follow the count read that
-    # sees the request.
-    def delays(events):
-        seen = events.index("_getDORequestsCount")
-        return sum(sleeps(events[1:])), sum(sleeps(events[seen:]))
-
-    assert delays(events) == pytest.approx((1.6, 1.4))
-    assert delays(bound) == pytest.approx((1.0, 0.8))
-    # The same ticks at 10 ms, given through the environment.
-    assert delays(placing({VARIABLE: "10"}, bound=False)) == pytest.approx((0.08, 0.07))
-    assert delays(placing({VARIABLE: "10"}, bound=True)) == pytest.approx((0.05, 0.04))
-
-
-def test_a_due_heartbeat_is_built_after_the_ticks_sleep_and_the_delay(agent, monkeypatch, tmp_path):
-    def beating(environment):
-        """The events of the first tick, whose heartbeat is due, through
-        the send of the heartbeat."""
-        chain = Chain()
-        node = idle_node(agent, monkeypatch, tmp_path, load(monkeypatch, "polygon_mainnet", environment), chain,
-                         threading.Event(), heartbeat_at=0)
-        with pytest.raises(Sent):
-            node.process_dp_request()
-        return chain.events[4:]
-
-    assert beating({}) == [0.7, 0.2, "eth_getTransactionCount", "eth_getBlockByNumber", "logCall built", "sent"]
-    assert beating({VARIABLE: "10"})[:2] == [0.7, 0.01]
-
-
-def test_the_first_pass_of_a_node_without_doreq_cache_sleeps_the_delay_once_a_do_request(
-        agent, monkeypatch, tmp_path, posts):
-    def first_pass(environment, delay):
-        """The events of the first tick of a node whose doreq_cache.txt holds
-        no DO request, after its read of the count; the next tick, whose
-        count read stops the loop, finds every request cached."""
-        events = idle_ticks(agent, monkeypatch, tmp_path, load(monkeypatch, "polygon_mainnet", environment), ticks=2,
-                            cached=())
-        tick = [0.7, "eth_getBalance", delay, "_getDORequestsCount"]
-        assert events[4:8] == events[-4:] == tick
-        return events[8:-4]
-
-    # The age boundary, each read after the delay: the latest block,
-    # ethStorageAddress(), the storage's length and newest request, and
-    # request 0, created within the limit. Then each of the 241 BOOKED,
-    # unpinned DO requests: the request and its metadata, the block number of
-    # the node's dispersion turn, the delay, and the request again, which
-    # caches it as matched.
-    work = first_pass({}, 0.2)
-    boundary = [0.2, "eth_getBlockByNumber", 0.2, "ethStorageAddress", 0.2, "eth_getStorageAt",
-                0.2, "eth_getStorageAt", 0.2, "eth_getStorageAt"]
-    assert work == boundary + [event for request in range(ITEMS - 1, -1, -1)
-                               for event in (f"_getDORequest({request})", f"_getDORequestMetadata({request})",
-                                             "eth_blockNumber", 0.2, f"_getDORequest({request})")]
-    assert sum(posted(read, posts) for read in reads(boundary)) == 7
-    assert sum(posted(read, posts) for read in reads(work)) == 10 * ITEMS + 7
-    # 49.2 s of sleep where 10 ms gives 2.46 s: 46.74 s more.
-    assert sum(sleeps(work)) == pytest.approx(49.2)
-    assert sum(sleeps(first_pass({VARIABLE: "10"}, 0.01))) == pytest.approx(2.46)
-
-
-def test_beside_the_idle_tick_a_round_keeps_to_1200_requests_in_60_s_from_29_ms_a_request(
-        agent, monkeypatch, tmp_path, posts):
-    def loops(environment):
-        """The events of one DO request of a round's input scan, of one order
-        of its session scan and of one idle tick."""
-        network = load(monkeypatch, "polygon_mainnet", environment)
-        events = replication_round(agent, monkeypatch, tmp_path, network)
-        request = events.index("_getDORequest(240)")
-        order = events.index("_getDORequestMetadata(240)")
-        tick = idle_ticks(agent, monkeypatch, tmp_path, network, ticks=1)[-4:]
-        return events[request - 1:request + 1], events[order - 2:order + 1], tick
-
-    def both(scanned, tick, answer):
-        """The requests in 60 s of a scan, `scanned` after `scanned`, beside
-        the idle tick's, when a request takes `answer` seconds."""
-        return in_60_s(scanned, posts, answer) + in_60_s(tick, posts, answer)
-
-    request, order, tick = loops({})
-    assert request == [0.2, "_getDORequest(240)"]
-    assert order == [0.2, "_getOrder(240)", "_getDORequestMetadata(240)"]
-    assert tick == [0.7, "eth_getBalance", 0.2, "_getDORequestsCount"]
-    # If the RPC answered at once: 15 requests a second in the result and
-    # input scans, 30 in the session scan, 4 in 0.9 s in the idle tick. The
-    # result and input scans keep to the limit beside the idle tick whatever
-    # the RPC's answer time; the session scan once a request takes 29 ms.
-    assert in_60_s(request, posts, 0) == pytest.approx(60 * 15)
-    assert in_60_s(order, posts, 0) == pytest.approx(60 * 30)
-    assert in_60_s(tick, posts, 0) == pytest.approx(60 * 4 / 0.9)
-    assert both(request, tick, 0) <= LIMIT
-    assert both(order, tick, 0.029) <= LIMIT < both(order, tick, 0.028)
-    # The same loops at 10 ms, given through the environment: the RPC's
-    # answers alone pace the scans, and the session scan keeps to the limit
-    # beside the idle tick once a request takes 62 ms.
-    request, order, tick = loops({VARIABLE: "10"})
-    assert in_60_s(request, posts, 0) == pytest.approx(60 * 300)
-    assert in_60_s(order, posts, 0) == pytest.approx(60 * 600)
-    assert both(order, tick, 0.062) <= LIMIT < both(order, tick, 0.061)
-    # At 400 ms the session scan keeps to the limit whatever the RPC's answer
-    # time.
-    request, order, tick = loops({VARIABLE: "400"})
-    assert both(order, tick, 0) <= LIMIT

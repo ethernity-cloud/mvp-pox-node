@@ -5,8 +5,7 @@ its own begin, with no margin, so that a run that takes the order up again
 (after a restart of the process, or after a send of its result that did not
 confirm) is not closed as one whose environment did not start; a run of an
 order whose row is not recorded counts from the approval the PoX answers
-(orderApprovedAt, set on this node's clock) less STARTED_ROW_MARGIN_SECONDS;
-a network that is not PoX 2.0 counts from the run's begin.
+(orderApprovedAt, set on this node's clock) less STARTED_ROW_MARGIN_SECONDS.
 
 Driven through process_order on the order harnesses of test_order_run and
 test_order_bucket, on the real clock: the PoX stand-in answers
@@ -42,14 +41,13 @@ class Approved(Chain):
         return int(time.time()) - self.age
 
 
-def approved_node(agent, monkeypatch, tmp_path, age, pox_is_20=True, recorded=False):
+def approved_node(agent, monkeypatch, tmp_path, age, recorded=False):
     """(node, results, starts): test_order_run's order_node of a PoX that
     answers an approval `age` seconds old, whose started row is recorded
     (orders/<id>/started_row) where `recorded`, and whose environment's
     start appends its deadline to `starts` and ends the run."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     node._EtnyPoXNode__etny = Approved(age)
-    node._EtnyPoXNode__pox_is_20 = pox_is_20
     starts = []
 
     def start(tree, compose, deadline, trustedzones=()):
@@ -116,16 +114,6 @@ def test_a_run_whose_approval_gives_no_earlier_point_counts_from_its_own_begin(a
     run(node)
     assert results == [] and len(starts) == 1
     assert begun + agent.ORDER_START_SECONDS <= first_fetch_deadline(node) <= begun + agent.ORDER_START_SECONDS + SLACK
-
-
-@pytest.mark.parametrize("recorded", [False, True], ids=["row not recorded", "row recorded"])
-def test_on_a_network_that_is_not_pox_2_0_the_fetches_count_from_the_runs_begin(agent, monkeypatch, tmp_path,
-                                                                                  recorded):
-    node, results, starts = approved_node(agent, monkeypatch, tmp_path, 2_000, pox_is_20=False, recorded=recorded)
-    begun = time.monotonic()
-    run(node)
-    assert results == [] and len(starts) == 1
-    assert begun + agent.ORDER_FETCH_SECONDS <= first_fetch_deadline(node) <= begun + agent.ORDER_FETCH_SECONDS + SLACK
 
 
 class SendFailed(Exception):

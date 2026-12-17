@@ -37,7 +37,6 @@ from test_order_bucket import BUCKET, Client, bucket_node, posted, written_by_th
 from test_order_run import ORDER, run
 
 NODE = Path(__file__).resolve().parents[1]
-NETWORKS = pytest.mark.parametrize("pox_is_20", [True, False], ids=["PoX 2.0", "not PoX 2.0"])
 
 
 @pytest.fixture(scope="module")
@@ -74,10 +73,9 @@ FIRST = b"an output for the data owner " * 1000
 SECOND = b"the next output " * 100
 
 
-@NETWORKS
-def test_an_output_whose_row_waits_is_read_counted_and_queued_once(agent, tmp_path, pox_is_20):
+def test_an_output_whose_row_waits_is_read_counted_and_queued_once(agent, tmp_path):
     queued = []
-    node, client, pins = bucket_reader(agent, output(0, FIRST), tmp_path, pox_is_20=pox_is_20, queued=queued)
+    node, client, pins = bucket_reader(agent, output(0, FIRST), tmp_path, queued=queued)
     st = {"proof_next": 0}
     for _ in range(60):
         staged = node._EtnyPoXNode__session_staged_outputs(BUCKET, ORDER, st)
@@ -119,10 +117,10 @@ class Watched(Client):
         return super().get_object(bucket, name)
 
 
-def watched_reader(agent, objects, tmp_path, pox_is_20, name, queued=None):
+def watched_reader(agent, objects, tmp_path, name, queued=None):
     """bucket_reader over a Watched client that records the spool's names
     at each get of `name`."""
-    node, client, pins = bucket_reader(agent, {}, tmp_path, pox_is_20=pox_is_20, queued=queued)
+    node, client, pins = bucket_reader(agent, {}, tmp_path, queued=queued)
     watched = Watched({BUCKET: dict(objects)}, name, tmp_path / "pending_pins")
     node.swift_stream_service.client = watched
     return node, watched, pins
@@ -131,10 +129,8 @@ def watched_reader(agent, objects, tmp_path, pox_is_20, name, queued=None):
 STATE = b"the encrypted state of a key"
 
 
-@NETWORKS
 @pytest.mark.parametrize("kind", ["a state object", "a session's output"])
-def test_an_objects_bytes_are_in_the_spool_alone_from_its_read_to_its_pins_record(agent, tmp_path, pox_is_20,
-                                                                                  kind):
+def test_an_objects_bytes_are_in_the_spool_alone_from_its_read_to_its_pins_record(agent, tmp_path, kind):
     queued = []
     if kind == "a state object":
         name, blob, cid = "state.k.enc", STATE, utils.unixfs_cid(STATE)
@@ -142,7 +138,7 @@ def test_an_objects_bytes_are_in_the_spool_alone_from_its_read_to_its_pins_recor
     else:
         name, blob, cid = "session.output.0.bin", FIRST, utils.unixfs_cid(FIRST)
         objects = output(0, FIRST)
-    node, client, pins = watched_reader(agent, objects, tmp_path, pox_is_20, name, queued)
+    node, client, pins = watched_reader(agent, objects, tmp_path, name, queued)
     if kind == "a state object":
         assert node.serve_esr_state_pins(BUCKET, 1e18) == {name: cid}
     else:
@@ -159,10 +155,9 @@ def test_an_objects_bytes_are_in_the_spool_alone_from_its_read_to_its_pins_recor
     assert [pin[1] for pin in pins] == [blob]
 
 
-@NETWORKS
-def test_an_object_whose_bytes_do_not_give_its_cid_leaves_no_file(agent, tmp_path, pox_is_20):
+def test_an_object_whose_bytes_do_not_give_its_cid_leaves_no_file(agent, tmp_path):
     node, client, pins = bucket_reader(agent, {"state.k.enc": STATE, "state.k.cid": utils.unixfs_cid(b"x").encode()},
-                                       tmp_path, pox_is_20=pox_is_20)
+                                       tmp_path)
     assert node.serve_esr_state_pins(BUCKET, 1e18) == {}
     assert spool(tmp_path) == [] and os.listdir(node.order_folder) == [] and pins == []
 
@@ -204,10 +199,9 @@ def test_the_drain_removes_the_reads_no_read_of_this_process_writes_and_no_other
 B1, B2, B3 = b"state after step 1", b"state after step 2", b"state after step 3"
 
 
-@NETWORKS
-def test_a_state_object_read_between_two_commits_is_read_again_at_its_next_cid(agent, tmp_path, pox_is_20):
+def test_a_state_object_read_between_two_commits_is_read_again_at_its_next_cid(agent, tmp_path):
     node, client, pins = watched_reader(agent, {"state.k.enc": B1, "state.k.cid": utils.unixfs_cid(B1).encode()},
-                                        tmp_path, pox_is_20, None)
+                                        tmp_path, None)
     objects = client.buckets[BUCKET]
     # The tick reads the .cid of commit 1, and commit 2 puts its .enc before
     # the tick reads it.
@@ -225,11 +219,10 @@ def test_a_state_object_read_between_two_commits_is_read_again_at_its_next_cid(a
     assert pins == [("state.k.enc", B2), ("state.k.enc", B3)] and gets(client, "state.k.enc") == 3
 
 
-@NETWORKS
-def test_the_state_objects_read_at_a_tick_are_at_most_its_bound(agent, tmp_path, pox_is_20):
+def test_the_state_objects_read_at_a_tick_are_at_most_its_bound(agent, tmp_path):
     keys = agent.ORDER_TICK_OBJECTS_MAX + 4
     objects = {f"state.{key:03}.enc": f"state {key}".encode() for key in range(keys)}
-    node, client, pins = bucket_reader(agent, objects, tmp_path, pox_is_20=pox_is_20)
+    node, client, pins = bucket_reader(agent, objects, tmp_path)
     for tick in range(3):
         for key in range(keys):
             client.buckets[BUCKET][f"state.{key:03}.cid"] = utils.unixfs_cid(f"tick {tick} {key}".encode()).encode()
@@ -261,8 +254,7 @@ class Committing(Client):
         return answer
 
 
-@NETWORKS
-def test_the_sweep_before_the_result_reads_a_state_object_by_the_same_rule(agent, monkeypatch, tmp_path, pox_is_20):
+def test_the_sweep_before_the_result_reads_a_state_object_by_the_same_rule(agent, monkeypatch, tmp_path):
     """The run of an order whose enclave writes state.k.enc of commit 2
     beside state.k.cid of commit 1: the wait's first tick reads that pair
     and sets it aside; the enclave then puts commit 2's .cid and its
@@ -271,7 +263,6 @@ def test_the_sweep_before_the_result_reads_a_state_object_by_the_same_rule(agent
     client = Committing()
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client,
                                         enclave={"state.k.enc": B2, "state.k.cid": utils.unixfs_cid(B1).encode()})
-    node._EtnyPoXNode__pox_is_20 = pox_is_20
     node._EtnyPoXNode__esr = object()
     node.storage.pin_bytes_deferred = lambda content, name: utils.unixfs_cid(content)
     real, pins = spool_storage(tmp_path / "spool")

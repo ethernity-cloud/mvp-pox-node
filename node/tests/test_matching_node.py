@@ -847,24 +847,13 @@ class AnswerProvider(BaseProvider):
         return True
 
 
-@pytest.mark.parametrize("epc_forms, answer, stamp", [
-    (True, (5, 400, 2), (5, 400, 2)),
-    (False, (5, 400), (5, 400, 0)),
-])
-def test_the_stamp_is_decoded_by_the_poxs_version(epc_forms, answer, stamp):
-    # A PoX whose VERSION() is "2.0" answers three values, one whose
-    # VERSION() is "1.2" two. A decode of the three under two outputs drops
-    # the third without an error, so the "2.0" answer is read through the
-    # union ABI's three-output doStamp.
-    types = ['uint128', 'uint16', 'uint16'][:len(answer)]
-    w3 = Web3(AnswerProvider(Web3().codec.encode(types, list(answer))))
+def test_the_stamp_is_decoded_as_three_values():
+    # The PoX answers doStamp's three values, read through the union ABI's
+    # three-output doStamp.
+    w3 = Web3(AnswerProvider(Web3().codec.encode(['uint128', 'uint16', 'uint16'], [5, 400, 2])))
     pox = w3.eth.contract(address="0x" + "11" * 20, abi=Path(config.abi_filepath).read_text())
-    adapter = matching_node.ChainAdapter(w3, None, None, pox, ME, None, 1000, epc_forms)
-    assert adapter.stamp(9) == stamp
-    if not epc_forms:
-        three = Web3(AnswerProvider(Web3().codec.encode(['uint128', 'uint16', 'uint16'], [5, 400, 2])))
-        dropped = three.eth.contract(address=pox.address, abi=matching_node.STAMP_ABI_TWO_VALUES)
-        assert dropped.functions.doStamp(9).call() == [5, 400]
+    adapter = matching_node.ChainAdapter(w3, None, None, pox, ME, None, 1000)
+    assert adapter.stamp(9) == (5, 400, 2)
 
 
 def unmandated_chain(tmp_path, count, me_index, settings=SETTINGS):

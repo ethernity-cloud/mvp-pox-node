@@ -16,7 +16,6 @@ from eth_utils.abi import collapse_if_tuple
 from web3 import Web3
 
 import config
-import matching_node
 from litvm_spec import spec_json
 from utils import result_transaction
 
@@ -239,8 +238,7 @@ def test_the_entries_this_line_changed_or_added_that_the_agent_uses_carry_their_
     """abi-selectors.json's changed and added entries in the agent's
     bundled files: the new Announced (with epcUnits) and ParametersReplaced
     of PoxMatching, the uint40 DP add beside the uint32 one it replaced,
-    farmJoinOf, and the generation signals VERSION() of the PoX and
-    matching() of the pricing."""
+    farmJoinOf, and the signal VERSION() of the PoX."""
     spec = spec_json("abi-selectors.json")
     changed = {c["name"]: c for c in spec["changed"]}
     added = {a["name"]: a for a in spec["added"]}
@@ -252,8 +250,6 @@ def test_the_entries_this_line_changed_or_added_that_the_agent_uses_carry_their_
     assert {changed["addDPRequestV2"]["now"], changed["addDPRequestV2"]["beforeValue"],
             added["farmJoinOf"]["value"], spec["signals"]["version"]["selector"]} <= functions
     assert spec["signals"]["version"]["answers"][0]["value"] == "2.0"
-    pointer = {"0x" + keccak(text=signature(e))[:4].hex() for e in matching_node.POINTER_ABI if e.get("type") == "function"}
-    assert spec["signals"]["matching"]["selector"] in pointer
 
 
 def test_the_order_terms_outputs_are_in_the_readers_order():

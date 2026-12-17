@@ -501,24 +501,20 @@ def test_a_challenge_of_65536_bytes_with_padding_is_written_byte_for_byte(agent,
 REFUSED = "[Warn] Order refused by the node: "
 
 
-@pytest.mark.parametrize("pox_is_20, answer", [(True, "refusal_pox20"), (False, "refusal_pox10")],
-                         ids=["PoX 2.0", "another network"])
 @pytest.mark.parametrize("case", CLAUSE1["cid_cases"], ids=[case["name"] for case in CLAUSE1["cid_cases"]])
 def test_a_challenge_is_written_only_where_the_request_names_it_by_a_cid_its_network_takes(
-        agent, monkeypatch, tmp_path, case, pox_is_20, answer):
-    """The table's cid_cases, on a PoX 2.0 network and on another: a CID in
-    canonical text the network does not take, or of other bytes, is refused
-    after the challenge's fetch, before anything else of the order is
-    fetched; a text that is no CID in canonical text is refused with the
-    request's strings, before anything is fetched."""
+        agent, monkeypatch, tmp_path, case):
+    """The table's cid_cases on a PoX 2.0 network: a CID in canonical text
+    the network does not take, or of other bytes, is refused after the
+    challenge's fetch, before anything else of the order is fetched; a text
+    that is no CID in canonical text is refused with the request's strings,
+    before anything is fetched."""
     stored = case["stored"].encode()
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, stored, named=case["cid"])
-    node._EtnyPoXNode__pox_is_20 = pox_is_20
     run(node)
-    refusal = case[answer]
+    refusal = case["refusal_pox20"]
     if refusal is None:
-        assert case["cid"] in ([utils.unixfs_cid(stored)] if pox_is_20 else
-                               [utils.unixfs_cid(stored), utils.dag_pb_file_cidv0(stored)])
+        assert case["cid"] == utils.unixfs_cid(stored)
         assert results == [] and written_challenge(events) == stored
         assert events[-2][0] == "start"
     elif refusal.endswith("is not a CID in canonical text"):

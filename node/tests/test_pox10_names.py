@@ -201,7 +201,7 @@ def test_the_buckets_of_the_trustedzones_of_pox_10():
 def test_an_integration_test_reads_the_registry_under_the_trustedzones_name_and_runs_in_the_integration_bucket(
         agent, monkeypatch, tmp_path, name):
     tested = POX10[name]["trustedzones"][0]
-    node, _ = recorded_node(agent, monkeypatch, tmp_path, False)
+    node, _ = recorded_node(agent, monkeypatch, tmp_path)
     read, buckets = [], []
 
     def latest(image, version):

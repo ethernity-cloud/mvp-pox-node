@@ -3,8 +3,7 @@
 __run_integration_test), driven on an EtnyPoXNode built without __init__
 whose commands are recorded and not run: no docker, no chain. An order's
 docker-compose.yml (compose_form.compose_file_text) gives SCONE_QUEUES as
-a number: 8 on a legacy PoX and 16 on PoX 2.0
-for a node of 8 CPUs. Every docker-compose run on it is an `up` with
+a number: 16 for a node of 8 CPUs. Every docker-compose run on it is an `up` with
 `--pull never --no-build` that gets the variables of
 utils.ENCLAVE_COMPOSE_ENVIRONMENT the process sets and no other; the
 object store's compose and the docker commands run in the process's own
@@ -87,9 +86,9 @@ class Environment(dict):
         return f"Environment({sorted(self)})"
 
 
-def recorded_node(agent, monkeypatch, tmp_path, pox_is_20):
-    """(node, calls): an EtnyPoXNode of a node with 8 CPUs on a network of
-    the given PoX generation, working in `tmp_path`, whose commands are
+def recorded_node(agent, monkeypatch, tmp_path):
+    """(node, calls): an EtnyPoXNode of a node with 8 CPUs, working in
+    `tmp_path`, whose commands are
     appended to `calls` as (args, timeout, env) and not run, env the
     Environment the command is given or None; docker holds none of the
     images, so they are pulled, from a registry that answers at once
@@ -126,7 +125,6 @@ def recorded_node(agent, monkeypatch, tmp_path, pox_is_20):
                                         tested_las_id_filepath=lambda name: tmp_path / f"las-tested-{name}.id")
     node.storage = SimpleNamespace(download_many=lambda hashes, kind, attempts, delay, **bounds: True)
     node._EtnyPoXNode__number_of_cpus = 8
-    node._EtnyPoXNode__pox_is_20 = pox_is_20
     node._EtnyPoXNode__enclave_up = False
     return node, calls
 
@@ -162,9 +160,9 @@ def assert_the_enclave_runs_alone_carry(agent, calls, compose_file, queues, envi
     assert changed_names(os.environ, environment) == []
 
 
-@pytest.mark.parametrize("pox_is_20, queues", [(False, "8"), (True, "16")])
-def test_an_orders_compose_runs_carry_the_generations_count(agent, monkeypatch, tmp_path, pox_is_20, queues):
-    node, calls = recorded_node(agent, monkeypatch, tmp_path, pox_is_20)
+def test_an_orders_compose_runs_carry_the_nodes_count(agent, monkeypatch, tmp_path):
+    queues = "16"
+    node, calls = recorded_node(agent, monkeypatch, tmp_path)
     compose, _ = compose_form.compose_values(COMPOSE.encode())
     node._EtnyPoXNode__write_order_compose(74, compose)
     environment = Environment(os.environ)
@@ -174,9 +172,9 @@ def test_an_orders_compose_runs_carry_the_generations_count(agent, monkeypatch, 
                                         environment)
 
 
-@pytest.mark.parametrize("pox_is_20, queues", [(False, "8"), (True, "16")])
-def test_an_integration_tests_compose_runs_carry_the_generations_count(agent, monkeypatch, tmp_path, pox_is_20, queues):
-    node, calls = recorded_node(agent, monkeypatch, tmp_path, pox_is_20)
+def test_an_integration_tests_compose_runs_carry_the_nodes_count(agent, monkeypatch, tmp_path):
+    queues = "16"
+    node, calls = recorded_node(agent, monkeypatch, tmp_path)
 
     # The test's prerequisites write its compose as the agent does; its
     # enclave has written the objects the agent reads.
@@ -195,7 +193,7 @@ def test_an_integration_tests_compose_runs_carry_the_generations_count(agent, mo
                                                     True, b"written"),
                                                 delete_bucket=lambda bucket_name: None,
                                                 within=lambda deadline: contextlib.nullcontext())
-    node._EtnyPoXNode__network = "bloxberg_testnet" if pox_is_20 else "bloxberg_mainnet"
+    node._EtnyPoXNode__network = "bloxberg_testnet"
     node._EtnyPoXNode__trustedzones = {IMAGE: "dcap"}
     node._EtnyPoXNode__latest_trustedzone_image = lambda image: (TREE, TREE_COMPOSE)
     environment = Environment(os.environ)

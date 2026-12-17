@@ -36,7 +36,7 @@ from web3 import Web3
 import config
 from utils import unsafe_only_platform
 from test_installer_network_line import bash  # noqa: F401 (the fixture)
-from test_pox10_testnets import AMOY_COPY_STORAGE, NOW, Chain, Sent, serving
+from test_pox10_testnets import AMOY_COPY_STORAGE, NOW, Chain, serving
 
 NODE = Path(__file__).resolve().parents[1]
 REPOSITORY = NODE.parent
@@ -668,30 +668,6 @@ def test_the_dp_request_loop_of_a_stopped_handle_ends_before_its_heartbeat(agent
         node.process_dp_request()
 
 
-def test_a_joined_copy_places_the_request_naming_its_unsafe_trustedzone_on_an_unsafe_only_platform(
-        agent, monkeypatch, platform, tmp_path, caplog):
-    caplog.set_level(logging.INFO)
-    selected = handles(monkeypatch, ["all"])
-    copy = selected["bloxberg_testnet_pox10"]
-    # Request 0 is older than the limit, request 1 names the copy's -unsafe
-    # pynithy, request 2 its CAS-provisioned nodenithy; the loop judges the
-    # newest first.
-    chain = Chain(Web3.to_checksum_address(copy.contract_address), "v05", AMOY_COPY_STORAGE,
-                  [NOW - 2 * 86400, NOW - 3600, NOW - 60], ["x", UNSAFE, "etny-nodenithy-testnet-pox10"])
-    node = serving(agent, monkeypatch, tmp_path, copy, chain)
-    node._EtnyPoXNode__unsafe_only_stop_logged = False
-    node._EtnyPoXNode__maybe_retry_integration_tests = lambda: None
-    monkeypatch.setattr(agent.config, "skip_integration_test", False)
-    unsafe_only(agent, monkeypatch, platform, selected)
-    assert node._EtnyPoXNode__runnable_trustedzones() == {UNSAFE}
-    with pytest.raises(Sent):
-        node.process_dp_request()
-    assert ("Skipping DO Request 2: etny-nodenithy-testnet-pox10 needs dcap and no dcap integration test passed on "
-            "this platform") in caplog.messages
-    assert chain.events[-2:] == ["_placeOrder(1, 7) built", "sent"]
-    assert chain.built[0]["chainId"] == 8995
-
-
 # --- the joined copies' heartbeat ------------------------------------------
 
 @pytest.mark.parametrize("copy, fees", [
@@ -804,9 +780,10 @@ class Built(BaseException):
 
 def constructing(agent, monkeypatch, balance, after_gas_wait=Built):
     """Builds EtnyPoXNode with -k TEST_KEY over a web3 whose get_balance is
-    `balance` (a function of the address); a gas wait's sleep sets
-    stop_event, and get_node_geo, the first call past the gas wait, raises
-    `after_gas_wait`. The stop_event."""
+    `balance` (a function of the address), its PoX bound without a read
+    (__bind_pox); a gas wait's sleep sets stop_event, and get_node_geo, the
+    first call past the gas wait, raises `after_gas_wait`. The
+    stop_event."""
     stop = threading.Event()
 
     class FakeWeb3:
@@ -829,6 +806,7 @@ def constructing(agent, monkeypatch, balance, after_gas_wait=Built):
     monkeypatch.setattr(sys, "argv", ["etny-node.py", "-k", TEST_KEY])
     monkeypatch.setattr(agent, "stop_event", stop)
     monkeypatch.setattr(agent, "Web3", FakeWeb3)
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__bind_pox", lambda node: None)
     monkeypatch.setattr(agent, "get_node_geo", geo)
     monkeypatch.setattr(agent, "time", SimpleNamespace(sleep=lambda seconds: stop.set(), time=time.time,
                                                        monotonic=time.monotonic))

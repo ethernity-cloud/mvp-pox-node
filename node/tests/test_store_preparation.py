@@ -196,7 +196,7 @@ def test_an_integration_tests_preparation_reads_every_answer_and_records_it(agen
 
 def test_an_integration_test_whose_bucket_is_not_prepared_fails_and_starts_no_enclave(agent, monkeypatch, tmp_path):
     from test_enclave_compose_runs import IMAGE, TREE, TREE_COMPOSE, COMPOSE, recorded_node
-    node, calls = recorded_node(agent, monkeypatch, tmp_path, True)
+    node, calls = recorded_node(agent, monkeypatch, tmp_path)
 
     def download_many(hashes, kind, attempts, delay, **bounds):
         if hashes == [TREE_COMPOSE]:

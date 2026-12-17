@@ -18,7 +18,6 @@ from eth_utils.abi import collapse_if_tuple
 import bench_record
 import capability
 import config
-import pox20
 from litvm_spec import module_specs
 from utils import (DP_ADD_LEGACY, DP_ADD_V2, DP_ADD_V2_EPC, DP_METADATA_MAX_BYTES, DP_REQUEST_PROTOCOL,
                    dp_request_arguments, metadata_key, record_key)
@@ -51,15 +50,11 @@ def abi_inputs(wanted):
     return [entry for entry in abi if entry.get("type") == "function" and signature(entry) == wanted][0]["inputs"]
 
 
-@pytest.mark.parametrize("version, wanted, selector", [
-    ("2.0", DP_ADD_V2_EPC, "72a6bda7"),
-    ("1.2", DP_ADD_V2, "6e01d461"),
-    ("", DP_ADD_V2, "6e01d461"),
-])
-def test_the_v2_add_is_the_signature_the_poxs_version_names(version, wanted, selector):
+def test_the_v2_add_is_the_signature_of_the_epc_forms():
+    wanted, selector = DP_ADD_V2_EPC, "72a6bda7"
     rec = record()
     found, arguments = dp_request_arguments(False, RESOURCES, 24, 1, rec["gflops"] | (16 << 16), TIP, UUID, "m3",
-                                            "m4", epc_forms=pox20.takes_epc_forms(version))
+                                            "m4", epc_forms=True)
     assert found == wanted
     assert keccak(text=found)[:4].hex() == selector
     assert abi_inputs(found)[5] == {"internalType": wanted.split(",")[5], "name": "gflops",

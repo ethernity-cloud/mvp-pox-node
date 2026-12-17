@@ -29,7 +29,7 @@ BEGIN = 1000.0
 FETCH_SECONDS = 100
 
 
-def integration_node(agent, monkeypatch, tmp_path, pox_is_20, ended=None):
+def integration_node(agent, monkeypatch, tmp_path, ended=None):
     """(node, fetches, prepared, removed): the recorded node whose
     integration test of IMAGE runs on TREE on a clock that stands at BEGIN
     and moves FETCH_SECONDS with each fetch. Each fetch is recorded in
@@ -38,7 +38,7 @@ def integration_node(agent, monkeypatch, tmp_path, pox_is_20, ended=None):
     in `removed`. `ended` is (CID, 'deadline' or 'bound'): that CID's fetch
     raises utils.DeadlinePassed, or reaches its bound (FetchLimit.take of one
     byte past it)."""
-    node, calls = recorded_node(agent, monkeypatch, tmp_path, pox_is_20)
+    node, calls = recorded_node(agent, monkeypatch, tmp_path)
     clock = [BEGIN]
     monkeypatch.setattr(agent.time, "monotonic", lambda: clock[0])
     fetches, prepared, removed = [], [], []
@@ -65,16 +65,15 @@ def integration_node(agent, monkeypatch, tmp_path, pox_is_20, ended=None):
         read_object=lambda bucket_name, object_name, max_bytes, path=None: (True, b"written"),
         delete_bucket=lambda bucket_name: removed.append(bucket_name),
         within=lambda deadline: contextlib.nullcontext())
-    node._EtnyPoXNode__network = "bloxberg_testnet" if pox_is_20 else "bloxberg_mainnet"
+    node._EtnyPoXNode__network = "bloxberg_testnet"
     node._EtnyPoXNode__trustedzones = {IMAGE: "dcap"}
     node._EtnyPoXNode__latest_trustedzone_image = lambda image: (TREE, TREE_COMPOSE)
     return node, fetches, prepared, removed
 
 
-@pytest.mark.parametrize("pox_is_20", [False, True])
 def test_the_fetches_take_an_orders_deadline_and_bounds_and_the_start_counts_from_their_end(
-        agent, monkeypatch, tmp_path, pox_is_20):
-    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path, pox_is_20)
+        agent, monkeypatch, tmp_path):
+    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path)
     monkeypatch.setattr(agent.config, "registered_image_max_bytes", 1)
     assert node._EtnyPoXNode__run_integration_test(IMAGE) == (TREE, "written", "written")
     fetched_by = BEGIN + agent.ORDER_FETCH_SECONDS
@@ -100,7 +99,7 @@ def test_the_fetches_take_an_orders_deadline_and_bounds_and_the_start_counts_fro
 ], ids=["compose at its deadline", "compose at its bound", "tree at its deadline", "tree at its bound"])
 def test_a_fetch_ended_at_its_deadline_or_its_bound_fails_the_test_and_nothing_starts(
         agent, monkeypatch, tmp_path, caplog, ended, text):
-    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path, False, ended)
+    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path, ended)
     with caplog.at_level(logging.WARNING):
         assert node._EtnyPoXNode__run_integration_test(IMAGE) is None
     assert f"Integration test of {IMAGE}: {text.format(agent.ORDER_TREE_MAX_BYTES)}" in [
@@ -111,7 +110,7 @@ def test_a_fetch_ended_at_its_deadline_or_its_bound_fails_the_test_and_nothing_s
 
 @pytest.mark.parametrize("ended", [(TREE_COMPOSE, "deadline"), (TREE, "bound")], ids=["deadline", "bound"])
 def test_a_test_whose_fetch_is_ended_counts_as_a_failed_test(agent, monkeypatch, tmp_path, ended):
-    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path, False, ended)
+    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path, ended)
     monkeypatch.setattr(agent, "integration_test_passed", {})
     monkeypatch.setattr(agent, "integration_test_remeasure", set())
     monkeypatch.setattr(agent, "integration_test_retry", {})
@@ -128,7 +127,7 @@ START_FAILURE = "the docker registry did not start - it did not answer GET /v2/ 
                               "the enclaves wrote nothing"])
 def test_the_platform_sentence_is_said_only_of_a_test_whose_enclaves_were_started(
         agent, monkeypatch, tmp_path, caplog, ending, platform):
-    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path, False)
+    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path)
     monkeypatch.setattr(agent, "integration_test_passed", {})
     monkeypatch.setattr(agent, "integration_test_remeasure", set())
     monkeypatch.setattr(agent, "integration_test_retry", {})

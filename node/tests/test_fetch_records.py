@@ -238,11 +238,8 @@ def test_a_staging_that_writes_the_object_forgets_its_waits_so_the_next_failure_
     assert deferrals.failed(CID) == 2 * utils.ESR_FETCH_DEFER_SECONDS
 
 
-@pytest.mark.parametrize("pox_is_20", [True, False])
-def test_an_esr_objects_get_ends_within_the_start_seconds_and_carries_its_networks_bound(agent, tmp_path,
-                                                                                         pox_is_20):
+def test_an_esr_objects_get_ends_within_the_start_seconds_and_carries_its_bound(agent, tmp_path):
     node, asked = staging_node(agent, tmp_path, lambda cid: None)
-    node._EtnyPoXNode__pox_is_20 = pox_is_20
     gets = []
 
     def download(cid, kind, made, timed_out, deadline=None, limit=None):
@@ -253,7 +250,7 @@ def test_an_esr_objects_get_ends_within_the_start_seconds_and_carries_its_networ
     assert node._EtnyPoXNode__stage_esr_object("bucket", CID) == 0
     deadline, limit = gets[0]
     assert 0 < deadline - agent.time.monotonic() <= agent.ORDER_START_SECONDS
-    assert (limit.bound if pox_is_20 else limit) == (agent.ORDER_DATA_MAX_BYTES if pox_is_20 else None)
+    assert limit.bound == agent.ORDER_DATA_MAX_BYTES
     assert CID in node._esr_timed_out and node._EtnyPoXNode__esr_get_deferrals.failed_cids == [CID]
 
 
