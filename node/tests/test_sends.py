@@ -69,7 +69,7 @@ def entries(kind, names):
     return [e for e in abi_of(kind) if e.get("type") == "function" and e["name"] in names]
 
 
-class Rig:
+class Stand:
     """A chain, a queue of WALLET on it, the PoX and PoxMatching bound."""
 
     def __init__(self, net=None, head=1000):
@@ -109,196 +109,196 @@ class Rig:
         return sorted(t["nonce"] for t in self.chain.mined if t["from"] == WALLET.lower())
 
 
-def state(rig, key):
-    return rig.queue.status(key).state
+def state(stand, key):
+    return stand.queue.status(key).state
 
 
 # ------------------------------------------------------------ the nonce
 
 def test_a_heartbeat_asked_for_while_three_rows_are_out_takes_the_fourth_nonce():
-    rig = Rig()
-    rig.chain.outside(WALLET)
+    stand = Stand()
+    stand.chain.outside(WALLET)
     for p in range(3):
-        assert rig.want(f"row:{ORDER}:{p}", rig.row(p), "row").state == sends.WAITING
-    rig.step()
-    assert [rig.queue.status(f"row:{ORDER}:{p}").nonce for p in range(3)] == [1, 2, 3]
-    assert rig.want("beat:41550", rig.beat(), "beat").state == sends.WAITING
-    rig.step()
-    assert rig.queue.status("beat:41550").nonce == 4
-    rig.chain.mine()
-    rig.step()
+        assert stand.want(f"row:{ORDER}:{p}", stand.row(p), "row").state == sends.WAITING
+    stand.step()
+    assert [stand.queue.status(f"row:{ORDER}:{p}").nonce for p in range(3)] == [1, 2, 3]
+    assert stand.want("beat:41550", stand.beat(), "beat").state == sends.WAITING
+    stand.step()
+    assert stand.queue.status("beat:41550").nonce == 4
+    stand.chain.mine()
+    stand.step()
     keys = [f"row:{ORDER}:{p}" for p in range(3)] + ["beat:41550"]
-    assert [state(rig, k) for k in keys] == [sends.MINED] * 4
-    assert rig.nonces() == [0, 1, 2, 3, 4]
-    assert len(rig.chain.handed) == 4
+    assert [state(stand, k) for k in keys] == [sends.MINED] * 4
+    assert stand.nonces() == [0, 1, 2, 3, 4]
+    assert len(stand.chain.handed) == 4
 
 
 def test_a_key_waiting_or_out_is_never_sent_twice():
-    rig = Rig()
-    first = rig.want("beat:41550", rig.beat(), "beat")
-    assert rig.want("beat:41550", rig.beat(), "beat") == first
-    rig.step()
-    out = rig.want("beat:41550", rig.beat(), "beat")
+    stand = Stand()
+    first = stand.want("beat:41550", stand.beat(), "beat")
+    assert stand.want("beat:41550", stand.beat(), "beat") == first
+    stand.step()
+    out = stand.want("beat:41550", stand.beat(), "beat")
     assert out.state == sends.OUT and out.nonce == 0
-    rig.step()
-    rig.chain.mine()
-    rig.step()
-    assert rig.want("beat:41550", rig.beat(), "beat").state == sends.MINED
-    assert len(rig.chain.handed) == 1 and rig.nonces() == [0]
+    stand.step()
+    stand.chain.mine()
+    stand.step()
+    assert stand.want("beat:41550", stand.beat(), "beat").state == sends.MINED
+    assert len(stand.chain.handed) == 1 and stand.nonces() == [0]
 
 
 def test_a_row_that_reverts_under_two_behind_it_ends_alone():
-    rig = Rig()
-    reverted = rig.row(0)._encode_transaction_data()
-    rig.chain.outcome = lambda transaction: 0 if transaction["data"] == reverted else 1
+    stand = Stand()
+    reverted = stand.row(0)._encode_transaction_data()
+    stand.chain.outcome = lambda transaction: 0 if transaction["data"] == reverted else 1
     for p in range(3):
-        rig.want(f"row:{ORDER}:{p}", rig.row(p), "row")
-    rig.step()
-    rig.chain.mine()
-    rig.step()
-    assert [state(rig, f"row:{ORDER}:{p}") for p in range(3)] == [sends.REVERTED, sends.MINED, sends.MINED]
-    assert rig.queue.status(f"row:{ORDER}:0").receipt["status"] == 0
+        stand.want(f"row:{ORDER}:{p}", stand.row(p), "row")
+    stand.step()
+    stand.chain.mine()
+    stand.step()
+    assert [state(stand, f"row:{ORDER}:{p}") for p in range(3)] == [sends.REVERTED, sends.MINED, sends.MINED]
+    assert stand.queue.status(f"row:{ORDER}:0").receipt["status"] == 0
     # Its caller asks again: a new send at the next nonce.
-    again = rig.want(f"row:{ORDER}:0", rig.row(0), "row")
+    again = stand.want(f"row:{ORDER}:0", stand.row(0), "row")
     assert again.state == sends.WAITING
-    rig.chain.outcome = lambda transaction: 1
-    rig.step()
-    assert rig.queue.status(f"row:{ORDER}:0").nonce == 3
-    rig.chain.mine()
-    rig.step()
-    assert state(rig, f"row:{ORDER}:0") == sends.MINED and rig.nonces() == [0, 1, 2, 3]
+    stand.chain.outcome = lambda transaction: 1
+    stand.step()
+    assert stand.queue.status(f"row:{ORDER}:0").nonce == 3
+    stand.chain.mine()
+    stand.step()
+    assert state(stand, f"row:{ORDER}:0") == sends.MINED and stand.nonces() == [0, 1, 2, 3]
 
 
 def test_a_nonce_taken_from_outside_loses_the_send_and_the_next_takes_the_count():
-    rig = Rig()
-    rig.want("beat:41550", rig.beat(), "beat")
-    rig.step()
-    assert rig.queue.status("beat:41550").nonce == 0
-    rig.chain.pool.clear()
-    rig.chain.outside(WALLET)
-    rig.step()
-    assert state(rig, "beat:41550") == sends.LOST
-    rig.want("beat:41550", rig.beat(), "beat")
-    rig.step()
-    assert rig.queue.status("beat:41550").nonce == 1
-    rig.chain.mine()
-    rig.step()
-    assert state(rig, "beat:41550") == sends.MINED and rig.nonces() == [0, 1]
+    stand = Stand()
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.step()
+    assert stand.queue.status("beat:41550").nonce == 0
+    stand.chain.pool.clear()
+    stand.chain.outside(WALLET)
+    stand.step()
+    assert state(stand, "beat:41550") == sends.LOST
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.step()
+    assert stand.queue.status("beat:41550").nonce == 1
+    stand.chain.mine()
+    stand.step()
+    assert state(stand, "beat:41550") == sends.MINED and stand.nonces() == [0, 1]
 
 
 def test_the_nonce_stays_above_the_last_one_signed_while_a_replica_answers_an_older_count():
-    rig = Rig()
-    rig.want("row:4101:0", rig.row(0), "row")
-    rig.step()
-    rig.chain.mine()
-    rig.step()
-    rig.chain.lag = 1
-    rig.want("row:4101:1", rig.row(1), "row")
-    rig.step()
-    assert rig.queue.status("row:4101:1").nonce == 1
+    stand = Stand()
+    stand.want("row:4101:0", stand.row(0), "row")
+    stand.step()
+    stand.chain.mine()
+    stand.step()
+    stand.chain.lag = 1
+    stand.want("row:4101:1", stand.row(1), "row")
+    stand.step()
+    assert stand.queue.status("row:4101:1").nonce == 1
 
 
 # --------------------------------------------------- the RPC away, the hands
 
-def away(rig, seconds):
-    rig.chain.silent = True
+def away(stand, seconds):
+    stand.chain.silent = True
     for _ in range(int(seconds // sends.PASS_SECONDS)):
-        rig.step()
-    rig.chain.silent = False
+        stand.step()
+    stand.chain.silent = False
 
 
 @pytest.mark.parametrize("when", ["before the hand", "between hand and receipt", "after the receipt"])
 def test_the_rpc_away_for_two_minutes_decides_nothing(when):
-    rig = Rig()
-    rig.want("beat:41550", rig.beat(), "beat")
+    stand = Stand()
+    stand.want("beat:41550", stand.beat(), "beat")
     if when == "before the hand":
-        away(rig, 120)
-        assert rig.chain.handed == [] and state(rig, "beat:41550") == sends.WAITING
-    rig.step()
+        away(stand, 120)
+        assert stand.chain.handed == [] and state(stand, "beat:41550") == sends.WAITING
+    stand.step()
     if when == "between hand and receipt":
-        rig.chain.mine()
-        away(rig, 120)
-        assert state(rig, "beat:41550") == sends.OUT
-    rig.chain.mine()
-    rig.step()
-    assert state(rig, "beat:41550") == sends.MINED
+        stand.chain.mine()
+        away(stand, 120)
+        assert state(stand, "beat:41550") == sends.OUT
+    stand.chain.mine()
+    stand.step()
+    assert state(stand, "beat:41550") == sends.MINED
     if when == "after the receipt":
-        rig.chain.mine(RPC_REPLICA_LAG_BLOCKS)
-        away(rig, 120)
-        assert state(rig, "beat:41550") == sends.MINED
-        rig.step()
-        assert rig.queue.status("beat:41550") is None
-    assert rig.nonces() == [0]
+        stand.chain.mine(RPC_REPLICA_LAG_BLOCKS)
+        away(stand, 120)
+        assert state(stand, "beat:41550") == sends.MINED
+        stand.step()
+        assert stand.queue.status("beat:41550") is None
+    assert stand.nonces() == [0]
 
 
 def test_the_bytes_are_handed_again_every_30_seconds_while_the_count_is_not_past_their_nonce():
-    rig = Rig()
-    rig.want("beat:41550", rig.beat(), "beat")
-    rig.step(seconds=10)
-    rig.chain.pool.clear()
-    rig.step(seconds=10)
-    rig.step(seconds=10)
-    assert len(rig.chain.handed) == 1
-    rig.step()
-    assert len(rig.chain.handed) == 2 and len({t["hash"] for t in rig.chain.handed}) == 1
-    rig.chain.mine()
-    rig.step()
-    assert state(rig, "beat:41550") == sends.MINED
+    stand = Stand()
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.step(seconds=10)
+    stand.chain.pool.clear()
+    stand.step(seconds=10)
+    stand.step(seconds=10)
+    assert len(stand.chain.handed) == 1
+    stand.step()
+    assert len(stand.chain.handed) == 2 and len({t["hash"] for t in stand.chain.handed}) == 1
+    stand.chain.mine()
+    stand.step()
+    assert state(stand, "beat:41550") == sends.MINED
 
 
 def test_a_pool_holding_other_bytes_at_the_nonce_is_noted_and_decides_nothing():
-    rig = Rig()
-    rig.chain.pool[(WALLET.lower(), 0)] = {"hash": "0x" + "77" * 32, "from": WALLET.lower(), "nonce": 0, "to": None,
+    stand = Stand()
+    stand.chain.pool[(WALLET.lower(), 0)] = {"hash": "0x" + "77" * 32, "from": WALLET.lower(), "nonce": 0, "to": None,
                                            "name": None, "data": "0x", "gas": 21000, "price": 10 ** 12}
-    rig.want("beat:41550", rig.beat(), "beat")
-    rig.step()
-    send = rig.queue.sends["beat:41550"]
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.step()
+    send = stand.queue.sends["beat:41550"]
     assert send.state == sends.OUT and "the pool holds other bytes at nonce 0" in send.note
 
 
 def test_a_mined_send_stays_until_the_lag_and_one_whose_receipt_is_gone_is_handed_again():
-    rig = Rig()
-    rig.want("beat:41550", rig.beat(), "beat")
-    rig.step()
-    rig.chain.mine()
-    rig.step()
-    mined = rig.queue.status("beat:41550")
-    rig.chain.unmine(mined.tx_hash)
-    rig.step()
-    assert state(rig, "beat:41550") == sends.OUT and len(rig.chain.handed) == 2
-    rig.chain.mine()
-    rig.step()
-    block = rig.queue.status("beat:41550").block
-    rig.chain.mine(RPC_REPLICA_LAG_BLOCKS - 1)
-    rig.step()
-    assert state(rig, "beat:41550") == sends.MINED
-    rig.chain.mine()
-    rig.step()
-    assert rig.queue.status("beat:41550") is None and rig.chain.head == block + RPC_REPLICA_LAG_BLOCKS
-    assert rig.nonces() == [0]
+    stand = Stand()
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.step()
+    stand.chain.mine()
+    stand.step()
+    mined = stand.queue.status("beat:41550")
+    stand.chain.unmine(mined.tx_hash)
+    stand.step()
+    assert state(stand, "beat:41550") == sends.OUT and len(stand.chain.handed) == 2
+    stand.chain.mine()
+    stand.step()
+    block = stand.queue.status("beat:41550").block
+    stand.chain.mine(RPC_REPLICA_LAG_BLOCKS - 1)
+    stand.step()
+    assert state(stand, "beat:41550") == sends.MINED
+    stand.chain.mine()
+    stand.step()
+    assert stand.queue.status("beat:41550") is None and stand.chain.head == block + RPC_REPLICA_LAG_BLOCKS
+    assert stand.nonces() == [0]
 
 
 def test_a_send_found_by_the_count_and_its_test_is_mined_with_no_receipt():
-    rig = Rig()
-    rig.want("beat:41550", rig.beat(), "beat")
-    rig.step()
-    rig.chain.mine()
-    rig.chain.receipts.clear()
-    rig.step()
-    found = rig.queue.status("beat:41550")
-    assert found.state == sends.MINED and found.receipt is None and found.block == rig.chain.head
+    stand = Stand()
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.step()
+    stand.chain.mine()
+    stand.chain.receipts.clear()
+    stand.step()
+    found = stand.queue.status("beat:41550")
+    assert found.state == sends.MINED and found.receipt is None and found.block == stand.chain.head
 
 
 # ------------------------------------------------------------- the estimate
 
 def test_an_estimate_refused_alone_ends_the_send_and_sends_nothing():
-    rig = Rig()
-    rig.chain.contracts[MATCHING.lower()].estimates["beat"] = Revert("beat counted")
-    rig.want("beat:41550", rig.beat(), "beat")
-    rig.step()
-    refused = rig.queue.status("beat:41550")
+    stand = Stand()
+    stand.chain.contracts[MATCHING.lower()].estimates["beat"] = Revert("beat counted")
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.step()
+    refused = stand.queue.status("beat:41550")
     assert (refused.state, refused.reason, refused.nonce) == (sends.REFUSED, "beat counted", None)
-    assert rig.chain.handed == []
+    assert stand.chain.handed == []
 
 
 # ----------------------------------------------------------- two handles
@@ -319,30 +319,30 @@ def test_two_handles_of_one_chain_share_one_queue_and_its_nonces():
     first = sends.queue_of(8995, WALLET, LOG)
     assert sends.queue_of(8995, WALLET.lower(), LOG) is first
     assert sends.queue_of(80002, WALLET, LOG) is not first
-    rig = Rig()
+    stand = Stand()
     unsafe = network(name="bloxberg_testnet_unsafe_pox20")
-    other = Web3(rig.chain)
-    rig.want("beat:41550", rig.beat(), "beat")
-    rig.queue.attach(other, ACCOUNT, unsafe)
-    sends.Sender(rig.queue, unsafe).want("beat:41551", rig.beat(), "beat", rig.carried(rig.beat()))
-    assert rig.queue.sends["beat:41551"].network is unsafe and rig.queue.sends["beat:41550"].network is rig.network
-    rig.step()
-    assert [rig.queue.status(k).nonce for k in ("beat:41550", "beat:41551")] == [0, 1]
-    rig.chain.mine()
-    rig.step()
-    assert rig.nonces() == [0, 1]
+    other = Web3(stand.chain)
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.queue.attach(other, ACCOUNT, unsafe)
+    sends.Sender(stand.queue, unsafe).want("beat:41551", stand.beat(), "beat", stand.carried(stand.beat()))
+    assert stand.queue.sends["beat:41551"].network is unsafe and stand.queue.sends["beat:41550"].network is stand.network
+    stand.step()
+    assert [stand.queue.status(k).nonce for k in ("beat:41550", "beat:41551")] == [0, 1]
+    stand.chain.mine()
+    stand.step()
+    assert stand.nonces() == [0, 1]
 
 
 # ------------------------------------------------------------------ the log
 
 def test_one_line_at_a_send_at_its_end_and_one_a_minute_between(caplog):
-    rig = Rig()
+    stand = Stand()
     caplog.set_level(logging.INFO, logger=LOG.name)
-    rig.want("beat:41550", rig.beat(), "beat")
+    stand.want("beat:41550", stand.beat(), "beat")
     for _ in range(90):
-        rig.step()
-    rig.chain.mine()
-    rig.step()
+        stand.step()
+    stand.chain.mine()
+    stand.step()
     lines = [r.getMessage() for r in caplog.records if "beat:41550" in r.getMessage()]
     assert "nonce 0" in lines[0] and "mined in block" in lines[-1]
     # Out from 0 s to 180 s: the minute lines at 60 s and 120 s; at 180 s it
@@ -359,9 +359,9 @@ def gas_table(network):
     return pox_client.gas_table_of(1, int(found["first"], 16), int(found["second"], 16), int(found["third"], 16))
 
 
-def handed_gas(rig, key):
-    tx_hash = rig.queue.status(key).tx_hash
-    return next(t["gas"] for t in rig.chain.handed if t["hash"] == tx_hash)
+def handed_gas(stand, key):
+    tx_hash = stand.queue.status(key).tx_hash
+    return next(t["gas"] for t in stand.chain.handed if t["hash"] == tx_hash)
 
 
 @pytest.mark.parametrize("estimate, limit", [(300_000, 500_000), (600_000, 600_000)])
@@ -370,11 +370,11 @@ def test_a_row_with_records_takes_the_larger_of_the_tables_figure_and_its_estima
     records = json.loads(vector["commitsObject"])
     figure = sends.table_figure(gas_table("any"), "row", records=records)
     assert figure == int(vector["tableGas"])
-    rig = Rig()
-    rig.chain.contracts[POX.lower()].estimates["addOutput"] = estimate
-    rig.want("row:4101:5", rig.row(5), "row", gas=sends.Table(figure))
-    rig.step()
-    assert handed_gas(rig, "row:4101:5") == limit
+    stand = Stand()
+    stand.chain.contracts[POX.lower()].estimates["addOutput"] = estimate
+    stand.want("row:4101:5", stand.row(5), "row", gas=sends.Table(figure))
+    stand.step()
+    assert handed_gas(stand, "row:4101:5") == limit
 
 
 def test_the_figures_of_a_start_a_result_and_a_row_of_sixteen_first_records():
@@ -393,32 +393,32 @@ def test_the_figures_of_a_start_a_result_and_a_row_of_sixteen_first_records():
 
 
 def test_an_estimate_refused_behind_an_open_send_takes_the_tables_figure_or_waits():
-    rig = Rig()
-    rig.want("row:4101:0", rig.row(0), "row", gas=sends.Table(200_000))
-    rig.step()
-    pox = rig.chain.contracts[POX.lower()]
-    matching = rig.chain.contracts[MATCHING.lower()]
+    stand = Stand()
+    stand.want("row:4101:0", stand.row(0), "row", gas=sends.Table(200_000))
+    stand.step()
+    pox = stand.chain.contracts[POX.lower()]
+    matching = stand.chain.contracts[MATCHING.lower()]
     pox.estimates["addOutput"] = Revert("position not reached")
     matching.estimates["beat"] = Revert("not yet")
-    rig.want("row:4101:1", rig.row(1), "row", gas=sends.Table(200_000))
-    rig.want("beat:41550", rig.beat(), "beat")
-    rig.step()
-    assert state(rig, "row:4101:1") == sends.OUT and handed_gas(rig, "row:4101:1") == 200_000
-    assert state(rig, "beat:41550") == sends.WAITING
+    stand.want("row:4101:1", stand.row(1), "row", gas=sends.Table(200_000))
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.step()
+    assert state(stand, "row:4101:1") == sends.OUT and handed_gas(stand, "row:4101:1") == 200_000
+    assert state(stand, "beat:41550") == sends.WAITING
     # Once no send is out a refusal is the send's end.
-    rig.chain.mine()
-    rig.step()
-    rig.step()
-    assert state(rig, "beat:41550") == sends.REFUSED and rig.queue.status("beat:41550").reason == "not yet"
+    stand.chain.mine()
+    stand.step()
+    stand.step()
+    assert state(stand, "beat:41550") == sends.REFUSED and stand.queue.status("beat:41550").reason == "not yet"
 
 
 def test_a_heartbeat_takes_beat_gas_limit_and_any_other_send_its_estimate_and_a_quarter():
-    rig = Rig()
-    rig.want("beat:41550", rig.beat(), "beat", gas=lambda e: matching_rules.beat_gas_limit(e, 3, 690_000))
-    rig.want("pause:3", rig.matching.functions.pause(), "pause")
-    rig.step()
-    assert handed_gas(rig, "beat:41550") == 50_000 + 690_000
-    assert handed_gas(rig, "pause:3") == 62_500
+    stand = Stand()
+    stand.want("beat:41550", stand.beat(), "beat", gas=lambda e: matching_rules.beat_gas_limit(e, 3, 690_000))
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    assert handed_gas(stand, "beat:41550") == 50_000 + 690_000
+    assert handed_gas(stand, "pause:3") == 62_500
 
 
 # ------------------------------------------------------------- the price
@@ -429,16 +429,16 @@ GWEI = 10 ** 9
 
 
 def test_a_base_fee_above_the_ceiling_makes_a_send_wait_and_raises_nothing():
-    rig = Rig(AMOY)
-    rig.chain.header_fields["all"] = {"baseFeePerGas": hex(425_500 * 10 ** 6)}
-    rig.want("beat:41550", rig.beat(), "beat")
-    rig.step()
-    rig.step()
-    assert state(rig, "beat:41550") == sends.WAITING and rig.chain.handed == []
-    rig.chain.header_fields["all"] = {"baseFeePerGas": hex(251 * GWEI)}
-    rig.chain.mine()
-    rig.step()
-    assert rig.chain.handed[0]["price"] == 308_100_000_000
+    stand = Stand(AMOY)
+    stand.chain.header_fields["all"] = {"baseFeePerGas": hex(425_500 * 10 ** 6)}
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.step()
+    stand.step()
+    assert state(stand, "beat:41550") == sends.WAITING and stand.chain.handed == []
+    stand.chain.header_fields["all"] = {"baseFeePerGas": hex(251 * GWEI)}
+    stand.chain.mine()
+    stand.step()
+    assert stand.chain.handed[0]["price"] == 308_100_000_000
     assert sends.network_price(AMOY, 251 * GWEI) == {"type": "0x2", "maxFeePerGas": 308_100_000_000,
                                                      "maxPriorityFeePerGas": 32 * GWEI}
     assert sends.network_price(AMOY, 425_454_545_455)["maxFeePerGas"] == 500 * GWEI
@@ -447,159 +447,159 @@ def test_a_base_fee_above_the_ceiling_makes_a_send_wait_and_raises_nothing():
 
 
 def test_an_orders_fee_fields_take_the_place_of_the_networks_price():
-    rig = Rig(AMOY)
-    rig.chain.header_fields["all"] = {"baseFeePerGas": hex(10 * GWEI)}
-    rig.want("row:4101:0", rig.row(0), "row", fees={"type": 2, "maxFeePerGas": 90 * GWEI,
+    stand = Stand(AMOY)
+    stand.chain.header_fields["all"] = {"baseFeePerGas": hex(10 * GWEI)}
+    stand.want("row:4101:0", stand.row(0), "row", fees={"type": 2, "maxFeePerGas": 90 * GWEI,
                                                     "maxPriorityFeePerGas": 30 * GWEI})
-    rig.step()
-    assert rig.chain.handed[0]["price"] == 90 * GWEI
+    stand.step()
+    assert stand.chain.handed[0]["price"] == 90 * GWEI
 
 
-def full(rig, blocks):
-    rig.chain.mine(blocks, take=False, gas_used=9_500_000)
+def full(stand, blocks):
+    stand.chain.mine(blocks, take=False, gas_used=9_500_000)
 
 
 def test_a_send_with_a_deadline_starts_at_the_full_block_price():
-    rig = Rig()
-    full(rig, 3)
-    rig.want("row:4101:0", rig.row(0), "row", percent=90)
-    rig.want("beat:41550", rig.beat(), "beat", percent=90)
-    rig.want("beat:41551", rig.beat(), "beat", percent=90, urgent=True)
-    rig.step()
-    prices = {k: next(t["price"] for t in rig.chain.handed if t["hash"] == rig.queue.status(k).tx_hash)
+    stand = Stand()
+    full(stand, 3)
+    stand.want("row:4101:0", stand.row(0), "row", percent=90)
+    stand.want("beat:41550", stand.beat(), "beat", percent=90)
+    stand.want("beat:41551", stand.beat(), "beat", percent=90, urgent=True)
+    stand.step()
+    prices = {k: next(t["price"] for t in stand.chain.handed if t["hash"] == stand.queue.status(k).tx_hash)
               for k in ("row:4101:0", "beat:41550", "beat:41551")}
     assert prices == {"row:4101:0": 16_000_000, "beat:41550": 2_000_000, "beat:41551": 16_000_000}
 
 
 def test_two_full_blocks_sign_the_send_anew_at_its_nonce_at_twice_its_price_up_to_the_ceiling():
-    rig = Rig()
-    rig.want("row:4101:0", rig.row(0), "row", percent=90)
-    rig.step()
+    stand = Stand()
+    stand.want("row:4101:0", stand.row(0), "row", percent=90)
+    stand.step()
     for _ in range(8):
-        full(rig, 1)
-        rig.step()
-        full(rig, 1)
-        rig.step()
-    prices = [t["price"] for t in rig.chain.handed if t["nonce"] == 0]
+        full(stand, 1)
+        stand.step()
+        full(stand, 1)
+        stand.step()
+    prices = [t["price"] for t in stand.chain.handed if t["nonce"] == 0]
     assert sorted(set(prices)) == [2_000_000 * 2 ** n for n in range(7)]
     assert max(prices) == 128_000_000 == 64 * 2_000_000
     # Whichever of its bytes is mined ends it: here the first.
-    first = next(t for t in rig.chain.handed if t["price"] == 2_000_000)
-    rig.chain.pool.clear()
-    rig.chain.pool[(first["from"], 0)] = first
-    rig.chain.mine()
-    rig.step()
-    mined = rig.queue.status("row:4101:0")
+    first = next(t for t in stand.chain.handed if t["price"] == 2_000_000)
+    stand.chain.pool.clear()
+    stand.chain.pool[(first["from"], 0)] = first
+    stand.chain.mine()
+    stand.step()
+    mined = stand.queue.status("row:4101:0")
     assert mined.state == sends.MINED and mined.receipt["transactionHash"].hex().endswith(first["hash"][2:])
-    assert rig.nonces() == [0]
+    assert stand.nonces() == [0]
 
 
 def test_a_ceiling_of_0_raises_no_send():
-    rig = Rig(network(max_fee_per_gas=0))
-    full(rig, 3)
-    rig.want("row:4101:0", rig.row(0), "row", percent=90)
-    rig.step()
+    stand = Stand(network(max_fee_per_gas=0))
+    full(stand, 3)
+    stand.want("row:4101:0", stand.row(0), "row", percent=90)
+    stand.step()
     for _ in range(4):
-        full(rig, 2)
-        rig.step()
-    assert {t["price"] for t in rig.chain.handed} == {2_000_000}
-    assert len(rig.queue.sends["row:4101:0"].versions) == 1
+        full(stand, 2)
+        stand.step()
+    assert {t["price"] for t in stand.chain.handed} == {2_000_000}
+    assert len(stand.queue.sends["row:4101:0"].versions) == 1
 
 
 # ------------------------------------------------------ an own send seen
 
 def test_a_read_of_what_an_own_send_changed_stands_at_or_past_its_block():
-    rig = Rig()
-    rig.want("row:4101:0", rig.row(0), "row")
-    rig.step()
-    assert rig.queue.last_mined(POX) is None
-    rig.chain.mine()
-    rig.step()
-    block = rig.queue.status("row:4101:0").block
-    assert rig.queue.last_mined(POX.upper().replace("0X", "0x")) == block and rig.queue.last_mined(MATCHING) is None
-    rig.chain.answer(POX, "bondOf", lambda args, at: {"amount": 10 ** 18 if at >= block else 0, "unbonding": 0,
+    stand = Stand()
+    stand.want("row:4101:0", stand.row(0), "row")
+    stand.step()
+    assert stand.queue.last_mined(POX) is None
+    stand.chain.mine()
+    stand.step()
+    block = stand.queue.status("row:4101:0").block
+    assert stand.queue.last_mined(POX.upper().replace("0X", "0x")) == block and stand.queue.last_mined(MATCHING) is None
+    stand.chain.answer(POX, "bondOf", lambda args, at: {"amount": 10 ** 18 if at >= block else 0, "unbonding": 0,
                                                       "withdrawableAt": 0})
-    client = pox_client.PoxClient(rig.w3, POX, {"matching": MATCHING, "broker": "0x" + "00" * 20},
+    client = pox_client.PoxClient(stand.w3, POX, {"matching": MATCHING, "broker": "0x" + "00" * 20},
                                   {"pox": entries("pox", ("bondOf",)), "matching": [], "broker": []})
     # A replica behind the block answers "not yet", never the figure before
     # the send.
-    rig.chain.lag = 1
+    stand.chain.lag = 1
     with pytest.raises(pox_client.NotYet):
-        client.at_or_past(rig.queue.last_mined(POX))
+        client.at_or_past(stand.queue.last_mined(POX))
     with pytest.raises(pox_client.NotYet):
         client.view("bondOf", WALLET, block=block)
-    rig.chain.lag = 0
-    head = client.at_or_past(rig.queue.last_mined(POX))
+    stand.chain.lag = 0
+    head = client.at_or_past(stand.queue.last_mined(POX))
     assert head.number >= block and client.view("bondOf", WALLET, block=head.number).amount == 10 ** 18
 
 
 # ------------------------------------------------------- the order of sends
 
-def out_keys(rig):
-    return [k for k, s in rig.queue.sends.items() if s.state == sends.OUT]
+def out_keys(stand):
+    return [k for k, s in stand.queue.sends.items() if s.state == sends.OUT]
 
 
 def test_of_nine_sends_wanted_eight_go_out_and_the_ninth_when_one_is_mined():
-    rig = Rig()
+    stand = Stand()
     for p in range(9):
-        rig.want(f"row:4101:{p}", rig.row(p), "row")
-    rig.step()
-    assert len(out_keys(rig)) == sends.MAX_OUT == 8 and state(rig, "row:4101:8") == sends.WAITING
-    rig.chain.mine()
-    rig.step()
-    assert state(rig, "row:4101:8") == sends.OUT and rig.queue.status("row:4101:8").nonce == 8
-    rig.chain.mine()
-    rig.step()
-    assert rig.nonces() == list(range(9))
+        stand.want(f"row:4101:{p}", stand.row(p), "row")
+    stand.step()
+    assert len(out_keys(stand)) == sends.MAX_OUT == 8 and state(stand, "row:4101:8") == sends.WAITING
+    stand.chain.mine()
+    stand.step()
+    assert state(stand, "row:4101:8") == sends.OUT and stand.queue.status("row:4101:8").nonce == 8
+    stand.chain.mine()
+    stand.step()
+    assert stand.nonces() == list(range(9))
 
 
 @pytest.mark.parametrize("block_gas, out", [(10_000_000, 2), (3_000_000, 1)])
 def test_rows_of_sixteen_first_records_take_half_a_blocks_gas_limit_and_one_alone_more(block_gas, out):
-    rig = Rig()
-    rig.chain.header_fields["all"] = {"gasLimit": hex(block_gas)}
+    stand = Stand()
+    stand.chain.header_fields["all"] = {"gasLimit": hex(block_gas)}
     figure = sends.table_figure(gas_table("bloxberg_testnet"), "row", records=[{"expectedVersion": 0}] * 16)
     assert figure == 1_903_742
     for p in range(3):
-        rig.want(f"row:4101:{p}", rig.row(p), "row", gas=sends.Table(figure))
-    rig.step()
-    assert out_keys(rig) == [f"row:4101:{p}" for p in range(out)]
-    assert rig.queue.sends["row:4101:0"].gas == figure
-    rig.chain.mine()
-    rig.step()
-    assert len(out_keys(rig)) == min(3 - out, out)
+        stand.want(f"row:4101:{p}", stand.row(p), "row", gas=sends.Table(figure))
+    stand.step()
+    assert out_keys(stand) == [f"row:4101:{p}" for p in range(out)]
+    assert stand.queue.sends["row:4101:0"].gas == figure
+    stand.chain.mine()
+    stand.step()
+    assert len(out_keys(stand)) == min(3 - out, out)
 
 
 def test_an_urgent_heartbeat_goes_first_then_the_rows_in_order_then_a_heartbeat_then_the_rest():
-    rig = Rig()
-    rig.want("pause:3", rig.matching.functions.pause(), "pause")
-    rig.want("beat:41550", rig.beat(), "beat")
-    rig.want("row:4101:0", rig.row(0), "row")
-    rig.want("row:4101:1", rig.row(1), "row")
-    rig.want("beat:41551", rig.beat(), "beat", urgent=True)
-    rig.step()
+    stand = Stand()
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.want("row:4101:0", stand.row(0), "row")
+    stand.want("row:4101:1", stand.row(1), "row")
+    stand.want("beat:41551", stand.beat(), "beat", urgent=True)
+    stand.step()
     order = ["beat:41551", "row:4101:0", "row:4101:1", "beat:41550", "pause:3"]
-    assert [rig.queue.status(k).nonce for k in order] == [0, 1, 2, 3, 4]
+    assert [stand.queue.status(k).nonce for k in order] == [0, 1, 2, 3, 4]
 
 
 def test_a_heartbeat_waits_behind_the_rows_until_the_last_quarter_of_its_slot():
-    rig = Rig()
+    stand = Stand()
     for p in range(8):
-        rig.want(f"row:4101:{p}", rig.row(p), "row")
-    rig.step()
-    rig.want("beat:41550", rig.beat(), "beat")
+        stand.want(f"row:4101:{p}", stand.row(p), "row")
+    stand.step()
+    stand.want("beat:41550", stand.beat(), "beat")
     for p in range(8, 24):
-        rig.want(f"row:4101:{p}", rig.row(p), "row")
-    rig.chain.mine()
-    rig.step()
-    assert state(rig, "beat:41550") == sends.WAITING
-    assert out_keys(rig) == [f"row:4101:{p}" for p in range(8, 16)]
+        stand.want(f"row:4101:{p}", stand.row(p), "row")
+    stand.chain.mine()
+    stand.step()
+    assert state(stand, "beat:41550") == sends.WAITING
+    assert out_keys(stand) == [f"row:4101:{p}" for p in range(8, 16)]
     # Its tick in the last quarter of the slot marks it urgent: it goes
     # before the rows waiting with it.
-    rig.want("beat:41550", rig.beat(), "beat", urgent=True)
-    rig.chain.mine()
-    rig.step()
-    assert rig.queue.status("beat:41550").nonce == 16 and rig.queue.status("row:4101:16").nonce == 17
-    assert state(rig, "row:4101:23") == sends.WAITING
+    stand.want("beat:41550", stand.beat(), "beat", urgent=True)
+    stand.chain.mine()
+    stand.step()
+    assert stand.queue.status("beat:41550").nonce == 16 and stand.queue.status("row:4101:16").nonce == 17
+    assert state(stand, "row:4101:23") == sends.WAITING
 
 
 # --------------------------------------------------------------- a restart
@@ -608,87 +608,87 @@ class Ended(BaseException):
     """The process ended at a step of a pass."""
 
 
-def restarted(rig, monkeypatch, base):
-    """The rig's queue after the process ended: a new process's queue of
+def restarted(stand, monkeypatch, base):
+    """The stand's queue after the process ended: a new process's queue of
     the wallet, taken up from the file under `base` (sends.take_up) before
     any handle, then attached as a handle attaches."""
-    made = sends.Sends(8995, WALLET, LOG, rig.clock)
+    made = sends.Sends(8995, WALLET, LOG, stand.clock)
     monkeypatch.setattr(sends, "_queues", {(8995, WALLET.lower()): made})
     (queue,) = sends.take_up(base, [8995], WALLET, LOG)
     assert queue is made is sends.queue_of(8995, WALLET, LOG) and queue.w3 is None
-    queue.attach(rig.w3, ACCOUNT, rig.network)
-    rig.queue = queue
+    queue.attach(stand.w3, ACCOUNT, stand.network)
+    stand.queue = queue
     return queue
 
 
-def file_rig(monkeypatch, tmp_path):
-    rig = Rig()
-    restarted(rig, monkeypatch, tmp_path)
-    return rig
+def file_stand(monkeypatch, tmp_path):
+    stand = Stand()
+    restarted(stand, monkeypatch, tmp_path)
+    return stand
 
 
 @pytest.mark.parametrize("step", ["asked for", "signed and written", "handed", "mined"])
 def test_the_process_ended_at_each_step_sends_each_nonce_once(monkeypatch, tmp_path, step):
-    rig = file_rig(monkeypatch, tmp_path)
+    stand = file_stand(monkeypatch, tmp_path)
     path = tmp_path / "sends_8995.json"
-    rig.want("row:4101:0", rig.row(0), "row")
+    stand.want("row:4101:0", stand.row(0), "row")
     if step == "signed and written":
         def ended(send):
-            assert rig.queue._keep_file() and send.key in path.read_text()
+            assert stand.queue._keep_file() and send.key in path.read_text()
             raise Ended()
-        rig.queue._hand = ended
+        stand.queue._hand = ended
         with pytest.raises(Ended):
-            rig.step()
-        assert rig.chain.handed == []
+            stand.step()
+        assert stand.chain.handed == []
     elif step in ("handed", "mined"):
-        rig.step()
+        stand.step()
         if step == "mined":
-            rig.chain.mine()
-            rig.step()
-            assert state(rig, "row:4101:0") == sends.MINED
-    restarted(rig, monkeypatch, tmp_path)
-    held = rig.queue.status("row:4101:0")
+            stand.chain.mine()
+            stand.step()
+            assert state(stand, "row:4101:0") == sends.MINED
+    restarted(stand, monkeypatch, tmp_path)
+    held = stand.queue.status("row:4101:0")
     assert (held is None) == (step == "asked for")
     # Its caller asks for its key again after the restart: the send the
     # file held answers, and none is made anew.
-    again = rig.want("row:4101:0", rig.row(0), "row")
+    again = stand.want("row:4101:0", stand.row(0), "row")
     if held is not None:
         assert again.state == held.state and again.nonce == 0
-    rig.step()
-    rig.chain.mine()
-    rig.step()
-    assert state(rig, "row:4101:0") == sends.MINED and rig.nonces() == [0]
-    assert len({t["hash"] for t in rig.chain.handed}) == 1
-    rig.chain.mine(RPC_REPLICA_LAG_BLOCKS)
-    rig.step()
-    assert rig.queue.status("row:4101:0") is None
+    stand.step()
+    stand.chain.mine()
+    stand.step()
+    assert state(stand, "row:4101:0") == sends.MINED and stand.nonces() == [0]
+    assert len({t["hash"] for t in stand.chain.handed}) == 1
+    stand.chain.mine(RPC_REPLICA_LAG_BLOCKS)
+    stand.step()
+    assert stand.queue.status("row:4101:0") is None
     assert json.loads(path.read_text())["sends"] == []
 
 
 def test_a_send_taken_up_that_no_caller_asks_for_is_settled_by_its_receipt_or_lost_without_one(monkeypatch,
                                                                                                 tmp_path):
-    rig = file_rig(monkeypatch, tmp_path)
-    rig.want("row:4101:0", rig.row(0), "row")
-    rig.want("row:4101:1", rig.row(1), "row")
-    rig.step()
-    rig.chain.mine()
-    mined_hash = rig.queue.status("row:4101:0").tx_hash
+    stand = file_stand(monkeypatch, tmp_path)
+    stand.want("row:4101:0", stand.row(0), "row")
+    stand.want("row:4101:1", stand.row(1), "row")
+    stand.step()
+    stand.chain.mine()
+    mined_hash = stand.queue.status("row:4101:0").tx_hash
     # The bytes of the second are mined from elsewhere at their nonce; the
     # first's are mined as they are.
-    lost = rig.queue.status("row:4101:1")
-    rig.chain.unmine(next(t["hash"] for t in rig.chain.mined if t["hash"] == lost.tx_hash))
-    rig.chain.outside(WALLET)
-    restarted(rig, monkeypatch, tmp_path)
-    rig.step()
-    assert state(rig, "row:4101:0") == sends.MINED and rig.queue.status("row:4101:0").tx_hash == mined_hash
-    assert state(rig, "row:4101:1") == sends.OUT
-    rig.chain.mine(RPC_REPLICA_LAG_BLOCKS)
-    rig.step()
-    assert state(rig, "row:4101:1") == sends.LOST
+    lost = stand.queue.status("row:4101:1")
+    stand.chain.unmine(next(t["hash"] for t in stand.chain.mined if t["hash"] == lost.tx_hash))
+    stand.chain.outside(WALLET)
+    restarted(stand, monkeypatch, tmp_path)
+    stand.step()
+    assert state(stand, "row:4101:0") == sends.MINED and stand.queue.status("row:4101:0").tx_hash == mined_hash
+    assert state(stand, "row:4101:1") == sends.OUT
+    stand.chain.mine(RPC_REPLICA_LAG_BLOCKS)
+    stand.step()
+    assert state(stand, "row:4101:1") == sends.LOST
     # The next send takes the nonce after the file's floor and the count.
-    rig.want("row:4101:2", rig.row(2), "row")
-    rig.step()
-    assert rig.queue.status("row:4101:2").nonce == 2
+    stand.want("row:4101:2", stand.row(2), "row")
+    stand.step()
+    assert stand.queue.status("row:4101:2").nonce == 2
 
 
 def test_a_file_of_another_wallet_or_that_does_not_read_is_taken_up_as_none(monkeypatch, tmp_path, caplog):
@@ -708,13 +708,13 @@ def test_a_file_of_another_wallet_or_that_does_not_read_is_taken_up_as_none(monk
 
 
 def test_bytes_the_file_does_not_hold_are_not_handed(monkeypatch, tmp_path):
-    rig = file_rig(monkeypatch, tmp_path)
+    stand = file_stand(monkeypatch, tmp_path)
     monkeypatch.setattr(sends, "write_beside", lambda path, text: (_ for _ in ()).throw(OSError("disk full")))
-    rig.want("row:4101:0", rig.row(0), "row")
-    rig.step()
-    assert state(rig, "row:4101:0") == sends.OUT and rig.chain.handed == []
+    stand.want("row:4101:0", stand.row(0), "row")
+    stand.step()
+    assert state(stand, "row:4101:0") == sends.OUT and stand.chain.handed == []
     monkeypatch.undo()
     monkeypatch.setattr(sends, "_queues", {})
-    rig.clock.t += sends.HAND_AGAIN_SECONDS
-    rig.step()
-    assert len(rig.chain.handed) == 1 and "row:4101:0" in (tmp_path / "sends_8995.json").read_text()
+    stand.clock.t += sends.HAND_AGAIN_SECONDS
+    stand.step()
+    assert len(stand.chain.handed) == 1 and "row:4101:0" in (tmp_path / "sends_8995.json").read_text()

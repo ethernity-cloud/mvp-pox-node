@@ -56,7 +56,7 @@ HEADERS_KEPT = 64
 # limit the gas table gives (Table).
 DEADLINE_KINDS = ('start', 'row', 'result')
 # The blocks before a send's head whose fullness sets the price a send
-# with a deadline starts at (matching_rules.full_streak, 7.18), and the
+# with a deadline starts at (matching_rules.full_streak), and the
 # full blocks after which a send still out is signed again at the same
 # nonce, its price doubled.
 STREAK_BLOCKS = 8
