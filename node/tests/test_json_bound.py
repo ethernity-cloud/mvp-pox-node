@@ -428,7 +428,7 @@ def test_resolve_cas_passes_over_an_answer_too_long_too_late_or_too_deep_and_sel
     opened = serving(monkeypatch, {host: answer() for host, answer in ENDPOINTS.items()})
     selection = cas_resolver.resolve_cas(Registry([f"/ip4/{host}/tcp/19765" for host in ENDPOINTS]), "0xregistry",
                                          logging.getLogger("json-bound"), probe_timeout=SECONDS, start_at=0)
-    assert selection["host"] == "10.0.0.4" and selection["address"] == ADDRESS
+    assert selection["host"] == "10.0.0.4" and selection["address"] == ADDRESS and selection["index"] == 0
     assert [urllib.parse.urlsplit(url).hostname for url, _ in opened] == list(ENDPOINTS)
 
 

@@ -9,9 +9,14 @@ next tick. The store's objects every tick; the start object
 (start_object), and the start sent through the wallet's queue
 (sends.Sender) once it is read, held by the order's gas wait alone
 (gas_ledger.gas_wait_active); the order's status, orderTerminatedAt and
-sessionOf every READ_SECONDS; the heartbeat every BEAT_SECONDS. These ends
-alone leave the run: transaction.call in the bucket, the end of the wait for
-it, and the order CLOSED or CANCELED on the chain."""
+sessionOf every READ_SECONDS; the heartbeat every BEAT_SECONDS. Once the
+start object is read, these ends alone leave the run: transaction.call in
+the bucket, the end of the wait for it, and the order CLOSED or CANCELED on
+the chain. Before it, the trustedzone's container is looked at every
+CONTAINER_SECONDS: a trustedzone the CAS refused is started again for the
+registry's next member while the start window lasts, and where no
+trustedzone runs once the window has passed the run ends unstarted. The
+securelock's container ends nothing."""
 import re
 import time
 from collections import namedtuple
@@ -21,6 +26,7 @@ from gas_ledger import capped_fee_fields, gas_wait_active
 from pox_client import ReadEnd
 
 TICK_SECONDS = 5
+CONTAINER_SECONDS = 10
 READ_SECONDS = 60
 BEAT_SECONDS = 60
 # The objects the run reads and the most bytes it reads of each
@@ -42,11 +48,17 @@ STATUS_NAMES = {0: 'OPEN', PROCESSING: 'PROCESSING', CLOSED: 'CLOSED', CANCELED:
 
 # How a run ended: `kind` one of CALL (transaction.call in the bucket),
 # CLOSED_BY_CHAIN (the order CLOSED or CANCELED on the chain), WAIT_ENDED
-# (the wait for transaction.call ended); `text` its line.
+# (the wait for transaction.call ended), UNSTARTED (no trustedzone runs once
+# the start window has passed, and no start object was read); `text` its
+# line.
 End = namedtuple('End', 'kind text')
 CALL = 'call'
 CLOSED_BY_CHAIN = 'closed'
 WAIT_ENDED = 'wait'
+UNSTARTED = 'unstarted'
+# What a look at the trustedzone's container answers: whether it runs, and
+# whether the CAS refused it (utils.trustedzone_refused).
+Trustedzone = namedtuple('Trustedzone', 'running refused')
 
 
 def start_object(data, order_id):
@@ -126,33 +138,40 @@ class OrderChain:
 
 class Run:
     """The run of order `order_id` whose bucket is `bucket` once its
-    enclaves are up. `wait_end` (the clock's value) ends the wait for
-    transaction.call. `chain` its OrderChain, `store(name, max_bytes)` a
-    read of the bucket's object, (True, bytes) or (False, why), raising
-    where the store gives no answer; `sender` the wallet's queue
+    enclaves are up. `deadline` (the clock's value) ends its start window;
+    `wait_end` (the clock's value) ends the wait for transaction.call.
+    `chain` its OrderChain, `store(name, max_bytes)` a read of the bucket's
+    object, (True, bytes) or (False, why), raising where the store gives no
+    answer; `containers` with trustedzone() (a Trustedzone, raising where
+    docker gives no answer), restart() (the trustedzone started again for
+    the registry's next member, whether it was) and names_cas (whether the
+    order's compose names a CAS); `sender` the wallet's queue
     (sends.Sender); `params(t)` the parameter set in force at time `t`;
     `heartbeat()` the heartbeat's tick; `clock` time.monotonic in the agent.
-    `state` is the run's data: the order, its bucket, the start object read
-    and the end."""
+    `state` is the run's data: the order, its bucket, the start object read,
+    the restarts for the next member and the end."""
 
-    def __init__(self, order_id, bucket, wait_end, chain, store, sender, params, logger, heartbeat=None,
-                 clock=time.monotonic, state=None):
+    def __init__(self, order_id, bucket, deadline, wait_end, chain, store, containers, sender, params, logger,
+                 heartbeat=None, clock=time.monotonic, state=None):
         self.chain = chain
         self.store = store
+        self.containers = containers
         self.sender = sender
         self.params = params
         self.logger = logger
         self.heartbeat = heartbeat
         self.clock = clock
+        self.deadline = deadline
         self.wait_end = wait_end
         self.state = state if state is not None else {
-            'order': int(order_id), 'bucket': bucket, 'start': None, 'end': None}
+            'order': int(order_id), 'bucket': bucket, 'start': None, 'restarts': 0, 'end': None}
         self.order_id = self.state['order']
         self.facts = None
         self.session = None
         self.status = None
         self.terminated_at = None
         self.read_at = None
+        self.looked_at = None
         self.beat_at = clock()
         self.said = {}
 
@@ -174,6 +193,8 @@ class Run:
             self._look_store()
         if self.end is None and self.state['start'] is not None:
             self._want_start()
+        if self.end is None and self.state['start'] is None:
+            self._look_trustedzone(now)
         if self.end is None and self.heartbeat is not None and now - self.beat_at >= BEAT_SECONDS:
             self.beat_at = now
             self.heartbeat()
@@ -309,6 +330,36 @@ class Run:
                 return None
             return str(found.taskWallet).lower() == wallet and int(found.startedAt) != 0
         self._want(self.start_key, self.chain.start_call(wallet, start['attestation']), 'start', recorded)
+
+    # ----------------------------------------------------------- the containers
+
+    def _look_trustedzone(self, now):
+        """Every CONTAINER_SECONDS while no start object is read: a
+        trustedzone the CAS refused is started again for the registry's next
+        member while the start window lasts, where its compose names a CAS;
+        once the window has passed, a trustedzone that does not run ends the
+        run unstarted. Nothing is looked at of the securelock."""
+        if self.looked_at is not None and now - self.looked_at < CONTAINER_SECONDS:
+            return
+        self.looked_at = now
+        try:
+            trustedzone = self.containers.trustedzone()
+        except Exception as e:
+            self._say('containers', f"Order {self.order_id}: the trustedzone's container was not read ({e}); "
+                                    f"next look")
+            return
+        self.said.pop('containers', None)
+        if now < self.deadline:
+            if trustedzone.refused and self.containers.names_cas:
+                self.state['restarts'] += 1
+                started = self.containers.restart()
+                self.logger.info(f"Order {self.order_id}: the trustedzone was refused by the CAS; it is "
+                                 f"{'started again' if started else 'not started again'} for the registry's next "
+                                 f"member ({self.state['restarts']})")
+            return
+        if not trustedzone.running:
+            self._ended(UNSTARTED, f"Order {self.order_id}: Task execution failed, no trustedzone runs at the end of "
+                                   f"its start window and no start object was read")
 
     # ----------------------------------------------------------- inside
 

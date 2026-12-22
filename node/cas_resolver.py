@@ -240,8 +240,9 @@ def recheck_cas(selection, probe_timeout, logger):
 def resolve_cas(w3, registry_address, logger, probe_timeout=10,
                 tor_available=False, start_at=None):
     """Pick a CAS for task provisioning. Returns
-    {'address', 'host', 'port', 'scone_cas_addr', 'mrenclave', 'cert_hash'}
-    for the first endpoint that answers AND attests, or None.
+    {'address', 'host', 'port', 'scone_cas_addr', 'mrenclave', 'cert_hash',
+    'index'} for the first endpoint that answers AND attests, `index` its
+    validator's place in the registry (validatorSet), or None.
 
     The sweep starts at a random offset, so the validator set shares the
     provisioning load, and continues in registry order, so a validator that
@@ -319,7 +320,7 @@ def resolve_cas(w3, registry_address, logger, probe_timeout=10,
                             f"MRENCLAVE {mrenclave[:16]}…)")
                 return {'address': v, 'host': host, 'port': port,
                         'scone_cas_addr': scone_addr,
-                        'mrenclave': mrenclave, 'cert_hash': cert_hash}
+                        'mrenclave': mrenclave, 'cert_hash': cert_hash, 'index': i}
         except Exception as e:
             logger.warning(f"CAS resolver: validator #{i}: {e}")
     logger.warning("CAS resolver: no registered CAS endpoint answered and "

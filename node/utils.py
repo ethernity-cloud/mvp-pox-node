@@ -661,6 +661,31 @@ def docker_container_states(names, timeout=5):
     return container_states_in(output) if code is not None else {}
 
 
+def trustedzone_refused(state, log_text):
+    """Whether the trustedzone's container whose docker inspect .State is
+    `state` (None where docker knows no such container) and the tail of
+    whose log is `log_text` was refused by the CAS: a CAS refusal in its log
+    (CAS_REFUSAL_MARKER), whether it runs again or not, or an exit with
+    status 1 while it does not run, the trustedzones' end where their CAS
+    check got no answer."""
+    if any(CAS_REFUSAL_MARKER in line for line in (log_text or '').splitlines()):
+        return True
+    return bool(state) and state.get('Status') != 'running' and int(state.get('ExitCode') or 0) == 1
+
+
+def container_look(name, timeout=5):
+    """(state, log tail) of the container `name`: its docker inspect .State
+    with its RestartCount, None where docker knows no such container, and the
+    tail of its log where the state shows it other than running untroubled
+    (enclave_may_have_failed), '' otherwise. Raises OSError where the
+    inspect gives no answer within `timeout` seconds."""
+    code, output = run_ended_at(['docker', 'inspect', '--format', CONTAINER_STATE_FORMAT, name], timeout, False)
+    if code is None:
+        raise OSError(f"docker gave no answer to the inspect of {name} within {timeout} s")
+    state = container_states_in(output).get(name)
+    return state, (docker_container_log_tail(name) if enclave_may_have_failed(state) else '')
+
+
 def docker_container_log_tail(name, lines=500, timeout=5):
     """The last `lines` lines of container `name`'s output, stdout and stderr
     merged (run_ended_at), or '' when docker does not answer within `timeout`

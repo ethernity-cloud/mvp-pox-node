@@ -25,6 +25,7 @@ from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
 from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, wallet_covers, block_ranges, retry, pinned_within, order_placed_at, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, order_window, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside, file_gives_cid
+from utils import container_look, trustedzone_refused
 import scone_image
 import compose_form
 import pox20
@@ -2707,14 +2708,19 @@ class EtnyPoXNode:
 
         # Once the enclaves are up the order's run is one object
         # (order_run.Run), a tick every order_run.TICK_SECONDS until one of
-        # its ends; its wait for transaction.call ends at the order's window
-        # (utils.order_window). A read of the bucket that raises is one the
-        # store did not answer (SwiftStreamService.read_object).
-        run = order_run.Run(order_id, bucket_name, time.monotonic() + window,
+        # its ends; its start window is the order's deadline, its wait for
+        # transaction.call ends at the order's window (utils.order_window). A
+        # read of the bucket that raises is one the store did not answer
+        # (SwiftStreamService.read_object). A trustedzone the CAS refused is
+        # started again for the registry's next member
+        # (__restart_trustedzone) where the compose names a CAS.
+        containers = SimpleNamespace(trustedzone=self.__trustedzone_look, names_cas=self.__names_cas(compose),
+                                     restart=lambda: self.__restart_trustedzone(order_id, compose, start_deadline))
+        run = order_run.Run(order_id, bucket_name, start_deadline, time.monotonic() + window,
                             order_run.OrderChain(self.__pox_client, self.__etny, self.__pricing, self.__network_config,
                                                  order_id, order.do_req),
                             lambda name, bound: self.swift_stream_service.read_object(bucket_name, name, bound),
-                            self.__sender, self.__matching.params if self.__matching is not None else lambda t: None,
+                            containers, self.__sender, self.__matching.params if self.__matching is not None else lambda t: None,
                             logger, heartbeat=None if self.__matching is None else lambda: self.__matching_tick(
                                 in_order=True))
         end = run.tick()
@@ -3136,11 +3142,13 @@ class EtnyPoXNode:
                         f"starting the securelock")
             self.__enclave_up_run([ENCLAVE_SECURELOCK], deadline, 'the securelock container did not start')
 
-    def __enclave_up_run(self, services, deadline, step):
+    def __enclave_up_run(self, services, deadline, step, recreate=False):
         """`docker-compose up -d` of the services `services` (names of the
         form, which none begins with `-`) of the agent's compose, with the
         options the node's docker-compose takes (_compose_up, read at the
-        process's start), for at most ENCLAVE_UP_SECONDS and what is left
+        process's start), and where `recreate` with --force-recreate and
+        --no-deps, so that the services alone are made anew from the file,
+        for at most ENCLAVE_UP_SECONDS and what is left
         before `deadline`. Where that docker-compose takes no `--pull never`,
         `up` runs only once `docker image inspect` of each service's image
         reference (compose_form.IMAGE_REFERENCES) exits 0, each within
@@ -3166,7 +3174,8 @@ class EtnyPoXNode:
                                         f"{compose_up.version or '(version not read)'} takes no --pull never"
                                         .replace(':', ' '))
         timeout = self.__within(deadline, ENCLAVE_UP_SECONDS)
-        code, output = run_subprocess_status(self.__enclave_compose('up', '-d', *compose_up.options, *services),
+        anew = ('--force-recreate', '--no-deps') if recreate else ()
+        code, output = run_subprocess_status(self.__enclave_compose('up', '-d', *compose_up.options, *anew, *services),
                                              timeout, self.logger, env=self.__enclave_compose_env())
         if code is None:
             raise EnclaveFailed(environment_failure(step, f"docker-compose up was ended after {timeout:.0f} s"))
@@ -3964,13 +3973,22 @@ class EtnyPoXNode:
         record_bucket_preparation(self.logger, bucket, step, kind)
         return f"the object store did not prepare the order's bucket ({step} did not answer Ok)"
 
-    def __write_order_compose(self, order_id, compose, deadline=None):
+    @staticmethod
+    def __names_cas(compose):
+        """Whether an enclave's environment of `compose`
+        (compose_form.ComposeValues) names SCONE_CAS_ADDR: a trustedzone
+        provisioned by a CAS (an -unsafe trustedzone's names none)."""
+        return any(name == 'SCONE_CAS_ADDR' for service in compose.services.values()
+                   for name, _ in service.environment)
+
+    def __write_order_compose(self, order_id, compose, deadline=None, resolve=None):
         """Writes orders/<order id>/docker-compose.yml under the base path
         (self.order_docker_compose_file) for order `order_id` (or the
         integration test) from `compose` (compose_form.ComposeValues;
         compose_form.compose_file_text): SCONE_QUEUES at this node's count (utils.scone_queues), and
         SCONE_CAS_ADDR, where an enclave's environment names one, at the CAS
-        resolved from the chain (__resolve_cas_for_task); without a
+        resolved from the chain (`resolve()`, __resolve_cas_for_task by
+        default); without a
         resolution, or with a resolved address outside the form's pattern
         of a CAS address, the compose's own address stands. A compose whose
         enclaves name no SCONE_CAS_ADDR (an -unsafe trustedzone's) contacts
@@ -3979,10 +3997,8 @@ class EtnyPoXNode:
         (time.monotonic(), None for none; utils.read_within): where it
         passes, utils.DeadlinePassed is raised and nothing is written."""
         cas_address = None
-        names_cas = any(name == 'SCONE_CAS_ADDR' for service in compose.services.values()
-                        for name, _ in service.environment)
-        resolved = (read_within(self.__resolve_cas_for_task, deadline, "the resolution of the task's CAS")
-                    if names_cas else None)
+        resolved = (read_within(resolve or self.__resolve_cas_for_task, deadline, "the resolution of the task's CAS")
+                    if self.__names_cas(compose) else None)
         if resolved is not None:
             address = str(resolved['scone_cas_addr'])
             if compose_form.CAS_ADDRESS.fullmatch(address):
@@ -4041,6 +4057,56 @@ class EtnyPoXNode:
             self.logger.warning(f"CAS resolver failed ({e}); using the "
                                 f"compose's baked-in CAS address")
             return None
+
+    def __next_cas_for_task(self, refused):
+        """The CAS of the registry's member after `refused` (a selection of
+        cas_resolver.resolve_cas, None where the compose's own address stood):
+        the sweep from the place after its validator's (resolve_cas
+        `start_at`, the registry's order, past its end to its start), kept as
+        the network's selection; None where none answers and attests or the
+        network names no ValidatorRegistry. Never raises."""
+        try:
+            reg_address = (config.validator_registry_addresses.get(
+                (self.__network_config.name or "").upper()) or "").strip()
+            if not reg_address:
+                return None
+            import cas_resolver
+            start_at = None if refused is None else int(refused['index']) + 1
+            selection = cas_resolver.resolve_cas(self.__w3, reg_address, self.logger,
+                                                 probe_timeout=config.cas_resolver_probe_timeout, start_at=start_at)
+            self.__cas_selection = {'selection': selection, 'at': time.time()} if selection else None
+            return selection
+        except Exception as e:
+            self.logger.warning(f"CAS resolver failed ({e}); the compose's baked-in CAS address stands")
+            return None
+
+    def __trustedzone_look(self):
+        """The order's trustedzone container as order_run.Run looks at it
+        (utils.container_look): whether it runs, and whether the CAS refused
+        it (utils.trustedzone_refused). Raises OSError where docker gives no
+        answer."""
+        state, log_text = container_look(ENCLAVE_TRUSTEDZONE)
+        return order_run.Trustedzone(bool(state) and state.get('Status') == 'running',
+                                     trustedzone_refused(state, log_text))
+
+    def __restart_trustedzone(self, order_id, compose, deadline):
+        """Starts the trustedzone of order `order_id` again for the registry's
+        next member: its docker-compose.yml written anew from `compose`, its
+        SCONE_CAS_ADDR the member after the one the network's selection names
+        (__next_cas_for_task), and `docker-compose up` of the trustedzone
+        alone with --force-recreate and --no-deps (__enclave_up_run), within
+        `deadline`, the order's start window. Whether it was started; a step
+        that fails is logged."""
+        kept = self.__cas_selection
+        refused = None if kept is None else kept['selection']
+        try:
+            self.__write_order_compose(order_id, compose, deadline, resolve=lambda: self.__next_cas_for_task(refused))
+            self.__enclave_up_run([ENCLAVE_TRUSTEDZONE], deadline, 'the trustedzone did not start again',
+                                  recreate=True)
+        except (EnclaveFailed, DeadlinePassed) as e:
+            self.logger.warning(f"Order {order_id}: the trustedzone was not started again ({e})")
+            return False
+        return True
 
     def __do_request_within_age(self, request_id):
         """Whether DO request `request_id` is within the network's

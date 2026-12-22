@@ -117,12 +117,30 @@ class Store:
         return True, data
 
 
-def run_on(wait_end=10_000, beats=None):
-    """(run, chain, store, sender, clock): a Run of ORDER whose clock is a
-    list the test moves."""
+class Containers:
+    """The order's containers: the trustedzone runs, refused by no CAS; its
+    compose names a CAS; each restart recorded."""
+
+    def __init__(self):
+        self.trustedzone_is = order_run.Trustedzone(True, False)
+        self.names_cas = True
+        self.restarts = []
+
+    def trustedzone(self):
+        return self.trustedzone_is
+
+    def restart(self):
+        self.restarts.append(True)
+        return True
+
+
+def run_on(wait_end=10_000, beats=None, deadline=900):
+    """(run, chain, store, sender, clock): a Run of ORDER whose start window
+    ends at `deadline` and whose clock is a list the test moves; its
+    containers are run.containers."""
     clock = [0.0]
     chain, store, sender = Chain(), Store(), Sender()
-    run = order_run.Run(ORDER, "etny-pynithy-testnet-v3", wait_end, chain, store, sender,
+    run = order_run.Run(ORDER, "etny-pynithy-testnet-v3", deadline, wait_end, chain, store, Containers(), sender,
                         lambda t: SimpleNamespace(fullBlockPercent=95), LOGGER,
                         heartbeat=None if beats is None else (lambda: beats.append(clock[0])), clock=lambda: clock[0])
     return run, chain, store, sender, clock
