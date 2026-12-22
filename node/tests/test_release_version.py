@@ -1,8 +1,7 @@
 """The release's version (PHASE-E-PLAN.md E39, WS-G): the changelog's top
-entry is version.VERSION, the constant config.version is (logged at start and
-posted by the heartbeat as v<version>), which no variable of the environment
-sets, and each entry names what an operator configures or sees of its
-release."""
+entry is version.VERSION, the constant config.version is (logged at start),
+which no variable of the environment sets, and each entry names what an
+operator configures or sees of its release."""
 import os
 import re
 import subprocess
@@ -34,19 +33,22 @@ def test_the_changelog_opens_with_the_release():
     assert top == "4.0.0"
 
 
-def test_the_400_entry_names_the_settings_their_defaults_the_words_the_log_and_the_probe():
+def test_the_400_entry_names_the_networks_the_binding_the_idle_loop_and_the_settings():
     text = " ".join(dict(entries())["4.0.0"].split())
     assert len(dict(entries())["4.0.0"].splitlines()) <= 24
-    for item in ('"pox=2.0 version=<its VERSION()>"', "polygon_amoy_pox20", "polygon_amoy_unsafe_pox20",
-                 "bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20", "PAYOUT_ADDRESS (none)",
+    for item in ("polygon_amoy_pox20", "bloxberg_testnet_pox20", "litvm_liteforge_pox20", "their -unsafe twins",
+                 "on none of which networks.ini names a PoX", "pox20, auto, all, testnet and no --network",
+                 "another word is passed over with one line", 'a handle binds a PoX whose VERSION() answers "2.0"',
+                 "its PoX is read again every 10 minutes", "no DP request is added, refreshed or cancelled",
+                 "ticks matching, which states no offer", "waits for the task slot or another network's order",
+                 "the daily restart starts each network again by itself", "HEARTBEAT_CONTRACT_ADDRESS",
+                 "TASK_EXECUTION_PRICE", "NETWORK_FEE", "ENCLAVE_FEE", "REWARD_TYPE", "ESR_RELAY_GAS_BUDGET_WEI",
+                 "--price", "a gas price cap of 0 bounds nothing", "PAYOUT_ADDRESS (none)",
                  "CLAIM_AHEAD_BLOCKS (networks.ini 2 on the bloxberg testnet pair, else 0)", "CLAIM_SPREAD_NODES (8)",
                  "CLAIM_STAND_LIMIT (2)", "CLAIM_HOLD_BACK (false)", "CLAIM_MARKED_IMAGES (false)",
                  "TIP_KEEP_PERCENT (10)", "FEE_CEILING_PAUSE_PERCENT (80)", "MINIMUM_SCORE_HOLD (true)",
                  "MATCHING_LAG_BLOCKS (1)", "ENCLAVE_MEMORY_GIB (0)", "EPC_MIB (0)", "OFFER_MEMORY_RESERVE_GIB (1)",
-                 "OFFER_STORAGE_RESERVE_GIB (20)", "is read as its default with one warning naming the setting",
-                 "BEAT_GAS_ALLOWANCE (690000 on the bloxberg testnet pair, else 1200000)",
-                 "MATCHING_PAGE_ENTRIES (650 on the bloxberg testnet pair, 1450 on the LiteForge pair, else 800)",
-                 "PROBE_IMAGE (none)", "the memory probe runs", "in the same task slot after the due tests"):
+                 "OFFER_STORAGE_RESERVE_GIB (20)", "is read as its default with one warning naming it"):
         assert item in text, item
     assert set(config.MATCHING_SETTINGS) == {"payout_address", "claim_ahead_blocks", "claim_spread_nodes",
                                              "claim_stand_limit", "claim_hold_back", "claim_marked_images",

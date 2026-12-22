@@ -51,8 +51,8 @@ ipfs_gateway_url_default=os.environ.get('IPFS_GATEWAY_URL', 'https://ipfs.ethern
 # 0 disables age-based cleanup entirely.
 ipfs_pin_retention_days_default = float(os.environ.get('IPFS_PIN_RETENTION_DAYS', 7))
 # Minimum minutes between cleanup runs. The cleanup is triggered from the
-# order-processing loop (the same place that calls the heartbeat), so this
-# throttles it to at most once per interval.
+# network's idle loop (resume_processing), so this throttles it to at most
+# once per interval.
 ipfs_cleanup_interval_minutes_default = float(os.environ.get('IPFS_CLEANUP_INTERVAL_MINUTES', 60))
 # How long an enclave image tree extracted under node/<network>/<cid>/, or
 # left by an earlier agent under node/<cid>/, (a securelock or trustedzone
@@ -349,9 +349,8 @@ def join_unsafe_twins(networks: list) -> list:
 
 def parse_bool(value: str) -> bool:
     """The bool of a NetworkConfig bool field's text ("0", "false", "no",
-    "1", "true", "yes", ...): strtobool's 0/1 as a bool, which web3 takes
-    for an ABI bool argument (setAcceptsReserved) where an int is refused.
-    A text that is no boolean raises ValueError."""
+    "1", "true", "yes", ...): strtobool's 0/1 as a bool. A text that is no
+    boolean raises ValueError."""
     return bool(strtobool(value))
 
 

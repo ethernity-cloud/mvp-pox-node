@@ -1,26 +1,26 @@
 v4.0.0
-a network whose PoX answers pricingVersion() is logged "pox=2.0
-  version=<its VERSION()>", any other "pox=legacy"
---network takes the generation words polygon_pox10 (polygon_mainnet),
-  bloxberg_pox10 (bloxberg_mainnet), polygon_amoy_pox20,
-  polygon_amoy_unsafe_pox20, bloxberg_testnet_pox20 and
-  bloxberg_testnet_unsafe_pox20 (each the network named without _pox20),
-  each selecting its network; the selections of 3.8.26 stand
-the operator settings of PoX 2.0 matching, each <NETWORK>_<SETTING> as the
-  other settings of a network: PAYOUT_ADDRESS (none), CLAIM_AHEAD_BLOCKS
-  (networks.ini 2 on the bloxberg testnet pair, else 0), CLAIM_SPREAD_NODES
-  (8), CLAIM_STAND_LIMIT (2), CLAIM_HOLD_BACK (false), CLAIM_MARKED_IMAGES
-  (false), TIP_KEEP_PERCENT (10), FEE_CEILING_PAUSE_PERCENT (80),
-  MINIMUM_SCORE_HOLD (true), MATCHING_LAG_BLOCKS (1), ENCLAVE_MEMORY_GIB (0)
-  and EPC_MIB (0); OFFER_MEMORY_RESERVE_GIB (1) and OFFER_STORAGE_RESERVE_GIB
-  (20) of no network. A value that is not of the setting's type, or below 0,
-  is read as its default with one warning naming the setting
-networks.ini sets BEAT_GAS_ALLOWANCE (690000 on the bloxberg testnet pair,
-  else 1200000), MATCHING_PAGE_ENTRIES (650 on the bloxberg testnet pair, 1450
-  on the LiteForge pair, else 800) and PROBE_IMAGE (none)
-the memory probe runs where the PoX's pricing names a PoxMatching, the
-  network a ValidatorRegistry and PROBE_IMAGE a probe: as an integration test
-  runs, in the same task slot after the due tests
+the PoX 2.0 networks alone: polygon_amoy_pox20, bloxberg_testnet_pox20,
+  litvm_liteforge_pox20 and their -unsafe twins, on none of which networks.ini
+  names a PoX; pox20, auto, all, testnet and no --network select them all, and
+  another word is passed over with one line
+a handle binds a PoX whose VERSION() answers "2.0" and the six contracts it
+  names; any other answer is logged once, nothing is sent on the network and
+  its PoX is read again every 10 minutes
+no DP request is added, refreshed or cancelled and no order placed; the idle
+  loop ticks matching, which states no offer, and the broker
+no network's thread waits for the task slot or another network's order: the
+  daily restart starts each network again by itself
+HEARTBEAT_CONTRACT_ADDRESS, TASK_EXECUTION_PRICE, NETWORK_FEE, ENCLAVE_FEE,
+  REWARD_TYPE, ESR_RELAY_GAS_BUDGET_WEI and --price are no settings of this
+  release; a gas price cap of 0 bounds nothing
+the settings of PoX 2.0 matching, each <NETWORK>_<SETTING>: PAYOUT_ADDRESS
+  (none), CLAIM_AHEAD_BLOCKS (networks.ini 2 on the bloxberg testnet pair,
+  else 0), CLAIM_SPREAD_NODES (8), CLAIM_STAND_LIMIT (2), CLAIM_HOLD_BACK
+  (false), CLAIM_MARKED_IMAGES (false), TIP_KEEP_PERCENT (10),
+  FEE_CEILING_PAUSE_PERCENT (80), MINIMUM_SCORE_HOLD (true), MATCHING_LAG_BLOCKS
+  (1), ENCLAVE_MEMORY_GIB (0), EPC_MIB (0); of no network
+  OFFER_MEMORY_RESERVE_GIB (1), OFFER_STORAGE_RESERVE_GIB (20). A value not of
+  its type, or below 0, is read as its default with one warning naming it
 
 v3.8.26
 at the first start of this release the image tree of each trustedzone with a
