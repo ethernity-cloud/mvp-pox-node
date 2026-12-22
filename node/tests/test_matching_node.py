@@ -74,6 +74,7 @@ class FakeChain:
         self.marked = []
         self.statuses = {}
         self.status = 1
+        self.seen_block = 0
         self.reads = []
         self.payout = self.me
         self.estimates = 80000
@@ -166,6 +167,9 @@ class FakeChain:
 
     def status_of(self, key):
         return self.statuses.get(key)
+
+    def seen(self):
+        return self.seen_block
 
     def names(self):
         return [s[0] for s in self.sent]
@@ -309,6 +313,25 @@ def test_a_heartbeat_in_the_last_quarter_is_urgent():
     chain.times[chain.head] = chain.t
     node.heartbeat_tick(offer(), False)
     assert chain.sent[0][3] is True
+
+
+def test_the_heartbeat_reads_nothing_below_the_block_of_its_last_send_mined():
+    chain, node = beat_node()
+    chain.seen_block = chain.head + 1
+    assert node.heartbeat_tick(offer(), False) == 'wait'
+    assert chain.reads == [] and chain.sent == []
+    chain.seen_block = chain.head
+    assert node.heartbeat_tick(offer(), False) == 'beat'
+    assert chain.reads[0] == ('standing', chain.head - 1)
+
+
+def test_the_adapter_names_the_block_of_the_last_send_to_poxmatching_mined():
+    seen = {"0x" + "5a" * 20: 1203}
+    sender = SimpleNamespace(last_mined=lambda to: seen.get(to))
+    adapter = matching_node.ChainAdapter(None, SimpleNamespace(address="0x" + "5a" * 20), None, ME, sender)
+    assert adapter.seen() == 1203
+    seen.clear()
+    assert adapter.seen() == 0
 
 
 # ------------------------------------------------- the parameter sets

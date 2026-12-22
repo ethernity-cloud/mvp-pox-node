@@ -178,6 +178,7 @@ class Sends:
         self.network = None
         self.on_mined = None
         self.headers = OrderedDict()
+        self.mined_blocks = {}
         self.thread = None
 
     # ------------------------------------------------------------ callers
@@ -221,6 +222,15 @@ class Sends:
         with self.lock:
             send = self.sends.get(key)
             return None if send is None else send.status()
+
+    def last_mined(self, to):
+        """The last block in which a send of the wallet to the contract at
+        `to` was mined, None for none in the process: a read of what the
+        node's own sends changed is made at or past it
+        (pox_client.PoxClient.at_or_past), where an RPC behind it answers
+        NotYet, never the figure before the send."""
+        with self.lock:
+            return self.mined_blocks.get(str(to).lower())
 
     def start(self):
         """Starts the queue's thread, which runs step every PASS_SECONDS."""
@@ -509,6 +519,10 @@ class Sends:
 
     def _mined(self, send, block, receipt):
         send.state, send.block, send.receipt, send.note = MINED, int(block), receipt, None
+        if send.to is not None:
+            with self.lock:
+                to = str(send.to).lower()
+                self.mined_blocks[to] = max(int(block), self.mined_blocks.get(to, 0))
         tx_hash = receipt['transactionHash'] if receipt is not None else send.versions[-1][1]
         if not isinstance(tx_hash, str):
             tx_hash = self.w3.to_hex(tx_hash)
@@ -569,6 +583,9 @@ class Sender:
 
     def status(self, key):
         return self.queue.status(key)
+
+    def last_mined(self, to):
+        return self.queue.last_mined(to)
 
 
 def network_price(network, base_fee):

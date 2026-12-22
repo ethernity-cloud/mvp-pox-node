@@ -120,6 +120,11 @@ class ChainAdapter:
     def status_of(self, key):
         return self.sender.status(key)
 
+    def seen(self):
+        """The block of the node's last send to PoxMatching mined, 0 for
+        none (sends.Sends.last_mined)."""
+        return self.sender.last_mined(self.matching.address) or 0
+
 
 class MatchingNode:
     """The node's standing on one network, in memory only: the parameter
@@ -211,7 +216,10 @@ class MatchingNode:
         slot, and no receipt is waited for: a send waiting or out is looked
         at again at the next tick ('sent'), a mined one counts the slot, and
         after one that ended the tick decides and asks anew, until the slot
-        ends. The reads stand at the head. Returns what it did."""
+        ends. The reads stand at the head, and only once it is at or past
+        the block of the node's last send to PoxMatching mined
+        (ChainAdapter.seen); below it nothing is read or sent ('wait').
+        Returns what it did."""
         head = self.chain.head_number()
         t = self.chain.block(head)['timestamp']
         slot = rules.slot_of(t, self.slot_seconds)
@@ -231,6 +239,8 @@ class MatchingNode:
             self.end_logged = (key, sent)
             self.logger.warning(f"Matching: the heartbeat of slot {slot} ended {sent.state}"
                                 f"{f' ({sent.reason})' if sent.reason else ''}; it is asked for again")
+        if head < self.chain.seen():
+            return 'wait'
         score, age, banned_until = self.chain.standing(head)
         if rules.banned(t, banned_until):
             self._log_ban(banned_until)

@@ -496,6 +496,33 @@ def test_a_ceiling_of_0_raises_no_send():
     assert len(rig.queue.sends["row:4101:0"].versions) == 1
 
 
+# ------------------------------------------------------ an own send seen
+
+def test_a_read_of_what_an_own_send_changed_stands_at_or_past_its_block():
+    rig = Rig()
+    rig.want("row:4101:0", rig.row(0), "row")
+    rig.step()
+    assert rig.queue.last_mined(POX) is None
+    rig.chain.mine()
+    rig.step()
+    block = rig.queue.status("row:4101:0").block
+    assert rig.queue.last_mined(POX.upper().replace("0X", "0x")) == block and rig.queue.last_mined(MATCHING) is None
+    rig.chain.answer(POX, "bondOf", lambda args, at: {"amount": 10 ** 18 if at >= block else 0, "unbonding": 0,
+                                                      "withdrawableAt": 0})
+    client = pox_client.PoxClient(rig.w3, POX, {"matching": MATCHING, "broker": "0x" + "00" * 20},
+                                  {"pox": entries("pox", ("bondOf",)), "matching": [], "broker": []})
+    # A replica behind the block answers "not yet", never the figure before
+    # the send.
+    rig.chain.lag = 1
+    with pytest.raises(pox_client.NotYet):
+        client.at_or_past(rig.queue.last_mined(POX))
+    with pytest.raises(pox_client.NotYet):
+        client.view("bondOf", WALLET, block=block)
+    rig.chain.lag = 0
+    head = client.at_or_past(rig.queue.last_mined(POX))
+    assert head.number >= block and client.view("bondOf", WALLET, block=head.number).amount == 10 ** 18
+
+
 # ------------------------------------------------------- the order of sends
 
 def out_keys(rig):
