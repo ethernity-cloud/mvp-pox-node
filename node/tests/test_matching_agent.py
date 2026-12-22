@@ -116,6 +116,7 @@ class StubStanding:
         self.calls = calls
         self.announcing = matching_node.Offer(7, True, 0)
         self.pause_held = True
+        self.leaving = False
 
     def tick(self, reasons):
         self.calls.append(('standing', tuple(reasons)))

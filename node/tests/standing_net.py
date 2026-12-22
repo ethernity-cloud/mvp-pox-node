@@ -128,7 +128,8 @@ class Net:
         return standing.Standing(NODE, POX_SENDS, TOKEN_SENDS, CLIENT, self.sender, self.matching, self.record_tick,
                                  standing.StandingFile(self.folder / "standing.json", POX), lambda: set(NAMES), 0,
                                  LOG, self.clock, post_bond=self.post_bond, stated=lambda t: self.stated,
-                                 busy=lambda: self.busy, settings=lambda: self.settings)
+                                 busy=lambda: self.busy, settings=lambda: self.settings,
+                                 leave_file=standing.leave_path(self.folder))
 
     def restart(self):
         """The process ended and started again: a new queue taking up its

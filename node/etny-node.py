@@ -4243,9 +4243,9 @@ class EtnyPoXNode:
         answer), the object store's bucket of a runnable trustedzone or the
         integration bucket not prepared (_buckets_unprepared), the enclave
         environment not prepared (_environment_standing), the wallet under
-        MINIMUM_GAS_AT_START, the fee it would offer near the fee ceiling,
-        and under a set that serves by claims the score below the runners'
-        default minimum."""
+        MINIMUM_GAS_AT_START, the fee it would offer near the fee ceiling, a
+        leave (--leave), and under a set that serves by claims the score
+        below the runners' default minimum."""
         holder = get_task_running_on()
         fee = ceiling = 0
         if self.__network_config.eip1559 and self.__network_config.max_fee_per_gas:
@@ -4264,7 +4264,8 @@ class EtnyPoXNode:
         return self.__matching.hold_reasons(holder is not None and holder != self.__network, fee, ceiling,
                                             self.__network_config.fee_ceiling_pause_percent, wallet_short,
                                             no_registry_image=no_image, store_unprepared=store,
-                                            environment_unprepared=environment)
+                                            environment_unprepared=environment,
+                                            leaving=self.__standing is not None and self.__standing.leaving)
 
     def __matching_tick(self, in_order=False):
         """The tick of matching (7.2, 7.8): the parameter sets read again
@@ -4291,7 +4292,8 @@ class EtnyPoXNode:
         <NETWORK>_TIP_PER_CU_HOUR_WEI and <NETWORK>_POST_BOND; for a renewal
         the word the record step states, the task slot held (an order or a
         test runs) and the settings a record's word is made of (the
-        bandwidth, ENCLAVE_MEMORY_GIB, EPC_MIB). A network whose
+        bandwidth, ENCLAVE_MEMORY_GIB, EPC_MIB); the network's leave.json
+        (standing.leave_path) for --leave. A network whose
         <NETWORK>_ACCEPT_RESERVED is true is told once that its offer accepts
         no reserved order."""
         if self.__network_config.accept_reserved:
@@ -4303,7 +4305,8 @@ class EtnyPoXNode:
             self.__runnable_trustedzones, network.tip_per_cu_hour_wei, self.logger, post_bond=network.post_bond,
             stated=None if self.__record_step is None else self.__record_step.stated_word,
             busy=lambda: get_task_running_on() is not None,
-            settings=lambda: (int(self.__bandwidth or 0), int(network.enclave_memory_gib), int(network.epc_mib)))
+            settings=lambda: (int(self.__bandwidth or 0), int(network.enclave_memory_gib), int(network.epc_mib)),
+            leave_file=standing.leave_path(self.cache_config.base_path))
 
     def __bind_record(self):
         """The record step of the network's PoX (record_step.RecordStep):
@@ -5936,7 +5939,39 @@ def install_sighup_handler():
     signal.signal(sighup, on_sighup)
 
 
+def leave_command(argv):
+    """The `--leave --network <name>` command: writes the request into the
+    network's leave.json (standing.leave_path; an -unsafe twin's is the
+    network's it is named after), which the agent running that network
+    takes at its standing's next look, and prints the answer it writes back
+    within standing.LEAVE_ANSWER_SECONDS. Exits 0 on an answer, 2 for an
+    unknown network or without an answer."""
+    arguments = standing.leave_command_arguments(argv)
+    network = str(arguments.network).lower()
+    if network not in config.available_networks():
+        print(f"unknown network {arguments.network!r}; one of: {', '.join(sorted(config.available_networks()))}")
+        return 2
+    if config.is_unsafe_network(network):
+        network = config.network_of_twin(network)
+    path = standing.leave_path(CacheConfig(network).base_path)
+    standing.write_leave_request(path, time.time())
+    print(f"leave requested on {network}; waiting for the agent's answer")
+    answer = standing.await_leave_answer(path)
+    if answer is None:
+        print(f"no answer from the agent within {standing.LEAVE_ANSWER_SECONDS} s (is it running on {network}?)")
+        return 2
+    offer = answer.get('offer')
+    print(f"the node leaves {network}: it takes no order; "
+          + (f"offer {offer['id']} is cancelled{' after its order' if offer['status'] == 1 else ''}; "
+             if offer else "it holds no offer; ")
+          + f"its bond of {answer.get('bond')} stays posted on the PoX; the leave holds until the agent ends")
+    return 0
+
+
 if __name__ == '__main__':
+
+    if '--leave' in sys.argv[1:]:
+        sys.exit(leave_command(sys.argv[1:]))
 
     network_names = list(config.NETWORKS.keys())
 

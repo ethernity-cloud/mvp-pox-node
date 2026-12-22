@@ -6,8 +6,10 @@ offerOf, _cancelDPRequest; PoxMatchingNodes.sol announce).
 decide is one function from what was read at one block (Reading) and what
 the node holds beside the chain (Held) to at most one step, in this order:
 while no parameter set is in force, the bond and the record alone; a ban,
-under which the AVAILABLE offer is cancelled and nothing else is sent; the
-bond; the record, whose step is the record step's tick (record_step); the
+under which the AVAILABLE offer is cancelled and nothing else is sent; a
+leave (--leave, a request file the running agent answers), under which the
+AVAILABLE offer is cancelled, a BOOKED one after its order and paused
+before where others place on it, and nothing else is sent; the bond; the record, whose step is the record step's tick (record_step); the
 one offer, a second AVAILABLE one cancelled and, with none, addDPRequestV2;
 the renewal of the record from CU_REMEASURE_MARGIN_SECONDS before its end
 or after a changed setting, with no order and no test running (setRecord
@@ -29,7 +31,10 @@ step's send, under a key the state it was decided on gives, so that a
 process started again asks for the same send. While that send is waiting
 or out it is the step: nothing else is decided until it is mined or
 ended."""
+import argparse
 import json
+import os
+import threading
 import time
 from collections import namedtuple
 
@@ -75,6 +80,10 @@ OUTCOME_PAID = 1
 # How often the template bits of the node's trustedzones are read again,
 # in seconds, beside a new record version.
 TEMPLATES_READ_SECONDS = 3600
+# How often the --leave command reads its request file for the running
+# agent's answer, and for how long, in seconds.
+LEAVE_ANSWER_POLL_SECONDS = 1.0
+LEAVE_ANSWER_SECONDS = 180
 
 # What the node's state is at one block: the block's header
 # (pox_client.Header), the parameter set in force at its time (None for
@@ -97,9 +106,10 @@ Reading = namedtuple('Reading', 'head params record offers bond terms ledger all
 # (<NETWORK>_POST_BOND), its bond posts ([time, amount], standing.json), and
 # for a renewal: whether one is due (renewal_due), whether no order and no
 # test runs, the word the node states now (None for none) and the record
-# version whose renewal cancelled its offer (standing.json, None for none).
-Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts due free stated renewing',
-                  defaults=(False, True, None, None))
+# version whose renewal cancelled its offer (standing.json, None for none);
+# and whether the node leaves the network (--leave).
+Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts due free stated renewing leaving',
+                  defaults=(False, True, None, None, False))
 # A step: its kind ('cancel', 'approve', 'bond', 'record', 'add',
 # 'announce', 'pause', 'renew': the cancel of the offer a renewal's word
 # does not cover) and its arguments.
@@ -158,6 +168,8 @@ def decide(r, held):
             if int(offer.status) == AVAILABLE:
                 return Step('cancel', (offer_id,)), lines
         return None, lines
+    if held.leaving:
+        return leave_step(r, held, lines), lines
     step, stop = bond_step(r, held, lines)
     if step is not None or stop:
         return step, lines
@@ -200,6 +212,23 @@ def decide(r, held):
             return None, lines
         return Step('announce', (offer_id,)), lines
     return None, lines
+
+
+def leave_step(r, held, lines):
+    """The leave's step (--leave): an AVAILABLE offer cancelled; a BOOKED
+    one, where others place on it, its open period paused, and cancelled
+    once its order ends; nothing else is sent (the heartbeat goes on while
+    an offer stands)."""
+    lines.append(Line('leave', f"The node leaves this network: it takes no order, its AVAILABLE offer is "
+                               f"cancelled, a BOOKED one after its order, its heartbeats go on until then, and its "
+                               f"bond of {r.bond.amount} stays posted"))
+    for offer_id, offer in r.offers:
+        if int(offer.status) == AVAILABLE:
+            return Step('cancel', (offer_id,))
+    for offer_id, offer in r.offers:
+        if r.params is not None and others_place(r, offer) and period_open_on(r.period, offer_id):
+            return Step('pause', (int(r.period.ordinal),))
+    return None
 
 
 def renewal_due(r, changed, renewing):
@@ -401,11 +430,12 @@ class Standing:
     offer's tip and `post_bond` <NETWORK>_POST_BOND; for a renewal
     `stated(t)` the word the node states at time `t` (None for none),
     `busy()` whether a task runs (an order or a test) and `settings()` the
-    settings a record's word is made of. `clock` is time.monotonic in the
-    agent."""
+    settings a record's word is made of; `leave_file` the network's
+    leave.json (leave_path). `clock` is time.monotonic in the agent."""
 
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
-                 clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple):
+                 clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple,
+                 leave_file=None):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -420,6 +450,7 @@ class Standing:
         self.stated = stated
         self.busy = busy
         self.settings = settings
+        self.leave_file = None if leave_file is None else str(leave_file)
         self.logger = logger
         self.clock = clock
         self.out = None
@@ -468,6 +499,7 @@ class Standing:
         try:
             reading = self.read()
             self._follow(reading)
+            self._leave(reading)
             held = self.held(reading)
             step, lines = decide(reading, held)
         except Exception as e:
@@ -573,7 +605,7 @@ class Standing:
         stated = self.stated(int(r.head.timestamp)) if due and free and self.stated is not None else None
         return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], self.tip,
                     self.holding, self.post_bond, tuple(tuple(post) for post in self.file['posts']), due, free,
-                    stated, renewing)
+                    stated, renewing, self.leaving)
 
     def _changed(self, r):
         """Whether a setting a record's word is made of changed since the
@@ -676,3 +708,103 @@ class Standing:
         else:
             self.file.update(block=block)
         self.look_at = None
+
+    # ------------------------------------------------------------ the leave
+
+    @property
+    def leaving(self):
+        """Whether the node leaves the network: a --leave request of its
+        file was taken in this process (it holds to the process's end, the
+        daily restart's new handles among it)."""
+        with _leaving_lock:
+            return self.leave_file is not None and self.leave_file in _leaving
+
+    def _leave(self, r):
+        """A --leave request standing in the leave file is taken (leaving)
+        and answered with what stays: the offer and the bond posted."""
+        if self.leave_file is None or read_leave_request(self.leave_file) is None:
+            return
+        with _leaving_lock:
+            _leaving.add(self.leave_file)
+        kept = kept_offer(r.offers, self.file['offer'])
+        offer = None if kept is None else {'id': kept[0], 'status': int(kept[1].status)}
+        write_leave_answer(self.leave_file, {'leaving': True, 'offer': offer, 'bond': int(r.bond.amount),
+                                             'unbonding': int(r.bond.unbonding)})
+        self.logger.info(f"A --leave request is taken: the node leaves this network until the agent ends; its "
+                         f"bond of {r.bond.amount} stays posted")
+
+
+# The leave files whose --leave request was taken in this process.
+_leaving = set()
+_leaving_lock = threading.Lock()
+
+
+def leave_path(base_path):
+    """node/<network>/leave.json: the --leave command's request and the
+    running agent's answer."""
+    return os.path.join(str(base_path), 'leave.json')
+
+
+def write_leave_request(path, requested_at):
+    """Writes a --leave request, replacing any earlier file."""
+    write_beside(path, json.dumps({'request': {}, 'requested_at': int(requested_at)}))
+
+
+def read_leave_request(path):
+    """The time of the request standing in the leave file, None where there
+    is none, it was answered, or the file does not read."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            record = json.load(f)
+        if 'answer' in record:
+            return None
+        return int(record['requested_at'])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def write_leave_answer(path, answer):
+    """Writes `answer` (a mapping) under the request of the leave file."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            record = json.load(f)
+    except (OSError, ValueError):
+        record = {}
+    if not isinstance(record, dict):
+        record = {}
+    record['answer'] = dict(answer)
+    write_beside(path, json.dumps(record))
+
+
+def read_leave_answer(path):
+    """The answer of the leave file, None while none is written."""
+    try:
+        with open(path, encoding='utf-8') as f:
+            answer = json.load(f).get('answer')
+        return dict(answer) if isinstance(answer, dict) else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def await_leave_answer(path, sleep=time.sleep, now=time.monotonic):
+    """The running agent's answer in the leave file, read every
+    LEAVE_ANSWER_POLL_SECONDS for LEAVE_ANSWER_SECONDS on the clock `now`;
+    None where none came."""
+    deadline = now() + LEAVE_ANSWER_SECONDS
+    while True:
+        answer = read_leave_answer(path)
+        if answer is not None or now() >= deadline:
+            return answer
+        sleep(LEAVE_ANSWER_POLL_SECONDS)
+
+
+def leave_command_arguments(argv):
+    """The arguments of `etny-node.py --leave --network <name>`: a
+    Namespace with network; SystemExit on another command line, as
+    argparse ends."""
+    parser = argparse.ArgumentParser(prog='etny-node.py --leave',
+                                     description='Asks the running agent to leave a network: no new order, the '
+                                                 'offer cancelled, a BOOKED one after its order')
+    parser.add_argument('--leave', action='store_true', required=True)
+    parser.add_argument('-n', '--network', required=True, help='the network the node leaves')
+    return parser.parse_args(argv)

@@ -570,6 +570,115 @@ def test_a_changed_setting_renews_the_record_at_once(tmp_path):
     assert len(net.renews) == renews
 
 
+# -------------------------------------------------------------- the leave
+
+@pytest.fixture
+def leaves(monkeypatch):
+    """The leaves taken in this process: none before the test."""
+    taken = set()
+    monkeypatch.setattr(standing, "_leaving", taken)
+    return taken
+
+
+def leave(net):
+    standing.write_leave_request(standing.leave_path(net.folder), 1_800_000_000)
+    net.clock.t += standing.LOOK_SECONDS
+
+
+def test_a_leave_cancels_the_available_offer_and_answers_what_stays_posted(tmp_path, leaves, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    stands(net)
+    leave(net)
+    net.run(10)
+    assert net.sent()[4:] == ["_cancelDPRequest"]
+    assert standing.read_leave_answer(standing.leave_path(tmp_path)) == {
+        "leaving": True, "offer": {"id": 100, "status": standing.AVAILABLE}, "bond": BOND_PER_OFFER, "unbonding": 0}
+    assert net.standing.leaving and any("its bond of 20000000000000000000 stays posted" in m
+                                        for m in caplog.messages)
+    # No new offer, no announce, no bond: nothing more is sent.
+    net.at("draw", amount=BOND_PER_OFFER // 10)
+    net.chain.mine()
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.sent()[4:] == ["_cancelDPRequest"]
+
+
+def test_a_leave_on_a_booked_offer_beats_until_the_order_ends_then_cancels_and_holds_over_the_daily_restart(
+        tmp_path, leaves):
+    net = Net(tmp_path)
+    stands(net)
+    net.at("book", offer=100)
+    net.chain.mine()
+    leave(net)
+    net.run(10)
+    assert net.sent()[4:] == []
+    # Heartbeats go on while the order runs.
+    beats = len(net.beat_slots())
+    net.jump(SLOT)
+    first_heartbeat(net, passes=400)
+    assert len(net.beat_slots()) == beats + 1
+    # The daily restart builds the handle again in the same process: the
+    # leave holds; the order ends and the offer is cancelled.
+    net.standing = net.new_standing()
+    net.at("free", offer=100)
+    net.chain.mine()
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.standing.leaving and net.sent()[4:] == ["_cancelDPRequest"]
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.sent()[4:] == ["_cancelDPRequest"]
+
+
+def test_a_leave_on_a_booked_offer_others_place_on_pauses_its_open_period(tmp_path, leaves):
+    net = Net(tmp_path, sets=[params(effectAt=0, claims=True)])
+    stands(net)
+    net.at("book", offer=100)
+    net.chain.mine()
+    leave(net)
+    net.run(10)
+    assert net.sent()[4:] == ["pause"]
+
+
+def test_a_process_started_again_is_no_leave(tmp_path, leaves):
+    net = Net(tmp_path)
+    stands(net)
+    leave(net)
+    net.run(10)
+    assert net.sent()[4:] == ["_cancelDPRequest"]
+    # The process ends: the answered request is taken no second time.
+    leaves.clear()
+    net.restart()
+    stands(net)
+    assert not net.standing.leaving and net.sent()[4:] == ["_cancelDPRequest", "addDPRequestV2", "announce"]
+
+
+def test_the_leave_command_writes_its_request_and_prints_the_answer(agent, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(agent, "CacheConfig", lambda network: SimpleNamespace(base_path=tmp_path / network))
+    (tmp_path / "bloxberg_testnet_pox20").mkdir()
+    asked = []
+
+    def answered(path):
+        asked.append((path, standing.read_leave_request(path)))
+        return {"leaving": True, "offer": {"id": 7, "status": standing.BOOKED}, "bond": 25, "unbonding": 0}
+    monkeypatch.setattr(agent.standing, "await_leave_answer", answered)
+    assert agent.leave_command(["--leave", "--network", "bloxberg_testnet_unsafe_pox20"]) == 0
+    path = standing.leave_path(tmp_path / "bloxberg_testnet_pox20")
+    assert asked[0][0] == path and asked[0][1] is not None
+    assert ("the node leaves bloxberg_testnet_pox20: it takes no order; offer 7 is cancelled after its order; its "
+            "bond of 25 stays posted on the PoX; the leave holds until the agent ends") in capsys.readouterr().out
+    assert agent.leave_command(["--leave", "--network", "mainnet"]) == 2
+    monkeypatch.setattr(agent.standing, "await_leave_answer", lambda path: None)
+    assert agent.leave_command(["--leave", "--network", "bloxberg_testnet_pox20"]) == 2
+
+
+def test_a_leave_is_a_reason_to_take_no_order(agent, leaves, tmp_path):
+    node = hold_node(agent)
+    node._EtnyPoXNode__standing = SimpleNamespace(leaving=True)
+    assert node._EtnyPoXNode__matching_hold_reasons() == ["the node leaves this network"]
+
+
 # ------------------------------------------------------------ the agent
 
 @pytest.fixture(scope="module")
@@ -595,8 +704,9 @@ def test_a_handle_binds_its_standing_and_says_once_that_its_offer_accepts_no_res
     node._EtnyPoXNode__record_step = None
     node._EtnyPoXNode__network_config = SimpleNamespace(accept_reserved=accept, contract_address=POX,
                                                         tip_per_cu_hour_wei=25, post_bond=not accept)
-    node.cache_config = SimpleNamespace(standing_filepath=tmp_path / "standing.json")
+    node.cache_config = SimpleNamespace(standing_filepath=tmp_path / "standing.json", base_path=tmp_path)
     bound = node._EtnyPoXNode__bind_standing()
+    assert bound.leave_file == str(tmp_path / "leave.json")
     assert isinstance(bound, standing.Standing)
     assert bound.pox.address == POX and bound.client == "client" and bound.sender == "sender"
     assert bound.matching == "matching" and bound.tip == 25 and bound.file.path == str(tmp_path / "standing.json")

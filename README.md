@@ -528,7 +528,15 @@ the agent ticks the node's standing there as below.
   cancelled is not added again under the same record and templates (one
   line says so); after a drop (`dropNode`) the node posts its bond, adds and
   announces again. `node/<network>/standing.json`, a file of the PoX,
-  holds its offer, its adds' count, its bond posts and its cancels. The tick claims or
+  holds its offer, its adds' count, its bond posts and its cancels.
+  `etny-node.py --leave --network <name>` drains the node on that network
+  for maintenance: it writes `node/<network>/leave.json`, which the running
+  agent answers at its standing's next look, and prints the answer within
+  180 s. From then until the agent ends (the daily restart does not end
+  it; a start of the service does) the node takes no order there, its
+  AVAILABLE offer is cancelled, a BOOKED one once its order ends (paused
+  before where others place on it), its heartbeats go on while an offer
+  stands, and nothing else is sent; its bond stays posted. The tick claims or
   places no request.
 - The tick reads PoxMatching's
   parameter sets (all of them where their count changed, the last one again
