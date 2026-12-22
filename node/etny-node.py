@@ -2453,17 +2453,17 @@ class EtnyPoXNode:
         Storage.fetch_file within the order's `deadline` (time.monotonic())
         and its bound in `limits` (__file_limits), the validators' IPFS nodes
         dialled between two tries of Kubo (__dial_validators); an input the
-        request does not name is not fetched. True once each is fetched. A
-        fetch whose content the node refuses (ArchiveRefused; Storage logged
-        the CID and the reason) ends the run of order `order_id` with a
-        refusal naming the field, as the check of the request's strings ends
-        one; a get that reached its bound in bytes (BoundReached) with a
-        refusal that names the object and the bound; Kubo's own copy whose
-        bytes give another CID (OtherBytes) with a refusal that says no bytes
-        of the field give its CID; the deadline (DeadlinePassed) as a run
-        whose environment did not start, with `passed`. Each of these is
-        logged in one line at ERROR (the deadline's own text before it, at
-        INFO), answers False, and nothing after it is fetched."""
+        request does not name is not fetched. None once each is fetched;
+        otherwise the line the run of order `order_id` ends with, and nothing
+        after it is fetched: a fetch whose content the node refuses
+        (ArchiveRefused; Storage logged the CID and the reason) a refusal
+        naming the field, as the check of the request's strings refuses one;
+        a get that reached its bound in bytes (BoundReached) a refusal that
+        names the object and the bound; Kubo's own copy whose bytes give
+        another CID (OtherBytes) a refusal that says no bytes of the field
+        give its CID; the deadline (DeadlinePassed) the run whose environment
+        did not start, with `passed`, the deadline's own text logged at INFO
+        before it."""
         names = dict(REQUEST_CID_FIELDS)
         for field in fields:
             cid = getattr(cids, field)
@@ -2472,19 +2472,29 @@ class EtnyPoXNode:
             try:
                 self.storage.fetch_file(cid, deadline, limits[field], self.__dial_validators)
             except BoundReached as reached:
-                self.logger.error(f"Refusing order {order_id}: {reached}")
-                return False
+                return f"Refusing order {order_id}: {reached}"
             except OtherBytes:
-                self.logger.error(f"Refusing order {order_id}: no bytes of its {names[field]} give its CID")
-                return False
+                return f"Refusing order {order_id}: no bytes of its {names[field]} give its CID"
             except ArchiveRefused as refused:
-                self.logger.error(f"Refusing order {order_id}: {refused_content(cids, refused.cid, (field,))}")
-                return False
+                return f"Refusing order {order_id}: {refused_content(cids, refused.cid, (field,))}"
             except DeadlinePassed as ended:
                 self.logger.info(f"Order {order_id}: {ended}")
-                self.logger.error(f"Order {order_id}: Task execution failed, {passed}")
-                return False
-        return True
+                return f"Order {order_id}: Task execution failed, {passed}"
+        return None
+
+    def __params_in_force(self):
+        """The parameter set in force at a time (MatchingNode.params), as a
+        call of the time; None for every time without matching."""
+        return self.__matching.params if self.__matching is not None else (lambda t: None)
+
+    def __close_order(self, order_id, text):
+        """The node's own closing of order `order_id` before its enclaves are
+        up (order_run.close_order): `text` its line, logged at ERROR, and the
+        node's result asked of the wallet's queue with the cover sessionOf
+        answers, where the order is PROCESSING."""
+        order_run.close_order(order_id, text, order_run.OrderChain(
+            self.__pox_client, self.__etny, self.__pricing, self.__network_config, order_id), self.__sender,
+            self.__params_in_force(), self.logger)
 
     def __run_order(self, order_id, metadata=None):
         logger = self.logger
@@ -2520,20 +2530,19 @@ class EtnyPoXNode:
                         time.sleep(min(timeout_in_seconds, time_left(fetch_deadline, step)))
             except DeadlinePassed as passed:
                 logger.info(f"Order {order_id}: {passed}")
-                logger.error(f"Order {order_id}: Task execution failed, {fetch_passed}")
-                return
+                return self.__close_order(order_id, f"Order {order_id}: Task execution failed, {fetch_passed}")
 
         # The five strings the order names, the image tree, the compose,
         # the challenge, the code and the input, are CIDs in canonical text
         # (utils.request_cids). The trustedzone (metadata1 field 2) is
         # checked against the names this network runs by the backstop below,
         # and names the order's bucket and its tested LAS files. An order
-        # whose strings are not is refused, its refusal logged, as the
-        # backstop below refuses one, before anything is fetched.
+        # whose strings are not is refused, as the backstop below refuses
+        # one, before anything is fetched. Every end before the enclaves are
+        # up is the node's own closing of the order (__close_order).
         cids, refusal = request_cids(metadata)
         if refusal:
-            logger.error(f"Refusing order {order_id}: {refusal}")
-            return
+            return self.__close_order(order_id, f"Refusing order {order_id}: {refusal}")
 
         # Backstop for an order this node holds but cannot run, such as one
         # resumed after a restart whose integration tests do not pass: it
@@ -2546,8 +2555,7 @@ class EtnyPoXNode:
             self.__retest_requirement(self.__requested_trustedzone(metadata[1]), fetch_deadline)
             refusal = self.__trustedzone_refusal(metadata[1])
         if refusal:
-            logger.error(f"Refusing order {order_id}: {refusal}")
-            return
+            return self.__close_order(order_id, f"Refusing order {order_id}: {refusal}")
 
         # The strings request_cids admitted, each a bare CID under the base
         # path once joined to it: the image tree, the compose, the challenge,
@@ -2566,13 +2574,11 @@ class EtnyPoXNode:
         # compose is outside the form refuses the order.
         held = self.__placement_compose(docker_compose_hash)
         if held is None or not self.__placement_tree_held(enclave_image_hash):
-            logger.error(f"Order {order_id}: its image (tree {enclave_image_hash}, compose {docker_compose_hash}) "
-                         f"is not held")
-            return
+            return self.__close_order(order_id, f"Order {order_id}: its image (tree {enclave_image_hash}, compose "
+                                                f"{docker_compose_hash}) is not held")
         compose, refusal = held
         if refusal:
-            logger.error(f"Refusing order {order_id}: {refusal}")
-            return
+            return self.__close_order(order_id, f"Refusing order {order_id}: {refusal}")
 
         # The challenge, the code and the input were delivered to the
         # public intake, which the validators' and the gateway's nodes
@@ -2583,8 +2589,9 @@ class EtnyPoXNode:
         # the order's approval).
         limits = self.__file_limits(self.__file_max_bytes(approved_at))
         logger.info(f"Order {order_id}: fetching its challenge, code and input from IPFS")
-        if not self.__fetch_order_files(order_id, cids, ('challenge',), limits, fetch_deadline, fetch_passed):
-            return
+        ended = self.__fetch_order_files(order_id, cids, ('challenge',), limits, fetch_deadline, fetch_passed)
+        if ended is not None:
+            return self.__close_order(order_id, ended)
 
         # The challenge's stored bytes, nothing trimmed, cut or changed, are
         # the value of ETNY_CLIENT_CHALLENGE in the order's .env only where
@@ -2606,11 +2613,11 @@ class EtnyPoXNode:
             read_error = e
         challenge_content, refusal = order_challenge(stored, challenge_hash, read_error)
         if refusal:
-            logger.error(f"Refusing order {order_id}: {refusal}")
-            return
+            return self.__close_order(order_id, f"Refusing order {order_id}: {refusal}")
 
-        if not self.__fetch_order_files(order_id, cids, ('code', 'input'), limits, fetch_deadline, fetch_passed):
-            return
+        ended = self.__fetch_order_files(order_id, cids, ('code', 'input'), limits, fetch_deadline, fetch_passed)
+        if ended is not None:
+            return self.__close_order(order_id, ended)
 
         # The start's deadline is the order's one deadline. It bounds the
         # object store's start and calls, the chain reads below, the
@@ -2679,8 +2686,7 @@ class EtnyPoXNode:
             placed_on_chain = read_within(lambda: self.__order_placed_at_on_chain(order_id), start_deadline, step)
         except DeadlinePassed as passed:
             logger.info(f"Order {order_id}: {passed}; no enclave is started for it")
-            logger.error(f"Order {order_id}: Task execution failed, {start_passed}")
-            return
+            return self.__close_order(order_id, f"Order {order_id}: Task execution failed, {start_passed}")
         placed_at = placed_on_chain or order_placed_at(self.orders_dir(), order_id)
         _, order_deadline = order_window(placed_at, do_req.duration, time.time())
         window = max(0, order_deadline - time.time())
@@ -2689,8 +2695,7 @@ class EtnyPoXNode:
         # no enclave is started, and the run ends as one whose environment
         # did not start.
         if unprepared is not None:
-            logger.error(f"Order {order_id}: Task execution failed, {unprepared}")
-            return
+            return self.__close_order(order_id, f"Order {order_id}: Task execution failed, {unprepared}")
 
         # The start of the environment ends the run where its registry or
         # compose does not come up (EnclaveFailed), with the reason; it has
@@ -2702,8 +2707,7 @@ class EtnyPoXNode:
                 enclave_image_hash, compose, start_deadline,
                 candidate_las_names(enclave_image_name, self.__trustedzones, passed))
         except EnclaveFailed as e:
-            logger.error(f"Order {order_id}: Task execution failed, {e}")
-            return
+            return self.__close_order(order_id, f"Order {order_id}: Task execution failed, {e}")
         logger.info('Docker environment ready. Execution started in SGX enclave')
 
         # Once the enclaves are up the order's run is one object
@@ -2720,9 +2724,8 @@ class EtnyPoXNode:
                             order_run.OrderChain(self.__pox_client, self.__etny, self.__pricing, self.__network_config,
                                                  order_id, order.do_req),
                             lambda name, bound: self.swift_stream_service.read_object(bucket_name, name, bound),
-                            containers, self.__sender, self.__matching.params if self.__matching is not None else lambda t: None,
-                            logger, heartbeat=None if self.__matching is None else lambda: self.__matching_tick(
-                                in_order=True))
+                            containers, self.__sender, self.__params_in_force(), logger,
+                            heartbeat=None if self.__matching is None else lambda: self.__matching_tick(in_order=True))
         end = run.tick()
         while end is None:
             time.sleep(order_run.TICK_SECONDS)

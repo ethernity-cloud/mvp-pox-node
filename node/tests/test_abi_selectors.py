@@ -107,8 +107,9 @@ CALLS = {
         "bond(uint256)",
         "addDPRequestV2((uint16,uint16,uint16,uint16,uint16,uint16,uint32),uint256,uint16,bool)",
         "_cancelDPRequest(uint256)",
-        # order_run.Run's start.
+        # order_run.Run's start and the node's own closing.
         "start(uint256,address,bytes)",
+        "_addResultToOrderV2(uint256,string,(uint32,uint32,bytes32,bytes32))",
     ],
     # order_run.OrderChain's read of the pricing.
     config.pricing_abi_filepath: [

@@ -39,8 +39,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from web3 import Web3
+
 import compose_form
 import pox_client
+import sends
 import utils
 from models import OrderStatus
 
@@ -115,19 +118,32 @@ class Chain:
     the handle reads it (__etny) and as its PoxClient does (__pox_client):
     the strings at the newest block, 1000; the order approved APPROVED_AGO
     seconds before the newest block's time, its start time-out
-    START_TIMEOUT."""
+    START_TIMEOUT, no start recorded, no gas price cap, a plain task; its
+    calls bound under the PoX's ABI (functions) and its newest block with no
+    base fee (w3)."""
+
+    functions = Web3().eth.contract(abi=json.loads((NODE / "docker" / "pox.abi").read_text())).functions
+    w3 = SimpleNamespace(eth=SimpleNamespace(get_block=lambda tag: {}), to_checksum_address=Web3.to_checksum_address)
+    status = OrderStatus.PROCESSING
 
     def caller(self, **kwargs):
         return self
 
     def view(self, name, *args, block):
-        assert args == (ORDER,) and block == 1000
+        assert args in ((ORDER,), (DO_REQUEST,)) and block == 1000
         if name == "orderApprovedAt":
             return int(time.time()) - APPROVED_AGO
         if name == "orderDeclared":
             return SimpleNamespace(commits=0, newKeys=0, startTimeoutSeconds=START_TIMEOUT)
-        return {"_getOrder": SimpleNamespace(status=OrderStatus.PROCESSING), "orderTerminatedAt": 0,
-                "sessionOf": SimpleNamespace(taskWallet="0x" + "00" * 20, startedAt=0), "settlementOutcome": 0}[name]
+        return {"_getOrder": SimpleNamespace(status=self.status, doRequest=DO_REQUEST), "orderTerminatedAt": 0,
+                "sessionOf": SimpleNamespace(taskWallet="0x" + "00" * 20, startedAt=0, outputs=0, inputs=0,
+                                             outputHead=bytes(32), inputHead=bytes(32)),
+                "settlementOutcome": 0, "orderTerms": SimpleNamespace(gasPriceCapWei=0),
+                "getDORequestImages": SimpleNamespace(session=False),
+                "orderResultAt": SimpleNamespace(at=0, blockNumber=0)}[name]
+
+    def gas_table(self, block):
+        return SimpleNamespace(gStart=150_000, gStartSession=180_000, gResult=400_000, gResultSession=450_000)
 
     def _getOrder(self, order_id):
         assert order_id == ORDER
@@ -147,6 +163,35 @@ class Chain:
     def request_strings(self, request, at):
         assert at == 1000
         return pox_client.RequestStrings(request, *self.metadata(request)[1:5])
+
+
+class Closings:
+    """The wallet's queue as an order's closing asks it: each send recorded
+    in `wanted` as (key, the result's text, the cover, its kind, its gas
+    limit's figure)."""
+
+    def __init__(self):
+        self.wanted = []
+
+    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0):
+        self.wanted.append((key, call.args[1], call.args[2], kind, gas.figure))
+        return sends.Status(sends.WAITING, None, None, None, None, None)
+
+    def status(self, key):
+        return None
+
+
+# The PoX's pricing as the run reads it (its params by name).
+PRICING = SimpleNamespace(functions=SimpleNamespace(
+    params=lambda: SimpleNamespace(call=lambda: SimpleNamespace(priorityFeeWei=0))))
+ZERO_COVER = (0, 0, bytes(32), bytes(32))
+
+
+def closing_stand_ins(node):
+    """The reads and the queue the node's own closing of an order takes:
+    the pricing (PRICING) and the queue (Closings), on `node`."""
+    node._EtnyPoXNode__pricing = PRICING
+    node._EtnyPoXNode__sender = Closings()
 
 
 class Store:
@@ -249,8 +294,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     node.logger = RunLogger(results)
     node.cache_config = SimpleNamespace(base_path=base)
     node._EtnyPoXNode__matching = None
-    node._EtnyPoXNode__pricing = None
-    node._EtnyPoXNode__sender = None
+    closing_stand_ins(node)
     node._EtnyPoXNode__etny = Chain()
     node._EtnyPoXNode__pox_client = node._EtnyPoXNode__etny
     node._EtnyPoXNode__network = "bloxberg_testnet"

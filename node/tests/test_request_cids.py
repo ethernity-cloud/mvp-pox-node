@@ -22,7 +22,7 @@ import pytest
 
 import compose_form
 import utils
-from test_order_run import Chain, RunLogger
+from test_order_run import Chain, RunLogger, closing_stand_ins
 from utils import FILE_KIND, Storage
 
 NODE = Path(__file__).resolve().parents[1]
@@ -122,7 +122,10 @@ def order_node(agent, monkeypatch, tmp_path, base):
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = RunLogger(results)
     node.cache_config = SimpleNamespace(base_path=base)
-    node._EtnyPoXNode__pox_client = Chain()
+    node._EtnyPoXNode__pox_client = node._EtnyPoXNode__etny = Chain()
+    node._EtnyPoXNode__matching = None
+    node._EtnyPoXNode__network_config = SimpleNamespace(block_time=5)
+    closing_stand_ins(node)
     node.storage = Recorder(storage_calls)
     node._EtnyPoXNode__trustedzones = {TRUSTEDZONE: "dcap"}
     node._EtnyPoXNode__integration_images = [TRUSTEDZONE]

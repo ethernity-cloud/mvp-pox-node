@@ -1,6 +1,8 @@
 """The run of one order once its enclaves are up: Run, its state as data,
-its step one tick every TICK_SECONDS. pox-smart-contract-litvm
-spec/agent-objects.json `start` and `bounds`, spec/handover.json `start`.
+its step one tick every TICK_SECONDS; and the node's own closing of an
+order before its start (close_order, Run.close). pox-smart-contract-litvm
+spec/agent-objects.json `start`, `bounds` and `result.notPosted`,
+spec/handover.json `start`.
 
 A tick looks at what each step needs, each read with its own try: a read
 that gives no answer is no answer, and the step is looked at again at the
@@ -15,8 +17,15 @@ the bucket, the end of the wait for it, and the order CLOSED or CANCELED on
 the chain. Before it, the trustedzone's container is looked at every
 CONTAINER_SECONDS: a trustedzone the CAS refused is started again for the
 registry's next member while the start window lasts, and where no
-trustedzone runs once the window has passed the run ends unstarted. The
-securelock's container ends nothing."""
+trustedzone runs once the window has passed the node closes the order. The
+securelock's container ends nothing.
+
+Every closing before the start is the node's own: its text, which the
+stored grammar reads as no transaction (close_text), through
+_addResultToOrderV2 with the cover sessionOf answers, zeros with no start
+(cover_of), asked of the queue under close:<order> while the order is
+PROCESSING; a run that closes ends once the chain holds the order CLOSED or
+CANCELED, or at the end of its wait."""
 import re
 import time
 from collections import namedtuple
@@ -40,6 +49,15 @@ CALL_BOUND = 256
 # order as a plain decimal of at most 20 digits, the task wallet as 0x and 40
 # lower-case hex digits, and 1 to 256 bytes of attestation in lower-case hex.
 START_GRAMMAR = re.compile(rb'v1:(0|[1-9][0-9]{0,19}):(0x[0-9a-f]{40}):((?:[0-9a-f]{2}){1,256})')
+# The most bytes of a stored result the PoX takes (result-fields.json
+# storedGrammar.pox.maxStoredBytes), which bound the node's own text.
+STORED_MAX_BYTES = 2768
+# How often the reads of a closing before the enclaves are up are tried, and
+# how far apart (close_order), chosen values.
+CLOSE_TRIES = 10
+CLOSE_TRY_SECONDS = 3
+ZERO_WALLET = '0x' + '00' * 20
+ZERO_HEAD = bytes(32)
 # The statuses of an order (_getOrder's status).
 PROCESSING = 1
 CLOSED = 2
@@ -48,14 +66,11 @@ STATUS_NAMES = {0: 'OPEN', PROCESSING: 'PROCESSING', CLOSED: 'CLOSED', CANCELED:
 
 # How a run ended: `kind` one of CALL (transaction.call in the bucket),
 # CLOSED_BY_CHAIN (the order CLOSED or CANCELED on the chain), WAIT_ENDED
-# (the wait for transaction.call ended), UNSTARTED (no trustedzone runs once
-# the start window has passed, and no start object was read); `text` its
-# line.
+# (the wait for transaction.call ended); `text` its line.
 End = namedtuple('End', 'kind text')
 CALL = 'call'
 CLOSED_BY_CHAIN = 'closed'
 WAIT_ENDED = 'wait'
-UNSTARTED = 'unstarted'
 # What a look at the trustedzone's container answers: whether it runs, and
 # whether the CAS refused it (utils.trustedzone_refused).
 Trustedzone = namedtuple('Trustedzone', 'running refused')
@@ -75,6 +90,22 @@ def start_object(data, order_id):
     return found.group(2).decode(), '0x' + found.group(3).decode(), None
 
 
+def close_text(text):
+    """The node's own result for its closing `text`: v3: and the text, its
+    characters outside printable ASCII taken out and the whole cut to
+    STORED_MAX_BYTES. The stored grammar reads it as no transaction, which
+    is v3:0x and hex: no closing text begins with 0x."""
+    return ('v3:' + ''.join(c for c in text if ' ' <= c <= '~'))[:STORED_MAX_BYTES]
+
+
+def cover_of(session):
+    """The cover of a result, (outputs, inputs, outputHead, inputHead), as
+    sessionOf `session` answers it; zeros and zero heads with no start."""
+    if str(session.taskWallet).lower() == ZERO_WALLET or not int(session.startedAt):
+        return 0, 0, ZERO_HEAD, ZERO_HEAD
+    return int(session.outputs), int(session.inputs), bytes(session.outputHead), bytes(session.inputHead)
+
+
 class OrderChain:
     """The reads and the bound calls of one order's run: `client`
     (pox_client.PoxClient) for the PoX's views and the newest header, `pox`
@@ -83,13 +114,13 @@ class OrderChain:
     fee fields and ceiling an EIP-1559 send takes. Each read raises ReadEnd
     where it gives no answer."""
 
-    def __init__(self, client, pox, pricing, network, order_id, request_id):
+    def __init__(self, client, pox, pricing, network, order_id, request_id=None):
         self.client = client
         self.pox = pox
         self.pricing = pricing
         self.network = network
         self.order_id = int(order_id)
-        self.request_id = int(request_id)
+        self.request_id = None if request_id is None else int(request_id)
 
     def head(self):
         return self.client.header()
@@ -115,8 +146,11 @@ class OrderChain:
     def facts(self, block):
         """(gas price cap, whether a session, the newest gas table) of the
         order at `block`: orderTerms' gasPriceCapWei, the request's
-        getDORequestImages session, the PoX's newest gas table."""
+        getDORequestImages session (the request _getOrder names where none
+        was given), the PoX's newest gas table."""
         cap = int(self.view('orderTerms', block).gasPriceCapWei)
+        if self.request_id is None:
+            self.request_id = int(self.view('_getOrder', block).doRequest)
         session = bool(self.view('getDORequestImages', block, self.request_id).session)
         return cap, session, self.client.gas_table(block)
 
@@ -135,6 +169,9 @@ class OrderChain:
         return self.pox.functions.start(self.order_id, self.client.w3.to_checksum_address(wallet),
                                         bytes.fromhex(attestation[2:]))
 
+    def close_call(self, text, cover):
+        return self.pox.functions._addResultToOrderV2(self.order_id, text, cover)
+
 
 class Run:
     """The run of order `order_id` whose bucket is `bucket` once its
@@ -149,7 +186,8 @@ class Run:
     (sends.Sender); `params(t)` the parameter set in force at time `t`;
     `heartbeat()` the heartbeat's tick; `clock` time.monotonic in the agent.
     `state` is the run's data: the order, its bucket, the start object read,
-    the restarts for the next member and the end."""
+    the restarts for the next member, the node's own closing asked (its
+    result) and the end."""
 
     def __init__(self, order_id, bucket, deadline, wait_end, chain, store, containers, sender, params, logger,
                  heartbeat=None, clock=time.monotonic, state=None):
@@ -164,7 +202,7 @@ class Run:
         self.deadline = deadline
         self.wait_end = wait_end
         self.state = state if state is not None else {
-            'order': int(order_id), 'bucket': bucket, 'start': None, 'restarts': 0, 'end': None}
+            'order': int(order_id), 'bucket': bucket, 'start': None, 'restarts': 0, 'closing': None, 'end': None}
         self.order_id = self.state['order']
         self.facts = None
         self.session = None
@@ -184,23 +222,44 @@ class Run:
     def start_key(self):
         return f"start:{self.order_id}"
 
+    @property
+    def close_key(self):
+        return f"close:{self.order_id}"
+
     def tick(self):
         """One step of the run; its end, None while it goes on."""
         now = self.clock()
+        closing = self.state['closing'] is not None
         if self.end is None:
             self._read_chain(now)
-        if self.end is None:
+        if self.end is None and not closing:
             self._look_store()
-        if self.end is None and self.state['start'] is not None:
+        if self.end is None and not closing and self.state['start'] is not None:
             self._want_start()
-        if self.end is None and self.state['start'] is None:
+        if self.end is None and not closing and self.state['start'] is None:
             self._look_trustedzone(now)
+        if self.end is None and closing:
+            self._want_closing()
         if self.end is None and self.heartbeat is not None and now - self.beat_at >= BEAT_SECONDS:
             self.beat_at = now
             self.heartbeat()
         if self.end is None and now >= self.wait_end:
-            self._ended(WAIT_ENDED, f"Order {self.order_id}: Task execution timed out")
+            if self.state['start'] is None and self.state['closing'] is None:
+                self.close(f"Order {self.order_id}: Task execution failed, no start object was read by the end of "
+                           f"the wait for its result")
+            else:
+                self._ended(WAIT_ENDED, f"Order {self.order_id}: Task execution timed out")
         return self.end
+
+    def close(self, text):
+        """The node's own closing of the order before its start: `text`
+        logged at ERROR, the node's result (close_text) kept in the state,
+        and its send asked (_want_closing); the run's next ticks look at it.
+        The Status of the send, None where it is not asked yet."""
+        if self.state['closing'] is None:
+            self.logger.error(text)
+            self.state['closing'] = close_text(text)
+        return self._want_closing()
 
     # ----------------------------------------------------------- the chain
 
@@ -358,8 +417,35 @@ class Run:
                                  f"member ({self.state['restarts']})")
             return
         if not trustedzone.running:
-            self._ended(UNSTARTED, f"Order {self.order_id}: Task execution failed, no trustedzone runs at the end of "
-                                   f"its start window and no start object was read")
+            self.close(f"Order {self.order_id}: Task execution failed, no trustedzone runs at the end of its start "
+                       f"window and no start object was read")
+
+    # ----------------------------------------------------------- the closing
+
+    def _want_closing(self):
+        """The node's own closing sent while the order is PROCESSING (no
+        status read yet counts as PROCESSING), the cover sessionOf answers at
+        the newest header; its Status, None where a read gave no answer, the
+        gas wait holds it or the chain holds the order otherwise."""
+        if self.status is not None and self.status != PROCESSING:
+            return None
+        status = self.sender.status(self.close_key)
+        if status is not None and status.state in sends.HELD:
+            return status
+        try:
+            head = self.chain.head()
+            session = self.chain.view('sessionOf', head.number)
+        except ReadEnd as e:
+            self._say('closing', f"Order {self.order_id}: its closing waits: sessionOf was not read ({e})")
+            return None
+
+        def closed(block):
+            try:
+                return int(self.chain.view('orderResultAt', block).at) != 0
+            except ReadEnd:
+                return None
+        return self._want(self.close_key, self.chain.close_call(self.state['closing'], cover_of(session)), 'result',
+                          closed)
 
     # ----------------------------------------------------------- inside
 
@@ -371,3 +457,27 @@ class Run:
         if self.said.get(topic) != text:
             self.said[topic] = text
             self.logger.warning(text)
+
+
+def close_order(order_id, text, chain, sender, params, logger, sleep=time.sleep):
+    """The node's own closing of order `order_id` before its enclaves are
+    up (Run.close): `text` logged at ERROR, the order's status read at the
+    newest header and, where it is PROCESSING, the closing asked of the queue
+    `sender`, the reads tried CLOSE_TRIES times CLOSE_TRY_SECONDS apart;
+    whether the send was asked. The queue carries the send from there."""
+    run = Run(order_id, None, 0, 0, chain, None, None, sender, params, logger)
+    logger.error(text)
+    run.state['closing'] = close_text(text)
+    for attempt in range(CLOSE_TRIES):
+        if attempt:
+            sleep(CLOSE_TRY_SECONDS)
+        run.read_at = None
+        run._read_chain(0)
+        if run.status is not None and run.status != PROCESSING:
+            logger.info(f"Order {order_id}: the order is {STATUS_NAMES.get(run.status, run.status)} on the chain; "
+                        f"the node sends no closing")
+            return False
+        if run.status is not None and run._want_closing() is not None:
+            return True
+    logger.warning(f"Order {order_id}: its closing was not asked within {CLOSE_TRIES} tries")
+    return False

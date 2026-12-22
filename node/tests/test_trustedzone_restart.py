@@ -5,7 +5,7 @@ trustedzone the CAS refused (a refusal in its log, whether docker runs it
 again or not, or an exit with status 1) is started again with a compose
 file written anew for the registry's next member while the start window
 lasts; where no trustedzone runs once the window has passed and no start
-object was read, the run ends unstarted. The chain, the store, docker and
+object was read, the node closes the order. The chain, the store, docker and
 the registry's sweep are stand-ins; the clock is moved by hand."""
 import pytest
 
@@ -50,23 +50,33 @@ def test_one_member_refuses_and_the_next_serves():
     assert run.end is None
 
 
-def test_all_members_refuse_restarts_until_the_window_ends_and_then_the_run_ends_unstarted():
+UNSTARTED = ("Order 7: Task execution failed, no trustedzone runs at the end of its start window and no start object "
+             "was read")
+
+
+def test_all_members_refuse_restarts_until_the_window_ends_and_then_the_node_closes_the_order():
+    """The closing's send is the node's own result with zeros for its cover,
+    asked once; the run ends when the chain holds the order CLOSED."""
     run, chain, store, sender, clock = run_on(deadline=300)
     run.containers.trustedzone_is = order_run.Trustedzone(True, True)
     assert ticks(run, clock, 300) is None
     assert len(run.containers.restarts) == 30
     run.containers.trustedzone_is = order_run.Trustedzone(False, True)
-    end = ticks(run, clock, 60)
-    assert end == order_run.End(order_run.UNSTARTED, "Order 7: Task execution failed, no trustedzone runs at the end "
-                                                     "of its start window and no start object was read")
-    assert len(run.containers.restarts) == 30 and sender.wanted == []
+    assert ticks(run, clock, 60) is None
+    assert len(run.containers.restarts) == 30
+    assert [(key, call, kind) for key, call, kind, gas, percent in sender.wanted] == [
+        ("close:7", ("close", "v3:" + UNSTARTED, (0, 0, bytes(32), bytes(32))), "result")]
+    chain.status = order_run.CLOSED
+    assert ticks(run, clock, 60).kind == order_run.CLOSED_BY_CHAIN
+    assert len(sender.wanted) == 1
 
 
-def test_a_trustedzone_that_runs_at_the_windows_end_keeps_the_run_and_one_that_stops_later_ends_it():
+def test_a_trustedzone_that_runs_at_the_windows_end_keeps_the_run_and_one_that_stops_later_closes_it():
     run, chain, store, sender, clock = run_on(deadline=100)
-    assert ticks(run, clock, 600) is None
+    assert ticks(run, clock, 600) is None and sender.wanted == []
     run.containers.trustedzone_is = order_run.Trustedzone(False, False)
-    assert ticks(run, clock, 20).kind == order_run.UNSTARTED
+    assert ticks(run, clock, 20) is None
+    assert run.state["closing"] == "v3:" + UNSTARTED and [key for key, *rest in sender.wanted] == ["close:7"]
 
 
 def test_before_the_window_ends_a_trustedzone_that_stopped_ends_nothing():

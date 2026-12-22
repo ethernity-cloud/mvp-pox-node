@@ -61,7 +61,7 @@ class Chain:
         self._answer()
         self.reads.append(name)
         return {"_getOrder": SimpleNamespace(status=self.status), "orderTerminatedAt": 0, "sessionOf": self.session,
-                "settlementOutcome": 5}[name]
+                "settlementOutcome": 5, "orderResultAt": SimpleNamespace(at=0)}[name]
 
     def base_fee(self):
         self._answer()
@@ -73,13 +73,17 @@ class Chain:
 
     def facts(self, block):
         self._answer()
-        return self.cap, False, SimpleNamespace(gStart=150_000, gStartSession=180_000)
+        return self.cap, False, SimpleNamespace(gStart=150_000, gStartSession=180_000, gResult=400_000,
+                                                gResultSession=450_000)
 
     def fees(self, cap, priority):
         return None
 
     def start_call(self, wallet, attestation):
         return ("start", ORDER, wallet, attestation)
+
+    def close_call(self, text, cover):
+        return ("close", text, cover)
 
 
 class Sender:
