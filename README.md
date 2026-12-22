@@ -453,6 +453,40 @@ whenever it differs from the installed one.
 The agent's Python dependencies gain `cryptography` 3.4.8, which
 `dependency_manager` installs at start as it does the others.
 
+## The wallet's sends
+
+Every transaction the agent sends goes through the queue of its chain and
+wallet (`node/sends.py`), one in the process, which the handles of the
+chain's networks share (the bloxberg testnet pair shares one). A caller
+asks for a send by a key of its own and is answered at once: waiting, out,
+mined, reverted, refused at its estimate (nothing sent) or lost (another
+transaction of the wallet took its nonce); it looks again at its next tick
+and never waits for a receipt.
+
+- The nonce is the higher of the wallet's count and the last one signed
+  plus one. A send's bytes are signed once and handed to the RPC again every
+  30 s while the count has not passed their nonce; its receipt decides, else
+  the count and what the chain holds at one block; a read that fails
+  decides nothing. A mined send is held until the head is
+  `RPC_REPLICA_LAG_BLOCKS` (8) blocks past it.
+- Its gas limit: a start's, a row's and a result's the larger of the newest
+  gas table's figure and the estimate, a heartbeat's its estimate and
+  `BEAT_GAS_ALLOWANCE` while late claims are pending, any other the
+  estimate and a quarter. `GAS_LIMIT` bounds no send.
+- Its price: the network's (on an EIP-1559 network the latest base fee and
+  a tenth plus `MAX_PRIORITY_FEE_PER_GAS`; a price above `MAX_FEE_PER_GAS`
+  makes the send wait), an order's capped fee where its caller gives one. A
+  start, a row, a result and a heartbeat in the last quarter of its slot
+  start at the full-block price; a send still out after two full blocks is
+  signed again at its nonce at twice its price, up to `MAX_FEE_PER_GAS`
+  (128,000,000 wei on the bloxberg testnet pair, 64 times its price; 0
+  raises nothing).
+- At most eight sends are out, their gas limits together at most half the
+  newest block's; they go in this order: a heartbeat in the last quarter of
+  its slot, the starts, rows and results, a heartbeat, the rest.
+- The log names each send once when it is handed, once at its end and once
+  a minute between.
+
 ## PoX 2.0 matching
 
 A network's matching contract is the one its PoX names (`matchingAddress`);

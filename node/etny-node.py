@@ -23,12 +23,13 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, revert_reason, wallet_covers, transaction_known, transaction_refused, nonce_held, block_ranges, retry, pinned_within, order_placed_at, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, remove_other_entry, stored_as_cid, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, order_window, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
+from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, wallet_covers, block_ranges, retry, pinned_within, order_placed_at, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, remove_other_entry, stored_as_cid, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, order_window, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside
 import scone_image
 import compose_form
 import pox20
 import pox_client
+import sends
 import capability
 import bench_record
 import epc_claim
@@ -239,17 +240,11 @@ WALLET_GAS_LOG_SECONDS = 600
 # How often the wallet's balance is read while a transaction waits for the
 # wallet to be funded (__await_funding).
 RESULT_FUNDING_RETRY_SECONDS = 30
-# How long a transaction's receipt is waited for, in seconds. web3's default
-# of 120 s is shorter than a receipt takes on the bloxberg testnet under load.
-RECEIPT_TIMEOUT_SECONDS = 600
-# How long the send of a signed transaction waits for its receipt
-# (__hand_over) before the transaction is kept (gas_ledger.KeptSend) and
-# settled at later attempts (__settle_kept); while a kept transaction's nonce
-# is not below the wallet's count, how often at most its bytes are handed to
-# the RPC again; and how often at most it is logged while it is waited for.
-RELAY_RECEIPT_SECONDS = 180
-KEPT_SEND_SECONDS = 30
-KEPT_LOG_SECONDS = 60
+# How long the farm's join looks at its send (__broker_tx) before it gives
+# up, and the pause between two looks, in seconds; the send stays the
+# queue's (sends.Sends) and goes on.
+BROKER_SEND_SECONDS = 600
+BROKER_LOOK_SECONDS = 2
 # How long the CAS selected for a task is kept for the next tasks, as long as
 # it answers and attests again before each (__resolve_cas_for_task).
 CAS_SELECTION_TTL_SECONDS = 900
@@ -553,6 +548,8 @@ class EtnyPoXNode:
     # The reads of the network's PoX (pox_client.PoxClient), None on a
     # replication-only handle (__bind_pox).
     __pox_client = None
+    # The handle's sends (sends.Sender), set at its construction.
+    __sender = None
 
     def close(self):
         """Close the HTTP sessions this handle opened.
@@ -651,6 +648,12 @@ class EtnyPoXNode:
         except Exception as e:
             logger.info(f"Error: {e}")
             raise Exception(e)
+
+        # Every send of the wallet on this network's chain goes through the
+        # queue of the chain and wallet (sends.queue_of), one in the process,
+        # which the handles of the chain's networks share; a handle that is
+        # not replication-only attaches its web3 to it past the gas wait.
+        self.__sender = sends.Sender(sends.queue_of(network.chain_id, self.__address, config.logger), network)
 
         # The PoX is bound before anything else is read or sent: a network
         # whose table names no PoX of the release is passed over
@@ -767,7 +770,8 @@ class EtnyPoXNode:
         self.__image_pin_thread = None
         self.__peerings_checked = False
 
-        self.__nonce = self.__w3.eth.get_transaction_count(self.__address)
+        if not self.__replication_only:
+            self.__sender.queue.attach(self.__w3, self.__acct, network, self.__record_send_gas)
         # Whether an order's enclave compose is up (__start_enclave_environment).
         self.__enclave_up = False
         # The CAS selected for this network's tasks and when (__resolve_cas_for_task).
@@ -2322,26 +2326,35 @@ class EtnyPoXNode:
         except Exception as e:
             self.logger.debug(f"The gas profile did not record the {kind} receipt ({e})")
 
+    def __record_send_gas(self, kind, receipt):
+        """The queue's call for a send mined with a receipt
+        (sends.Sends.attach): the heartbeats, announces, pauses, claims and
+        correction lists are kinds of the gas profile
+        (gas_profile.MATCHING_KINDS)."""
+        if kind in gas_profile.MATCHING_KINDS:
+            self.__record_gas(kind, receipt)
+
     # ------------------------------------------------------------ the broker
 
-    def __broker_tx(self, label, fn):
-        """Simulates the bound call `fn` from this node's wallet, sends it
-        in the wallet's nonce sequence (get_transaction_build) and awaits
-        its receipt; the receipt. A simulation that reverts raises with the
-        contract's reason (utils.revert_reason) and costs no gas; a
-        reverted transaction raises too."""
-        try:
-            fn.call({'from': self.__address})
-        except exceptions.ContractLogicError as refusal:
-            raise Exception(revert_reason(refusal) or str(refusal))
-        time.sleep(self.__network_config.rpc_delay / 1000)
-        _hash = self.send_transaction(fn.build_transaction(self.get_transaction_build()))
-        self.logger.info(f"TXID {_hash} pending ({label})... ")
-        receipt = self.__w3.eth.wait_for_transaction_receipt(_hash, timeout=RECEIPT_TIMEOUT_SECONDS)
-        if receipt.status != 1:
-            raise Exception(f"{label} reverted (TXID {_hash})")
-        self.logger.info(f"TXID {_hash} confirmed ({label})")
-        return receipt
+    def __broker_tx(self, key, fn, test):
+        """Asks the queue for the send `key` of the bound call `fn`, whose
+        test is `test` (sends.Sends.want), and looks at it every
+        BROKER_LOOK_SECONDS until it ends or BROKER_SEND_SECONDS have passed;
+        the receipt once it is mined (None where it was found mined by the
+        wallet's count and its test). A refusal at the estimate raises with
+        the contract's reason, as does a send reverted or lost, and the end
+        of the looks."""
+        begun = time.monotonic()
+        status = self.__sender.want(key, fn, key.split(':', 1)[0], test)
+        while status.state in (sends.WAITING, sends.OUT):
+            if time.monotonic() - begun >= BROKER_SEND_SECONDS:
+                raise Exception(f"{key}: not mined within {BROKER_SEND_SECONDS} s; the send stays out")
+            time.sleep(BROKER_LOOK_SECONDS)
+            # A send the queue holds no more was mined and has left it.
+            status = self.__sender.status(key) or sends.Status(sends.MINED, None, None, None, None, None)
+        if status.state == sends.MINED:
+            return status.receipt
+        raise Exception(f"{key} {status.state}" + (f": {status.reason}" if status.reason else ""))
 
     def __broker_start(self):
         """The broker's start call on a contract with a reservation broker:
@@ -2387,8 +2400,12 @@ class EtnyPoXNode:
                 self.logger.warning(f"The join of farm {farm} waits for the rewards wallet {wallet} to send "
                                     f"approveFarm({self.__address}, {farm}) on the PoX")
                 return
+        address = self.__address
+
+        def joined(block):
+            return str(self.__broker.functions.farmOf(address).call(block_identifier=block)).lower() == farm
         try:
-            self.__broker_tx("joinFarm", join)
+            self.__broker_tx(f"joinFarm:{farm}", join, joined)
         except Exception as e:
             broker.record_farm_join_refused(path, invite, self.__broker.address, str(e))
             self.logger.error(f"The farm invitation of {self.__network} was refused by the broker ({e}); "
@@ -4201,13 +4218,14 @@ class EtnyPoXNode:
         """Binds the node's standing in PoX 2.0 matching (MATCHING-DESIGN.md
         section 7) on the matching contract `address` the PoX names: a
         matching_node.MatchingNode over PoxMatching and the PoX, sending
-        through __matching_transact. PoxMatching answers a struct as a named
-        tuple of its fields' names (a parameter set is read by them)."""
+        through the handle's sends (sends.Sender). PoxMatching answers a
+        struct as a named tuple of its fields' names (a parameter set is read
+        by them)."""
         with open(config.matching_abi_filepath) as f:
             matching_abi = f.read()
         matching_contract = pox20.bind(self.__w3, address, matching_abi, decode_tuples=True)
         chain = matching_node.ChainAdapter(self.__w3, matching_contract, self.__etny, self.__address,
-                                           self.__matching_transact)
+                                           self.__sender)
         settings = matching_node.Settings(self.__network_config.minimum_score_hold,
                                           self.__network_config.beat_gas_allowance)
         self.__matching = matching_node.MatchingNode(chain, self.__address, settings, self.logger)
@@ -4222,40 +4240,6 @@ class EtnyPoXNode:
         answered, _ = retry(self.__matching.start, sorted(self.__runnable_trustedzones()), attempts=10, delay=3)
         if not answered:
             raise Exception("PoX 2.0 matching: the slot and the parameter sets were not read on the RPC")
-
-    def __matching_transact(self, fn, label, gas, full_streak):
-        """Sends the matching transaction `fn` from this node's wallet
-        (get_transaction_build) with the gas limit `gas` when given, at the
-        full-block price of 7.18 when `full_streak` blocks were full
-        (__full_block_fees), and awaits its receipt."""
-        opts = self.get_transaction_build()
-        if gas is not None:
-            opts['gas'] = int(gas)
-        if full_streak:
-            self.__full_block_fees(opts, full_streak)
-        txn = fn.build_transaction(opts)
-        _hash = self.send_transaction(txn)
-        self.logger.info(f"TXID {_hash} pending ({label})")
-        receipt = self.__w3.eth.wait_for_transaction_receipt(_hash, timeout=RECEIPT_TIMEOUT_SECONDS)
-        # The heartbeats, announces, pauses, claims and correction lists are
-        # kinds of the gas profile (gas_profile.MATCHING_KINDS).
-        if label in gas_profile.MATCHING_KINDS:
-            self.__record_gas(label, receipt)
-        return receipt
-
-    def __full_block_fees(self, opts, streak):
-        """Raises the price of a transaction with a deadline while blocks are
-        full (matching_rules.full_block_price): doubled per full block up to
-        the network's max_fee_per_gas; a network with no fee ceiling is sent
-        at its price."""
-        ceiling = (self.__w3.to_wei(self.__network_config.max_fee_per_gas, self.__network_config.gas_price_measure)
-                   if self.__network_config.max_fee_per_gas else 0)
-        if 'gasPrice' in opts:
-            opts['gasPrice'] = matching_rules.full_block_price(opts['gasPrice'], streak, ceiling)
-            return
-        raised = matching_rules.full_block_price(opts['maxFeePerGas'], streak, ceiling)
-        opts['maxPriorityFeePerGas'] = min(raised, opts['maxPriorityFeePerGas'] * raised // opts['maxFeePerGas'])
-        opts['maxFeePerGas'] = raised
 
     def __matching_hold_reasons(self):
         """Why the offer is held (7.8, 7.19): the task slot taken on another
@@ -4287,199 +4271,6 @@ class EtnyPoXNode:
             matching.hold_tick(None, reasons)
         except Exception as e:
             self.logger.warning(f"Matching: the tick failed ({e}); next tick")
-
-    def get_transaction_build(self, fee_fields=None):
-        """The transaction fields of this wallet's next transaction. On an
-        EIP-1559 network the fee is the latest base fee plus a tenth and the
-        configured priority fee, and a base fee that takes it over the
-        operator's max_fee_per_gas raises; `fee_fields` (maxFeePerGas and
-        maxPriorityFeePerGas, as gas_ledger.capped_fee_fields gives them)
-        replace that fee and its raise."""
-        logger = self.logger
-
-        self.__nonce = self.__w3.eth.get_transaction_count(self.__address)
-
-        if self.__network_config.eip1559 == True:
-            if fee_fields is not None:
-                max_fee_per_gas = int(fee_fields['maxFeePerGas'])
-                priority_fee = int(fee_fields['maxPriorityFeePerGas'])
-            else:
-                latest_block = self.__w3.eth.get_block("latest")
-                max_fee_per_gas = int(latest_block.baseFeePerGas * 1.1) + self.__w3.to_wei(self.__network_config.max_priority_fee_per_gas, self.__network_config.gas_price_measure) # 10% increase in previous block gas price + priority fee
-                priority_fee = self.__w3.to_wei(self.__network_config.max_priority_fee_per_gas, self.__network_config.gas_price_measure)
-
-                if max_fee_per_gas > self.__w3.to_wei(self.__network_config.max_fee_per_gas, self.__network_config.gas_price_measure):
-                    raise Exception("Network base fee is too high!")
-
-            # The type is a hex string: build_transaction passes the field to
-            # eth_estimateGas as given, and Tenderly's Sepolia gateway answers
-            # a numeric 2 with -32602 "invalid params"; eth_account signs
-            # either form as a type-2 transaction.
-            transaction_options = {
-                "type": "0x2",
-                "nonce": self.__nonce,
-                "chainId": self.__network_config.chain_id,
-                "from": self.__acct.address,
-                'maxFeePerGas': max_fee_per_gas,
-                'maxPriorityFeePerGas': priority_fee,
-            }
-
-            gas_price_value = max_fee_per_gas
-            
-        else:
-            transaction_options = {
-                "nonce": self.__nonce,
-                "chainId": self.__network_config.chain_id,
-                "from": self.__acct.address,
-                "gasPrice": self.__w3.to_wei(self.__network_config.gas_price, self.__network_config.gas_price_measure),
-                "gas": self.__network_config.gas_limit,
-            }
- 
-            gas_price_value = self.__w3.to_wei(self.__network_config.gas_price, self.__network_config.gas_price_measure)
-
-
-        logger.debug(f"Sending transaction using eip1559 = {self.__network_config.eip1559}, gasPrice = {self.__w3.from_wei(gas_price_value, 'gwei')} gwei");
-
-        return transaction_options
-
-
-    def __relay_nonce(self, ledger):
-        """The nonce of the wallet's next signed transaction: the wallet's
-        count, or the nonce after the highest one a transaction of
-        `ledger.kept` (gas_ledger.KeptSend) holds where that is higher, so
-        that no new transaction takes the nonce of one that can still
-        land."""
-        count = int(self.__w3.eth.get_transaction_count(self.__address))
-        return max([count] + [kept.nonce + 1 for kept in ledger.kept])
-
-    def __hand_over(self, raw):
-        """Hands the signed transaction `raw` to the RPC and waits up to
-        RELAY_RECEIPT_SECONDS for its receipt. ('receipt', the receipt) once
-        it is in; ('refused', the error) where the RPC answered that its node
-        did not take the transaction (utils.transaction_refused); ('kept',
-        the reason) otherwise: the receipt did not come within the wait, or
-        the RPC answered that its pool holds the transaction already
-        (utils.transaction_known: the receipt is then waited for as after a
-        send), or the call failed with any other error, which does not tell
-        whether the bytes reached a pool or were mined (an answer that their
-        nonce is below the wallet's count among them; no receipt is waited
-        for then)."""
-        try:
-            self.__w3.eth.send_raw_transaction(raw)
-        except Exception as e:
-            if transaction_refused(e):
-                return 'refused', e
-            if not transaction_known(e):
-                return 'kept', e
-        try:
-            return 'receipt', self.__w3.eth.wait_for_transaction_receipt(self.__w3.to_hex(self.__w3.keccak(raw)),
-                                                                         timeout=RELAY_RECEIPT_SECONDS)
-        except Exception as e:
-            return 'kept', e
-
-    def __keep(self, order_id, ledger, prefix, reason, kept):
-        """Keeps `kept` (gas_ledger.KeptSend) in `ledger.kept`, with one line
-        at WARNING naming it, its hash and nonce and `reason`."""
-        ledger.kept.append(kept)
-        logger.warning(f"{prefix} order {order_id}: {kept.label}: transaction {kept.tx_hash} (nonce {kept.nonce}) "
-                       f"has no receipt ({reason}); it is kept and settled before anything it holds back is sent")
-
-    def __settle_kept(self, order_id, ledger, kept, prefix, stands):
-        """One attempt to settle `kept` (gas_ledger.KeptSend), a transaction
-        of `ledger.kept` handed to the RPC whose outcome is not known;
-        (outcome, receipt). Its receipt, read by its hash, decides
-        first: 'landed' with status 1, 'reverted' with status 0. Without a
-        receipt it is judged at one block, the head the RPC gives: the
-        wallet's count is read at that block, and `stands(block)` reads at
-        that block what the transaction carries. A count there not above its
-        nonce keeps it (pending, or dropped from the RPC's pool): its bytes
-        are handed to the RPC again at most once in KEPT_SEND_SECONDS, an
-        answer that the pool holds them already taken as no error. A count
-        there above its nonce (kept.used_head is the first block at which it
-        was read so) gives what `stands` answers: 'landed' (everything it
-        carries is on chain; the receipt None then), 'lost' (the nonce was
-        taken by another transaction of this wallet), or None, which keeps
-        it. A read that raises keeps it and decides nothing at this attempt:
-        an RPC answers a read at a block it does not hold with an error, and
-        an RPC that refuses every read of state at its head leaves the
-        transaction kept until its receipt is read. A settled transaction
-        leaves ledger.kept. The log: one line once it is settled, naming its
-        label, hash and outcome, and one line at most every KEPT_LOG_SECONDS
-        while it is kept, which names the read that raised at that attempt."""
-        outcome, receipt, failure = None, None, None
-        try:
-            try:
-                receipt = self.__w3.eth.get_transaction_receipt(kept.tx_hash)
-            except (exceptions.TransactionNotFound, exceptions.TransactionIndexingInProgress):
-                receipt = None
-            if receipt is not None:
-                outcome = 'landed' if int(receipt.status) == 1 else 'reverted'
-            else:
-                block = int(self.__w3.eth.block_number)
-                if int(self.__w3.eth.get_transaction_count(self.__address, block)) <= kept.nonce:
-                    if time.monotonic() - kept.handed_at >= KEPT_SEND_SECONDS:
-                        kept.handed_at = time.monotonic()
-                        try:
-                            self.__w3.eth.send_raw_transaction(kept.raw)
-                        except Exception as e:
-                            if not transaction_known(e):
-                                logger.debug(f"{prefix} order {order_id}: {kept.label}: transaction {kept.tx_hash} "
-                                             f"handed again: {e}")
-                else:
-                    if kept.used_head is None:
-                        kept.used_head = block
-                    outcome = stands(block)
-        except Exception as e:
-            logger.debug(f"{prefix} order {order_id}: {kept.label}: transaction {kept.tx_hash} not settled at this "
-                         f"tick ({e})")
-            outcome, receipt, failure = None, None, e
-        now = time.monotonic()
-        if outcome is None:
-            if now - kept.logged_at >= KEPT_LOG_SECONDS:
-                kept.logged_at = now
-                read = f"; a read failed ({failure})" if failure is not None else ""
-                logger.info(f"{prefix} order {order_id}: {kept.label}: transaction {kept.tx_hash} (nonce "
-                            f"{kept.nonce}) is kept, {int(now - kept.kept_at)} s since it was handed; no receipt "
-                            f"yet{read}")
-            return None, None
-        ledger.kept.remove(kept)
-        if outcome == 'landed':
-            where = (f"in block {receipt['blockNumber']}" if receipt is not None
-                     else "(no receipt read; what it carries is on chain, the wallet's count above its nonce)")
-            logger.info(f"{prefix} order {order_id}: {kept.label}: transaction {kept.tx_hash} (nonce {kept.nonce}) "
-                        f"landed {where}")
-        elif outcome == 'reverted':
-            logger.error(f"{prefix} order {order_id}: {kept.label}: transaction {kept.tx_hash} (nonce {kept.nonce}) "
-                         f"reverted")
-        else:
-            logger.warning(f"{prefix} order {order_id}: {kept.label}: transaction {kept.tx_hash} (nonce {kept.nonce}) "
-                           f"is lost: the wallet's count passed its nonce and what it carries is not on chain; sent "
-                           f"again with a new nonce")
-        return outcome, receipt
-
-    def send_transaction(self, unicorn_txn):
-        """Signs and sends `unicorn_txn` from this node's wallet; its hash. A
-        pool that holds the transaction already (utils.transaction_known)
-        counts as having taken it: an earlier send of the same transaction
-        reached it, and the caller waits for the receipt as after any send.
-        Any other answer is raised; it is logged at ERROR, but a refusal
-        because a transaction of the wallet holds the nonce
-        (utils.nonce_held), logged at INFO, the caller saying how it goes
-        on."""
-        signed_txn = self.__w3.eth.account.sign_transaction(unicorn_txn, private_key=self.__acct.key)
-        _hash = self.__w3.to_hex(self.__w3.keccak(signed_txn.raw_transaction))
-        try:
-            self.__w3.eth.send_raw_transaction(signed_txn.raw_transaction)
-        except Exception as e:
-            if transaction_known(e):
-                logger.info(f"TXID {_hash} is in the pool from an earlier send")
-                return _hash
-            if nonce_held(e):
-                logger.info(f"TXID {_hash} not taken: a transaction of the wallet holds its nonce ({e})")
-            else:
-                logger.error(f"Error sending Transaction, Error Message: {e}")
-            raise
-        return _hash
 
     def resume_processing(self):
         """The handle's idle loop, a pass every block time until the

@@ -6,9 +6,6 @@ from eth_utils import keccak
 
 import matching
 
-# The retries of one slot's heartbeat: a send that fails or is not mined is
-# repeated at each tick until the slot ends, at most this many times (7.2).
-BEAT_ATTEMPTS_PER_SLOT = 20
 # The runner's default minimum score, 0.50 (3.10 rule 5): a node below it is
 # approved by no default runner once minimumOn() holds (7.19).
 DEFAULT_MIN_SCORE = 5000

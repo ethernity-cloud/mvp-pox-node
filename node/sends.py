@@ -554,6 +554,23 @@ class Sends:
             self.logger.info(f"{send.label()}: {where}, {int(now - send.wanted_at)} s since it was asked for{note}")
 
 
+class Sender:
+    """The sends of one handle: its chain's queue (queue_of) and its network
+    (config.NetworkConfig), whose price each send it asks for takes."""
+
+    def __init__(self, queue, network):
+        self.queue = queue
+        self.network = network
+
+    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0):
+        """Sends.want with the handle's network."""
+        return self.queue.want(key, call, kind, test, network=self.network, fees=fees, gas=gas, urgent=urgent,
+                               percent=percent)
+
+    def status(self, key):
+        return self.queue.status(key)
+
+
 def network_price(network, base_fee):
     """The fee fields of a send at the price of `network`
     (config.NetworkConfig): on an EIP-1559 network maxFeePerGas the base

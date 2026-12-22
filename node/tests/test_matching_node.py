@@ -14,6 +14,7 @@ from eth_utils import to_checksum_address
 import matching
 import matching_node
 import matching_rules as rules
+import sends
 
 LOG = logging.getLogger("test")
 WALLET = "0x" + "33" * 20
@@ -48,10 +49,12 @@ def period_words(p):
 
 
 class FakeChain:
-    """PoxMatching's and the PoX's state as the standing reads it: the
-    parameter sets, the node's periods, standing and record, its wallet and
-    farm join, and the transactions the node sends, each mined at once with
-    the status `status`."""
+    """PoxMatching's and the PoX's state as the standing reads it, at any
+    block: the parameter sets, the node's periods, standing and record, its
+    wallet and farm join, and the sends the node asks for as the queue
+    answers them: each mined at once while `status` is 1, else ending in
+    `status` (a state of sends), and the gas limit its rule gives at the
+    estimate `estimates`, recorded with its urgency."""
 
     def __init__(self, me, slot_seconds=43200, head=1000, t=1795008231, parameter_sets=None):
         self.me = matching.address_text(me)
@@ -68,9 +71,11 @@ class FakeChain:
         self.pending = 0
         self.minimum = False
         self.sent = []
+        self.marked = []
+        self.statuses = {}
         self.status = 1
+        self.reads = []
         self.payout = self.me
-        self.simulate_refusal = set()
         self.estimates = 80000
         self.join = (ZERO, ZERO, False)
         self.approvals = {}
@@ -104,23 +109,24 @@ class FakeChain:
     def template(self, key):
         return (0, 1)
 
-    def current_period(self, node):
+    def current_period(self, node, block='latest'):
         periods = self.periods.get(matching.address_text(node), [])
         return period_words(periods[-1]) if periods else (0, 0)
 
-    def standing(self):
+    def standing(self, block='latest'):
+        self.reads.append(('standing', block))
         return self.score, self.age, self.banned_until
 
-    def beat_counts(self):
+    def beat_counts(self, block='latest'):
         return self.counts
 
-    def record(self):
+    def record(self, block='latest'):
         return (0, 0, 0, 0, 0, self.pending, 0)
 
     def minimum_on(self):
         return self.minimum
 
-    def payout_of(self):
+    def payout_of(self, block='latest'):
         return self.payout
 
     def farm_join(self):
@@ -142,19 +148,24 @@ class FakeChain:
     def pox_function(self, name, *args):
         return ('pox.' + name, args)
 
-    def estimate(self, fn):
-        return self.estimates
+    def want(self, key, fn, kind, test, gas=None, urgent=False, percent=0):
+        held = self.statuses.get(key)
+        if held is not None and held.state in sends.HELD:
+            if urgent:
+                self.marked.append(key)
+            return held
+        limit = gas(self.estimates) if callable(gas) else None
+        self.sent.append((fn[0], fn[1], limit, urgent))
+        if self.status == 1:
+            self.mine()
+            answer = sends.Status(sends.MINED, len(self.sent) - 1, "0x" + "ab" * 32, self.head, {'status': 1}, None)
+        else:
+            answer = sends.Status(self.status, None, None, None, None, None)
+        self.statuses[key] = answer
+        return answer
 
-    def simulate(self, fn):
-        if fn[0] in self.simulate_refusal:
-            raise RuntimeError("execution reverted")
-
-    def transact(self, fn, label, gas, streak):
-        self.sent.append((fn[0], fn[1], gas, streak))
-        if self.status == 'raise':
-            raise RuntimeError("the RPC refused the send")
-        self.mine()
-        return {'status': self.status, 'blockNumber': self.head}
+    def status_of(self, key):
+        return self.statuses.get(key)
 
     def names(self):
         return [s[0] for s in self.sent]
@@ -263,27 +274,41 @@ def test_the_heartbeats_gas_limit_carries_the_settlement_allowance_while_claims_
     assert chain.sent[0][2] == 80000
 
 
-def test_a_failed_heartbeat_is_sent_again_at_each_tick_twenty_times_at_most():
-    chain, node = beat_node(status='raise')
+@pytest.mark.parametrize("end", [sends.REVERTED, sends.LOST, sends.REFUSED])
+def test_a_heartbeat_whose_send_ended_is_asked_for_again_at_each_tick_with_no_count(end):
+    chain, node = beat_node(status=end)
     for _ in range(25):
-        node.heartbeat_tick(offer(), False)
-    assert len(chain.sent) == rules.BEAT_ATTEMPTS_PER_SLOT
-    # The next slot counts its own attempts.
-    chain.t = 41551 * 3600 + 3000
-    chain.times[chain.head] = chain.t
+        assert node.heartbeat_tick(offer(), False) == 'failed'
+    assert len(chain.sent) == 25
     chain.status = 1
     assert node.heartbeat_tick(offer(), False) == 'beat'
-    assert list(node.attempts) == [41551]
+    assert not hasattr(rules, 'BEAT_ATTEMPTS_PER_SLOT')
 
 
-def test_a_heartbeat_in_the_last_quarter_takes_the_full_block_price():
+def test_a_heartbeat_waits_for_no_receipt_and_is_looked_at_again_at_the_next_tick():
+    chain, node = beat_node(status=sends.WAITING)
+    assert node.heartbeat_tick(offer(), False) == 'sent'
+    assert node.heartbeat_tick(offer(), False) == 'sent'
+    assert len(chain.sent) == 1 and chain.marked == []
+    # In the last quarter of its slot the send it waits on becomes urgent.
+    chain.t = 41550 * 3600 + 2800
+    chain.times[chain.head] = chain.t
+    assert node.heartbeat_tick(offer(), False) == 'sent'
+    assert chain.marked == ["beat:41550"]
+    chain.statuses["beat:41550"] = sends.Status(sends.MINED, 0, "0x" + "ab" * 32, chain.head, None, None)
+    assert node.heartbeat_tick(offer(), False) == 'beat'
+    assert node.heartbeat_tick(offer(), False) == 'idle' and len(chain.sent) == 1
+
+
+def test_a_heartbeat_in_the_last_quarter_is_urgent():
+    chain, node = beat_node()
+    node.heartbeat_tick(offer(), False)
+    assert chain.sent[0][3] is False
     chain, node = beat_node()
     chain.t = 41550 * 3600 + 2800
     chain.times[chain.head] = chain.t
-    for n in range(chain.head - 3, chain.head + 1):
-        chain.gas[n] = 9_500_000
     node.heartbeat_tick(offer(), False)
-    assert chain.sent[0][3] == 4
+    assert chain.sent[0][3] is True
 
 
 # ------------------------------------------------- the parameter sets

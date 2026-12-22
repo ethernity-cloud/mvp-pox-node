@@ -4,14 +4,16 @@ parameter sets, the template bits of its trustedzones, its period, its
 standing (nodeStanding) and its ban, the heartbeat once per slot, the
 announce and the pause, the rewards wallet and the farm join. ChainAdapter
 binds PoxMatching and the PoX through web3; MatchingNode decides with
-matching.py and matching_rules.py and sends through the agent's transaction
-callback."""
+matching.py and matching_rules.py and asks the handle's sends
+(sends.Sender) for its transactions, whose receipts it never waits for: it
+looks at each send again at its next tick."""
 from collections import namedtuple
 
 from eth_utils import to_checksum_address
 
 import matching
 import matching_rules as rules
+import sends
 
 # The node's offer as the agent's tick passes it: its DP request id, whether
 # it is AVAILABLE, and its tip in the PoX.
@@ -21,22 +23,19 @@ Offer = namedtuple('Offer', 'dp_request_id available tip')
 Settings = namedtuple('Settings', 'minimum_score_hold beat_gas_allowance')
 
 
-def mined(receipt):
-    return receipt is not None and int(receipt.get('status', 0)) == 1
-
-
 class ChainAdapter:
     """PoxMatching (`matching_contract`) and the PoX (`pox`, under the
-    agent's PoX ABI) as the standing reads them, at the latest block. The
-    node's transactions go through `transact(fn, label, gas, full_streak)`,
-    the agent's sender, which answers the receipt."""
+    agent's PoX ABI) as the standing reads them, at the latest block or at
+    the block a read names. The node's transactions are asked of `sender`
+    (sends.Sender): want answers a send's sends.Status at once, status_of
+    looks at it."""
 
-    def __init__(self, w3, matching_contract, pox, address, transact):
+    def __init__(self, w3, matching_contract, pox, address, sender):
         self.w3 = w3
         self.matching = matching_contract
         self.pox = pox
         self.address = address
-        self.transact = transact
+        self.sender = sender
         self.headers = {}
 
     def head_number(self):
@@ -69,27 +68,27 @@ class ChainAdapter:
             return None
         return word & 255, (word >> 8) & matching.UINT32_MAX
 
-    def current_period(self, node):
-        words = self.matching.functions.periodsOf([self.w3.to_checksum_address(node)]).call()
+    def current_period(self, node, block='latest'):
+        words = self.matching.functions.periodsOf([self.w3.to_checksum_address(node)]).call(block_identifier=block)
         return int(words[0]), int(words[1])
 
-    def standing(self):
-        score, age, until = self.matching.functions.nodeStanding(self.address).call()
+    def standing(self, block='latest'):
+        score, age, until = self.matching.functions.nodeStanding(self.address).call(block_identifier=block)
         return int(score), int(age), int(until)
 
-    def beat_counts(self):
-        return bool(self.matching.functions.beatCounts(self.address).call())
+    def beat_counts(self, block='latest'):
+        return bool(self.matching.functions.beatCounts(self.address).call(block_identifier=block))
 
-    def record(self):
+    def record(self, block='latest'):
         """recordOf's (beats, claims, lates, misses, failures, pending,
         lastFailureSlot)."""
-        return tuple(int(v) for v in self.matching.functions.recordOf(self.address).call())
+        return tuple(int(v) for v in self.matching.functions.recordOf(self.address).call(block_identifier=block))
 
     def minimum_on(self):
         return bool(self.matching.functions.minimumOn().call())
 
-    def payout_of(self):
-        return self.pox.functions.payoutAddressOf(self.address).call()
+    def payout_of(self, block='latest'):
+        return self.pox.functions.payoutAddressOf(self.address).call(block_identifier=block)
 
     def farm_join(self):
         """farmJoinOf(node): (the payout stored at its join, the broker that
@@ -115,17 +114,17 @@ class ChainAdapter:
     def pox_function(self, name, *args):
         return getattr(self.pox.functions, name)(*args)
 
-    def estimate(self, fn):
-        return int(fn.estimate_gas({'from': self.address}))
+    def want(self, key, fn, kind, test, gas=None, urgent=False, percent=0):
+        return self.sender.want(key, fn, kind, test, gas=gas, urgent=urgent, percent=percent)
 
-    def simulate(self, fn):
-        fn.call({'from': self.address})
+    def status_of(self, key):
+        return self.sender.status(key)
 
 
 class MatchingNode:
     """The node's standing on one network, in memory only: the parameter
-    sets PoxMatching holds, the slot of the last counted heartbeat and its
-    attempts, and what was logged once."""
+    sets PoxMatching holds, the slot of the last counted heartbeat, the
+    slot and key of the heartbeat asked for, and what was logged once."""
 
     def __init__(self, chain, address, settings, logger):
         self.chain = chain
@@ -137,7 +136,8 @@ class MatchingNode:
         self.offset = None
         self.tz_mask = 0
         self.beat_slot = None
-        self.attempts = {}
+        self.beat_key = None
+        self.end_logged = None
         self.ban_logged = None
         self.hold_logged = None
         self.payout_logged = None
@@ -206,50 +206,73 @@ class MatchingNode:
         node is banned; the leg beatCounts shows; the announce as the
         heartbeat when the node has no open period, does not hold and its
         offer is AVAILABLE; nothing while no parameter set is in force
-        (set_in_force). A send that fails is tried at the next tick, at most
-        BEAT_ATTEMPTS_PER_SLOT times in the slot. Returns what it did."""
-        t = self.now()
+        (set_in_force). The send is asked of the queue, under `beat:<slot>`
+        (an announce under its own key), urgent in the last quarter of the
+        slot, and no receipt is waited for: a send waiting or out is looked
+        at again at the next tick ('sent'), a mined one counts the slot, and
+        after one that ended the tick decides and asks anew, until the slot
+        ends. The reads stand at the head. Returns what it did."""
+        head = self.chain.head_number()
+        t = self.chain.block(head)['timestamp']
         slot = rules.slot_of(t, self.slot_seconds)
-        for s in [s for s in self.attempts if s < slot]:
-            del self.attempts[s]
         if self.beat_slot == slot or not rules.beat_due(t, self.slot_seconds, self.offset):
             return 'idle'
-        if self.set_in_force(t) is None:
+        params = self.set_in_force(t)
+        if params is None:
             return 'idle'
-        score, age, banned_until = self.chain.standing()
+        urgent = rules.in_last_quarter(t, self.slot_seconds)
+        key = self.beat_key[1] if self.beat_key is not None and self.beat_key[0] == slot else f"beat:{slot}"
+        sent = self.chain.status_of(key)
+        if sent is not None and sent.state in sends.HELD:
+            if urgent and sent.state == sends.WAITING:
+                self.chain.want(key, None, None, None, urgent=True)
+            return self._beat_answer(slot, 'sent', sent)
+        if sent is not None and self.end_logged != (key, sent):
+            self.end_logged = (key, sent)
+            self.logger.warning(f"Matching: the heartbeat of slot {slot} ended {sent.state}"
+                                f"{f' ({sent.reason})' if sent.reason else ''}; it is asked for again")
+        score, age, banned_until = self.chain.standing(head)
         if rules.banned(t, banned_until):
             self._log_ban(banned_until)
             return 'banned'
-        if self.attempts.get(slot, 0) >= rules.BEAT_ATTEMPTS_PER_SLOT:
-            return 'idle'
-        period = self.own_period()
-        action = rules.beat_action(self.chain.beat_counts(), age, False, period is not None and period.to == 0,
+        period = self.own_period(head)
+        action = rules.beat_action(self.chain.beat_counts(head), age, False, period is not None and period.to == 0,
                                    holding)
         if action == 'done':
             self.beat_slot = slot
             return action
         if action == 'wait' or (action == 'announce' and (offer is None or not offer.available)):
             return 'wait'
-        self.attempts[slot] = self.attempts.get(slot, 0) + 1
-        try:
-            if action == 'announce':
-                receipt = self.announce(offer, "the slot's heartbeat")
-            else:
-                fn = self.chain.function('beat')
-                gas = rules.beat_gas_limit(self.chain.estimate(fn), self.chain.record()[5],
-                                           self.settings.beat_gas_allowance)
-                streak = self.full_streak() if rules.in_last_quarter(t, self.slot_seconds) else 0
-                receipt = self.chain.transact(fn, 'beat', gas, streak)
-        except Exception as e:
-            self.logger.warning(f"Matching: the heartbeat of slot {slot} was not sent ({e}); attempt "
-                                f"{self.attempts[slot]}/{rules.BEAT_ATTEMPTS_PER_SLOT}")
+        if action == 'announce':
+            key, status = self.announce(offer, urgent=urgent, percent=params.fullBlockPercent)
+        else:
+            pending = self.chain.record(head)[5]
+            key = f"beat:{slot}"
+            status = self.chain.want(
+                key, self.chain.function('beat'), 'beat', self._counted(slot),
+                gas=lambda estimate: rules.beat_gas_limit(estimate, pending, self.settings.beat_gas_allowance),
+                urgent=urgent, percent=params.fullBlockPercent)
+        self.beat_key = (slot, key)
+        return self._beat_answer(slot, action, status)
+
+    def _beat_answer(self, slot, action, status):
+        """'sent' for a send waiting or out; `action` once it is mined, the
+        slot then counted; 'failed' for one that ended."""
+        if status.state == sends.MINED:
+            self.beat_slot = slot
+            self.logger.info(f"Matching: heartbeat of slot {slot} mined in block {status.block}")
+            return 'beat' if action == 'sent' else action
+        if status.state in sends.ENDS:
             return 'failed'
-        if not mined(receipt):
-            self.logger.warning(f"Matching: the heartbeat of slot {slot} reverted; tried again next tick")
-            return 'failed'
-        self.beat_slot = slot
-        self.logger.info(f"Matching: heartbeat of slot {slot} ({action}), score {score}")
-        return action
+        return 'sent'
+
+    def _counted(self, slot):
+        """The test of the heartbeat of `slot`: at a block, nodeStanding's
+        age names that slot as the one of the node's last counted beat."""
+        def counted(block):
+            _, age, _ = self.chain.standing(block)
+            return rules.slot_of(self.chain.block(block)['timestamp'], self.slot_seconds) - int(age) == int(slot)
+        return counted
 
     def _log_ban(self, banned_until):
         if self.ban_logged != banned_until:
@@ -265,29 +288,39 @@ class MatchingNode:
             return True
         return False
 
-    def own_period(self):
-        """The node's current period as PoxMatching holds it, None for none."""
-        first, second = self.chain.current_period(self.address)
+    def own_period(self, block='latest'):
+        """The node's current period as PoxMatching holds it at `block`,
+        None for none."""
+        first, second = self.chain.current_period(self.address, block)
         if int(first) & matching.UINT32_MAX == 0:
             return None
         return matching.decode_period(matching.period_ordinal(first), first, second)
 
     # ------------------------------------------------- announce and pause
 
-    def announce(self, offer, why):
-        receipt = self.chain.transact(self.chain.function('announce', int(offer.dp_request_id), int(self.tz_mask)),
-                                      'announce', None, 0)
-        if mined(receipt):
-            self.logger.info(f"Matching: announced DP request {offer.dp_request_id} ({why})")
-        return receipt
+    def announce(self, offer, urgent=False, percent=0):
+        """(key, sends.Status) of the announce of the offer's DP request,
+        under `announce:<dp request>`: its test, an open period of that
+        request at the block."""
+        dp = int(offer.dp_request_id)
+
+        def opened(block):
+            period = self.own_period(block)
+            return period is not None and period.to == 0 and int(period.dp_request_id) == dp
+        key = f"announce:{dp}"
+        return key, self.chain.want(key, self.chain.function('announce', dp, int(self.tz_mask)), 'announce', opened,
+                                    urgent=urgent, percent=percent)
 
     def hold_tick(self, offer, reasons):
         """Pauses while a hold reason stands (7.8, 7.19) and announces when
         none does, the offer is AVAILABLE and unexpired and the node has no
         open period, or one at another tip than the offer's (7.3); after a
         pause the announce waits minPauseSeconds. Nothing while banned, and
-        no announce while no parameter set is in force (set_in_force).
-        Returns 'paused', 'announced' or 'idle'."""
+        no announce while no parameter set is in force (set_in_force). The
+        pause is asked of the queue under `pause:<period ordinal>`, the
+        announce as announce gives it. Returns 'paused' or 'announced' once
+        its send is mined, 'sent' while it is waiting or out, else
+        'idle'."""
         if self.is_banned():
             return 'idle'
         period = self.own_period()
@@ -296,9 +329,15 @@ class MatchingNode:
             if self.hold_logged != tuple(reasons):
                 self.hold_logged = tuple(reasons)
                 self.logger.info(f"Matching: the offer is held: {'; '.join(reasons)}")
-            if open_period and mined(self.chain.transact(self.chain.function('pause'), 'pause', None, 0)):
-                return 'paused'
-            return 'idle'
+            if not open_period:
+                return 'idle'
+            ordinal = int(period.ordinal)
+
+            def closed(block):
+                now = self.own_period(block)
+                return now is None or int(now.ordinal) != ordinal or now.to != 0
+            return _answer('paused', self.chain.want(f"pause:{ordinal}", self.chain.function('pause'), 'pause',
+                                                     closed))
         self.hold_logged = None
         if offer is None:
             return 'idle'
@@ -310,8 +349,8 @@ class MatchingNode:
         tip_changed = open_period and int(period.tip) != int(offer.tip)
         if rules.announce_due(offer.available, open_period, False, paused_at, params.minPauseSeconds,
                               now, tip_changed):
-            if mined(self.announce(offer, 'its tip changed' if tip_changed else 'no open period')):
-                return 'announced'
+            _, status = self.announce(offer, percent=params.fullBlockPercent)
+            return _answer('announced', status)
         return 'idle'
 
     def hold_reasons(self, slot_elsewhere, fee, ceiling, fee_percent):
@@ -321,17 +360,6 @@ class MatchingNode:
             score, _, _ = self.chain.standing()
             below = rules.below_default_minimum(self.chain.minimum_on(), score, True)
         return rules.hold_reasons(slot_elsewhere, rules.fee_near_ceiling(fee, ceiling, fee_percent), below)
-
-    def full_streak(self):
-        """How many of the last 8 blocks, the newest last, used at least the
-        parameter set's fullBlockPercent of their gas limit without a break
-        (7.18): the sender doubles its price per block of it."""
-        params = self.params()
-        percent = params.fullBlockPercent if params else 0
-        if not percent:
-            return 0
-        head = self.chain.head_number()
-        return rules.full_streak([self.chain.block(n) for n in range(max(0, head - 7), head + 1)], percent)
 
     # --------------------------------------------------- the rewards wallet
 
@@ -355,7 +383,10 @@ class MatchingNode:
         (rules.join_left_behind) is undone first by the route
         rules.left_behind_route names: the node's setPayoutAddress
         ('recovered'), or, for a wallet stored at the join, that wallet's
-        change, logged once ('left')."""
+        change, logged once ('left'). A setPayoutAddress is asked of the
+        queue under `payout:<wallet>`, its test payoutAddressOf naming the
+        wallet at the block; while it is waiting or out the tick answers
+        'sent', after its end 'failed'."""
         if setting and rules.payout_setting_refused(setting, self.chain.pox_address()):
             if self.payout_logged != ('refused', setting):
                 self.payout_logged = ('refused', setting)
@@ -367,13 +398,11 @@ class MatchingNode:
         if rules.join_left_behind(join, broker):
             route, wallet = rules.left_behind_route(join, self.address, setting)
             if route == 'set':
-                fn = self.chain.pox_function('setPayoutAddress', to_checksum_address(wallet))
-                self.chain.simulate(fn)
-                if mined(self.chain.transact(fn, 'setPayoutAddress', None, 0)):
+                answer = self._name_payout(to_checksum_address(wallet), 'recovered')
+                if answer == 'recovered':
                     self.logger.info(f"Matching: the farm join broker {join[1]} reported, which the PoX no longer "
                                      f"names, is undone; the rewards wallet is {wallet}")
-                    return 'recovered'
-                return 'failed'
+                return answer
             if self.payout_logged != ('left', join[1]):
                 self.payout_logged = ('left', join[1])
                 self.logger.warning(f"Matching: the farm join broker {join[1]} reported, which the PoX no longer "
@@ -385,14 +414,29 @@ class MatchingNode:
             return 'none'
         action = rules.payout_action(setting, self.address, self.chain.payout_of())
         if action == 'set':
-            fn = self.chain.pox_function('setPayoutAddress', setting)
-            self.chain.simulate(fn)
-            if mined(self.chain.transact(fn, 'setPayoutAddress', None, 0)):
+            answer = self._name_payout(setting, 'set')
+            if answer == 'set':
                 self.logger.info(f"Matching: the rewards wallet {setting} is named")
-                return 'set'
-            return 'failed'
+            return answer
         if action == 'differs' and self.payout_logged != ('differs', setting):
             self.payout_logged = ('differs', setting)
             self.logger.warning(f"Matching: another rewards wallet than {setting} is named; a change is the named "
                                 f"wallet's own transaction, changePayoutAddress")
         return action
+
+    def _name_payout(self, wallet, done):
+        """`done` once the setPayoutAddress of `wallet` is mined, 'sent'
+        while it is waiting or out, 'failed' after its end."""
+        def named(block):
+            return matching.address_text(self.chain.payout_of(block)) == matching.address_text(wallet)
+        return _answer(done, self.chain.want(f"payout:{matching.address_text(wallet)}",
+                                             self.chain.pox_function('setPayoutAddress', wallet), 'setPayoutAddress',
+                                             named))
+
+
+def _answer(done, status):
+    """`done` for a send mined, 'sent' for one waiting or out, 'failed' for
+    one that ended."""
+    if status.state == sends.MINED:
+        return done
+    return 'failed' if status.state in sends.ENDS else 'sent'

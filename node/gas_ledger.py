@@ -1,5 +1,6 @@
-"""An order's terms, the gas wait and the capped fees, and a transaction
-handed to the RPC whose outcome is not known (KeptSend). It counts no gas.
+"""An order's terms, the gas wait and the capped fees of an order's sends,
+which its caller gives the queue of sends (sends.Sends.want). It counts no
+gas.
 
 Every amount is an int of wei."""
 from collections import namedtuple
@@ -51,38 +52,3 @@ def capped_fee_fields(cap_wei, priority_fee_wei, ceiling_wei):
     max_fee = min(int(cap_wei), int(ceiling_wei))
     priority = min(int(priority_fee_wei), max_fee)
     return max_fee, {'type': 2, 'maxFeePerGas': max_fee, 'maxPriorityFeePerGas': priority}
-
-
-class KeptSend:
-    """A signed transaction of this node's wallet that was handed to the RPC
-    and whose outcome is not known: its receipt did not come within the
-    send's wait, after a send the RPC took or answered that its pool holds
-    already, or the call failed in a way that does not tell whether the
-    bytes reached a pool or were mined (EtnyPoXNode.__hand_over). It stays
-    in the list of kept transactions it was put in (EtnyPoXNode.__keep)
-    until it is settled (EtnyPoXNode.__settle_kept).
-
-    `raw` is the signed transaction, `tx_hash` its hash in hex, `nonce` its
-    nonce and `label` the text the log names it by. `rows` and `seqs` are
-    what a transaction of rows carries, `names`, `records` and `head` what
-    a transaction of commits carries (its commit files, their records by
-    name, and the chain's head read before it was handed). `now`
-    (time.monotonic()) is when it was handed.
-    The settlement keeps `handed_at`, when its bytes were last handed;
-    `logged_at`, when it was last logged; and `used_head`, the first block
-    at which the wallet's count was read past its nonce (None until then)."""
-
-    def __init__(self, raw, tx_hash, nonce, label, now, rows=(), seqs=(), names=(), records=None, head=None):
-        self.raw = raw
-        self.tx_hash = tx_hash
-        self.nonce = int(nonce)
-        self.label = label
-        self.rows = list(rows)
-        self.seqs = list(seqs)
-        self.names = list(names)
-        self.records = dict(records or {})
-        self.head = head
-        self.kept_at = now
-        self.handed_at = now
-        self.logged_at = now
-        self.used_head = None

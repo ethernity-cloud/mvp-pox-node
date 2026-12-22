@@ -11,7 +11,6 @@ import importlib.util
 import json
 import logging
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -178,17 +177,16 @@ def agent():
     return module
 
 
-def test_the_matching_sends_are_recorded_by_their_kind(agent, tmp_path):
+def test_the_matching_sends_mined_are_recorded_by_their_kind(agent, tmp_path):
+    # The queue calls the handle's __record_send_gas for each send mined
+    # with a receipt (sends.Sends.attach); the kinds of matching alone are
+    # folded in.
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
     node._EtnyPoXNode__gas_profile = gas_profile.GasProfile.load(tmp_path / "gas_profile.json", AMOY)
-    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(
-        wait_for_transaction_receipt=lambda tx_hash, timeout: receipt_1559(90_000)))
-    node.get_transaction_build = lambda: {"gasPrice": 1}
-    node.send_transaction = lambda txn: "0xhash"
-    fn = SimpleNamespace(build_transaction=lambda opts: opts)
-    for label in ("beat", "announce", "pause", "claim", "askCorrection", "skipImage"):
-        node._EtnyPoXNode__matching_transact(fn, label, None, 0)
+    for kind in ("beat", "announce", "pause", "claim", "askCorrection", "skipImage", "setPayoutAddress", "joinFarm"):
+        node._EtnyPoXNode__record_send_gas(kind, receipt_1559(90_000))
     entries = node._EtnyPoXNode__gas_profile.entries
     assert all(entries[kind] == {"gas": 90_000, "samples": 1} for kind in gas_profile.MATCHING_KINDS)
+    assert not {"skipImage", "setPayoutAddress", "joinFarm"} & set(entries)
     assert node._EtnyPoXNode__gas_profile.claims["sent"] == 1

@@ -18,6 +18,7 @@ full_block_price, and a send still out after two full blocks is signed
 again at its nonce at twice its price, up to the ceiling."""
 import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -292,6 +293,18 @@ def test_an_estimate_refused_alone_ends_the_send_and_sends_nothing():
 
 # ----------------------------------------------------------- two handles
 
+def test_the_wallets_count_and_its_sends_stand_in_sends_alone():
+    node = Path(sends.__file__).parent
+    calls = ("send_raw_transaction", "get_transaction_count", "wait_for_transaction_receipt", "sign_transaction")
+    for source in node.glob("*.py"):
+        text = source.read_text(encoding="utf-8")
+        found = [name for name in calls if name in text]
+        if source.name == "sends.py":
+            assert found == ["send_raw_transaction", "get_transaction_count", "sign_transaction"]
+        else:
+            assert found == [], source.name
+
+
 def test_two_handles_of_one_chain_share_one_queue_and_its_nonces():
     first = sends.queue_of(8995, WALLET, LOG)
     assert sends.queue_of(8995, WALLET.lower(), LOG) is first
@@ -301,7 +314,8 @@ def test_two_handles_of_one_chain_share_one_queue_and_its_nonces():
     other = Web3(rig.chain)
     rig.want("beat:41550", rig.beat(), "beat")
     rig.queue.attach(other, ACCOUNT, unsafe)
-    rig.queue.want("beat:41551", rig.beat(), "beat", rig.carried(rig.beat()), network=unsafe)
+    sends.Sender(rig.queue, unsafe).want("beat:41551", rig.beat(), "beat", rig.carried(rig.beat()))
+    assert rig.queue.sends["beat:41551"].network is unsafe and rig.queue.sends["beat:41550"].network is rig.network
     rig.step()
     assert [rig.queue.status(k).nonce for k in ("beat:41550", "beat:41551")] == [0, 1]
     rig.chain.mine()

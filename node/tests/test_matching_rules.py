@@ -89,7 +89,6 @@ def test_the_heartbeats_gas_limit_covers_the_worst_settlement_under_the_bound():
     assert rules.beat_gas_limit(84535, 3, 690000) - 84535 >= 329085
     assert rules.beat_gas_limit(93935, 1, 1200000) - 93935 >= 645990
     assert rules.beat_gas_limit(93935, 1, 1200000) - 93935 >= 474630
-    assert rules.BEAT_ATTEMPTS_PER_SLOT == 20
 
 
 def test_the_ban_lasts_to_its_end():

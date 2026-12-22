@@ -1,15 +1,27 @@
-"""A broker call (etny-node.py __broker_tx) is simulated from the node's
-wallet and built with the node's build (get_transaction_build), with no gas
-limit of its own."""
+"""A broker call (etny-node.py __broker_tx) is asked of the handle's sends
+(sends.Sender) under its key, of the kind its key names, and looked at in a
+loop of its own every BROKER_LOOK_SECONDS: the receipt once it is mined,
+an exception naming the end of a send refused, reverted or lost, and one
+once BROKER_SEND_SECONDS have passed, the send left out. On the chain
+stand-in, through the real queue."""
 import importlib.util
 import logging
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from eth_account import Account
+from web3 import Web3
+
+import sends
+from chain_stand_in import Chain, Revert, abi_of
 
 NODE = Path(__file__).resolve().parents[1]
-ADDRESS = "0x" + "0a" * 20
+# A key of the tests alone.
+ACCOUNT = Account.from_key("0x" + "02" * 32)
+BROKER = "0x" + "55" * 20
+FARM = "0x" + "44" * 20
+LOG = logging.getLogger("test-broker-tx")
 
 
 @pytest.fixture(scope="module")
@@ -20,38 +32,82 @@ def agent():
     return module
 
 
-class Call:
-    """A bound contract call: its pre-flight answers True, and its built
-    transactions are kept."""
+class Clock:
+    """The time module as __broker_tx reads it: each sleep moves the clock,
+    runs `between` (a pass of the queue, a block) and is not slept."""
 
-    def __init__(self):
-        self.built = []
-        self.simulated = []
+    def __init__(self, between):
+        self.t = 0.0
+        self.between = between
+        self.sleeps = []
 
-    def call(self, fields):
-        self.simulated.append(dict(fields))
-        return True
+    def monotonic(self):
+        return self.t
 
-    def build_transaction(self, opts):
-        self.built.append(dict(opts))
-        return opts
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.t += seconds
+        self.between()
 
 
-def broker_node(agent):
+def broker_node(agent, monkeypatch, mine=True, outcome=1):
+    """(node, chain, join): a handle built without __init__ whose sends are
+    a queue of ACCOUNT on the stand-in, and the bound joinFarm; each look
+    runs a pass of the queue and, where `mine`, a block."""
+    chain = Chain(chain_id=8995)
+    chain.deploy(BROKER, "broker")
+    chain.outcome = lambda transaction: outcome
+    w3 = Web3(chain)
+    network = SimpleNamespace(eip1559=False, gas_price=2_000_000, gas_price_measure="wei", max_fee_per_gas=0,
+                              max_priority_fee_per_gas=0, rpc_delay=0)
+    queue = sends.Sends(8995, ACCOUNT.address, LOG)
+    queue.attach(w3, ACCOUNT, network)
+
+    def between():
+        queue.step()
+        if mine:
+            chain.mine()
+    monkeypatch.setattr(agent, "time", Clock(between))
     node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("test")
-    node._EtnyPoXNode__address = ADDRESS
-    node._EtnyPoXNode__network_config = SimpleNamespace(rpc_delay=0)
-    node.get_transaction_build = lambda: {'from': ADDRESS, 'nonce': 3}
-    node.send_transaction = lambda txn: "0x" + "ab" * 32
-    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(
-        wait_for_transaction_receipt=lambda h, timeout: SimpleNamespace(status=1)))
-    return node
+    node.logger = LOG
+    node._EtnyPoXNode__sender = sends.Sender(queue, network)
+    abi = [e for e in abi_of("broker") if e.get("name") == "joinFarm"]
+    join = w3.eth.contract(address=Web3.to_checksum_address(BROKER), abi=abi).functions.joinFarm(
+        Web3.to_checksum_address(FARM), 1900000000, b"\xab" * 65)
+    return node, chain, join
 
 
-def test_a_broker_call_is_simulated_and_takes_the_nodes_build(agent):
-    fn = Call()
-    node = broker_node(agent)
-    assert node._EtnyPoXNode__broker_tx("joinFarm", fn).status == 1
-    assert fn.simulated == [{'from': ADDRESS}]
-    assert fn.built == [{'from': ADDRESS, 'nonce': 3}]
+def joined(chain):
+    return lambda block: any(t["name"] == "joinFarm" and t["status"] == 1 and t["block"] <= block
+                             for t in chain.mined)
+
+
+def test_a_broker_call_goes_through_the_queue_and_answers_its_receipt(agent, monkeypatch):
+    node, chain, join = broker_node(agent, monkeypatch)
+    receipt = node._EtnyPoXNode__broker_tx(f"joinFarm:{FARM}", join, joined(chain))
+    assert receipt["status"] == 1
+    assert [t["name"] for t in chain.mined] == ["joinFarm"]
+    assert node._EtnyPoXNode__sender.status(f"joinFarm:{FARM}").state == sends.MINED
+    assert set(agent.time.sleeps) == {agent.BROKER_LOOK_SECONDS}
+
+
+def test_a_broker_call_refused_at_its_estimate_raises_its_reason_and_sends_nothing(agent, monkeypatch):
+    node, chain, join = broker_node(agent, monkeypatch)
+    chain.contracts[BROKER.lower()].estimates["joinFarm"] = Revert("farm not approved")
+    with pytest.raises(Exception, match="refused: farm not approved"):
+        node._EtnyPoXNode__broker_tx(f"joinFarm:{FARM}", join, joined(chain))
+    assert chain.handed == []
+
+
+def test_a_broker_call_that_reverts_raises(agent, monkeypatch):
+    node, chain, join = broker_node(agent, monkeypatch, outcome=0)
+    with pytest.raises(Exception, match="reverted"):
+        node._EtnyPoXNode__broker_tx(f"joinFarm:{FARM}", join, joined(chain))
+
+
+def test_a_broker_call_not_mined_in_its_time_raises_and_its_send_stays_out(agent, monkeypatch):
+    node, chain, join = broker_node(agent, monkeypatch, mine=False)
+    with pytest.raises(Exception, match=f"not mined within {agent.BROKER_SEND_SECONDS} s"):
+        node._EtnyPoXNode__broker_tx(f"joinFarm:{FARM}", join, joined(chain))
+    assert node._EtnyPoXNode__sender.status(f"joinFarm:{FARM}").state == sends.OUT
+    assert agent.time.t >= agent.BROKER_SEND_SECONDS
