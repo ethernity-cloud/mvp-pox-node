@@ -332,7 +332,7 @@ def test_a_preparation_step_the_store_did_not_take_is_logged_as_such_and_holds_i
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
     run(node)
     assert results[-1] == (ORDER, f"Order {ORDER}: Task execution failed, the enclave environment did not start "
-                                  f"within 900 s")
+                                  f"within the order's start time-out of 900 s from its approval")
     lines = [r.getMessage() for r in caplog.records]
     assert [line for line in lines if "did not take the requests of the clean-up of the order's bucket" in line]
     assert not [line for line in lines if "did not answer Ok" in line]

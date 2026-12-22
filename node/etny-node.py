@@ -23,7 +23,7 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, wallet_covers, block_ranges, retry, pinned_within, order_placed_at, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, remove_other_entry, stored_as_cid, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, order_window, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
+from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, wallet_covers, block_ranges, retry, pinned_within, order_placed_at, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, order_window, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside, file_gives_cid
 import scone_image
 import compose_form
@@ -257,9 +257,11 @@ CAS_SELECTION_TTL_SECONDS = 900
 # heartbeat (MATCHING-DESIGN.md 7.2), and how often the idle tick runs the
 # correction list.
 MATCHING_ORDER_TICK_SECONDS = 60
-# On a matching network: the wait before an order's fetch whose content was
-# not found is made again (__fetch_again).
-FETCH_AGAIN_SECONDS = 5
+# What an environment's start that its deadline ended raises (EnclaveFailed):
+# an order's deadline, its approval plus its start time-out, or an
+# integration test's or the memory probe's, ORDER_START_SECONDS from the end
+# of their fetches.
+START_DEADLINE_PASSED = "the enclave environment did not start by its deadline"
 # When this process started: an image tree extracted before it counts as last
 # used then (__remove_stale_image_trees).
 PROCESS_START = time.time()
@@ -850,8 +852,6 @@ class EtnyPoXNode:
         self.storage = Storage(self.__ipfs_swarm, self.__ipfs_timeout, self.__ipfs_connect_url, self.__ipfs_gateway_url,
                                self.ipfs_cache, self.ipfs_version_cache, logger, self.cache_config.base_path, self.__kubo_url,
                                self.__kubo_version, self.__network)
-
-        self.process_order_data = {}
 
         # The platform is classified by what its integration tests show it
         # runs, not by its driver: each of this network's test images runs
@@ -2413,49 +2413,13 @@ class EtnyPoXNode:
             return
         self.logger.info(f"Joined farm {farm} on {self.__network}")
 
-    def __fetch_again(self, order_id, limits, deadline):
-        """Whether a fetch of order `order_id` whose content was not found is
-        made again (7.14, D85: a closure sooner is charged whatever the
-        validators hold): on a network with matching, where no fetch under
-        the order's `limits` (utils.FetchLimit, None for none) ended for
-        another cause (FetchLimit.ended, which Storage.download_many notes),
-        while fetchTrySeconds of the parameter set in force have not passed
-        since the order's approval (orderApprovedAt; 0 counts from the
-        latest block) by the latest block's time. Before True it waits
-        FETCH_AGAIN_SECONDS and reads the validators' IPFS nodes again
-        (__maybe_sync_ipfs_peers, its interval passed over). The reads and
-        the wait take what is left of `deadline` (time.monotonic();
-        utils.read_within, time_left), and utils.DeadlinePassed is raised
-        once it has passed; a read that fails answers False, logged. False on
-        every other network. The wait reads no stop of the network
-        (stop_of): the daily restart stops a network after its order."""
-        if self.__matching is None or any(limit.ended for limit in (limits or {}).values() if limit is not None):
-            return False
-        step = "the fetch's try again"
-        try:
-            params = self.__matching.params()
-            if params is None:
-                return False
-            approved_at = int(read_within(lambda: self.__etny.caller().orderApprovedAt(int(order_id)), deadline,
-                                          step))
-            now = int(read_within(lambda: self.__w3.eth.get_block('latest').timestamp, deadline, step))
-        except DeadlinePassed:
-            raise
-        except Exception as e:
-            self.logger.warning(f"Order {order_id}: the fetch is not made again, its approval or the chain's time "
-                                f"was not read ({e})")
-            return False
-        if matching_rules.fetch_closure_due(now, approved_at or now, params.fetchTrySeconds):
-            self.logger.info(f"Order {order_id}: its files were not fetched {params.fetchTrySeconds} s after its "
-                             f"approval")
-            return False
-        time.sleep(min(FETCH_AGAIN_SECONDS, time_left(deadline, step)))
-        time_left(deadline, step)
+    def __dial_validators(self):
+        """The validators' IPFS nodes read and dialled again
+        (__maybe_sync_ipfs_peers, its interval passed over): the call a
+        fetch of an order's file makes between two tries of Kubo
+        (Storage.fetch_file)."""
         self.__last_ipfs_peer_sync_at = 0
         self.__maybe_sync_ipfs_peers()
-        self.logger.info(f"Order {order_id}: its files were not found; the validators' IPFS nodes are read again "
-                         f"and the fetch made again")
-        return True
 
     def calculate_reward(self, order_id):
         """Logs the node's payout for the order `order_id` just closed: the
@@ -2485,63 +2449,55 @@ class EtnyPoXNode:
         """Runs order `order_id` (__run_order)."""
         self.__run_order(order_id, metadata)
 
-    def __fetch_order_files(self, order_id, cids, fetches, passed, limits=None, deadline=None):
-        """Runs `fetches`, pairs (fields, fetch) in order, `fetch` a call that
-        fetches the fields `fields` of `cids` (utils.RequestCids) and answers
-        True once it fetched them; True when every one did. A fetch that
-        answers False is made again while __fetch_again answers True for the
-        order's `limits` (__order_limits) and `deadline` (the fetches'), on
-        a network with matching alone. A fetch whose content the node
-        refuses (ArchiveRefused; Storage logged the CID and the reason) ends
-        the run of order `order_id` with a refusal naming the field whose
-        fetch was refused, as the check of the request's strings ends one,
-        and a get that reached its bound in bytes (BoundReached) with a
-        refusal that names the object and the bound; a fetch that failed
-        ends it as the order whose files IPFS did not give, and a fetch the
-        deadline ended (DeadlinePassed) as one whose environment did not
-        start, with `passed`. Each of these is logged in one line at ERROR
-        (the deadline's own text before it, at INFO), answers False, and
-        nothing after it is fetched."""
-        fields = ()
-        try:
-            for fields, fetch in fetches:
-                fetched = fetch()
-                while not fetched and self.__fetch_again(order_id, limits, deadline):
-                    fetched = fetch()
-                if not fetched:
-                    self.logger.error(f"Order {order_id}: its files were not fetched from IPFS")
-                    return False
-        except BoundReached as reached:
-            self.logger.error(f"Refusing order {order_id}: {reached}")
-            return False
-        except ArchiveRefused as refused:
-            self.logger.error(f"Refusing order {order_id}: {refused_content(cids, refused.cid, fields)}")
-            return False
-        except DeadlinePassed as ended:
-            self.logger.info(f"Order {order_id}: {ended}")
-            self.logger.error(f"Order {order_id}: Task execution failed, {passed}")
-            return False
+    def __fetch_order_files(self, order_id, cids, fields, limits, deadline, passed):
+        """Fetches the files `fields` (names of utils.RequestCids: the
+        challenge, the code, the input) of `cids` in order, each by
+        Storage.fetch_file within the order's `deadline` (time.monotonic())
+        and its bound in `limits` (__file_limits), the validators' IPFS nodes
+        dialled between two tries of Kubo (__dial_validators); an input the
+        request does not name is not fetched. True once each is fetched. A
+        fetch whose content the node refuses (ArchiveRefused; Storage logged
+        the CID and the reason) ends the run of order `order_id` with a
+        refusal naming the field, as the check of the request's strings ends
+        one; a get that reached its bound in bytes (BoundReached) with a
+        refusal that names the object and the bound; Kubo's own copy whose
+        bytes give another CID (OtherBytes) with a refusal that says no bytes
+        of the field give its CID; the deadline (DeadlinePassed) as a run
+        whose environment did not start, with `passed`. Each of these is
+        logged in one line at ERROR (the deadline's own text before it, at
+        INFO), answers False, and nothing after it is fetched."""
+        names = dict(REQUEST_CID_FIELDS)
+        for field in fields:
+            cid = getattr(cids, field)
+            if not cid:
+                continue
+            try:
+                self.storage.fetch_file(cid, deadline, limits[field], self.__dial_validators)
+            except BoundReached as reached:
+                self.logger.error(f"Refusing order {order_id}: {reached}")
+                return False
+            except OtherBytes:
+                self.logger.error(f"Refusing order {order_id}: no bytes of its {names[field]} give its CID")
+                return False
+            except ArchiveRefused as refused:
+                self.logger.error(f"Refusing order {order_id}: {refused_content(cids, refused.cid, (field,))}")
+                return False
+            except DeadlinePassed as ended:
+                self.logger.info(f"Order {order_id}: {ended}")
+                self.logger.error(f"Order {order_id}: Task execution failed, {passed}")
+                return False
         return True
 
     def __run_order(self, order_id, metadata=None):
         logger = self.logger
-        # The deadline of the order's fetches, counted from this run's begin,
-        # and the text the run ends with where a step ends at it
-        # (__fetch_deadline): the order's one deadline up to its enclaves'
-        # start.
-        fetch_deadline, fetch_passed = self.__fetch_deadline(time.monotonic())
-
         logger.debug(f"Processing order {order_id}")
-
-        try:
-            with open(self.cache_config.process_orders_cache_filepath, 'r') as openfile:
-                self.process_order_data = json.load(openfile)
-        except Exception as e:
-            pass
-         
-        if not self.process_order_data or self.process_order_data["order_id"] != order_id:
-            self.process_order_data["order_id"] = order_id
-            self.process_order_data["process_order_retry_counter"] = 0
+        # The order's one deadline up to its enclaves' start, its approval
+        # plus the start time-out frozen on it (__order_deadline), and the
+        # text the run ends with where a step ends at it. It ends nothing
+        # after the enclaves are up.
+        fetch_deadline, approved_at, start_timeout = self.__order_deadline(order_id)
+        fetch_passed = (f"the enclave environment did not start within the order's start time-out of "
+                        f"{start_timeout} s from its approval")
 
         # The order and its request's strings are read again until they
         # answer, each read and each wait within the fetches' deadline
@@ -2569,7 +2525,7 @@ class EtnyPoXNode:
                 logger.error(f"Order {order_id}: Task execution failed, {fetch_passed}")
                 return
 
-        # The five strings the order fetches, the image tree, the compose,
+        # The five strings the order names, the image tree, the compose,
         # the challenge, the code and the input, are CIDs in canonical text
         # (utils.request_cids). The trustedzone (metadata1 field 2) is
         # checked against the names this network runs by the backstop below,
@@ -2595,15 +2551,6 @@ class EtnyPoXNode:
             logger.error(f"Refusing order {order_id}: {refusal}")
             return
 
-        if self.process_order_data['process_order_retry_counter'] > 10:
-            logger.error(f"Order {order_id}: its run was begun more than 10 times; it is not run again")
-            return
-
-        self.process_order_data['process_order_retry_counter'] += 1
-        json_object = json.dumps(self.process_order_data, indent=4)
-        with open(self.cache_config.process_orders_cache_filepath, "w") as outfile:
-            outfile.write(json_object)
-
         # The strings request_cids admitted, each a bare CID under the base
         # path once joined to it: the image tree, the compose, the challenge,
         # the code and the input (empty for none). Fields 0 and 2 of
@@ -2612,55 +2559,34 @@ class EtnyPoXNode:
         v3, _, enclave_image_name = metadata[1].split(':')[:3]
         enclave_image_hash, docker_compose_hash, challenge_hash = cids.tree, cids.compose, cids.challenge
         payload_hash, input_hash = cids.code, cids.input
-        logger.debug(f"Downloading IPFS Image: {enclave_image_hash}")
-        logger.debug(f"Downloading IPFS docker yml file: {docker_compose_hash}")
-        logger.debug(f"Downloading IPFS Payload Hash: {payload_hash}")
-        logger.debug(f"Downloading IPFS FileSet Hash: {input_hash}")
-        logger.debug(f"Downloading IPFS Challenge Hash: {challenge_hash}")
 
-        # The image tree and the compose come from the image's publisher
-        # and the registry's mirrors (the tree into a directory this
-        # agent extracted, __fetch_image_tree); the challenge, the code
-        # and the input were just delivered to the public intake, which
-        # the gateway serves (Storage.download_artefact). The challenge is
-        # fetched first and checked, then the compose fetched and held to
-        # the form (compose_form), before the tree, the code and the input
-        # are fetched. Every fetch ends by fetch_deadline, and every get has
-        # its bound in bytes (__order_limits). On a network with matching a
-        # fetch whose content was not found is made again
-        # (__fetch_order_files, __fetch_again).
-        artefact_hashes = [payload_hash]
-        if input_hash is not None and len(input_hash) > 0:
-            artefact_hashes.append(input_hash)
-        limits = self.__order_limits()
+        # The image, its tree and its compose, is held before the placement
+        # (placement.Images): the compose stored under the base path whose
+        # bytes give its CID, held to the form (__placement_compose), and
+        # the tree a directory this agent extracted (__placement_tree_held).
+        # Neither is fetched here; an image not held ends the run, one whose
+        # compose is outside the form refuses the order.
+        held = self.__placement_compose(docker_compose_hash)
+        if held is None or not self.__placement_tree_held(enclave_image_hash):
+            logger.error(f"Order {order_id}: its image (tree {enclave_image_hash}, compose {docker_compose_hash}) "
+                         f"is not held")
+            return
+        compose, refusal = held
+        if refusal:
+            logger.error(f"Refusing order {order_id}: {refusal}")
+            return
 
-        fetch = self.process_order_data['process_order_retry_counter'] <= 10
-        if fetch:
-            logger.info(f"Fetching task data for DO Request {order.do_req} from IPFS.")
-            if not self.__fetch_order_files(order_id, cids, [
-                    (('challenge',), lambda: self.storage.download_many(
-                        [challenge_hash], kind=FILE_KIND, attempts=5, delay=3, artefacts=True,
-                        deadline=fetch_deadline, limit=limits['challenge']))], fetch_passed, limits, fetch_deadline):
-                return
-        else:
-            # The run that fetches nothing uses what earlier runs fetched only
-            # as regular files and directories: an entry of another kind at a
-            # CID's name is removed as itself (utils.remove_other_entry). The
-            # challenge, the compose, the code and the input it reads as
-            # stored are held to their CIDs as a fetch's reuse holds a cached
-            # file (utils.stored_as_cid): a regular file whose bytes give the
-            # CID, a compose's CIDv0 computed for a file of one block; where
-            # one is not, the run ends as one whose files IPFS did not give.
-            # The compose is then read through the form as a fetched one is
-            # (__order_compose). The image tree is fetched by the
-            # environment's start (__pull_enclave_images).
-            for cid in [enclave_image_hash, docker_compose_hash, challenge_hash] + artefact_hashes:
-                remove_other_entry(os.path.join(str(self.cache_config.base_path), cid), logger)
-            for cid in [challenge_hash, docker_compose_hash] + artefact_hashes:
-                if not stored_as_cid(os.path.join(str(self.cache_config.base_path), cid), cid):
-                    logger.error(f"Order {order_id}: the stored file of {cid} does not give its CID; the run that "
-                                 f"fetches nothing does not run it")
-                    return
+        # The challenge, the code and the input were delivered to the
+        # public intake, which the validators' and the gateway's nodes
+        # serve: each is fetched by Storage.fetch_file (Kubo, the gateway
+        # beside it) by fetch_deadline, the challenge first and checked,
+        # each within its bound in bytes (__file_limits: the code and the
+        # input each within fileMaxBytes of the parameter set in force at
+        # the order's approval).
+        limits = self.__file_limits(self.__file_max_bytes(approved_at))
+        logger.info(f"Order {order_id}: fetching its challenge, code and input from IPFS")
+        if not self.__fetch_order_files(order_id, cids, ('challenge',), limits, fetch_deadline, fetch_passed):
+            return
 
         # The challenge's stored bytes, nothing trimmed, cut or changed, are
         # the value of ETNY_CLIENT_CHALLENGE in the order's .env only where
@@ -2668,9 +2594,9 @@ class EtnyPoXNode:
         # and the request names them by their raw CIDv1
         # (utils.order_challenge). Any other bytes, and bytes named by
         # another CID, refuse the order, its refusal logged, as the check of
-        # the request's strings above refuses one, before the image tree,
-        # the compose, the code or the input is fetched and before the object
-        # store or docker is asked anything for this order. A name that holds
+        # the request's strings above refuses one, before the code or the
+        # input is fetched and before the object store or docker is asked
+        # anything for this order. A name that holds
         # no regular file (read_file answers None), and a challenge file
         # whose read raises an OSError, refuse it the same way.
         challenge_file = f'{self.cache_config.base_path}/{challenge_hash}'
@@ -2685,24 +2611,7 @@ class EtnyPoXNode:
             logger.error(f"Refusing order {order_id}: {refusal}")
             return
 
-        # The compose is read as bytes and held to the form (compose_form);
-        # one outside the form refuses the order, as the challenge's does.
-        if fetch and not self.__fetch_order_files(order_id, cids, [
-                (('compose',), lambda: self.storage.download_many(
-                    [docker_compose_hash], kind=FILE_KIND, attempts=5, delay=3, deadline=fetch_deadline,
-                    limit=limits['compose']))], fetch_passed, limits, fetch_deadline):
-            return
-        compose, refusal = self.__order_compose(f'{self.cache_config.base_path}/{docker_compose_hash}')
-        if refusal:
-            logger.error(f"Refusing order {order_id}: {refusal}")
-            return
-
-        if fetch and not self.__fetch_order_files(order_id, cids, [
-                (('tree',), lambda: self.__fetch_image_tree(enclave_image_hash, attempts=5, delay=3,
-                                                            deadline=fetch_deadline, limit=limits['tree'])),
-                (('code', 'input'), lambda: self.storage.download_many(
-                    artefact_hashes, kind=FILE_KIND, attempts=5, delay=3, artefacts=True, deadline=fetch_deadline,
-                    limit=limits['code']))], fetch_passed, limits, fetch_deadline):
+        if not self.__fetch_order_files(order_id, cids, ('code', 'input'), limits, fetch_deadline, fetch_passed):
             return
 
         # The start's deadline is the order's one deadline. It bounds the
@@ -2710,7 +2619,7 @@ class EtnyPoXNode:
         # registry image's pull and every docker command of the start; the
         # run ends when it passes in any of them.
         start_deadline = fetch_deadline
-        start_passed = f"the enclave environment did not start within {ORDER_START_SECONDS} s"
+        start_passed = fetch_passed
 
         payload_file = f'{self.cache_config.base_path}/{payload_hash}'
         if input_hash is not None and len(input_hash) > 0:
@@ -2996,13 +2905,37 @@ class EtnyPoXNode:
         their fetches (__run_integration_test, __run_probe)."""
         return begun + ORDER_START_SECONDS
 
-    def __fetch_deadline(self, begun):
-        """(deadline, text) of the fetches of an order begun at `begun`
-        (time.monotonic()): the order's one deadline, `begun` plus
-        ORDER_START_SECONDS, which bounds every step up to the enclaves'
-        start. `text` is what the run ends with where a fetch ends at the
-        deadline, with no ':'."""
-        return begun + ORDER_START_SECONDS, f"the enclave environment did not start within {ORDER_START_SECONDS} s"
+    def __order_deadline(self, order_id):
+        """(deadline, approved_at, timeout) of order `order_id`: its approval
+        (orderApprovedAt) plus the start time-out frozen on it
+        (orderDeclared's startTimeoutSeconds), both read at the newest header
+        (pox_client.PoxClient) until each answers and neither is 0, the
+        network's block time between two reads; `deadline` is that time
+        counted by the newest header's time and carried on by the node's
+        clock (time.monotonic()). It bounds every step up to the enclaves'
+        start."""
+        said = None
+        while True:
+            try:
+                head = self.__pox_client.header()
+                approved = int(self.__pox_client.view('orderApprovedAt', int(order_id), block=head.number))
+                timeout = int(self.__pox_client.view('orderDeclared', int(order_id),
+                                                     block=head.number).startTimeoutSeconds)
+                if approved and timeout:
+                    return time.monotonic() + approved + timeout - int(head.timestamp), approved, timeout
+                why = "its approval or its start time-out reads 0"
+            except pox_client.ReadEnd as e:
+                why = str(e)
+            if said is None:
+                self.logger.warning(f"Order {order_id}: its start deadline is not read ({why}); it is read again")
+                said = why
+            time.sleep(max(1, int(self.__network_config.block_time)))
+
+    def __file_max_bytes(self, approved_at):
+        """fileMaxBytes of the parameter set in force at `approved_at`
+        (MatchingNode.params), ORDER_DATA_MAX_BYTES where none is in force."""
+        params = self.__matching.params(approved_at) if self.__matching is not None else None
+        return ORDER_DATA_MAX_BYTES if params is None else int(params.fileMaxBytes)
 
     def __object_bound(self):
         """The bound in bytes of each of an order's objects that is no
@@ -3010,29 +2943,33 @@ class EtnyPoXNode:
         input): ORDER_DATA_MAX_BYTES."""
         return ORDER_DATA_MAX_BYTES
 
-    def __order_limits(self):
-        """{object: utils.FetchLimit or None} of an order's gets, each bound
-        counted on the bytes a get writes: the challenge CHALLENGE_MAX_BYTES
-        and one (utils.order_challenge refuses a longer one by its own
-        text), the compose compose_form.COMPOSE_MAX_BYTES and one (the
-        form's size rule refuses a longer one), the image tree
-        ORDER_TREE_MAX_BYTES, which also bounds the size its root states
-        (FetchLimit `stated`: Kubo's files/stat of the root, read before the
-        tree's first get), and the code and the input together
-        ORDER_DATA_MAX_BYTES (one FetchLimit under 'code' and 'input', which
-        one fetch of both takes)."""
-        limits = {
-            'challenge': FetchLimit(CHALLENGE_MAX_BYTES + 1, f"its challenge (metadata1 field 4) holds more than "
-                                                             f"{CHALLENGE_MAX_BYTES + 1} bytes"),
+    @staticmethod
+    def __image_limits():
+        """{object: utils.FetchLimit} of the gets of a request's image, each
+        bound counted on the bytes a get writes: the compose
+        compose_form.COMPOSE_MAX_BYTES and one (the form's size rule refuses
+        a longer one), the image tree ORDER_TREE_MAX_BYTES, which also bounds
+        the size its root states (FetchLimit `stated`: Kubo's files/stat of
+        the root, read before the tree's first get)."""
+        return {
             'compose': FetchLimit(compose_form.COMPOSE_MAX_BYTES + 1, f"its compose (metadata1 field 3) holds more "
                                                                       f"than {compose_form.COMPOSE_MAX_BYTES + 1} bytes"),
             'tree': FetchLimit(ORDER_TREE_MAX_BYTES, f"its image tree (metadata1 field 1) holds more than "
                                                      f"{ORDER_TREE_MAX_BYTES} bytes", stated=True),
         }
-        limits['code'] = limits['input'] = FetchLimit(
-            ORDER_DATA_MAX_BYTES, f"its code (metadata2 field 1) and input (metadata3 field 1) hold more than "
-                                  f"{ORDER_DATA_MAX_BYTES} bytes together")
-        return limits
+
+    @staticmethod
+    def __file_limits(file_max):
+        """{object: utils.FetchLimit} of an order's files, each its own: the
+        challenge CHALLENGE_MAX_BYTES and one (utils.order_challenge refuses
+        a longer one by its own text), the code and the input `file_max`
+        each (__file_max_bytes)."""
+        return {
+            'challenge': FetchLimit(CHALLENGE_MAX_BYTES + 1, f"its challenge (metadata1 field 4) holds more than "
+                                                             f"{CHALLENGE_MAX_BYTES + 1} bytes"),
+            'code': FetchLimit(file_max, f"its code (metadata2 field 1) holds more than {file_max} bytes"),
+            'input': FetchLimit(file_max, f"its input (metadata3 field 1) holds more than {file_max} bytes"),
+        }
 
     @staticmethod
     def __integration_limits():
@@ -3053,7 +2990,7 @@ class EtnyPoXNode:
         where that is less. Raises EnclaveFailed when nothing is left."""
         left = deadline - time.monotonic()
         if left <= 0:
-            raise EnclaveFailed(f"the enclave environment did not start within {ORDER_START_SECONDS} s")
+            raise EnclaveFailed(START_DEADLINE_PASSED)
         return min(limit, left)
 
     def __start_enclave_environment(self, enclave_image_hash, compose, deadline, trustedzones=()):
@@ -3161,7 +3098,7 @@ class EtnyPoXNode:
         try:
             standing = remove_enclave_environment(logger, ENVIRONMENT_CONTAINER_NAMES, deadline)
         except DeadlinePassed:
-            raise EnclaveFailed(f"the enclave environment did not start within {ORDER_START_SECONDS} s") from None
+            raise EnclaveFailed(START_DEADLINE_PASSED) from None
         if standing is not None:
             raise EnclaveFailed(f"the containers of an earlier environment were not removed ({standing})")
         os.chdir(base_path)
@@ -3328,9 +3265,8 @@ class EtnyPoXNode:
         pull (__image_id_read). A pull that exits other than 0 is logged and
         run a second time ENCLAVE_PULL_RETRY_SECONDS later, within
         `deadline`; one ended at its time limit is not. The tree's directory
-        is one this agent extracted, fetched here too (__fetch_image_tree):
-        an order resumed more than ten times skips its downloads
-        (process_order). The registry
+        is one this agent extracted, fetched here too (__fetch_image_tree),
+        which reuses a tree the agent holds. The registry
         container REGISTRY_CONTAINER runs the registry image from its ID
         (held_registry_image; none held fails the start as a registry that
         does not start) with the tree mounted read-only and no restart
@@ -3349,7 +3285,7 @@ class EtnyPoXNode:
         with the IDs read for them first (__keep_pulled and
         utils.record_enclave_image_tree), so a tree whose environment did not
         start leaves the record as any other does. The tree's fetch ends by
-        `deadline` and writes at most the bound __order_limits gives the
+        `deadline` and writes at most the bound __image_limits gives the
         tree; one ended at the deadline fails the start as the
         deadline does, one that reached its bound with that bound's text.
         The registry image's pull (held_registry_image) runs for at most
@@ -3363,13 +3299,13 @@ class EtnyPoXNode:
         logger = self.logger
         try:
             fetched = self.__fetch_image_tree(enclave_image_hash, attempts=5, delay=3, deadline=deadline,
-                                              limit=self.__order_limits()['tree'])
+                                              limit=self.__image_limits()['tree'])
         except BoundReached as reached:
             raise EnclaveFailed(str(reached)) from None
         except ArchiveRefused:
             raise EnclaveFailed("the node refuses the content of the image tree") from None
         except DeadlinePassed:
-            raise EnclaveFailed(f"the enclave environment did not start within {ORDER_START_SECONDS} s") from None
+            raise EnclaveFailed(START_DEADLINE_PASSED) from None
         if not fetched:
             raise EnclaveFailed(environment_failure('the image tree was not fetched', ''))
         registry_tree = f'{self.cache_config.base_path}/{enclave_image_hash}'
@@ -3392,7 +3328,7 @@ class EtnyPoXNode:
             begun = time.monotonic()
             if not registry_answers('localhost', 5000, waited):
                 if waited < REGISTRY_ANSWER_SECONDS:
-                    raise EnclaveFailed(f"the enclave environment did not start within {ORDER_START_SECONDS} s")
+                    raise EnclaveFailed(START_DEADLINE_PASSED)
                 raise EnclaveFailed(environment_failure(
                     'the docker registry did not start',
                     f"it did not answer GET /v2/ within {REGISTRY_ANSWER_SECONDS} s"))
@@ -4350,9 +4286,9 @@ class EtnyPoXNode:
     def __placement_fetch_compose(self, cid, deadline):
         """Fetches the compose `cid` as a file under the network's base path
         within `deadline` (time.monotonic()) and an order's bound in bytes
-        (__order_limits); whether it was fetched."""
+        (__image_limits); whether it was fetched."""
         return self.storage.download_many([cid], kind=FILE_KIND, attempts=5, delay=3, deadline=deadline,
-                                          limit=self.__order_limits()['compose'])
+                                          limit=self.__image_limits()['compose'])
 
     def __placement_compose(self, cid):
         """The compose stored as `cid` under the network's base path, held
@@ -4370,7 +4306,7 @@ class EtnyPoXNode:
         """Fetches the image tree `cid` (__fetch_image_tree) within `deadline`
         and an order's bound in bytes; whether it was fetched."""
         return self.__fetch_image_tree(cid, attempts=5, delay=3, deadline=deadline,
-                                       limit=self.__order_limits()['tree'])
+                                       limit=self.__image_limits()['tree'])
 
     def __placement_tree_held(self, cid):
         """Whether the image tree `cid` is held: the agent's file of the trees
@@ -4599,10 +4535,9 @@ class EtnyPoXNode:
         # before the tree is fetched: a compose outside the form fails the
         # test. The fetches end ORDER_FETCH_SECONDS from here and carry an order's
         # bounds in bytes (__integration_limits), and the start ends
-        # ORDER_START_SECONDS from their end, an order's deadlines on a
-        # network that is not PoX 2.0 (__fetch_deadline), each at most
-        # `deadline`: a fetch ended at its deadline or its bound fails the
-        # test.
+        # ORDER_START_SECONDS from their end (__order_start_deadline), each
+        # at most `deadline`: a fetch ended at its deadline or its bound
+        # fails the test.
         fetch_deadline = min(time.monotonic() + ORDER_FETCH_SECONDS, until)
         fetch_passed = (f"its files were not fetched within {ORDER_FETCH_SECONDS} s" if deadline is None
                         or fetch_deadline < deadline else "the order that runs it reached its deadline")

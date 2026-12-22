@@ -448,12 +448,3 @@ def left_behind_route(join, node, setting):
     if int(stored, 16) == 0 or stored == matching.address_text(node):
         return 'set', matching.address_text(setting) if setting else matching.address_text(node)
     return 'wallet', stored
-
-
-# ----------------------------------------------------------- fetching
-
-def fetch_closure_due(now, approved_at, fetch_try_seconds):
-    """Whether an order whose objects did not download is closed as not
-    fetchable (7.14, D85): only once fetchTrySeconds have passed since its
-    approval."""
-    return int(now) >= int(approved_at) + int(fetch_try_seconds)

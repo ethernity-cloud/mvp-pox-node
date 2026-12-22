@@ -13,7 +13,7 @@ its end and whether the answer was closed; Storage has no probe of the
 kind. The gateway is asked for no content coding and its raw bytes are
 read; an answer that states a coding is a broken answer, its body unread.
 After the last try of a gateway that does not answer, the error that try
-met is raised, and the artefact's log lines quote it. What a gateway fetch
+met is raised. What a gateway fetch
 adds to Kubo is added with
 pin=false, a CID Kubo answers for the add that differs from the fetched one
 is said once at debug level and pinned by nothing, and the fetched CID
@@ -102,7 +102,6 @@ def gateway_storage(base, body, headers=None):
     s.gateway = GATEWAY
     s.connected = False
     s.connect = lambda attempts=3: False
-    s.ARTEFACT_GATEWAY_DELAY_SECONDS = 0
 
     class Cache:
         def contains(self, cid):
@@ -120,13 +119,11 @@ def test_storage_has_no_probe_of_the_kind():
     assert not hasattr(Storage, "is_ipfs_folder")
 
 
-@pytest.mark.parametrize("body, kind, fetch", [(TREE, DIRECTORY_KIND, "download"),
-                                              (FILE, FILE_KIND, "download_artefact")],
-                         ids=["a tree", "a file"])
-def test_the_gateway_is_asked_for_the_archive_and_for_nothing_else(tmp_path, body, kind, fetch):
+@pytest.mark.parametrize("body, kind", [(TREE, DIRECTORY_KIND), (FILE, FILE_KIND)], ids=["a tree", "a file"])
+def test_the_gateway_is_asked_for_the_archive_and_for_nothing_else(tmp_path, body, kind):
     destination, sentinel, outside = place(tmp_path)
     s, gateway = gateway_storage(destination.parent, body)
-    getattr(s, fetch)(CID, kind)
+    s.download(CID, kind)
     assert gateway.asked == [f"{GATEWAY}/ipfs/{CID}?format=tar"] and gateway.ends == [True]
     # Streamed, within 60 s a read, with no content coding asked; its raw
     # bytes read; the answer closed.
@@ -202,7 +199,7 @@ class Failing:
 @pytest.mark.parametrize("error", [lambda: requests.exceptions.ConnectionError("Connection refused"),
                                    lambda: requests.exceptions.ReadTimeout("Read timed out. (read timeout=60)")],
                          ids=["a connection error", "a time-out"])
-def test_the_gateways_last_try_raises_the_error_it_met_and_the_log_quotes_it(tmp_path, monkeypatch, caplog, error):
+def test_the_gateways_last_try_raises_the_error_it_met(tmp_path, monkeypatch, error):
     destination, sentinel, outside = place(tmp_path)
     s, gateway = gateway_storage(destination.parent, TREE)
     s.session = Failing(error)
@@ -211,13 +208,6 @@ def test_the_gateways_last_try_raises_the_error_it_met_and_the_log_quotes_it(tmp
     with pytest.raises(type(error())) as raised:
         s._http_request_with_retry("get", f"{GATEWAY}/ipfs/{CID}?format=tar", stream=True, timeout=60)
     assert raised.value is s.session.raised[-1] and len(s.session.raised) == 5 and waits == [1, 2, 4, 8]
-    s.session = Failing(error)
-    s.download = lambda cid, kind, made=None, timed_out=None, deadline=None, limit=None: None
-    caplog.set_level(logging.INFO)
-    s.download_artefact(CID, FILE_KIND)
-    lines = [record.getMessage() for record in caplog.records if "did not serve the artefact" in record.getMessage()]
-    assert len(lines) == Storage.ARTEFACT_GATEWAY_ATTEMPTS
-    assert all(str(error()) in line for line in lines)
 
 
 ADDED = "QmULKig5Fxrs2sC4qt9nNduucXfb92AFYQ6Hi3YRqDmrYC"
@@ -241,7 +231,8 @@ def test_what_a_gateway_fetch_adds_to_kubo_is_added_unpinned_and_the_fetched_cid
 
     s._api_call = api_call
     caplog.set_level(logging.DEBUG)
-    s.download_artefact(CID, FILE_KIND)
+    s.fetch_ipfs_content(CID, str(destination), FILE_KIND)
+    s._post_download_processing(CID, str(destination))
     # Kubo answers a plain add with a CIDv0 it pins (measured on Kubo
     # 0.43.1): the add carries pin=false, and the fetched CID is pinned.
     assert kubo == [("add", {"pin": "false"}), ("pin/add", {"arg": CID})]
@@ -276,7 +267,7 @@ def test_a_directorys_archive_that_ends_before_its_entries_is_a_failed_fetch_and
         s.fetch_ipfs_content(CID, str(destination), DIRECTORY_KIND)
     assert_nothing_left(destination, sentinel, outside, before)
     with pytest.raises(BrokenAnswer):
-        s.download_artefact(CID, DIRECTORY_KIND)
+        s.download(CID, DIRECTORY_KIND)
     assert_nothing_left(destination, sentinel, outside, before)
 
 

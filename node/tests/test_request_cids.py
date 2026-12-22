@@ -1,4 +1,4 @@
-"""The five strings of a DO request an order fetches are CIDs in canonical
+"""The five strings of a DO request an order names are CIDs in canonical
 text (utils.request_cids, utils.canonical_cid): the image tree, the compose
 and the challenge (metadata1, exactly six fields of which the first is v3),
 the code (metadata2 field 1) and the input (metadata3 field 1, where it is
@@ -22,7 +22,7 @@ import pytest
 
 import compose_form
 import utils
-from test_order_run import RunLogger
+from test_order_run import Chain, RunLogger
 from utils import FILE_KIND, Storage
 
 NODE = Path(__file__).resolve().parents[1]
@@ -121,9 +121,8 @@ def order_node(agent, monkeypatch, tmp_path, base):
     results, storage_calls = [], []
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = RunLogger(results)
-    node.cache_config = SimpleNamespace(base_path=base,
-                                        process_orders_cache_filepath=tmp_path / CACHES / "process_order_data.json")
-    node.process_order_data = {}
+    node.cache_config = SimpleNamespace(base_path=base)
+    node._EtnyPoXNode__pox_client = Chain()
     node.storage = Recorder(storage_calls)
     node._EtnyPoXNode__trustedzones = {TRUSTEDZONE: "dcap"}
     node._EtnyPoXNode__integration_images = [TRUSTEDZONE]
@@ -308,11 +307,10 @@ def storage_of(tmp_path, base, calls):
     s._api_call = lambda *args, **kwargs: calls.append("_api_call")
     s.connect = lambda attempts=3: calls.append("connect")
     s.restart_ipfs_service = lambda: calls.append("restart_ipfs_service")
-    s.ARTEFACT_GATEWAY_DELAY_SECONDS = 0
     return s
 
 
-@pytest.mark.parametrize("function", ["download", "download_artefact", "download_many", "fetch_ipfs_content",
+@pytest.mark.parametrize("function", ["download", "fetch_file", "download_many", "fetch_ipfs_content",
                                       "_download_through_kubo", "_download_from_local_ipfs"])
 @pytest.mark.parametrize("value", BAD, ids=BAD_IDS)
 def test_each_fetch_of_storage_refuses_a_string_that_is_no_canonical_cid(tmp_path, monkeypatch, function, value):
@@ -325,7 +323,7 @@ def test_each_fetch_of_storage_refuses_a_string_that_is_no_canonical_cid(tmp_pat
     if function == "download_many":
         assert s.download_many([CODE, data], FILE_KIND) is False
     else:
-        arguments = {"download": (data, FILE_KIND), "download_artefact": (data, FILE_KIND)}.get(
+        arguments = {"download": (data, FILE_KIND), "fetch_file": (data, None, None)}.get(
             function, (data, os.path.join(str(base), data), FILE_KIND))
         with pytest.raises(ValueError, match="is not a CID in canonical text; nothing is fetched"):
             getattr(s, function)(*arguments)

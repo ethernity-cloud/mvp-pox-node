@@ -49,7 +49,6 @@ class CacheConfig:
         self.base_path = base_path
         self.ipfs_version_filepath = Path(__file__).parent / 'ipfs_version.txt'
         self.ipfs_cache_filepath = base_path / IPFS_CACHE_FILE
-        self.process_orders_cache_filepath = base_path / 'process_order_data.json'
         # ESR/protocol replication progress, per network: the scan resume
         # points (last scanned block, last scanned order) and the last pinned
         # version per (enclave, key), so replication resumes there on restart.
@@ -79,7 +78,7 @@ class CacheConfig:
         # The files and folders of state under the base path that belong to
         # the PoX POX_FILE names, beside the tested LAS files
         # (pox_state_paths). The pin cache is not among them.
-        self.pox_state = (self.process_orders_cache_filepath, self.esr_progress_filepath, self.capability_filepath,
+        self.pox_state = (self.esr_progress_filepath, self.capability_filepath,
                           self.bench_filepath, self.gas_profile_filepath, self.farm_refusal_filepath,
                           self.orders_path, self.record_filepath, self.standing_filepath, self.placement_filepath)
 

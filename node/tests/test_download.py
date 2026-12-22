@@ -191,14 +191,13 @@ def test_a_cached_path_whose_bytes_give_its_cid_is_reused_and_touched(tmp_path):
     assert time.time() - os.path.getmtime(path) < 60
 
 
-@pytest.mark.parametrize("fetch", ["download", "download_artefact"])
-def test_a_cached_file_whose_bytes_do_not_give_its_cid_is_fetched_again(tmp_path, fetch):
+def test_a_cached_file_whose_bytes_do_not_give_its_cid_is_fetched_again(tmp_path):
     """The file under the CID's name holds other bytes."""
     r = Recorder(tmp_path, pinned=True, gateway=None)
     path = tmp_path / CID
     path.write_bytes(b"QUJD")
     r.storage.cache.add(CID)
-    getattr(r.storage, fetch)(CID, FILE_KIND)
+    r.storage.download(CID, FILE_KIND)
     assert r.calls == ["pin_state", "local_get"] and path.read_bytes() == b"k"
 
 

@@ -192,5 +192,5 @@ def test_where_it_is_not_taken_a_deadline_passed_before_an_inspect_closes_as_the
     node, ran = up_node(agent, monkeypatch, utils.ComposeUp("1.25.5", ("--no-build",), False), held=REFERENCES)
     with pytest.raises(agent.EnclaveFailed) as failed:
         node._EtnyPoXNode__enclave_up_run(SERVICES, time.monotonic() - 1, "the enclave containers did not start")
-    assert str(failed.value) == f"the enclave environment did not start within {agent.ORDER_START_SECONDS} s"
+    assert str(failed.value) == "the enclave environment did not start by its deadline"
     assert ran == []

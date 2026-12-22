@@ -1041,7 +1041,7 @@ def test_no_image_is_pulled_before_the_registry_answers(agent, monkeypatch, tmp_
 
 @pytest.mark.parametrize("seconds, reason", [
     (900, "the docker registry did not start - it did not answer GET /v2/ within 30 s"),
-    (5, "the enclave environment did not start within 900 s")], ids=["the bound", "a deadline before the bound"])
+    (5, "the enclave environment did not start by its deadline")], ids=["the bound", "a deadline before the bound"])
 def test_a_registry_that_does_not_answer_fails_the_start_with_no_pull_and_is_removed(
         agent, monkeypatch, tmp_path, seconds, reason):
     docker = Docker({TREE_A: tree_images(TREE_A)})
@@ -1762,8 +1762,7 @@ def test_a_start_deadline_that_passes_among_the_pulls_ends_the_start_and_removes
     docker = Docker({TREE_A: tree_images(TREE_A)})
     node = node_on(agent, monkeypatch, tmp_path, docker)
     docker.during_pull = lambda docker, reference: time.sleep(0.3)
-    with pytest.raises(agent.EnclaveFailed, match=f"^the enclave environment did not start within "
-                                                  f"{agent.ORDER_START_SECONDS} s"):
+    with pytest.raises(agent.EnclaveFailed, match="^the enclave environment did not start by its deadline$"):
         run_order(node, tmp_path, 1, TREE_A, compose(), deadline=deadline_from_now(0.2))
     assert pulls(docker.commands) == [LAS] and docker.registry() is None and docker.ups == []
     pull_limits = [limit for command, limit in docker.limits if command[:2] == ["docker", "pull"]]
@@ -1778,7 +1777,7 @@ def test_a_start_deadline_that_passes_among_the_pulls_ends_the_start_and_removes
 def test_a_start_whose_deadline_has_passed_starts_nothing(agent, monkeypatch, tmp_path):
     docker = Docker({TREE_A: tree_images(TREE_A)})
     node = node_on(agent, monkeypatch, tmp_path, docker)
-    with pytest.raises(agent.EnclaveFailed, match="^the enclave environment did not start within"):
+    with pytest.raises(agent.EnclaveFailed, match="^the enclave environment did not start by its deadline$"):
         run_order(node, tmp_path, 1, TREE_A, compose(), deadline=deadline_from_now(-1))
     assert pulls(docker.commands) == [] and docker.registry_runs == [] and docker.ups == []
 

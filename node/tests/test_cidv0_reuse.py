@@ -39,13 +39,12 @@ def test_a_cached_cidv0_file_whose_bytes_give_its_cid_is_reused(tmp_path):
     assert r.calls == []
 
 
-@pytest.mark.parametrize("fetch", ["download", "download_artefact"])
-def test_a_cached_cidv0_file_whose_bytes_give_another_cid_is_fetched_again(tmp_path, fetch):
+def test_a_cached_cidv0_file_whose_bytes_give_another_cid_is_fetched_again(tmp_path):
     content, cid = FIXED[2]
     r = Recorder(tmp_path, pinned=True, gateway=None)
     (tmp_path / cid).write_bytes(content + b"#")
     r.storage.cache.add(cid)
-    getattr(r.storage, fetch)(cid, FILE_KIND)
+    r.storage.download(cid, FILE_KIND)
     assert r.calls == ["pin_state", "local_get"]
 
 

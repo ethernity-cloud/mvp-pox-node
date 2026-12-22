@@ -5,7 +5,7 @@ end, the holds, the claim's statement and when a mandated node sends it ahead, t
 rule of 7.6 for a node that is not mandated with its two settings, the
 full-window test on the shared fixture's windows, the correction list sent
 at most once an hour, the higher gas price in full blocks, the rewards
-wallet and the farm step and the 10 minutes of fetching.
+wallet and the farm step.
 pox-smart-contract-litvm spec/matching-rank.json is read at
 SPEC_COMMIT (tests/litvm_spec.py; the tests that read it skip where no
 checkout holds the commit)."""
@@ -378,9 +378,3 @@ def test_each_stored_join_state_after_a_broker_replacement(join, left, route):
     if left:
         assert rules.left_behind_route(join, NODE, WALLET) == route
     assert rules.left_behind_route((ZERO, OLD_BROKER, True), NODE, '') == ('set', NODE)
-
-
-
-def test_an_order_whose_objects_did_not_download_is_closed_only_after_ten_minutes():
-    assert not rules.fetch_closure_due(1000 + 599, 1000, 600)
-    assert rules.fetch_closure_due(1000 + 600, 1000, 600)

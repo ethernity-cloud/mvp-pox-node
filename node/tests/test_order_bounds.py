@@ -1,11 +1,11 @@
 """An order's bounds in time and in bytes (etny-node.py __run_order,
-__fetch_deadline, __order_limits, __pull_enclave_images; utils.time_left,
-read_within, FetchLimit, BoundReached, _closing_reads, unpack_archive,
-Storage.download_many; swift_stream_service.SwiftStreamService.within and
-_StorePool).
+__order_deadline, __file_limits, __image_limits, __pull_enclave_images;
+utils.time_left, read_within, FetchLimit, BoundReached, _closing_reads,
+unpack_archive, Storage.download_many; swift_stream_service.
+SwiftStreamService.within and _StorePool).
 
-Time: one deadline of ORDER_START_SECONDS counts from the order's begin and
-bounds every step up to the enclaves' start. A step the deadline ends ends
+Time: one deadline, the order's approval plus its start time-out, bounds
+every step up to the enclaves' start. A step the deadline ends ends
 the run then: a fetch, a call of
 the object store, the registry image's pull. A get whose body keeps
 arriving, and one whose read waits on its socket, end at the deadline.
@@ -34,10 +34,13 @@ import swift_stream_service
 import utils
 from tar_answers import CID, LOGGER, Response, answering_storage, archive, place
 from test_order_bucket import BUCKET, Client, bucket_node, failed
-from test_order_run import (CHALLENGE, CODE, COMPOSE, INPUT, ORDER, REFUSED, TREE, CHALLENGE_TEXT, EnvironmentStarted,
-                            agent, order_node, run)
+from test_order_run import (CHALLENGE, CODE, INPUT, ORDER, REFUSED, TREE, CHALLENGE_TEXT, EnvironmentStarted, agent,
+                            order_node, run)
 
-STARTED_LATE = "the enclave environment did not start within 900 s"
+STARTED_LATE = "the enclave environment did not start by its deadline"
+# The text an order's run ends with where its deadline passes before its
+# enclaves are up.
+ORDER_LATE = "the enclave environment did not start within the order's start time-out of 900 s from its approval"
 # The largest size a ustar header states, 8 GiB less one byte: a root's
 # stated size.
 STATED = 8 ** 11 - 1
@@ -317,10 +320,9 @@ def test_a_file_that_holds_more_than_its_bound_is_ended_at_its_content_and_one_a
     assert destination.read_bytes() == b"z" * 1000 and limit.content == 1000
 
 
-def test_the_code_and_the_input_share_their_bound(tmp_path):
+def test_two_gets_under_one_limit_share_its_bound(tmp_path):
     destination, sentinel, outside = place(tmp_path)
-    limit = utils.FetchLimit(1500, "its code (metadata2 field 1) and input (metadata3 field 1) hold more than 1500 "
-                                   "bytes together")
+    limit = utils.FetchLimit(1500, "the two files hold more than 1500 bytes together")
     utils.unpack_archive(iter([file_answer(b"c" * 1000)]), CID, str(destination), utils.FILE_KIND, LOGGER, limit)
     other = tmp_path / "base" / "input"
     with pytest.raises(utils.BoundReached, match="together$"):
@@ -351,54 +353,54 @@ def test_a_get_that_reaches_its_bound_is_a_refusal_no_gateway_and_no_further_att
 
 # ------------------------------------------------------- the order's run
 
-def test_an_orders_gets_carry_their_bounds_in_bytes_and_the_fetches_deadline(agent, monkeypatch, tmp_path):
-    """The tree's bound is ORDER_TREE_MAX_BYTES, held to the size its root
-    states too, and the code's and the input's ORDER_DATA_MAX_BYTES,
-    whatever the mirror's REGISTERED_IMAGE_MAX_BYTES and the intake's
-    IPFS_INTAKE_MAX_BYTES hold (both set to 1 here); the challenge and the
-    compose carry theirs."""
+def test_an_orders_gets_carry_their_bounds_in_bytes_and_the_orders_deadline(agent, monkeypatch, tmp_path):
+    """The code's and the input's bound is ORDER_DATA_MAX_BYTES each where
+    no parameter set is in force, whatever the mirror's
+    REGISTERED_IMAGE_MAX_BYTES and the intake's IPFS_INTAKE_MAX_BYTES hold
+    (both set to 1 here); the challenge carries its own. The image's gets
+    (the placement's) carry ORDER_TREE_MAX_BYTES, held to the size the
+    tree's root states too, and the compose's bound."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     monkeypatch.setattr(agent.config, "registered_image_max_bytes", 1)
     monkeypatch.setattr(agent.config, "ipfs_intake_max_bytes", 1)
     run(node)
-    bounds = {cids: (deadline, limit) for cids, deadline, limit in node.storage.fetch_bounds}
-    assert {cids: limit and limit.bound for cids, (deadline, limit) in bounds.items()} == {
-        (CHALLENGE,): utils.CHALLENGE_MAX_BYTES + 1, (COMPOSE,): 16385,
-        (TREE,): 2_147_483_648, (CODE, INPUT): 104_857_600}
+    bounds = {cid: (deadline, limit) for cid, deadline, limit in node.storage.fetch_bounds}
+    assert {cid: limit.bound for cid, (deadline, limit) in bounds.items()} == {
+        CHALLENGE: utils.CHALLENGE_MAX_BYTES + 1, CODE: 104_857_600, INPUT: 104_857_600}
     assert agent.ORDER_TREE_MAX_BYTES == 2_147_483_648 and agent.ORDER_DATA_MAX_BYTES == 104_857_600
-    assert bounds[(TREE,)][1].stated is True
     assert len({deadline for deadline, limit in bounds.values()}) == 1
+    image = node._EtnyPoXNode__image_limits()
+    assert (image['compose'].bound, image['tree'].bound, image['tree'].stated) == (16385, 2_147_483_648, True)
 
 
 def test_a_deadline_that_passes_during_a_fetch_closes_the_order_then(agent, monkeypatch, tmp_path):
-    passed = STARTED_LATE
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
-    fetched = node.storage.download_many
+    fetched = node.storage.fetch_file
 
-    def ends_at_the_tree(hashes, kind, attempts, delay, artefacts=False, deadline=None, limit=None):
-        if hashes == [TREE]:
-            raise utils.DeadlinePassed(f"the fetch of {TREE}: the deadline passed")
-        return fetched(hashes, kind, attempts, delay, artefacts, deadline, limit)
+    def ends_at_the_code(cid, deadline, limit, dial=None):
+        if cid == CODE:
+            raise utils.DeadlinePassed(f"the fetch of {CODE}: the deadline passed")
+        return fetched(cid, deadline, limit, dial)
 
-    node.storage.download_many = ends_at_the_tree
+    node.storage.fetch_file = ends_at_the_code
     run(node)
-    assert results == [(ORDER, failed(passed))]
-    assert [event[1] for event in events if event[0] == "download_many"] == [(CHALLENGE,), (COMPOSE,)]
+    assert results == [(ORDER, failed(ORDER_LATE))]
+    assert [event[1] for event in events if event[0] == "fetch_file"] == [CHALLENGE]
     assert not [event for event in events if event[0] in ("object store up", "delete_bucket", "start")]
 
 
 def test_a_get_that_reaches_its_bound_refuses_the_order_naming_the_object_and_the_bound(agent, monkeypatch, tmp_path):
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
-    fetched = node.storage.download_many
+    fetched = node.storage.fetch_file
 
-    def bounded(hashes, kind, attempts, delay, artefacts=False, deadline=None, limit=None):
-        if hashes == [COMPOSE]:
-            raise utils.BoundReached(COMPOSE, limit.refusal)
-        return fetched(hashes, kind, attempts, delay, artefacts, deadline, limit)
+    def bounded(cid, deadline, limit, dial=None):
+        if cid == INPUT:
+            raise utils.BoundReached(INPUT, limit.refusal)
+        return fetched(cid, deadline, limit, dial)
 
-    node.storage.download_many = bounded
+    node.storage.fetch_file = bounded
     run(node)
-    assert results == [(ORDER, REFUSED + "its compose (metadata1 field 3) holds more than 16385 bytes")]
+    assert results == [(ORDER, REFUSED + "its input (metadata3 field 1) holds more than 104857600 bytes")]
     assert not [event for event in events if event[0] in ("object store up", "delete_bucket", "start")]
 
 
@@ -413,7 +415,7 @@ def test_a_deadline_that_passes_during_a_call_of_the_object_store_closes_the_ord
     clock = clock_at(monkeypatch, 10_000.0)
     client.after[("remove_object", "payload.etny")] = lambda: clock.__setitem__(0, clock[0] + 1000)
     run(node)
-    assert results[-1] == (ORDER, failed(STARTED_LATE))
+    assert results[-1] == (ORDER, failed(ORDER_LATE))
     assert client.calls[-1] == ("remove_object", BUCKET, "payload.etny")
     assert [event for event in events if event[0] == "start"] == []
     assert agent._buckets_unprepared[BUCKET][0] == "the clean-up of the order's bucket was ended at the deadline"
@@ -481,26 +483,27 @@ def test_held_registry_image_pulls_for_the_seconds_it_is_given(agent, monkeypatc
 
 
 def test_the_fetches_and_the_start_take_the_orders_one_deadline(agent, monkeypatch, tmp_path):
-    """The fetch of the code and the input takes 3,000 s of the clock: the
-    order's one deadline has passed by then and the run ends."""
+    """The order approved 10 s before the newest block's time with a start
+    time-out of 900 s: its deadline is 890 s from the run's clock. The fetch
+    of the input takes 3,000 s of the clock: the deadline has passed by then
+    and the run ends."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     clock = clock_at(monkeypatch, 7_000.0)
-    fetched = node.storage.download_many
+    fetched = node.storage.fetch_file
     started = []
 
-    def slow_artefacts(hashes, kind, attempts, delay, artefacts=False, deadline=None, limit=None):
-        done = fetched(hashes, kind, attempts, delay, artefacts, deadline, limit)
-        if hashes == [CODE, INPUT]:
+    def slow_input(cid, deadline, limit, dial=None):
+        fetched(cid, deadline, limit, dial)
+        if cid == INPUT:
             clock[0] += 3000
-        return done
 
     def start(tree, compose, deadline, trustedzones=()):
         started.append(deadline)
         raise EnvironmentStarted
 
-    node.storage.download_many = slow_artefacts
+    node.storage.fetch_file = slow_input
     node._EtnyPoXNode__start_enclave_environment = start
     run(node)
-    deadlines = {deadline for cids, deadline, limit in node.storage.fetch_bounds}
-    assert deadlines == {7_000.0 + agent.ORDER_START_SECONDS}
-    assert started == [] and results == [(ORDER, failed(STARTED_LATE))]
+    deadlines = {deadline for cid, deadline, limit in node.storage.fetch_bounds}
+    assert len(deadlines) == 1 and abs(deadlines.pop() - (7_000.0 + 890)) <= 1
+    assert started == [] and results == [(ORDER, failed(ORDER_LATE))]

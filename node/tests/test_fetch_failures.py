@@ -107,19 +107,6 @@ def test_no_space_while_the_answer_or_a_member_is_written_is_no_refusal_and_asks
     assert_nothing_left(destination, sentinel, outside, before)
 
 
-def test_no_space_on_the_gateways_road_ends_an_artefacts_fetch_at_its_first_answer(tmp_path, monkeypatch):
-    destination, sentinel, outside = place(tmp_path)
-    before = os.stat(sentinel).st_mtime_ns
-    failing(monkeypatch, "open", "blob", errno.ENOSPC)
-    s, calls, asked = asking_storage(destination.parent, TREE)
-    s.ARTEFACT_GATEWAY_DELAY_SECONDS = 0
-    with pytest.raises(AnswerNotStored):
-        s.download_artefact(CID, utils.DIRECTORY_KIND)
-    # One answer of the gateway, no second attempt, and Kubo is not asked.
-    assert calls == [f"gateway {CID}?format=tar"] and asked == []
-    assert_nothing_left(destination, sentinel, outside, before)
-
-
 def test_a_refusal_whose_staging_removal_raises_is_still_what_the_caller_gets(tmp_path, monkeypatch, caplog):
     destination, sentinel, outside = place(tmp_path)
     rmtree = utils.shutil.rmtree

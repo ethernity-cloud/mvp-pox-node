@@ -6,7 +6,8 @@ the CID (a symbolic link, a FIFO) is not reused and nothing is done through
 it: no os.utime, no read, and the entry the link names is left as it was;
 the entry itself is removed with os.remove (utils.remove_other_entry),
 whether the pin cache names the CID or not, and the CID fetched again, on
-download and on download_artefact. A real symbolic link is made on POSIX
+download (Storage.fetch_file's own cases stand in test_fetch_file). A real
+symbolic link is made on POSIX
 alone (Windows makes none without a privilege: the cases are skipped
 there); the stand-in of os.lstat that reads a regular file as a FIFO runs
 everywhere and shows the decision and the removal of that one entry."""
@@ -29,7 +30,6 @@ def cached_storage(base, body, monkeypatch):
     os.utime is asked for are appended to touched."""
     s, calls = answering_storage(base, plain=body, gateway=body)
     s.cache.contains = lambda cid: cid == CID
-    s.ARTEFACT_GATEWAY_DELAY_SECONDS = 0
     touched = []
     utime = os.utime
     monkeypatch.setattr(utils.os, "utime", lambda path, *args, **kwargs: touched.append(str(path))
@@ -45,10 +45,8 @@ def symlink_or_skip(target, link):
 
 
 @pytest.mark.parametrize("cached", [True, False], ids=["cached", "not cached"])
-@pytest.mark.parametrize("fetch", ["download", "download_artefact"])
 @pytest.mark.parametrize("kind", [utils.FILE_KIND, utils.DIRECTORY_KIND])
-def test_a_symbolic_link_named_by_a_cid_is_removed_and_the_cid_fetched_again(tmp_path, monkeypatch, fetch, kind,
-                                                                               cached):
+def test_a_symbolic_link_named_by_a_cid_is_removed_and_the_cid_fetched_again(tmp_path, monkeypatch, kind, cached):
     destination, sentinel, outside = place(tmp_path)
     if kind == utils.FILE_KIND:
         target = outside / "key"
@@ -63,7 +61,7 @@ def test_a_symbolic_link_named_by_a_cid_is_removed_and_the_cid_fetched_again(tmp
                                        FILE_BODY if kind == utils.FILE_KIND else TREE_BODY, monkeypatch)
     if not cached:
         s.cache.contains = lambda cid: False
-    getattr(s, fetch)(CID, kind)
+    s.download(CID, kind)
     # The link is gone, the CID fetched again, and the entry it named left
     # as it was, its modification time too.
     mode = os.lstat(destination).st_mode
@@ -76,9 +74,7 @@ def test_a_symbolic_link_named_by_a_cid_is_removed_and_the_cid_fetched_again(tmp
         assert sorted(os.listdir(target)) == ["docker"]
 
 
-@pytest.mark.parametrize("fetch", ["download", "download_artefact"])
-def test_an_entry_os_lstat_reads_as_neither_a_file_nor_a_directory_is_not_reused_and_removed(tmp_path, monkeypatch,
-                                                                                             fetch):
+def test_an_entry_os_lstat_reads_as_neither_a_file_nor_a_directory_is_not_reused_and_removed(tmp_path, monkeypatch):
     destination, sentinel, outside = place(tmp_path)
     destination.write_bytes(b"read as a FIFO")
     s, calls, touched = cached_storage(destination.parent, FILE_BODY, monkeypatch)
@@ -94,15 +90,14 @@ def test_an_entry_os_lstat_reads_as_neither_a_file_nor_a_directory_is_not_reused
     remove = os.remove
     monkeypatch.setattr(utils.os, "lstat", as_fifo)
     monkeypatch.setattr(utils.os, "remove", lambda path: removed.append(os.fspath(path)) or remove(path))
-    getattr(s, fetch)(CID, utils.FILE_KIND)
+    s.download(CID, utils.FILE_KIND)
     assert removed[:1] == [str(destination)] and str(destination) not in touched
     assert destination.read_bytes() == b"the fetched file" and "cache.add" in calls
     assert sorted(os.listdir(destination.parent)) == sorted([CID, "sentinel"])
 
 
-@pytest.mark.parametrize("fetch", ["download", "download_artefact"])
 @pytest.mark.parametrize("kind", [utils.FILE_KIND, utils.DIRECTORY_KIND])
-def test_a_regular_file_and_a_directory_are_reused_and_touched(tmp_path, monkeypatch, fetch, kind):
+def test_a_regular_file_and_a_directory_are_reused_and_touched(tmp_path, monkeypatch, kind):
     """A file is reused where its bytes give its CID: it is named by the CID
     of its bytes here."""
     destination, sentinel, outside = place(tmp_path)
@@ -115,7 +110,7 @@ def test_a_regular_file_and_a_directory_are_reused_and_touched(tmp_path, monkeyp
         (destination / "docker").mkdir(parents=True)
     s, calls, touched = cached_storage(destination.parent, FILE_BODY, monkeypatch)
     s.cache.contains = lambda asked: asked == cid
-    getattr(s, fetch)(cid, kind)
+    s.download(cid, kind)
     assert calls == [] and touched == [str(destination)]
     if kind == utils.FILE_KIND:
         assert destination.read_bytes() == b"fetched before"

@@ -6,12 +6,12 @@ from fractions import Fraction
 # The trustedzone's integration test: the wait for its result object, which
 # spans the attestation, the two time statements and the benchmark.
 INTEGRATION_TEST_SECONDS = 900
-# The seconds an order has to start its enclaves (etny-node.py __run_order),
-# the start time-out a PoX 2.0 order carries where no parameter set is in
-# force. It counts from the run's begin and bounds every step up to the
-# enclaves' start, the fetches of the order's files among them. An integration test
-# and the memory probe count it from the end of their fetches. A chosen
-# value; measured on docker 29.9.2, an order whose images docker held
+# The seconds an integration test and the memory probe have to start their
+# enclaves, counted from the end of their fetches (etny-node.py
+# __order_start_deadline): the start time-out a PoX 2.0 order carries where
+# no parameter set is in force. An order's own deadline is its approval
+# plus the start time-out frozen on it (etny-node.py __order_deadline). A
+# chosen value; measured on docker 29.9.2, an order whose images docker held
 # started its enclaves 94.0 s after it was secured, of which 65.6 s the task
 # data's fetch, and integration tests loaded their images 3.9 to 13.7 s
 # after they began.
@@ -22,15 +22,16 @@ ORDER_START_SECONDS = 900
 ORDER_FETCH_SECONDS = 3600
 # The most bytes of an order's image tree and of an
 # integration test's registered image tree (etny-node.py
-# __order_limits, __integration_limits): the content the tree's gets write
+# __image_limits, __integration_limits): the content the tree's gets write
 # and, for an order, the size its root states (Kubo's files/stat of the root:
 # CumulativeSize of a directory, Size of a file, read before the tree is
 # fetched) are held to it, and an order or a test whose tree passes it is
 # refused. 2 GiB, a chosen value. No setting changes it.
 ORDER_TREE_MAX_BYTES = 2_147_483_648
-# The most bytes of a PoX 2.0 order's code and input together, and of each
-# of its result.txt and its predecessor's inputs (etny-node.py
-# __order_limits, __object_bound). 100 MiB, a chosen value. No setting
+# The most bytes of each of a PoX 2.0 order's result.txt and its
+# predecessor's inputs (etny-node.py __object_bound), and of each of its
+# code and its input where no parameter set is in force at its approval
+# (etny-node.py __file_max_bytes). 100 MiB, a chosen value. No setting
 # changes it.
 ORDER_DATA_MAX_BYTES = 104_857_600
 # The longest benchmark run (t1 - t0) a capability record may carry: the

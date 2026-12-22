@@ -1163,13 +1163,6 @@ class FetchLimit:
         # them (PinUncounted): no further swarm pin of them is made under
         # this limit.
         self.uncounted = set()
-        # The CIDs whose fetch under this limit download_many ended at once
-        # for another cause than content not found: an answer the node's
-        # disk did not take, a get that timed out while the daemon answered,
-        # a swarm pin that gave no count with no gateway (an order's fetch on
-        # a network with matching is not made again, etny-node.py
-        # __fetch_again).
-        self.ended = set()
 
     def answer_allowance(self, kind):
         """The bytes the next get's answer of a `kind` may hold: what is left
@@ -1224,6 +1217,53 @@ class BoundReached(ArchiveRefused):
     the FetchLimit's refusal, which names the object and the bound."""
 
 
+class OtherBytes(ArchiveRefused):
+    """Kubo's own copy of an order's file is a whole file whose bytes give
+    another CID than the one asked (file_gives_cid): no bytes Kubo holds
+    under the CID give it, and the fetch ends (Storage.fetch_file)."""
+
+
+class _FileFetch:
+    """The end the sources of one Storage.fetch_file share: set once a file
+    is taken (`taken`), once a source ended it with an exception
+    (`refusal`), or once the caller gave it up; each change under one
+    lock."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.event = threading.Event()
+        self.taken = False
+        self.refusal = None
+
+    def ended(self):
+        return self.event.is_set()
+
+    def wait(self, seconds):
+        self.event.wait(seconds)
+
+    def end(self, refusal):
+        """Ends the fetch with `refusal` (None for none) where it has not
+        ended."""
+        with self.lock:
+            if not self.event.is_set():
+                self.refusal = refusal
+                self.event.set()
+
+    def take(self, path, destination, logger):
+        """Renames the file `path` to `destination` (_replace_path) where the
+        fetch has neither ended nor taken a file; whether it did. The source
+        that took it ends the fetch (end) once its staging is removed. An
+        OSError of the rename is raised as AnswerNotStored, the fetch going
+        on."""
+        with self.lock:
+            if self.event.is_set() or self.taken:
+                return False
+            with _on_disk(os.path.basename(destination)):
+                _replace_path(path, destination, logger)
+            self.taken = True
+        return True
+
+
 @contextlib.contextmanager
 def _on_disk(cid):
     """Raises an OSError of the block it wraps, the node's writing or reading
@@ -1259,7 +1299,7 @@ def _creating(name, cid):
 
 
 # What a caller of a fetch expects a CID to name (Storage.download,
-# download_artefact, download_many, unpack_archive), and the kinds of the
+# download_many, unpack_archive; Storage.fetch_file fetches files), and the kinds of the
 # entries unpack_archive makes: a file or a directory.
 FILE_KIND = 'file'
 DIRECTORY_KIND = 'directory'
@@ -1304,16 +1344,6 @@ def _reusable(path, cid, kind):
         return file_gives_cid(path, cid)
     except OSError:
         return False
-
-
-def stored_as_cid(path, cid):
-    """Whether the entry `path` is, as os.lstat reads it, a regular file whose
-    bytes give `cid` (file_gives_cid), as a fetch's reuse holds a cached
-    file (_reusable): an order's challenge, compose, code or input that the
-    run that fetches nothing reads as stored (etny-node.py __run_order).
-    False for no entry, an entry of another kind, a file that cannot be read
-    and a CID of a form file_gives_cid does not compute."""
-    return _reusable(path, cid, FILE_KIND)
 
 
 def remove_other_entry(path, logger):
@@ -4010,63 +4040,145 @@ class Storage:
         and its reason."""
         self.logger.warning(f"{refused.cid}: the node refuses this content: {refused}")
 
-    # How often, and how far apart, the gateway is asked for an order's
-    # artefact before the swarm path is taken (download_artefact).
-    ARTEFACT_GATEWAY_ATTEMPTS = 3
-    ARTEFACT_GATEWAY_DELAY_SECONDS = 5
+    # The fetch of one of an order's files (fetch_file): the gateway is first
+    # asked this many seconds after the fetch began, beside Kubo; each try of
+    # the gateway waits this long for its connection and for each piece of
+    # its answer; a source whose try ended without the file is asked again
+    # this long after. Chosen values.
+    FILE_GATEWAY_FROM_SECONDS = 10
+    FILE_GATEWAY_WAIT_SECONDS = 10
+    FILE_AGAIN_SECONDS = 5
 
-    def download_artefact(self, data, kind, made=None, timed_out=None, deadline=None, limit=None):
-        """Fetch the CID `data` of an order's artefact (its challenge, code or
-        input), which the caller expects to name a `kind`, into target/<cid>
-        unless the cache holds it and an entry of that kind stands there,
-        for a file one whose bytes give the CID (_reusable), an entry that
-        is neither a regular file nor a directory removed first,
-        as download() states: the gateway first, ARTEFACT_GATEWAY_ATTEMPTS
-        times, since the client
-        delivered the artefact to the public intake, which pinned it on the
-        bootnode the gateway serves, and what the gateway serves is added to
-        the connected Kubo and `data` pinned; then download(), whose swarm
-        pin waits DOWNLOAD_PIN_STALL_SECONDS for a block before its own
-        gateway fallback, with `made` and `timed_out` as download() states
-        (where `made` is None, this call is the fetch, fetch_of). A refusal
-        (logged once) and an answer the node did not store end the fetch
-        with no further attempt. Without a gateway it is download() alone,
-        and so is a fetch of a CID `timed_out` names, which download() ends
-        at once (GetTimedOut). `deadline` and `limit` bound each of its
-        steps, the gateway's tries and the waits between them among them, as
-        download() states. Raises ValueError before it forms a path, a URL or
-        an API argument when `data` is no CID in canonical text
-        (require_cid)."""
-        require_cid(data)
-        if made is None:
-            with self.fetch_of(data) as made:
-                return self.download_artefact(data, kind, made, timed_out, deadline, limit)
-        out_path = os.path.join(self.target, data)
+    def fetch_file(self, cid, deadline, limit, dial=None):
+        """Fetches the file `cid`, an order's challenge, code or input, into
+        target/<cid> by `deadline` (time.monotonic()), its bytes bounded by
+        `limit` (FetchLimit), against which each try of each source counts
+        alone. A file the cache names whose bytes give `cid` (_reusable) is
+        used as it stands; an entry at target/<cid> that is neither a regular
+        file nor a directory is removed first (remove_other_entry).
+        Otherwise two sources are asked, each try into a staging directory
+        of its own beside target/<cid> (_staging): the connected Kubo at
+        once, on a thread of its own, its swarm pin and its get as
+        _download_through_kubo makes them, within one fetch of the process
+        (fetch_of); and, where a gateway is configured, from
+        FILE_GATEWAY_FROM_SECONDS on, the gateway beside it, one try at a
+        time, each try waiting FILE_GATEWAY_WAIT_SECONDS for its connection
+        and for each piece of its answer (fetch_ipfs_content). The first
+        whole file whose bytes give `cid` (file_gives_cid) is renamed to
+        target/<cid> and taken (_FileFetch.take): recorded in the cache and,
+        where the gateway served it, added to Kubo and pinned
+        (_post_download_processing); nothing the other source fetches after
+        it is used.
+
+        The fetch ends with no file, the exception raised, where content is
+        refused (ArchiveRefused, logged once: an archive unpack_archive does
+        not unpack, a bound in bytes reached, BoundReached) and where Kubo's
+        own copy is a whole file whose bytes give another CID (OtherBytes): no
+        bytes Kubo holds under `cid` give it. A file of the gateway whose
+        bytes give another CID is not used, its try logged, and the gateway
+        asked again. Every other end of a try (a get that timed out, a broken
+        answer, an answer the node's disk did not take, no Kubo connected, an
+        error of the gateway) is logged at INFO and its source asked again
+        FILE_AGAIN_SECONDS later, `dial()` called before each further try of
+        Kubo (the validators' IPFS nodes read and dialled again), until
+        `deadline`, where DeadlinePassed is raised. A CID whose swarm pin gave
+        no count of the bytes Kubo holds of it (PinUncounted) is not asked of
+        Kubo again. Raises ValueError before it forms a path when `cid` is no
+        CID in canonical text (require_cid)."""
+        require_cid(cid)
+        step = f"the fetch of {cid}"
+        out_path = os.path.join(self.target, cid)
         remove_other_entry(out_path, self.logger)
-        if self.cache.contains(data) and _reusable(out_path, data, kind):
-            self.logger.info(f"{data} found in local cache, skipping download")
+        if self.cache.contains(cid) and _reusable(out_path, cid, FILE_KIND):
+            self.logger.info(f"{cid} found in local cache, skipping download")
             os.utime(out_path, None)
             return
-        if self.gateway is not None and not (timed_out and data in timed_out):
-            for attempt in range(1, self.ARTEFACT_GATEWAY_ATTEMPTS + 1):
-                try:
-                    os.makedirs(os.path.dirname(out_path), exist_ok=True)
-                    self.logger.info(f"{data}: downloading the artefact from the IPFS gateway {self.gateway}")
-                    self.fetch_ipfs_content(data, out_path, kind, deadline=deadline, limit=limit)
-                    self._post_download_processing(data, out_path)
-                    return
-                except ArchiveRefused as refused:
-                    self._log_refusal(refused)
-                    raise
-                except AnswerNotStored:
-                    raise
-                except Exception as e:
-                    self.logger.info(f"{data}: the gateway did not serve the artefact "
-                                     f"(attempt {attempt}/{self.ARTEFACT_GATEWAY_ATTEMPTS}: {e})")
-                    if attempt < self.ARTEFACT_GATEWAY_ATTEMPTS:
-                        time.sleep(min(self.ARTEFACT_GATEWAY_DELAY_SECONDS,
-                                       time_left(deadline, f"the fetch of {data}")))
-        self.download(data, kind, made, timed_out, deadline, limit)
+        os.makedirs(self.target, exist_ok=True)
+        fetch = _FileFetch()
+        try:
+            threading.Thread(target=self._file_from_kubo, args=(cid, out_path, deadline, limit, dial, fetch),
+                             name=f"kubo-{cid[-12:]}", daemon=True).start()
+            if self.gateway is not None:
+                fetch.wait(min(self.FILE_GATEWAY_FROM_SECONDS, time_left(deadline, step)))
+                while not fetch.ended():
+                    self._file_from_gateway(cid, out_path, deadline, limit, fetch)
+                    if not fetch.ended():
+                        fetch.wait(min(self.FILE_AGAIN_SECONDS, time_left(deadline, step)))
+            while not fetch.ended():
+                fetch.wait(time_left(deadline, step))
+        finally:
+            fetch.end(None)
+        if fetch.refusal is not None:
+            raise fetch.refusal
+
+    def _file_from_kubo(self, cid, out_path, deadline, limit, dial, fetch):
+        """The tries of Kubo of fetch_file, on their own thread, within one
+        fetch of `cid` (fetch_of), until `fetch` has ended or `deadline`
+        passed."""
+        step = f"the fetch of {cid}"
+        try:
+            with self.fetch_of(cid) as made:
+                tried = False
+                while not fetch.ended():
+                    if tried:
+                        fetch.wait(min(self.FILE_AGAIN_SECONDS, time_left(deadline, step)))
+                        if fetch.ended():
+                            return
+                        if dial is not None:
+                            dial()
+                    tried = True
+                    asked = FetchLimit(limit.bound, limit.refusal)
+                    try:
+                        if not self.connected:
+                            self.connected = self.connect()
+                        if not self.connected:
+                            raise Exception("no IPFS connection")
+                        with _staging(out_path, cid, self.logger) as staging:
+                            path = os.path.join(staging, cid)
+                            self._download_through_kubo(cid, path, FILE_KIND, made, set(), deadline, asked)
+                            with _on_disk(cid):
+                                gives = file_gives_cid(path, cid)
+                            took = gives and fetch.take(path, out_path, self.logger)
+                        if not gives:
+                            fetch.end(OtherBytes(cid, f"Kubo's copy of {cid} is a file whose bytes give another CID"))
+                        elif took:
+                            self.cache.add(cid)
+                            fetch.end(None)
+                        return
+                    except ArchiveRefused as refused:
+                        self._log_refusal(refused)
+                        fetch.end(refused)
+                        return
+                    except PinUncounted as e:
+                        self.logger.info(f"{cid}: Kubo is not asked for it again ({e})")
+                        return
+                    except Exception as e:
+                        self.logger.info(f"{cid}: Kubo's try did not give the file ({e}); it is asked again")
+        except DeadlinePassed:
+            return
+
+    def _file_from_gateway(self, cid, out_path, deadline, limit, fetch):
+        """One try of the gateway of fetch_file. DeadlinePassed is raised."""
+        try:
+            with _staging(out_path, cid, self.logger) as staging:
+                path = os.path.join(staging, cid)
+                self.logger.info(f"{cid}: downloading the file from the IPFS gateway {self.gateway}")
+                self.fetch_ipfs_content(cid, path, FILE_KIND, tries=1, deadline=deadline,
+                                        limit=FetchLimit(limit.bound, limit.refusal),
+                                        wait=self.FILE_GATEWAY_WAIT_SECONDS)
+                with _on_disk(cid):
+                    gives = file_gives_cid(path, cid)
+                took = gives and fetch.take(path, out_path, self.logger)
+            if not gives:
+                self.logger.info(f"{cid}: the gateway served a file whose bytes give another CID; it is not used")
+            elif took:
+                self._post_download_processing(cid, out_path)
+                fetch.end(None)
+        except ArchiveRefused as refused:
+            self._log_refusal(refused)
+            fetch.end(refused)
+        except Exception as e:
+            self.logger.info(f"{cid}: the gateway's try did not give the file ({e})")
 
     def _download_through_kubo(self, data, out_path, kind, made=None, timed_out=None, deadline=None, limit=None):
         """Read `data` from the connected Kubo: pinned already, or pinned now
@@ -4840,11 +4952,12 @@ class Storage:
             self.logger.warning("Please make sure your IPFS host is working properly")
         raise e
 
-    def fetch_ipfs_content(self, cid, output, kind, tries=5, deadline=None, limit=None):
+    def fetch_ipfs_content(self, cid, output, kind, tries=5, deadline=None, limit=None, wait=60):
         """Fetch the CID `cid` from the IPFS gateway to the path `output`:
         for a file as for a directory, the gateway is asked for the plain tar
         archive (GET /ipfs/<cid>?format=tar), in at most `tries` tries
-        (_http_request_with_retry), and no other page, its body
+        (_http_request_with_retry), each waiting `wait` seconds for its
+        connection and for each piece of its answer, and no other page, its body
         streamed into a staging directory beside `output` and unpacked
         (unpack_archive), which judges the kind by the archive's first
         member: content of the other kind than `kind`, the caller's, raises
@@ -4866,7 +4979,7 @@ class Storage:
         when `cid` is no CID in canonical text (require_cid)."""
         require_cid(cid)
         resp = self._http_request_with_retry("get", f"{self.gateway}/ipfs/{cid}?format=tar", max_retries=tries,
-                                             deadline=deadline, stream=True, timeout=60,
+                                             deadline=deadline, stream=True, timeout=wait,
                                              headers={'Accept-Encoding': 'identity'})
         try:
             resp.raise_for_status()
@@ -5646,18 +5759,17 @@ class Storage:
         state = output.strip()
         return state if code == 0 and state else None
 
-    def download_many(self, lst, kind, attempts=1, delay=0, artefacts=False, deadline=None, limit=None):
+    def download_many(self, lst, kind, attempts=1, delay=0, deadline=None, limit=None):
         """Fetch every CID of `lst` in order, each of which the caller expects
-        to name a `kind` (FILE_KIND, DIRECTORY_KIND), with download(), or
-        with download_artefact() when `artefacts`. True when every one is fetched;
+        to name a `kind` (FILE_KIND, DIRECTORY_KIND), with download(). True
+        when every one is fetched;
         False when one of them stays unfetched after `attempts` tries `delay`
         seconds apart, and, before anything is fetched, when one of them is
         no CID in canonical text (canonical_cid). An answer the node's disk
         did not take (AnswerNotStored), and a fetch download() ends
         (GetTimedOut; PinUncounted, a swarm pin that gave no count with no
         gateway configured), end the attempts of its CID at once and the
-        call with False, the CID noted in `limit`'s `ended` where a limit is
-        given. The attempts of one CID are one fetch (fetch_of) and share the
+        call with False. The attempts of one CID are one fetch (fetch_of) and share the
         set of the pins it made (download's
         `made`): the fetch's end, after its last attempt, releases them
         where it ended without the content. The attempts of every CID of the
@@ -5688,7 +5800,6 @@ class Storage:
         if not all(canonical_cid(data) for data in lst):
             self.logger.warning("A string to fetch is no CID in canonical text; nothing is fetched")
             return False
-        fetch = self.download_artefact if artefacts else self.download
         # The CIDs whose get timed out while the daemon answered its probe:
         # Kubo is not asked for them again in this call (download).
         timed_out = set()
@@ -5700,7 +5811,7 @@ class Storage:
                         if attempt > 1:
                             time.sleep(min(delay, time_left(deadline, f"the fetch of {data}")))
                         time_left(deadline, f"the fetch of {data}")
-                        fetch(data, kind, made, timed_out, deadline, limit)
+                        self.download(data, kind, made, timed_out, deadline, limit)
                         break
                     except DeadlinePassed:
                         if kind == DIRECTORY_KIND:
@@ -5717,8 +5828,6 @@ class Storage:
                         # this call.
                         self.logger.info(f"{data}: fetch attempt {attempt}/{attempts} failed ({e}); not fetched "
                                          f"again")
-                        if limit is not None:
-                            limit.ended.add(data)
                         return False
                     except Exception as e:
                         self.logger.info(f"{data}: fetch attempt {attempt}/{attempts} failed ({e})")

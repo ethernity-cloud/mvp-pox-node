@@ -193,18 +193,6 @@ def test_each_way_unpacks_a_tree_of_files_and_directories(tmp_path, way):
     assert sorted(os.listdir(destination.parent)) == sorted([CID, "sentinel"])
 
 
-def test_a_refused_archive_ends_an_artefacts_fetch_at_the_gateways_first_answer(tmp_path):
-    destination, sentinel, outside = place(tmp_path)
-    before = os.stat(sentinel).st_mtime_ns
-    s, calls = answering_storage(destination.parent, plain=linked(outside), gateway=linked(outside))
-    s.ARTEFACT_GATEWAY_DELAY_SECONDS = 0
-    with pytest.raises(ArchiveRefused):
-        s.download_artefact(CID, utils.DIRECTORY_KIND)
-    # One gateway answer, no second attempt and no swarm fetch.
-    assert calls == [f"gateway {CID}?format=tar"]
-    assert_nothing_left(destination, sentinel, outside, before)
-
-
 @pytest.mark.parametrize("answer", ["refused", "truncated"])
 def test_a_fetch_that_fails_leaves_a_tree_this_agent_extracted_named_and_in_place(tmp_path, answer):
     destination, sentinel, outside = place(tmp_path)

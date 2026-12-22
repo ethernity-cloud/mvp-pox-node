@@ -480,7 +480,5 @@ def test_a_get_that_timed_out_and_whose_one_gateway_try_failed_ends_the_fetch_an
     assert timed_out == {CID} and tries == [1]
     with pytest.raises(utils.GetTimedOut, match="neither Kubo nor the gateway"):
         s.download(CID, DIRECTORY_KIND, timed_out=timed_out)
-    with pytest.raises(utils.GetTimedOut):
-        s.download_artefact(CID, DIRECTORY_KIND, timed_out=timed_out)
     assert s.session.asked == ["get", "close", "version"] and tries == [1]
     assert_nothing_left(destination, sentinel, outside, os.stat(sentinel).st_mtime_ns)

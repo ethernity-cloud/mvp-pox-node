@@ -52,13 +52,13 @@ def test_every_path_cache_config_names_under_the_base_path_is_state_of_the_pox_o
     for name, path in named_paths(config).items():
         assert (path in state) != (path == config.ipfs_cache_filepath), name
     assert {path.name for path in config.pox_state} == {
-        "process_order_data.json", "esr_progress.json", "capability.json", "bench.json", "gas_profile.json",
+        "esr_progress.json", "capability.json", "bench.json", "gas_profile.json",
         "farm.json", ORDERS_DIR, "record.json", "standing.json", "placement.json"}
 
 
 def laid_out(config):
     """(state, kept): every path of the PoX's state written under the base
-    path (the order data and the other files, an order's folder with its
+    path (the state files, an order's folder with its
     placement record, a trustedzone's tested LAS files), and what stays: the
     pin cache, a file named by a CID, the spool of pending pins and the
     record of the enclave images."""

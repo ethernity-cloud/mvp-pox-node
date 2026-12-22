@@ -4,8 +4,8 @@ of Kubo's release archive. A gateway answer of the media type inode/symlink
 content the node refuses (ArchiveRefused) before any byte of its body is
 read: nothing is written under the base path, the CID is not flagged in the
 cache, nothing is added or pinned, the answer is closed and the gateway is
-asked once; so on download_artefact's first ask, on download() with no Kubo
-connected and on download() after the fetch through Kubo failed. An answer
+asked once; so on Storage.fetch_file's gateway try, on download() with no
+Kubo connected and on download() after the fetch through Kubo failed. An answer
 of any other media type, or of none, is unpacked by its archive
 (utils.unpack_archive). Kubo's release archive is unpacked into go-ipfs
 only where every member is a regular file or a directory
@@ -21,6 +21,7 @@ import os
 import shutil
 import stat
 import tarfile
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -76,7 +77,6 @@ def gateway_storage(base, body, content_type, kubo_fails=False):
     s.gateway = GATEWAY
     s.connected = kubo_fails
     s.connect = lambda attempts=3, restart=True: False
-    s.ARTEFACT_GATEWAY_DELAY_SECONDS = 0
 
     class Cache:
         def contains(self, cid):
@@ -102,15 +102,7 @@ def gateway_storage(base, body, content_type, kubo_fails=False):
     return s, answers, calls
 
 
-ROADS = ["download_artefact", "download with no Kubo", "download after Kubo failed"]
-
-
-def fetch(s, road, kind):
-    """The fetch of CID as `kind` on `road`."""
-    if road == ROADS[0]:
-        s.download_artefact(CID, kind)
-    else:
-        s.download(CID, kind)
+ROADS = ["download with no Kubo", "download after Kubo failed"]
 
 
 @pytest.mark.parametrize("content_type", SYMLINK_TYPES)
@@ -121,12 +113,26 @@ def test_a_gateway_answer_of_a_symbolic_link_is_refused_before_its_body_is_read_
     destination, sentinel, outside = place(tmp_path)
     before = os.stat(sentinel).st_mtime_ns
     s, answers, calls = gateway_storage(destination.parent, FILE if kind == FILE_KIND else TREE, content_type,
-                                        kubo_fails=road == ROADS[2])
+                                        kubo_fails=road == ROADS[1])
     with pytest.raises(ArchiveRefused, match="inode/symlink"):
-        fetch(s, road, kind)
+        s.download(CID, kind)
     assert_nothing_left(destination, sentinel, outside, before)
     assert len(answers) == 1 and answers[0].reads == 0 and answers[0].closed >= 1
-    assert calls == ([("kubo get", CID)] if road == ROADS[2] else [])
+    assert calls == ([("kubo get", CID)] if road == ROADS[1] else [])
+
+
+@pytest.mark.parametrize("content_type", SYMLINK_TYPES)
+def test_a_gateway_answer_of_a_symbolic_link_ends_an_orders_file_fetch_and_leaves_nothing(tmp_path, content_type):
+    """Storage.fetch_file with no Kubo connected: its gateway try is
+    refused, and the fetch ends with the refusal."""
+    destination, sentinel, outside = place(tmp_path)
+    before = os.stat(sentinel).st_mtime_ns
+    s, answers, calls = gateway_storage(destination.parent, FILE, content_type)
+    s.FILE_GATEWAY_FROM_SECONDS = 0
+    with pytest.raises(ArchiveRefused, match="inode/symlink"):
+        s.fetch_file(CID, time.monotonic() + 5, utils.FetchLimit(1000, "its code holds more than 1000 bytes"))
+    assert_nothing_left(destination, sentinel, outside, before)
+    assert len(answers) == 1 and answers[0].reads == 0 and answers[0].closed >= 1 and calls == []
 
 
 @pytest.mark.parametrize("content_type", ["application/x-tar", "text/plain", "application/octet-stream", None],
@@ -135,7 +141,7 @@ def test_a_gateway_answer_of_a_symbolic_link_is_refused_before_its_body_is_read_
 def test_a_gateway_answer_of_another_media_type_is_unpacked_by_its_archive(tmp_path, content_type, kind):
     destination, sentinel, outside = place(tmp_path)
     s, answers, calls = gateway_storage(destination.parent, FILE if kind == FILE_KIND else TREE, content_type)
-    s.download_artefact(CID, kind)
+    s.download(CID, kind)
     if kind == FILE_KIND:
         assert destination.read_bytes() == b"the sealed code"
     else:
