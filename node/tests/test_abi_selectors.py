@@ -107,6 +107,12 @@ CALLS = {
         "bond(uint256)",
         "addDPRequestV2((uint16,uint16,uint16,uint16,uint16,uint16,uint32),uint256,uint16,bool)",
         "_cancelDPRequest(uint256)",
+        # order_run.Run's start.
+        "start(uint256,address,bytes)",
+    ],
+    # order_run.OrderChain's read of the pricing.
+    config.pricing_abi_filepath: [
+        "params()",
     ],
     config.image_registry_abi_filepath: [
         "getLatestTrustedZoneImageCertPublicKey(string,string)",

@@ -45,6 +45,7 @@ import record_request
 import record_step
 import standing
 import placement
+import order_run
 from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN
 from models import *
 from error_messages import errorMessages
@@ -253,10 +254,6 @@ BROKER_LOOK_SECONDS = 2
 # How long the CAS selected for a task is kept for the next tasks, as long as
 # it answers and attests again before each (__resolve_cas_for_task).
 CAS_SELECTION_TTL_SECONDS = 900
-# On a matching network: how often an order's enclave wait runs the
-# heartbeat (MATCHING-DESIGN.md 7.2), and how often the idle tick runs the
-# correction list.
-MATCHING_ORDER_TICK_SECONDS = 60
 # What an environment's start that its deadline ended raises (EnclaveFailed):
 # an order's deadline, its approval plus its start time-out, or an
 # integration test's or the memory probe's, ORDER_START_SECONDS from the end
@@ -2685,7 +2682,7 @@ class EtnyPoXNode:
             return
         placed_at = placed_on_chain or order_placed_at(self.orders_dir(), order_id)
         _, order_deadline = order_window(placed_at, do_req.duration, time.time())
-        window = order_deadline - time.time()
+        window = max(0, order_deadline - time.time())
 
         # A bucket the object store did not prepare (build_prerequisites_v3):
         # no enclave is started, and the run ends as one whose environment
@@ -2694,43 +2691,47 @@ class EtnyPoXNode:
             logger.error(f"Order {order_id}: Task execution failed, {unprepared}")
             return
 
-        # The waits end early when an enclave container will not finish
-        # the task (EnclaveFailed: a CAS refusal, an exit, a container
-        # never started), as does the start of the environment when its
-        # registry or compose does not come up; the run then ends below with
-        # the reason.
-        failure = None
+        # The start of the environment ends the run where its registry or
+        # compose does not come up (EnclaveFailed), with the reason; it has
+        # removed what it started then.
         try:
             with integration_test_lock:
                 passed = dict(integration_test_passed)
             self.__start_enclave_environment(
                 enclave_image_hash, compose, start_deadline,
                 candidate_las_names(enclave_image_name, self.__trustedzones, passed))
-            logger.info('Docker environment ready. Execution started in SGX enclave')
-
-            # First wait
-            status_enclave = self.wait_for_enclave_v2(bucket_name, 'result.txt', window, order_id=order_id)
-
-            # Second wait. Both trustedzones write transaction.txt before
-            # result.txt, so the object is found at once after a normal
-            # run; a trustedzone still writing is given the rest of the
-            # order's window, and at least 300 s, while its container lives
-            # (EnclaveFailed ends the wait).
-            status_enclave = self.wait_for_enclave_v2(bucket_name, 'transaction.txt',
-                                                      max(300, order_deadline - time.time()), order_id=order_id)
         except EnclaveFailed as e:
-            failure = str(e)
-            status_enclave = False
+            logger.error(f"Order {order_id}: Task execution failed, {e}")
+            return
+        logger.info('Docker environment ready. Execution started in SGX enclave')
 
-        # transaction.txt is read up to TRANSACTION_TEXT_MAX_BYTES, its size
-        # before its body, and taken by utils.result_transaction for this
-        # order, this network's PoX and chain; result.txt is copied into the
-        # order's folder in pieces of the store's reads, at most
-        # __object_bound() bytes. One not taken or not read ends the run as
-        # one whose enclave delivered no result, its text naming the rule;
-        # each end is logged in one line at ERROR, but the end of a run whose
-        # objects are read, at INFO.
-        if status_enclave == True:
+        # Once the enclaves are up the order's run is one object
+        # (order_run.Run), a tick every order_run.TICK_SECONDS until one of
+        # its ends; its wait for transaction.call ends at the order's window
+        # (utils.order_window). A read of the bucket that raises is one the
+        # store did not answer (SwiftStreamService.read_object).
+        run = order_run.Run(order_id, bucket_name, time.monotonic() + window,
+                            order_run.OrderChain(self.__pox_client, self.__etny, self.__pricing, self.__network_config,
+                                                 order_id, order.do_req),
+                            lambda name, bound: self.swift_stream_service.read_object(bucket_name, name, bound),
+                            self.__sender, self.__matching.params if self.__matching is not None else lambda t: None,
+                            logger, heartbeat=None if self.__matching is None else lambda: self.__matching_tick(
+                                in_order=True))
+        end = run.tick()
+        while end is None:
+            time.sleep(order_run.TICK_SECONDS)
+            end = run.tick()
+
+        # At transaction.call, transaction.txt is read up to
+        # TRANSACTION_TEXT_MAX_BYTES, its size before its body, and taken by
+        # utils.result_transaction for this order, this network's PoX and
+        # chain; result.txt is copied into the order's folder in pieces of
+        # the store's reads, at most __object_bound() bytes. One not taken or
+        # not read ends the run as one whose enclave delivered no result, its
+        # text naming the rule, at ERROR; a run whose objects are read ends at
+        # INFO, an order the chain holds CLOSED or CANCELED at WARNING, the end
+        # of the wait at ERROR.
+        if end.kind == order_run.CALL:
             _, refusal = self.__order_transaction(bucket_name, order_id)
             if refusal is None:
                 refusal = self.__order_result_copy(bucket_name, os.path.join(self.order_folder, 'result.txt'))
@@ -2738,11 +2739,11 @@ class EtnyPoXNode:
                 logger.info(f"Order {order_id}: the enclave finished the execution; its transaction.txt and "
                             f"result.txt are read")
             else:
-                failure = refusal
-        if status_enclave != True or failure is not None:
-            logger.error(f"Order {order_id}: " + (f"Task execution failed, {failure}" if failure
-                                                  else "Task execution timed out"))
-
+                logger.error(f"Order {order_id}: Task execution failed, {refusal}")
+        elif end.kind == order_run.CLOSED_BY_CHAIN:
+            logger.warning(end.text)
+        else:
+            logger.error(end.text)
         self.__enclave_environment_down()
 
     # --------------------------------------------- the predecessor's inputs
@@ -3678,25 +3679,23 @@ class EtnyPoXNode:
         except OSError as e:
             self.logger.warning(f"The enclave images left for the next drop are not written to {leaving_file} ({e})")
 
-    def wait_for_enclave_v2(self, bucket_name, object_name, timeout=120, order_id=None):
+    def wait_for_enclave_v2(self, bucket_name, object_name, timeout=120):
+        """Whether the object `object_name` of `bucket_name` is there within
+        `timeout` seconds, looked for every second: the wait of an
+        integration test and of the memory probe for their objects. An
+        enclave container that will not finish the task ends the wait
+        (EnclaveFailed), the object looked for once more first."""
         logger = self.logger
         deadline = time.time() + timeout
         logger.info(f'Checking if object {object_name} exists in bucket {bucket_name} for {timeout} seconds')
         # The first container poll comes one interval after compose up, once
         # the containers have left 'created'.
         last_container_poll = time.time()
-        last_matching_poll = time.time()
         while time.time() < deadline:
             exists, msg = self.swift_stream_service.is_object_in_bucket(bucket_name, object_name)
             if exists:
                 logger.info('Enclave execution finished!')
                 return True
-            # On a network with matching the heartbeat runs through an order
-            # (MATCHING-DESIGN.md 7.2).
-            if (self.__matching is not None and order_id is not None
-                    and time.time() - last_matching_poll >= MATCHING_ORDER_TICK_SECONDS):
-                last_matching_poll = time.time()
-                self.__matching_tick(in_order=True)
             # An enclave container that will not finish the task ends the wait
             # (EnclaveFailed) instead of letting it run to the deadline. The
             # trustedzone exits once it has written the result, so the object
@@ -4213,7 +4212,8 @@ class EtnyPoXNode:
         """The tick of matching (7.2, 7.8): the parameter sets read again
         (MatchingNode.read_sets), the standing's tick (standing.Standing)
         with the reasons the node takes no order, and the slot's heartbeat;
-        in an order's enclave wait the sets and the heartbeat alone. A duty
+        in an order's run (order_run.Run's heartbeat) the sets and the
+        heartbeat alone. A duty
         that raises is logged and the next tick runs it again."""
         matching = self.__matching
         try:

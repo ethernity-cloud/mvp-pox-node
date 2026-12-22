@@ -218,9 +218,11 @@ def signed_transaction(order_id, to=POX, function="_addResultToOrder", args=None
 
 def written_by_the_enclave(order_id=ORDER, transaction=None):
     """What the enclaves write into the order's bucket at the end of a run:
-    result.txt and transaction.txt, this order's by default."""
+    result.txt, transaction.txt and, last, transaction.call, this order's
+    by default."""
     return {"result.txt": f"the result of order {order_id}".encode(),
-            "transaction.txt": (transaction if transaction is not None else signed_transaction(order_id)).encode()}
+            "transaction.txt": (transaction if transaction is not None else signed_transaction(order_id)).encode(),
+            "transaction.call": f"v3:{order_id}:0:0".encode()}
 
 
 def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None):
@@ -372,7 +374,8 @@ def test_a_transaction_txt_the_rule_refuses_closes_the_order(
 def test_a_transaction_txt_of_bytes_that_are_no_text_closes_the_order(agent, monkeypatch, tmp_path):
     client = Client()
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client,
-                                        enclave={"result.txt": b"r", "transaction.txt": b"\xff\xfe"})
+                                        enclave={"result.txt": b"r", "transaction.txt": b"\xff\xfe",
+                                                 "transaction.call": b"v3:41:0:0"})
     run(node)
     assert results == [(ORDER, failed("its transaction.txt is not the lower-case hex of a transaction, with or "
                                       "without 0x and with nothing around it"))]

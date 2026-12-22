@@ -124,8 +124,10 @@ class Chain:
         assert args == (ORDER,) and block == 1000
         if name == "orderApprovedAt":
             return int(time.time()) - APPROVED_AGO
-        assert name == "orderDeclared"
-        return SimpleNamespace(commits=0, newKeys=0, startTimeoutSeconds=START_TIMEOUT)
+        if name == "orderDeclared":
+            return SimpleNamespace(commits=0, newKeys=0, startTimeoutSeconds=START_TIMEOUT)
+        return {"_getOrder": SimpleNamespace(status=OrderStatus.PROCESSING), "orderTerminatedAt": 0,
+                "sessionOf": SimpleNamespace(taskWallet="0x" + "00" * 20, startedAt=0), "settlementOutcome": 0}[name]
 
     def _getOrder(self, order_id):
         assert order_id == ORDER
@@ -247,6 +249,8 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     node.logger = RunLogger(results)
     node.cache_config = SimpleNamespace(base_path=base)
     node._EtnyPoXNode__matching = None
+    node._EtnyPoXNode__pricing = None
+    node._EtnyPoXNode__sender = None
     node._EtnyPoXNode__etny = Chain()
     node._EtnyPoXNode__pox_client = node._EtnyPoXNode__etny
     node._EtnyPoXNode__network = "bloxberg_testnet"
