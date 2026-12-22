@@ -50,9 +50,11 @@ INTEGRATION_TEST_REGISTRY_CHECK_SECONDS = 300
 INTEGRATION_BUCKET = 'etny-bucket-integration'
 
 # A capability record stands for CU_TTL_SECONDS from its t1 (the validators'
-# bound); the node re-measures CU_REMEASURE_MARGIN_SECONDS before that.
+# bound); the node re-measures CU_REMEASURE_MARGIN_SECONDS (72 hours) before
+# that, the time before a node record's expiry from which its renewal is due
+# (pox-smart-contract-litvm spec/record-request.json node.steps).
 CU_TTL_SECONDS = 604800
-CU_REMEASURE_MARGIN_SECONDS = 86400
+CU_REMEASURE_MARGIN_SECONDS = 259200
 # The largest gflops a record may claim, CU_MAX x 100 (6,400; one CU is 100
 # GFLOPS): the validators cancel a request above it (ethernity-cas
 # capability.rs CU_MAX_GFLOPS, reason GflopsAboveMax).

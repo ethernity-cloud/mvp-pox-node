@@ -428,7 +428,7 @@ trustedzone's integration test, which waits `INTEGRATION_TEST_SECONDS`
 agent admits the record (`record admitted` in the log) at cuv 4
 (`CU_VERSION_MIN`) and above with `gflops` at most `CU_MAX_GFLOPS` (6,400),
 and keeps it in `node/<network>/capability.json` for seven days, re-measuring
-a day before; a stored record below cuv 4 or without `gflops` is dropped when
+72 hours before; a stored record below cuv 4 or without `gflops` is dropped when
 the store loads, and its integration test runs again. The node sends no
 row, commit or result of an order on this line.
 

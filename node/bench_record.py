@@ -207,6 +207,20 @@ def bench_verdict(keys, chain_id, pox, dproc, registry, probe_keys, trustedzone_
     return None
 
 
+def share_holds(record, cugflops):
+    """Whether the admitted bench record `record` passes the share and floor
+    checks beside a trustedzone record of `cugflops` (bench_verdict's share
+    and floor, from the record's attested window and region work): a
+    record carries the bench record only beside a trustedzone record it
+    proves something with."""
+    if record is None or cugflops is None:
+        return False
+    work = region_work(record['encmem'], record['workers'], record['epc'])
+    window = int(record['t1']) - int(record['t0'])
+    return (work is not None and work * 1000 >= SHARE_MILLI * int(cugflops) * window * 10**9
+            and work >= lowest_floor() * window * 10**9)
+
+
 def parse_probe_etny(text, name):
     """probe.<g>.etny parsed (capability.parse_record_object) with {named}:
     {field name: text} by FIELD_NAMES and {readings}: parse_readings of the

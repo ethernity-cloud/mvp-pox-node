@@ -352,4 +352,4 @@ def test_the_re_measure_is_due_a_margin_before_the_ttl():
     due_at = passed_at + CU_TTL_SECONDS - CU_REMEASURE_MARGIN_SECONDS
     assert not capability.remeasure_due(passed_at, due_at - 1)
     assert capability.remeasure_due(passed_at, due_at)
-    assert due_at == passed_at + CU_TTL_SECONDS - 86400
+    assert due_at == passed_at + CU_TTL_SECONDS - 259200
