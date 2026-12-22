@@ -72,13 +72,16 @@ class CacheConfig:
         # The node's offer, its adds, its bond posts and its cancels
         # (standing.StandingFile).
         self.standing_filepath = base_path / 'standing.json'
+        # The DO requests out for good of the node's placement
+        # (placement.PlacementFile).
+        self.placement_filepath = base_path / 'placement.json'
 
         # The files and folders of state under the base path that belong to
         # the PoX POX_FILE names, beside the tested LAS files
         # (pox_state_paths). The pin cache is not among them.
         self.pox_state = (self.process_orders_cache_filepath, self.esr_progress_filepath, self.capability_filepath,
                           self.bench_filepath, self.gas_profile_filepath, self.farm_refusal_filepath,
-                          self.orders_path, self.record_filepath, self.standing_filepath)
+                          self.orders_path, self.record_filepath, self.standing_filepath, self.placement_filepath)
 
         # Define all cache limits
         self.ipfs_version_cache_limit = 10_000

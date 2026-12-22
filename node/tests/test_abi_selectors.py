@@ -2,7 +2,8 @@
 pox-smart-contract-litvm abi/ at SPEC_COMMIT (tests/litvm_spec.py), and the
 calls and events of the agent are the release's: every function and event
 the sources call or scan, named in CALLS and EVENTS with the file they are
-bound under (each view of pox_client.VIEWS among them), is in that file at
+bound under (each view of pox_client.VIEWS and each send of
+pox_client.SIMULATED among them), is in that file at
 the signature the agent uses and carries its
 selector (an event its topic0) in spec/abi-selectors.json at that commit,
 and each call of the token, whose file abi-selectors.json does not cover, is
@@ -82,6 +83,7 @@ CALLS = {
         "getDORequestStamp(uint256)",
         "getDORequestBid(uint256)",
         "doStamp(uint256)",
+        "doTerms(uint256)",
         "doFees(uint256)",
         "getDORequestImages(uint256)",
         "imageOf(uint256)",
@@ -95,6 +97,8 @@ CALLS = {
         "settlementOutcome(uint256)",
         "gasTableCount()",
         "gasTableOf(uint256)",
+        # pox_client.SIMULATED.
+        "_placeOrder(uint256,uint256)",
         # record_step.RecordStep's sends.
         "setRecord(bytes,uint128,uint40,bytes)",
         "cancelRecord(address,uint8)",
@@ -155,7 +159,7 @@ UNCOVERED_CALLS = {
 
 # {ABI file: [event signature the agent scans]}
 EVENTS = {
-    config.abi_filepath: ["DORequestData(uint256,string,string,string,string)"],
+    config.abi_filepath: ["DORequestData(uint256,string,string,string,string)", "OrderRejected(uint256,uint256)"],
     config.broker_abi_filepath: ["TemplateLogged(uint256,uint16,bytes32,string,string,string)"],
     config.esr_abi_filepath: ["StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)"],
     config.image_registry_abi_filepath: ["ImageRegistered(string,string,string,address,string)",
@@ -255,7 +259,7 @@ def test_every_view_of_the_client_is_a_call_of_its_contracts_file():
     files = {"pox": config.abi_filepath, "matching": config.matching_abi_filepath,
              "broker": config.broker_abi_filepath, "token": config.erc20_abi_filepath}
     calls = {**CALLS, **UNCOVERED_CALLS}
-    for name, contract in pox_client.VIEWS.items():
+    for name, contract in {**pox_client.VIEWS, **pox_client.SIMULATED}.items():
         assert any(sig.partition("(")[0] == name for sig in calls[files[contract]]), name
     logged = re.findall(r"_logs\('(\w+)', '(\w+)'", (NODE / "pox_client.py").read_text(encoding="utf-8"))
     assert logged

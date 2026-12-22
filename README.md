@@ -384,11 +384,12 @@ The pin cache, `node/<network>/ipfs_cache.txt`, names the CIDs the agent pinned 
 
 A DO request created more than `DO_REQUEST_MAX_AGE_SECONDS` (86400) before
 the timestamp of the chain's newest block is not within the agent's age
-rule (`__do_request_within_age`, which reads the newest block and the
-request's `createdAt` of `getDORequestStamp` at that block, each after the
-network's `RPC_DELAY`); `<NETWORK>_DO_REQUEST_MAX_AGE_SECONDS` or the
-argument `--<network>_do_request_max_age_seconds` sets one network's. No
-road of this line judges a request by it.
+rule (`placement.within_age`; `__do_request_within_age` reads the newest
+block and the request's `createdAt` of `getDORequestStamp` at that block,
+each after the network's `RPC_DELAY`); `<NETWORK>_DO_REQUEST_MAX_AGE_SECONDS`
+or the argument `--<network>_do_request_max_age_seconds` sets one network's.
+The placement's pass (section "The placement") reads the requests from the
+newest down to the first one past it.
 
 ## The 2.0 PoX
 
@@ -590,6 +591,41 @@ the agent ticks the node's standing there as below.
 - The memory figure, the host's total less the larger of
   `OFFER_MEMORY_RESERVE_GIB` (1) and the memory in use (MemAvailable), at
   most 255 GiB, bounds the enclave sizes the memory probe runs at.
+
+## The placement
+
+On a network whose parameter set in force serves its requests without
+claims the node places its own order on a DO request (`node/placement.py`).
+Each pass of the idle loop, while the node keeps an offer, reads the
+requests at one block, at or past the block of the node's last send to the
+PoX mined, from the newest down to the first one past the age limit
+(section "DO request age"), each request's four strings once. A request is
+of one of four kinds:
+
+- out for good: cancelled, pinned to another node, refused for its strings,
+  or one whose order with this node ended unapproved (rejected by its data
+  owner or by the node). It stands in `node/<network>/placement.json`, a
+  file of the PoX, until the age limit passes it, and is read no more.
+- out while the offer stands: the node's offer does not cover it; it is
+  judged again once the node keeps another offer.
+- not now: everything else that keeps it, judged again at the next pass; a
+  BOOKED request once an `OrderRejected` log names it (one `eth_getLogs`
+  over the blocks the pass before did not read, up to 8 blocks below the
+  pass's block).
+- taken up: the PoX answers its placement on the node's offer
+  (`_placeOrder` by `eth_call` from the node at the pass's block).
+
+A refusal of that `eth_call` is decided by the request's own status at the
+same block first: a CANCELED request is out for good and a BOOKED one waits
+for an `OrderRejected` log, whatever the text. Of an AVAILABLE request
+`node address invalid` is out for good, `cpu core number exceeded`,
+`memory size exceeded`, `storage size exceeded`, `bandwidth size exceeded`
+and `node above maxGflops` are out while the offer stands, and every other
+text, `status must be available` of the node's own offer among them, and a
+refusal without one, is not now. No request is judged up to its placement
+while a reason to take no order stands or the set in force serves its
+requests by claims (said in one line). Each request's kind is logged where
+it changed: `DO request <id>: <kind>: <why>`.
 
 ## Mirror mode (REPLICATION_ONLY)
 

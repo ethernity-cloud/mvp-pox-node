@@ -8,7 +8,9 @@ never read by position; an answer of one value is that value (a struct a
 named tuple of its fields' names). A read that gives no value ends in one of
 three typed ends: Refused, the contract's refusal with its reason; NotYet,
 the RPC's head behind the block asked for, or a state the chain has not
-shown yet; NoAnswer, no answer of the RPC.
+shown yet; NoAnswer, no answer of the RPC. A placement is read as the PoX
+answers it by eth_call from the node at a block (simulate), and the PoX's
+OrderRejected logs over a range of blocks (rejections).
 
 The strings of a DO request stand in one event of one block alone:
 DORequestData, in the block getDORequestStamp's createdBlock names; a
@@ -63,8 +65,8 @@ STRINGS_KEPT = 4096
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
     'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox',
-    '_getDORequest': 'pox', 'getDORequestStamp': 'pox', 'getDORequestBid': 'pox', 'doStamp': 'pox',
-    'doFees': 'pox', 'getDORequestImages': 'pox', 'imageOf': 'pox',
+    '_getDORequestsCount': 'pox', '_getDORequest': 'pox', 'getDORequestStamp': 'pox', 'getDORequestBid': 'pox',
+    'doStamp': 'pox', 'doTerms': 'pox', 'doFees': 'pox', 'getDORequestImages': 'pox', 'imageOf': 'pox',
     '_getOrder': 'pox', 'getOrderStatus': 'pox', 'sessionOf': 'pox', 'orderTerms': 'pox', 'orderDeclared': 'pox',
     'orderReport': 'pox', 'orderPlacedAt': 'pox', 'orderApprovedAt': 'pox', 'orderTerminatedAt': 'pox',
     'orderResultAt': 'pox', 'settlementOutcome': 'pox',
@@ -73,6 +75,10 @@ VIEWS = {
     'templateVersionOf': 'broker',
     'allowance': 'token', 'balanceOf': 'token',
 }
+# The sends of the PoX the client reads by eth_call from a sender
+# (PoxClient.simulate): what the PoX answers a placement of that sender at
+# a block.
+SIMULATED = {'_placeOrder': 'pox'}
 
 # The constants of a gas table: the three words addGasTable writes, each
 # constant its bits at its place (spec/gas-table.json `layout`).
@@ -264,6 +270,27 @@ class PoxClient:
         except ContractLogicError as error:
             raise Refused(what, self._reason(error)) from None
         return self._named(VIEWS[name], name, answer)
+
+    def simulate(self, name, *args, sender, block):
+        """What the send `name` (SIMULATED) with `args` from `sender` answers
+        by eth_call at `block`, by the ABI's own names; Refused with the
+        contract's reason where it refuses, NotYet or NoAnswer where there is
+        no answer."""
+        what = f"{name} from {sender} at block {block}"
+        contract = self.contracts[SIMULATED[name]]
+        fn = getattr(contract.functions, name)(*args)
+        self._wait()
+        try:
+            answer = _asked(lambda: fn.call({'from': self.w3.to_checksum_address(sender)},
+                                            block_identifier=int(block)), what)
+        except ContractLogicError as error:
+            raise Refused(what, self._reason(error)) from None
+        return self._named(SIMULATED[name], name, answer)
+
+    def rejections(self, first, last):
+        """The args (orderId, doRequestId) of the PoX's OrderRejected logs over
+        the own blocks `first` to `last`, in one eth_getLogs."""
+        return self._logs('pox', 'OrderRejected', (), (int(first), int(last)))
 
     def gas_table(self, block):
         """The newest gas table at `block` (gasTableCount, gasTableOf) as its

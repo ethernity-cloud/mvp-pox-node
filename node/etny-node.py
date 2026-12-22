@@ -44,6 +44,7 @@ import node_record
 import record_request
 import record_step
 import standing
+import placement
 from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN
 from models import *
 from error_messages import errorMessages
@@ -557,6 +558,9 @@ class EtnyPoXNode:
     # The node's standing on the network's PoX (standing.Standing), None on
     # a replication-only handle (__bind_standing).
     __standing = None
+    # The node's placement on the network's PoX (placement.Placement), None
+    # on a replication-only handle (__bind_placement).
+    __placement = None
 
     def close(self):
         """Close the HTTP sessions this handle opened.
@@ -874,6 +878,7 @@ class EtnyPoXNode:
             self.__broker_start()
             self.__start_matching()
             self.__standing = self.__bind_standing()
+            self.__placement = self.__bind_placement()
 
 
         # Tracks when the pin cleanup last ran, so __maybe_clear_ipfs_cache can
@@ -4108,12 +4113,13 @@ class EtnyPoXNode:
         default) of the newest block's timestamp: its createdAt
         (getDORequestStamp), read at the newest block, at or past that
         timestamp less the age. A request created earlier is neither judged
-        nor placed. The reads are the network's PoxClient's, which sleeps
-        the network's rpc_delay before each; a read that gives no value
-        raises its pox_client.ReadEnd."""
+        nor placed (placement.within_age, the placement's rule). The reads
+        are the network's PoxClient's, which sleeps the network's rpc_delay
+        before each; a read that gives no value raises its
+        pox_client.ReadEnd."""
         head = self.__pox_client.header()
         stamp = self.__pox_client.view('getDORequestStamp', int(request_id), block=head.number)
-        return int(stamp.createdAt) >= head.timestamp - int(self.__network_config.do_request_max_age_seconds)
+        return placement.within_age(stamp.createdAt, head.timestamp, self.__network_config.do_request_max_age_seconds)
 
     def __reset_state_of_another_pox(self, network):
         """The network's state under its base path
@@ -4308,6 +4314,28 @@ class EtnyPoXNode:
             settings=lambda: (int(self.__bandwidth or 0), int(network.enclave_memory_gib), int(network.epc_mib)),
             leave_file=standing.leave_path(self.cache_config.base_path))
 
+    def __bind_placement(self):
+        """The node's placement on the network's PoX (placement.Placement):
+        the PoX's reads, the handle's sends, placement.json in the network's
+        folder, the network's do_request_max_age_seconds and
+        logs_chunk_blocks, the offer the standing keeps and the parameter
+        set in force of the matching standing."""
+        network = self.__network_config
+        return placement.Placement(
+            self.__address, self.__pox_client, self.__sender, self.__etny.address,
+            placement.PlacementFile(self.cache_config.placement_filepath, network.contract_address), self.logger,
+            network.do_request_max_age_seconds, network.logs_chunk_blocks, lambda: self.__standing.offer,
+            self.__matching.params)
+
+    def __placement_tick(self):
+        """The placement's tick (placement.Placement.tick) with the reasons
+        the node takes no order; a tick that raises is logged and the next
+        runs again."""
+        try:
+            self.__placement.tick(self.__matching_hold_reasons())
+        except Exception as e:
+            self.logger.warning(f"The placement: the pass failed ({e}); next pass")
+
     def __bind_record(self):
         """The record step of the network's PoX (record_step.RecordStep):
         the PoX's reads (pox_client.PoxClient), the members of the approvals
@@ -4373,7 +4401,8 @@ class EtnyPoXNode:
     def resume_processing(self):
         """The handle's idle loop, a pass every block time until the
         network's stop (stop_of): the tick of matching (__matching_tick),
-        whose standing ticks the node's record (__record_tick), the IPFS
+        whose standing ticks the node's record (__record_tick), the
+        placement's tick (__placement_tick), the IPFS
         cleanup and peering, the storage's connection state and,
         while no task runs, the start's integration tests where the slot
         held them back (__run_start_integration_tests), else those that are
@@ -4393,6 +4422,8 @@ class EtnyPoXNode:
             try:
                 if self.__matching is not None:
                     self.__matching_tick()
+                if self.__placement is not None:
+                    self.__placement_tick()
                 # Reclaim expired pins, at most once per
                 # IPFS_CLEANUP_INTERVAL_MINUTES, and peer with the validators'
                 # IPFS nodes, at most once per IPFS_PEER_SYNC_SECONDS.
