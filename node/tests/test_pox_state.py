@@ -53,7 +53,7 @@ def test_every_path_cache_config_names_under_the_base_path_is_state_of_the_pox_o
         assert (path in state) != (path == config.ipfs_cache_filepath), name
     assert {path.name for path in config.pox_state} == {
         "process_order_data.json", "esr_progress.json", "capability.json", "bench.json", "gas_profile.json",
-        "farm.json", ORDERS_DIR, "record.json"}
+        "farm.json", ORDERS_DIR, "record.json", "standing.json"}
 
 
 def laid_out(config):

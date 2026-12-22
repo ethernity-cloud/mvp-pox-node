@@ -196,21 +196,27 @@ class MatchingNode:
     def set_trustedzones(self, names):
         """tzMask (7.3): the bits of the registered templates among the
         trustedzones the node runs."""
+        self.tz_mask = self.template_mask(names)
+
+    def template_mask(self, names):
+        """The bits of the templates PoxMatching registers (templateOf)
+        among the trustedzones `names`."""
         mask = 0
         for name in names:
             found = self.chain.template(matching.keccak(str(name).encode()))
             if found is not None:
                 mask |= 1 << found[0]
-        self.tz_mask = mask
+        return mask
 
     # ------------------------------------------------------- the heartbeat
 
     def heartbeat_tick(self, offer, holding):
         """The slot's heartbeat (7.2): once the latest block's time has
         passed the node's offset, unless nodeStanding shows it counted or the
-        node is banned; the leg beatCounts shows; the announce as the
-        heartbeat when the node has no open period, does not hold and its
-        offer is AVAILABLE; nothing while no parameter set is in force
+        node is banned; the announce of `offer` as the heartbeat when the
+        node has no open period, does not hold and `offer` is AVAILABLE (the
+        offer the standing announces, standing.Standing.announcing), else
+        the leg beatCounts shows; nothing while no parameter set is in force
         (set_in_force). The send is asked of the queue, under `beat:<slot>`
         (an announce under its own key), urgent in the last quarter of the
         slot, and no receipt is waited for: a send waiting or out is looked
@@ -246,7 +252,9 @@ class MatchingNode:
             self._log_ban(banned_until)
             return 'banned'
         period = self.own_period(head)
-        action = rules.beat_action(self.chain.beat_counts(head), age, False, period is not None and period.to == 0,
+        period_open = period is not None and period.to == 0
+        announcing = offer is not None and offer.available and not period_open and not holding
+        action = rules.beat_action(self.chain.beat_counts(head) and not announcing, age, False, period_open,
                                    holding)
         if action == 'done':
             self.beat_slot = slot
@@ -308,17 +316,19 @@ class MatchingNode:
 
     # ------------------------------------------------- announce and pause
 
-    def announce(self, offer, urgent=False, percent=0):
-        """(key, sends.Status) of the announce of the offer's DP request,
-        under `announce:<dp request>`: its test, an open period of that
-        request at the block."""
+    def announce(self, offer, urgent=False, percent=0, mask=None):
+        """(key, sends.Status) of the announce of the offer's DP request
+        with the tzMask `mask` (tz_mask where None), under
+        `announce:<dp request>`: its test, an open period of that request at
+        the block."""
         dp = int(offer.dp_request_id)
 
         def opened(block):
             period = self.own_period(block)
             return period is not None and period.to == 0 and int(period.dp_request_id) == dp
         key = f"announce:{dp}"
-        return key, self.chain.want(key, self.chain.function('announce', dp, int(self.tz_mask)), 'announce', opened,
+        mask = self.tz_mask if mask is None else mask
+        return key, self.chain.want(key, self.chain.function('announce', dp, int(mask)), 'announce', opened,
                                     urgent=urgent, percent=percent)
 
     def hold_tick(self, offer, reasons):

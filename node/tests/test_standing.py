@@ -1,0 +1,311 @@
+"""standing.Standing on the chain stand-in (standing_net.Net) with the
+wallet's real queue of sends: a fresh node's sends in order to its first
+heartbeat (approve, bond, addDPRequestV2, announce, beat), each once, with
+the RPC a block behind at every step and with the process ended after each
+send; no second bond; a ban, under which the AVAILABLE offer is cancelled
+and nothing else is sent, and the way back; a drop and the way back; a
+cancel of the validators, after which no offer is added under the same
+record and templates; a second AVAILABLE offer cancelled; while no
+parameter set is in force the bond and the record alone; a record not in
+force, whose step is the record step's tick; and decide's table of steps."""
+import importlib.util
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+import sends
+import standing
+from standing_net import BOND_PER_OFFER, DIGEST, NODE, POX, SLOT, TEMPLATE_BIT, WORD, Net
+from test_matching_node import params
+
+MASK = 1 << TEMPLATE_BIT
+NODE_DIR = Path(__file__).resolve().parents[1]
+
+
+def stands(net, passes=40):
+    """Passes until the node's offer is announced (a period open on it)."""
+    for _ in range(passes):
+        net.tick()
+        s = net.state(net.chain.head)
+        if s["period"] is not None and s["period"]["to"] == 0:
+            return
+    raise AssertionError(f"the node stands not after {passes} passes: {net.sent()}")
+
+
+def first_heartbeat(net, passes=40):
+    """Passes until a beat of the node is mined in the slot of the head."""
+    slot = net.slot_of(net.chain.head + 1)
+    for _ in range(passes):
+        net.tick()
+        if slot in net.beat_slots():
+            return
+    raise AssertionError(f"no beat in slot {slot} after {passes} passes: {net.beat_slots()}")
+
+
+def test_a_fresh_node_approves_bonds_adds_announces_and_beats_each_once(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    stands(net)
+    assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"]
+    s = net.state(net.chain.head)
+    assert s["bond"] == BOND_PER_OFFER and s["allowance"] == 0
+    (offer,) = s["offers"].values()
+    assert offer["resources"] == WORD and offer["templates"] == MASK and offer["status"] == standing.AVAILABLE
+    assert s["period"]["mask"] == MASK
+    # At most one beat in the slot of the announce; the next slot's
+    # heartbeat is a beat at the node's offset.
+    assert len(net.beat_slots()) <= 1
+    net.jump(SLOT)
+    first_heartbeat(net, passes=400)
+    assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"]
+    assert len(set(net.beat_slots())) == len(net.beat_slots())
+    for name in ("approve", "bond", "addDPRequestV2", "announce"):
+        assert len(net.handed(name)) == 1, name
+    assert standing.StandingFile(tmp_path / "standing.json", POX).state["offer"] == 100
+
+
+def test_the_ledger_pays_first_and_no_approve_is_sent_where_it_covers_the_bond(tmp_path):
+    net = Net(tmp_path, ledger=BOND_PER_OFFER)
+    stands(net)
+    assert net.sent() == ["bond", "addDPRequestV2", "announce"]
+    (tmp_path / "part").mkdir()
+    net = Net(tmp_path / "part", ledger=BOND_PER_OFFER // 4)
+    stands(net)
+    approve = net.chain.mined[0]
+    assert approve["name"] == "approve" and approve["data"].endswith("%064x" % (BOND_PER_OFFER * 3 // 4))
+    assert net.state(net.chain.head)["bond"] == BOND_PER_OFFER and net.state(net.chain.head)["ledger"] == 0
+
+
+@pytest.mark.parametrize("lag", [1, 3])
+def test_a_replica_behind_at_every_step_sends_each_step_once(tmp_path, lag):
+    net = Net(tmp_path)
+    net.chain.lag = lag
+    stands(net, passes=80)
+    assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"]
+    for name in ("approve", "bond", "addDPRequestV2", "announce"):
+        assert len(net.handed(name)) == 1, name
+
+
+@pytest.mark.parametrize("state", [sends.WAITING, sends.OUT, sends.MINED])
+@pytest.mark.parametrize("name", ["approve", "bond", "addDPRequestV2", "announce"])
+def test_the_process_ended_after_each_send_sends_it_once(tmp_path, name, state):
+    """The process ends once the send of `name` is asked for (waiting),
+    handed (out) or mined, and starts again over its files."""
+    net = Net(tmp_path)
+    for _ in range(60):
+        net.matching.read_sets()
+        net.standing.tick(())
+        if net.standing.out is not None and KEYS[net.standing.out.key.partition(":")[0]] == name:
+            break
+        net.queue.step()
+        net.chain.mine()
+        net.clock.t += 3
+    else:
+        raise AssertionError(f"no send of {name}")
+    if state != sends.WAITING:
+        net.queue.step()
+    if state == sends.MINED:
+        net.chain.mine()
+        net.queue.step()
+        assert net.queue.status(net.standing.out.key).state == sends.MINED
+    net.restart()
+    stands(net, passes=80)
+    assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"]
+    for sent in ("approve", "bond", "addDPRequestV2", "announce"):
+        assert len(net.handed(sent)) == 1, sent
+
+
+# The sends' keys by their prefix.
+KEYS = {"approve": "approve", "bond": "bond", "offer": "addDPRequestV2", "announce": "announce"}
+
+
+def test_a_bond_mined_and_read_on_a_replica_behind_is_posted_once(tmp_path):
+    net = Net(tmp_path)
+    net.run(6)
+    assert net.sent()[:2] == ["approve", "bond"]
+    # The replica stands a block below the bond's: the standing waits.
+    net.chain.lag = 4
+    for _ in range(6):
+        net.standing.tick(())
+        net.queue.step()
+        net.clock.t += 61
+    net.chain.lag = 0
+    stands(net)
+    assert net.sent("bond") == ["bond"] and len(net.handed("bond")) == 1
+
+
+def test_a_ban_cancels_the_available_offer_and_sends_nothing_else_until_its_end(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    stands(net)
+    until = net.chain.time_of(net.chain.head) + 2 * SLOT
+    net.at("ban", until=until)
+    net.clock.t += 61
+    net.run(10)
+    assert net.sent()[-1] == "_cancelDPRequest"
+    assert any("banned until" in m for m in caplog.messages)
+    count = len(net.sent())
+    net.clock.t += 61
+    net.run(10)
+    assert len(net.sent()) == count
+    # After the ban: an offer added again and announced.
+    net.jump(2 * SLOT + 10)
+    stands(net)
+    assert net.sent()[count:] == ["addDPRequestV2", "announce"]
+
+
+def test_a_drop_cancels_the_offer_and_the_node_posts_its_bond_adds_and_announces_again(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    stands(net)
+    net.jump(3 * SLOT)
+    net.at("drop", amount=BOND_PER_OFFER // 10)
+    net.clock.t += 61
+    stands(net)
+    # The token's allowance went with the first bond: approve, then bond.
+    assert net.sent()[4:] == ["approve", "bond", "addDPRequestV2", "announce"]
+    assert any("cancelled by a drop" in m for m in caplog.messages)
+    assert net.state(net.chain.head)["bond"] == BOND_PER_OFFER
+
+
+def test_a_cancel_of_the_validators_adds_no_offer_under_the_same_record_and_templates(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    stands(net)
+    net.at("cancel", offer=100)
+    net.clock.t += 61
+    net.run(10)
+    net.clock.t += 61
+    net.run(10)
+    assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"]
+    assert any("cancelled by the validators" in m for m in caplog.messages)
+    assert any("No offer is added under record version 1" in m for m in caplog.messages)
+    # A new record: the offer is added again.
+    net.at("record", version=2, digest=b"\x02" * 32)
+    net.clock.t += 61
+    stands(net)
+    assert net.sent()[4:] == ["addDPRequestV2", "announce"]
+
+
+def test_a_second_available_offer_is_cancelled(tmp_path):
+    resources = WORD
+    offers = {7: dict(status=standing.AVAILABLE, resources=resources, tip=0, templates=MASK),
+              8: dict(status=standing.AVAILABLE, resources=resources, tip=0, templates=MASK)}
+    net = Net(tmp_path, bond=2 * BOND_PER_OFFER, offers=offers)
+    stands(net)
+    assert net.sent() == ["_cancelDPRequest", "announce"]
+    s = net.state(net.chain.head)
+    assert s["offers"][8]["status"] == standing.CANCELED and s["period"]["offer"] == 7
+
+
+def test_with_no_parameter_set_in_force_the_node_holds_its_bond_and_record_alone(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path, sets=[params(effectAt=2_000_000_000, claims=False)])
+    net.run(20)
+    assert net.sent() == ["approve", "bond"]
+    assert any("No parameter set of PoxMatching is in force" in m for m in caplog.messages)
+
+
+def test_a_record_not_in_force_is_the_record_steps_tick_and_nothing_after_it(tmp_path):
+    net = Net(tmp_path, bond=BOND_PER_OFFER, record=False)
+    net.run(5)
+    assert net.sent() == [] and net.record_ticks >= 1
+
+
+def test_a_record_in_force_inside_the_margin_is_ticked_beside_the_steps(tmp_path):
+    net = Net(tmp_path)
+    net.record["expiresAt"] = net.chain.time_of(net.chain.head) + 3600
+    stands(net)
+    assert net.record_ticks >= 1
+
+
+# ------------------------------------------------------------ the agent
+
+@pytest.fixture(scope="module")
+def agent():
+    spec = importlib.util.spec_from_file_location("etny_node_standing", NODE_DIR / "etny-node.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_a_handle_binds_its_standing_and_says_once_that_its_offer_accepts_no_reserved_order(agent, tmp_path,
+                                                                                            caplog, accept):
+    caplog.set_level(logging.INFO)
+    node = object.__new__(agent.EtnyPoXNode)
+    node.logger = logging.getLogger("test-standing-agent")
+    node._EtnyPoXNode__address = NODE
+    node._EtnyPoXNode__etny = SimpleNamespace(address=POX)
+    node._EtnyPoXNode__token = SimpleNamespace(address="0x" + "c6" * 20)
+    node._EtnyPoXNode__pox_client = "client"
+    node._EtnyPoXNode__sender = "sender"
+    node._EtnyPoXNode__matching = "matching"
+    node._EtnyPoXNode__record_step = None
+    node._EtnyPoXNode__network_config = SimpleNamespace(accept_reserved=accept, contract_address=POX,
+                                                        tip_per_cu_hour_wei=25)
+    node.cache_config = SimpleNamespace(standing_filepath=tmp_path / "standing.json")
+    bound = node._EtnyPoXNode__bind_standing()
+    assert isinstance(bound, standing.Standing)
+    assert bound.pox.address == POX and bound.client == "client" and bound.sender == "sender"
+    assert bound.matching == "matching" and bound.tip == 25 and bound.file.path == str(tmp_path / "standing.json")
+    said = "ACCEPT_RESERVED is read by nothing: the node's offer accepts no reserved order"
+    assert (said in caplog.messages) == accept
+
+
+# ------------------------------------------------------------ the table
+
+def reading(**changes):
+    from collections import namedtuple
+    from pox_client import Header
+    Record = namedtuple("Record", "word expiresAt eventBlock version admitted reason digest offerIds")
+    Offer = namedtuple("Offer", "node resources tipPerCuHourWei acceptsReservedOrders status templates")
+    Bond = namedtuple("Bond", "amount unbonding withdrawableAt")
+    Terms = namedtuple("Terms", "bondPerOffer noticeSeconds judgingSeconds unbondSeconds graceSeconds")
+    Standing = namedtuple("Standing", "score beatAgeSlots bannedUntil")
+    Orders = namedtuple("Orders", "liveOrders found lastOrderId")
+    offers = changes.pop("offers", ((7, Offer(NODE, WORD, 0, False, standing.AVAILABLE, MASK)),))
+    base = dict(head=Header(2000, 1_800_010_000), params=params(effectAt=0, claims=False),
+                record=Record(WORD, 1_800_010_000 + 10**6, 0, 1, True, 0, DIGEST, [i for i, _ in offers]),
+                offers=offers, bond=Bond(BOND_PER_OFFER, 0, 0), terms=Terms(BOND_PER_OFFER, 0, 0, 0, 0), ledger=0,
+                allowance=None, tokens=None, standing=Standing(5000, 0, 0), period=None,
+                orders=Orders(0, False, 0))
+    base.update(changes)
+    return standing.Reading(**base)
+
+
+HELD = standing.Held(7, None, MASK, 0, ())
+
+
+def test_decide_gives_one_step_in_the_order_of_the_table():
+    assert standing.decide(reading(), HELD)[0] == standing.Step("announce", (7,))
+    bare = reading(bond=reading().bond._replace(amount=0), allowance=0, tokens=10**21)
+    assert standing.decide(bare, HELD)[0] == standing.Step("approve", (BOND_PER_OFFER,))
+    assert standing.decide(bare._replace(allowance=BOND_PER_OFFER), HELD)[0] == standing.Step("bond",
+                                                                                                (BOND_PER_OFFER,))
+    expired = reading().record._replace(expiresAt=1)
+    assert standing.decide(reading(record=expired), HELD)[0] == standing.Step("record", ())
+    banned = reading(standing=reading().standing._replace(bannedUntil=1_900_000_000))
+    assert standing.decide(banned, HELD)[0] == standing.Step("cancel", (7,))
+    none = reading(offers=(), record=reading().record._replace(offerIds=[]))
+    resources = standing.offer_resources(WORD)
+    assert standing.decide(none, HELD._replace(offer=None))[0] == standing.Step("add", (resources, 0, MASK))
+    # A hold announces nothing; a cancel of the validators under the same
+    # record and templates adds nothing.
+    assert standing.decide(reading(), HELD._replace(holding=("x",)))[0] is None
+    refused = HELD._replace(offer=None, refused=(1, DIGEST.hex(), MASK))
+    step, lines = standing.decide(none, refused)
+    assert step is None and "validators cancelled" in lines[-1].text
+
+
+def test_an_offer_states_the_words_fields_each_of_the_four_at_most_255():
+    word = standing.node_record.word_of({"cpu": 300, "memGB": 512, "storageGB": 1000, "bandwidthMbps": 1000,
+                                         "enclaveGiB": 64, "epcUnits": 300, "gflops": 70000})
+    assert standing.offer_resources(word) == {"cpu": 255, "memGB": 255, "storageGB": 255, "bandwidthMbps": 255,
+                                              "enclaveGiB": 64, "epcUnits": 300, "gflops": 70000}
+    zero = standing.node_record.word_of({"cpu": 8, "memGB": 0, "storageGB": 1, "bandwidthMbps": 1})
+    none = reading(offers=(), record=reading().record._replace(offerIds=[], word=zero))
+    step, lines = standing.decide(none, HELD._replace(offer=None))
+    assert step is None and "states 0 for memGB" in lines[-1].text

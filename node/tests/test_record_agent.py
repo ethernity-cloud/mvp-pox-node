@@ -1,7 +1,8 @@
 """etny-node.py and the node's record (record_step.RecordStep): a handle
 binds the step on the approvals contract its PoX names, under
-node/approvals.abi, with record.json in the network's folder; the idle loop
-ticks it before matching, and a tick that raises is logged; what the node
+node/approvals.abi, with record.json in the network's folder; the idle
+loop's matching tick ticks the standing, which ticks it, and a tick that
+raises is logged; what the node
 holds is its runnable trustedzones, its Kubo peer id, its geography, its
 readings and its proofs; a proof measured again is dropped, the
 trustedzone record's test marked to run again at once."""
@@ -75,8 +76,8 @@ class OnePass(threading.Event):
         return True
 
 
-def test_the_idle_loop_ticks_the_record_before_matching_and_a_tick_that_raises_is_logged(agent, tmp_path,
-                                                                                         monkeypatch, caplog):
+def test_the_idle_loop_ticks_the_standing_which_ticks_the_record_and_a_tick_that_raises_is_logged(
+        agent, tmp_path, monkeypatch, caplog):
     node = bare(agent, tmp_path)
     events = []
 
@@ -85,9 +86,19 @@ def test_the_idle_loop_ticks_the_record_before_matching_and_a_tick_that_raises_i
             events.append("record")
             raise RuntimeError("no answer")
 
+    class Standing:
+        announcing = None
+
+        def tick(self, holding):
+            events.append("standing")
+            node._EtnyPoXNode__record_tick()
+
     node._EtnyPoXNode__record_step = Step()
-    node._EtnyPoXNode__matching = SimpleNamespace()
-    node._EtnyPoXNode__matching_tick = lambda: events.append("matching")
+    node._EtnyPoXNode__standing = Standing()
+    node._EtnyPoXNode__matching = SimpleNamespace(read_sets=lambda: events.append("sets"),
+                                                  heartbeat_tick=lambda offer, holding: events.append("heartbeat"),
+                                                  hold_tick=lambda offer, reasons: events.append("hold"))
+    node._EtnyPoXNode__matching_hold_reasons = lambda: []
     node._EtnyPoXNode__network_config = SimpleNamespace(block_time=5)
     node._EtnyPoXNode__replication_only = False
     node._EtnyPoXNode__trustedzones = {}
@@ -100,7 +111,7 @@ def test_the_idle_loop_ticks_the_record_before_matching_and_a_tick_that_raises_i
     monkeypatch.setattr(agent, "stop_of", lambda name: OnePass())
     caplog.set_level(logging.WARNING)
     node.resume_processing()
-    assert events == ["record", "matching", "cleanup"]
+    assert events == ["sets", "standing", "record", "heartbeat", "hold", "cleanup"]
     assert "The record step failed (no answer); next tick" in caplog.messages
 
 

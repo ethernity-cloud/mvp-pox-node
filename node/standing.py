@@ -1,0 +1,454 @@
+"""The node's standing on a PoX 2.0 network: its bond, its record, its one
+offer and the offer's listing in PoxMatching (pox-smart-contract-litvm
+interfaces/IEthernityCloudV2.sol bond, bondOf, endTerms, addDPRequestV2,
+offerOf, _cancelDPRequest; PoxMatchingNodes.sol announce).
+
+decide is one function from what was read at one block (Reading) and what
+the node holds beside the chain (Held) to at most one step, in this order:
+while no parameter set is in force, the bond and the record alone; a ban,
+under which the AVAILABLE offer is cancelled and nothing else is sent; the
+bond; the record, whose step is the record step's tick (record_step); the
+one offer, a second AVAILABLE one cancelled and, with none, addDPRequestV2;
+the announce of the offer where no period is open on it. A step with
+nothing to send gives way to the next. The heartbeat is matching_node's and
+waits for no step.
+
+Standing.tick, one call of the handle's idle loop, reads the node's state
+at a block at or past the node's last send to the PoX, to PoxMatching and
+to the token mined (sends.Sends.last_mined) and at or past the block
+standing.json names, decides, and asks the wallet's queue of sends for the
+step's send, under a key the state it was decided on gives, so that a
+process started again asks for the same send. While that send is waiting
+or out it is the step: nothing else is decided until it is mined or
+ended."""
+import json
+import time
+from collections import namedtuple
+
+import matching
+import matching_node
+import matching_rules as rules
+import node_record
+import sends
+from constants import CU_REMEASURE_MARGIN_SECONDS
+from offer_shape import OFFER_RESOURCE_MAX
+from pox_client import ReadEnd
+from utils import write_beside
+
+# The states of a DP request (offerOf's status).
+AVAILABLE = 0
+BOOKED = 1
+CANCELED = 2
+# The most tip in weis per CU-hour an offer states (addDPRequestV2: at most
+# type(uint72).max).
+TIP_MAX = 2**72 - 1
+# How long after a look, or after a send of the standing ended, the next
+# look is made, in seconds; a send mined is followed by a look at the next
+# tick.
+LOOK_SECONDS = 60
+# The fields of addDPRequestV2's Resources, in the order of the struct; the
+# first four each from 1 to OFFER_RESOURCE_MAX.
+RESOURCE_FIELDS = ('cpu', 'memGB', 'storageGB', 'bandwidthMbps', 'enclaveGiB', 'epcUnits', 'gflops')
+OFFER_FIELDS = node_record.OFFER_FIELDS
+# The offers the node cancelled itself that standing.json keeps, the newest.
+CANCELS_KEPT = 16
+
+# What the node's state is at one block: the block's header
+# (pox_client.Header), the parameter set in force at its time (None for
+# none), recordOf, the standing offers it lists as (id, offerOf), bondOf,
+# endTerms, balanceOfLedger, the token's allowance of the PoX and balance
+# (None where the bond is held), nodeStanding, the node's current period
+# (matching.Period, None for none) and ordersOfNode.
+Reading = namedtuple('Reading', 'head params record offers bond terms ledger allowance tokens standing period orders')
+# What the node holds beside the chain for a decision: the id of the offer
+# it holds (standing.json, None for none), the record and templates under
+# which a cancel of its offer for a reason of the validators holds it back
+# ((version, digest, templates), None for none), the template bits of the
+# trustedzones the node runs that PoxMatching registers, the tip its offer
+# states and the reasons it holds its offer (matching_node hold_reasons),
+# under which it announces nothing.
+Held = namedtuple('Held', 'offer refused templates tip holding')
+# A step: its kind ('cancel', 'approve', 'bond', 'record', 'add',
+# 'announce') and its arguments.
+Step = namedtuple('Step', 'kind args')
+# A line a decision says: its topic and its text, said where the text is
+# not the topic's last.
+Line = namedtuple('Line', 'topic text')
+
+
+def in_force(record, t):
+    """Whether recordOf's answer `record` is admitted and unexpired at time
+    `t`."""
+    return bool(record.admitted) and int(record.expiresAt) > int(t)
+
+
+def bond_needed(terms, offers):
+    """The bond the node's standing offers and the one it adds need: the
+    end terms' bond per offer for each, at least one."""
+    return int(terms.bondPerOffer) * max(1, len(offers))
+
+
+def kept_offer(offers, held):
+    """The offer of `offers` ((id, offerOf), recordOf's order) the node
+    keeps: the one it holds where it is listed, else the first BOOKED, else
+    the first; None for none."""
+    ids = [i for i, _ in offers]
+    if held is not None and int(held) in ids:
+        return next(o for o in offers if o[0] == int(held))
+    booked = [o for o in offers if int(o[1].status) == BOOKED]
+    return booked[0] if booked else (offers[0] if offers else None)
+
+
+def offer_resources(word):
+    """addDPRequestV2's Resources of an offer inside the record word `word`:
+    the word's fields, the cores, memory, storage and bandwidth each at most
+    OFFER_RESOURCE_MAX."""
+    fields = node_record.fields_of(word)
+    return {name: min(OFFER_RESOURCE_MAX, fields[name]) if name in OFFER_FIELDS else fields[name]
+            for name in RESOURCE_FIELDS}
+
+
+def period_open_on(period, offer_id):
+    """Whether `period` (matching.Period, None for none) is open on the
+    offer `offer_id`."""
+    return period is not None and int(period.to) == 0 and int(period.dp_request_id) == int(offer_id)
+
+
+def decide(r, held):
+    """(Step or None, [Line]) of the Reading `r` and the Held `held`."""
+    lines = []
+    t = int(r.head.timestamp)
+    if r.params is not None and rules.banned(t, r.standing.bannedUntil):
+        lines.append(Line('ban', f"The node is banned until {r.standing.bannedUntil}: its AVAILABLE offer is "
+                                 f"cancelled and nothing else is sent until then"))
+        for offer_id, offer in r.offers:
+            if int(offer.status) == AVAILABLE:
+                return Step('cancel', (offer_id,)), lines
+        return None, lines
+    step = bond_step(r, lines)
+    if step is not None:
+        return step, lines
+    if not in_force(r.record, t):
+        return Step('record', ()), lines
+    if r.params is None:
+        lines.append(Line('set', "No parameter set of PoxMatching is in force: the node holds its bond and its "
+                                 "record, and makes no offer and no announce until one is"))
+        return None, lines
+    kept = kept_offer(r.offers, held.offer)
+    for offer_id, offer in r.offers:
+        if kept is not None and offer_id != kept[0] and int(offer.status) == AVAILABLE:
+            lines.append(Line('second', f"The node holds offer {kept[0]}: its second AVAILABLE offer {offer_id} is "
+                                        f"cancelled"))
+            return Step('cancel', (offer_id,)), lines
+    if kept is None:
+        return add_step(r, held, lines), lines
+    offer_id, offer = kept
+    if int(offer.status) == AVAILABLE and not period_open_on(r.period, offer_id) and not held.holding:
+        paused = r.period is not None and int(r.period.end_reason) == matching.END_PAUSED
+        paused_at = int(r.period.to) if paused else None
+        if paused_at is not None and t < paused_at + int(r.params.minPauseSeconds):
+            lines.append(Line('announce', f"Offer {offer_id} is announced once {r.params.minPauseSeconds} s have "
+                                          f"passed since the pause at {paused_at}"))
+            return None, lines
+        return Step('announce', (offer_id,)), lines
+    return None, lines
+
+
+def bond_step(r, lines):
+    """The bond's step: where the bonded amount is below bond_needed, the
+    token's approve of the PoX for what the ledger balance does not cover
+    of what lacks, while the allowance is below it, else bond of what
+    lacks; None where the bond is held."""
+    lacking = bond_needed(r.terms, r.offers) - int(r.bond.amount)
+    if lacking <= 0:
+        return None
+    cover = max(0, lacking - int(r.ledger))
+    if cover > 0 and int(r.allowance) < cover:
+        return Step('approve', (cover,))
+    return Step('bond', (lacking,))
+
+
+def add_step(r, held, lines):
+    """addDPRequestV2 of the offer of the record in force, or None (said):
+    the record's word with a field of OFFER_FIELDS at 0 carries none; the
+    bond of one offer not held, no template of the record's trustedzones
+    registered, and a cancel of the validators under the same record and
+    templates add none."""
+    resources = offer_resources(r.record.word)
+    empty = [name for name in OFFER_FIELDS if resources[name] < 1]
+    if empty:
+        lines.append(Line('add', f"No offer is added: the record's word states 0 for {', '.join(empty)}"))
+        return None
+    if int(r.bond.amount) < int(r.terms.bondPerOffer):
+        lines.append(Line('add', f"No offer is added: the bond holds {r.bond.amount}, below the bond of one offer "
+                                 f"{r.terms.bondPerOffer}"))
+        return None
+    if not held.templates:
+        lines.append(Line('add', "No offer is added: PoxMatching registers none of the record's trustedzones"))
+        return None
+    if held.refused is not None and tuple(held.refused) == (int(r.record.version), bytes(r.record.digest).hex(),
+                                                              int(held.templates)):
+        lines.append(Line('add', f"No offer is added under record version {r.record.version} and templates "
+                                 f"{held.templates}: the validators cancelled the node's offer under them"))
+        return None
+    return Step('add', (resources, min(TIP_MAX, int(held.tip)), int(held.templates)))
+
+
+class StandingFile:
+    """standing.json of the PoX `pox`: {pox, offer, adds, posts, cancels,
+    refused, block}: the id of the offer the node holds (None for none), how
+    many adds and bond posts of the node were mined, the offers it cancelled
+    itself, the (version, digest, templates) a cancel of the validators
+    holds back (None for none), and the newest block of a mined send of the
+    standing. An absent file, one that does not read or one of another PoX
+    is a file of none."""
+
+    FIELDS = {'offer': None, 'adds': 0, 'posts': 0, 'cancels': [], 'refused': None, 'block': 0}
+
+    def __init__(self, path, pox):
+        self.path = str(path)
+        self.pox = str(pox).lower()
+        self.state = self._load()
+
+    def _load(self):
+        try:
+            with open(self.path, encoding='utf-8') as f:
+                held = json.load(f)
+            if str(held['pox']).lower() != self.pox:
+                raise ValueError('another PoX')
+            return {name: held.get(name, default) for name, default in self.FIELDS.items()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {name: (list(default) if isinstance(default, list) else default)
+                    for name, default in self.FIELDS.items()}
+
+    def __getitem__(self, name):
+        return self.state[name]
+
+    def update(self, **values):
+        self.state.update(values)
+        write_beside(self.path, json.dumps(dict(self.state, pox=self.pox)))
+
+
+# A send of the standing the tick asked for: its step, its key and the
+# reading it was decided on.
+Out = namedtuple('Out', 'step key reading')
+
+
+class Standing:
+    """The standing of the node `node` on one network: the PoX `pox` (a web3
+    contract under the PoX's ABI), the token `token` (under the token's
+    ABI), the reads of `client` (pox_client.PoxClient), the sends of
+    `sender` (sends.Sender), the node's standing in PoxMatching `matching`
+    (matching_node.MatchingNode, whose parameter sets the idle loop reads),
+    the record step's tick `record_tick`, standing.json `file`
+    (StandingFile), `names()` the trustedzones the node runs and `tip` its
+    offer's tip. `clock` is time.monotonic in the agent."""
+
+    def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
+                 clock=time.monotonic):
+        self.node = str(node).lower()
+        self.pox = pox
+        self.token = token
+        self.client = client
+        self.sender = sender
+        self.matching = matching
+        self.record_tick = record_tick
+        self.file = file
+        self.names = names
+        self.tip = int(tip)
+        self.logger = logger
+        self.clock = clock
+        self.out = None
+        self.look_at = None
+        self.said = {}
+        self.templates = None
+        self.offer = None
+        self.holding = ()
+        # The offer whose announce is the last decision's step
+        # (matching_node.Offer), which the heartbeat announces as the slot's
+        # heartbeat in the place of a beat; None for none.
+        self.announcing = None
+
+    # ------------------------------------------------------------- a tick
+
+    def tick(self, holding=()):
+        """One call of the idle loop, `holding` the reasons the node holds
+        its offer: the send still out is looked at ('sent' while it is
+        waiting or out); else, at its time, a look: the reading (read), its
+        step (decide) and the step's send asked for, or the record step's
+        tick, which a record in force with CU_REMEASURE_MARGIN_SECONDS or
+        less left also gets before the decision. Returns the step's kind,
+        'sent', 'idle' or 'wait' (a read failed, said)."""
+        self.holding = tuple(holding)
+        now = self.clock()
+        if self.out is not None:
+            status = self.sender.status(self.out.key)
+            if status is not None and status.state in (sends.WAITING, sends.OUT):
+                return 'sent'
+            out, self.out = self.out, None
+            if status is not None and status.state == sends.MINED:
+                self._mined(out, status)
+            else:
+                self.look_at = now + LOOK_SECONDS
+                self._say('send', f"The standing's send {out.key} ended "
+                                  f"{status.state if status is not None else 'unknown'}"
+                                  f"{f' ({status.reason})' if status is not None and status.reason else ''}; "
+                                  f"the state is read again in {LOOK_SECONDS} s")
+                return 'idle'
+        elif self.look_at is not None and now < self.look_at:
+            return 'idle'
+        self.look_at = now + LOOK_SECONDS
+        try:
+            reading = self.read()
+            self._follow(reading)
+            step, lines = decide(reading, self.held(reading))
+        except Exception as e:
+            self._say('read', f"The standing waits: a read failed ({e})")
+            return 'wait'
+        self.said.pop('read', None)
+        t = int(reading.head.timestamp)
+        if in_force(reading.record, t) and int(reading.record.expiresAt) - t <= CU_REMEASURE_MARGIN_SECONDS:
+            self.record_tick()
+        topics = {line.topic for line in lines}
+        for topic in [t for t in self.said if t not in topics and t not in ('send', 'read')]:
+            del self.said[topic]
+        for line in lines:
+            self._say(line.topic, line.text)
+        self.announcing = (matching_node.Offer(step.args[0], True, 0) if step is not None and step.kind == 'announce'
+                           else None)
+        if step is None:
+            return 'idle'
+        if step.kind == 'record':
+            self.record_tick()
+            return 'record'
+        key, status = self._ask(step, reading)
+        self.out = Out(step, key, reading)
+        if status.state == sends.MINED:
+            self.out = None
+            self._mined(Out(step, key, reading), status)
+        return step.kind
+
+    def _say(self, topic, text):
+        if self.said.get(topic) != text:
+            self.said[topic] = text
+            self.logger.info(text)
+
+    # ------------------------------------------------------------ the reads
+
+    def seen(self):
+        """The block a reading stands at or past: the newest of the node's
+        last sends to the PoX, to PoxMatching and to the token mined and the
+        block standing.json names."""
+        blocks = [self.sender.last_mined(c.address) for c in (self.pox, self.matching.chain.matching, self.token)
+                  if c is not None]
+        return max([int(b) for b in blocks if b is not None] + [int(self.file['block'])])
+
+    def read(self):
+        """The Reading at the head, at or past seen(); pox_client.NotYet
+        where the RPC's head is below it."""
+        seen = self.seen()
+        head = self.client.at_or_past(seen) if seen else self.client.header()
+        block = head.number
+        view = self.client.view
+        record = view('recordOf', self.node, block=block)
+        offers = tuple((int(i), view('offerOf', int(i), block=block)) for i in record.offerIds)
+        bond, terms = view('bondOf', self.node, block=block), view('endTerms', block=block)
+        ledger = view('balanceOfLedger', self.node, block=block)
+        allowance = tokens = None
+        if int(bond.amount) < bond_needed(terms, offers):
+            allowance = view('allowance', self.node, self.pox.address, block=block)
+            tokens = view('balanceOf', self.node, block=block)
+        return Reading(head, self.matching.params(head.timestamp), record, offers, bond, terms, ledger, allowance,
+                       tokens, view('nodeStanding', self.node, block=block), self.matching.own_period(block),
+                       view('ordersOfNode', self.node, block=block))
+
+    def held(self, r):
+        """The Held of the reading `r`: standing.json's offer and refusal,
+        the template bits of the trustedzones the node runs (read once a
+        record version) and the tip."""
+        version = int(r.record.version)
+        if self.templates is None or self.templates[0] != version:
+            self.templates = (version, self.matching.template_mask(sorted(self.names())))
+        refused = self.file['refused']
+        return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], self.tip,
+                    self.holding)
+
+    def _follow(self, r):
+        """standing.json after the reading `r`: the offer it holds, where
+        recordOf no longer lists it and the node did not cancel it, was
+        cancelled by others: a drop (dropNode) where the node's last
+        heartbeat is two slots old or more, said, else the validators'
+        cancel, which holds back an add under the same record and templates;
+        then the offer kept (kept_offer) is the one held."""
+        held = self.file['offer']
+        listed = [i for i, _ in r.offers]
+        if held is not None and int(held) not in listed and int(held) not in self.file['cancels']:
+            if int(r.standing.beatAgeSlots) >= 2:
+                self.logger.warning(f"Offer {held} was cancelled by a drop: the node's last heartbeat is "
+                                    f"{r.standing.beatAgeSlots} slots old")
+            else:
+                templates = self.held(r).templates
+                self.file.update(refused=[int(r.record.version), bytes(r.record.digest).hex(), int(templates)])
+                self.logger.warning(f"Offer {held} was cancelled by the validators: no offer is added again under "
+                                    f"record version {r.record.version} and templates {templates}")
+            self.file.update(offer=None)
+        kept = kept_offer(r.offers, self.file['offer'])
+        if kept is not None and self.file['offer'] != kept[0]:
+            self.file.update(offer=kept[0])
+        self.offer = None if kept is None else matching_node.Offer(kept[0], int(kept[1].status) == AVAILABLE,
+                                                                   int(kept[1].tipPerCuHourWei))
+
+    # ------------------------------------------------------------ the sends
+
+    def _ask(self, step, r):
+        """(key, sends.Status) of the step's send asked of the queue."""
+        if step.kind == 'announce':
+            offer_id = step.args[0]
+            templates = next(int(o.templates) for i, o in r.offers if i == offer_id)
+            return self.matching.announce(matching_node.Offer(offer_id, True, 0), percent=r.params.fullBlockPercent,
+                                          mask=templates & self.held(r).templates)
+        node, view = self.node, self.client.view
+
+        def at(read):
+            def test(block):
+                try:
+                    return read(block)
+                except ReadEnd:
+                    return None
+            return test
+        if step.kind == 'cancel':
+            offer_id = step.args[0]
+            if offer_id not in self.file['cancels']:
+                self.file.update(cancels=(list(self.file['cancels']) + [offer_id])[-CANCELS_KEPT:])
+            return self._want(f"cancel:{offer_id}", self.pox.functions._cancelDPRequest(offer_id), 'cancel',
+                              at(lambda b: int(view('offerOf', offer_id, block=b).status) == CANCELED))
+        if step.kind == 'approve':
+            amount, pox = step.args[0], self.pox.address
+            return self._want(f"approve:{self.file['posts']}", self.token.functions.approve(pox, amount), 'approve',
+                              at(lambda b: int(view('allowance', node, pox, block=b)) >= amount))
+        if step.kind == 'bond':
+            wanted = int(r.bond.amount) + step.args[0]
+            return self._want(f"bond:{self.file['posts']}", self.pox.functions.bond(step.args[0]), 'bond',
+                              at(lambda b: int(view('bondOf', node, block=b).amount) >= wanted))
+        resources, tip, templates = step.args
+        before = {i for i, _ in r.offers}
+        return self._want(f"offer:{self.file['adds']}", self.pox.functions.addDPRequestV2(
+            tuple(resources[name] for name in RESOURCE_FIELDS), tip, templates, False), 'offer',
+            at(lambda b: bool({int(i) for i in view('recordOf', node, block=b).offerIds} - before)))
+
+    def _want(self, key, call, kind, test):
+        return key, self.sender.want(key, call, kind, test)
+
+    def _mined(self, out, status):
+        """What a send of the standing mined leaves in standing.json: its
+        block, and the count of adds or bond posts, or the offer cancelled;
+        the next look is made at once."""
+        block = max(int(self.file['block']), int(status.block or 0))
+        kind = out.step.kind
+        if kind == 'bond':
+            self.file.update(block=block, posts=int(self.file['posts']) + 1)
+        elif kind == 'add':
+            self.file.update(block=block, adds=int(self.file['adds']) + 1)
+        else:
+            self.file.update(block=block)
+        self.look_at = None

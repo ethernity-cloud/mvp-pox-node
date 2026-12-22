@@ -43,6 +43,7 @@ import offer_shape
 import node_record
 import record_request
 import record_step
+import standing
 from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN
 from models import *
 from error_messages import errorMessages
@@ -553,6 +554,9 @@ class EtnyPoXNode:
     __pox_client = None
     # The handle's sends (sends.Sender), set at its construction.
     __sender = None
+    # The node's standing on the network's PoX (standing.Standing), None on
+    # a replication-only handle (__bind_standing).
+    __standing = None
 
     def close(self):
         """Close the HTTP sessions this handle opened.
@@ -813,7 +817,7 @@ class EtnyPoXNode:
         # process starts (bench_record.BenchStore).
         self.__bench_store = bench_record.BenchStore(self.cache_config.bench_filepath)
         # The node's record on the network's PoX (record_step.RecordStep),
-        # asked for in the idle loop (__record_tick); none on a
+        # whose tick (__record_tick) the standing gives; none on a
         # replication-only handle.
         self.__record_step = None if self.__replication_only else self.__bind_record()
         # The probe runs that admitted no record in a row and when the next
@@ -886,6 +890,7 @@ class EtnyPoXNode:
         if not self.__replication_only:
             self.__broker_start()
             self.__start_matching()
+            self.__standing = self.__bind_standing()
 
 
         # Tracks when the pin cleanup last ran, so __maybe_clear_ipfs_cache can
@@ -4214,7 +4219,7 @@ class EtnyPoXNode:
                                                  f"read")
         client_abis = {}
         for name, path in (('pox', config.abi_filepath), ('matching', config.matching_abi_filepath),
-                           ('broker', config.broker_abi_filepath)):
+                           ('broker', config.broker_abi_filepath), ('token', config.erc20_abi_filepath)):
             with open(path) as f:
                 client_abis[name] = json.load(f)
         self.__pox_client = pox_client.PoxClient(self.__w3, address, named, client_abis,
@@ -4264,20 +4269,40 @@ class EtnyPoXNode:
 
     def __matching_tick(self, in_order=False):
         """The tick of matching (7.2, 7.8): the parameter sets read again
-        (MatchingNode.read_sets), the slot's heartbeat and the hold; in an
-        order's enclave wait the sets and the heartbeat alone. The node
-        states no offer to MatchingNode (None). A duty that raises is logged
-        and the next tick runs it again."""
+        (MatchingNode.read_sets), the standing's tick (standing.Standing),
+        the slot's heartbeat and the hold; in an order's enclave wait the
+        sets and the heartbeat alone. A duty that raises is logged and the
+        next tick runs it again."""
         matching = self.__matching
         try:
             matching.read_sets()
             reasons = [] if in_order else self.__matching_hold_reasons()
-            matching.heartbeat_tick(None, bool(reasons))
+            announcing = None
+            if not in_order and self.__standing is not None:
+                self.__standing.tick(reasons)
+                announcing = self.__standing.announcing
+            matching.heartbeat_tick(announcing, bool(reasons))
             if in_order:
                 return
             matching.hold_tick(None, reasons)
         except Exception as e:
             self.logger.warning(f"Matching: the tick failed ({e}); next tick")
+
+    def __bind_standing(self):
+        """The node's standing on the network's PoX (standing.Standing): the
+        PoX and the token, the PoX's reads, the handle's sends, the matching
+        standing, the record step's tick, standing.json in the network's
+        folder, the runnable trustedzones and the network's
+        <NETWORK>_TIP_PER_CU_HOUR_WEI. A network whose
+        <NETWORK>_ACCEPT_RESERVED is true is told once that its offer accepts
+        no reserved order."""
+        if self.__network_config.accept_reserved:
+            self.logger.info("ACCEPT_RESERVED is read by nothing: the node's offer accepts no reserved order")
+        return standing.Standing(
+            self.__address, self.__etny, self.__token, self.__pox_client, self.__sender, self.__matching,
+            self.__record_tick, standing.StandingFile(self.cache_config.standing_filepath,
+                                                      self.__network_config.contract_address),
+            self.__runnable_trustedzones, self.__network_config.tip_per_cu_hour_wei, self.logger)
 
     def __bind_record(self):
         """The record step of the network's PoX (record_step.RecordStep):
@@ -4343,9 +4368,9 @@ class EtnyPoXNode:
 
     def resume_processing(self):
         """The handle's idle loop, a pass every block time until the
-        network's stop (stop_of): the tick of the node's record
-        (__record_tick), the tick of matching (__matching_tick),
-        the IPFS cleanup and peering, the storage's connection state and,
+        network's stop (stop_of): the tick of matching (__matching_tick),
+        whose standing ticks the node's record (__record_tick), the IPFS
+        cleanup and peering, the storage's connection state and,
         while no task runs, the start's integration tests where the slot
         held them back (__run_start_integration_tests), else those that are
         due (__maybe_retry_integration_tests). No duty waits for the task
@@ -4362,8 +4387,6 @@ class EtnyPoXNode:
                 continue
 
             try:
-                if self.__record_step is not None:
-                    self.__record_tick()
                 if self.__matching is not None:
                     self.__matching_tick()
                 # Reclaim expired pins, at most once per

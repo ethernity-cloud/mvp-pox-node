@@ -256,9 +256,10 @@ The settings of PoX 2.0 matching, from `PAYOUT_ADDRESS` on, take any text as
 their argument: a value that is not of the setting's type (a whole number,
 or a boolean as `true` or `false`), or a number below 0, is read as the
 setting's default with one warning that names its variable, and the start
-goes on. This line makes no offer, sends no claim and runs no reserved
-order: `TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_ACCEPT`,
-`TIP_KEEP_PERCENT`, `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
+goes on. This line sends no claim and runs no reserved order; its offer
+states the tip `TIP_PER_CU_HOUR_WEI` and accepts no reserved order
+(`ACCEPT_RESERVED` true is said once at start): `ACCEPT_RESERVED`,
+`FARM_ACCEPT`, `TIP_KEEP_PERCENT`, `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
 `CLAIM_AHEAD_BLOCKS`, `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`,
 `CLAIM_HOLD_BACK`, `CLAIM_MARKED_IMAGES` and `MATCHING_LAG_BLOCKS` are read
 and used by nothing.
@@ -422,7 +423,7 @@ where the RPC answers no such log, two, or that it cannot find the block;
 the run of an order reads its request's strings so. The ABI files under
 `node/` are those of the release's contracts.
 
-The node makes no offer on this line. Its capability record comes from the
+The node stands on the PoX as section "PoX 2.0 matching" states. Its capability record comes from the
 trustedzone's integration test, which waits `INTEGRATION_TEST_SECONDS`
 (900 s): the test writes `capability.time.etny` and `capability.etny`, the
 agent admits the record (`record admitted` in the log) at cuv 4
@@ -498,8 +499,25 @@ and never waits for a receipt.
 A network's matching contract is the one its PoX names (`matchingAddress`);
 the agent ticks the node's standing there as below.
 
-- The tick of matching states no offer: the node makes none on this line,
-  sends no announce and claims or places no request. It reads PoxMatching's
+- The node's standing (`node/standing.py`) takes one step at a time, each
+  decided on the node's state read at one block at or past the block of
+  its last send mined, and the next once the chain shows the one before:
+  while no parameter set is in force, the bond and the record alone; under
+  a ban the AVAILABLE offer is cancelled and nothing else is sent until its
+  end; the bond of one offer (`endTerms`' `bondPerOffer`), the token's
+  `approve` of the PoX for exactly what the ledger balance does not cover,
+  then `bond`; the record (section "The 2.0 PoX"); one offer,
+  `addDPRequestV2` with the record's word (the cores, memory, storage and
+  bandwidth each at most 255), the tip, the templates of the node's
+  trustedzones that PoxMatching registers and no reserved orders, a second
+  AVAILABLE offer cancelled; and `announce` where no period is open on it,
+  after a pause not before `minPauseSeconds`. An offer the validators
+  cancelled is not added again under the same record and templates (one
+  line says so); after a drop (`dropNode`) the node posts its bond, adds and
+  announces again. `node/<network>/standing.json`, a file of the PoX,
+  holds its offer, its sends' counts and its cancels. The tick claims or
+  places no request.
+- The tick reads PoxMatching's
   parameter sets (all of them where their count changed, the last one again
   while it is not in force yet) and sends one heartbeat per slot of
   PoxMatching's `slotSeconds` (one an hour on a testnet) at an offset its

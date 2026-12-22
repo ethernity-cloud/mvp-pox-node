@@ -39,8 +39,9 @@ def test_the_400_entry_names_the_networks_the_binding_the_idle_loop_the_run_the_
     for item in ("polygon_amoy_pox20", "bloxberg_testnet_pox20", "litvm_liteforge_pox20", "their -unsafe twins",
                  "on none of which networks.ini names a PoX", "pox20, auto, all, testnet and no --network",
                  "another word is passed over with one line", 'a handle binds a PoX whose VERSION() answers "2.0"',
-                 "its PoX is read again every 10 minutes", "no DP request is added, refreshed or cancelled",
-                 "ticks matching, which states no offer", "an order's run sends nothing and logs each of its ends "
+                 "its PoX is read again every 10 minutes",
+                 "the node bonds, offers and announces, a step at a time, and places no order",
+                 "the idle loop ticks matching", "an order's run sends nothing and logs each of its ends "
                  "in one line", "SIGHUP ends the agent", "waits for the task slot or another network's order",
                  "the daily restart starts each network again by itself",
                  "the state in node/<network>/, orders/ with it, is removed when contract.txt names another PoX",

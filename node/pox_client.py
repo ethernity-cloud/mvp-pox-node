@@ -58,7 +58,8 @@ STRINGS_KEPT = 4096
 
 # The views of the client, each with the contract it is read of: the PoX's
 # of a node, of a request, of an order and of the gas table; PoxMatching's
-# parameter sets; the reservation broker's template versions.
+# parameter sets and a node's standing; the reservation broker's template
+# versions; the token's allowance and balance.
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
     'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox',
@@ -68,8 +69,9 @@ VIEWS = {
     'orderReport': 'pox', 'orderPlacedAt': 'pox', 'orderApprovedAt': 'pox', 'orderTerminatedAt': 'pox',
     'orderResultAt': 'pox', 'settlementOutcome': 'pox',
     'gasTableCount': 'pox', 'gasTableOf': 'pox',
-    'parameterSetCount': 'matching', 'parameterSet': 'matching',
+    'parameterSetCount': 'matching', 'parameterSet': 'matching', 'nodeStanding': 'matching',
     'templateVersionOf': 'broker',
+    'allowance': 'token', 'balanceOf': 'token',
 }
 
 # The constants of a gas table: the three words addGasTable writes, each
@@ -209,10 +211,12 @@ def _topic(entry):
 class PoxClient:
     """The reads of one network's PoX at `pox_address` and of the contracts
     it names (`named`, pox20.release_addresses' answer), under `abis`
-    ({'pox', 'matching', 'broker'}: each a parsed ABI, the files of
-    config.abi_filepath, matching_abi_filepath and broker_abi_filepath).
-    `delay_seconds`, the network's rpc_delay, is slept before each request.
-    The broker's reads raise NoAnswer where the PoX names none."""
+    ({'pox', 'matching', 'broker'} and 'token' where the token is read: each
+    a parsed ABI, the files of config.abi_filepath, matching_abi_filepath,
+    broker_abi_filepath and erc20_abi_filepath). `delay_seconds`, the
+    network's rpc_delay, is slept before each request. The broker's reads
+    raise NoAnswer where the PoX names none, the token's where `abis` holds
+    no 'token'."""
 
     def __init__(self, w3, pox_address, named, abis, delay_seconds=0.0):
         self.w3 = w3
@@ -220,7 +224,9 @@ class PoxClient:
         self.abis = abis
         self.contracts = {'pox': pox20.bind(w3, pox_address, abis['pox'], decode_tuples=True),
                           'matching': pox20.bind(w3, named['matching'], abis['matching'], decode_tuples=True),
-                          'broker': pox20.bind(w3, named['broker'], abis['broker'], decode_tuples=True)}
+                          'broker': pox20.bind(w3, named['broker'], abis['broker'], decode_tuples=True),
+                          'token': (pox20.bind(w3, named['token'], abis['token']) if 'token' in abis
+                                    else None)}
         self.answers = {}
         self.strings = OrderedDict()
 

@@ -1,0 +1,315 @@
+"""A PoX 2.0 network on the chain stand-in (chain_stand_in.Chain) for the
+node's standing: the PoX, PoxMatching and the token, whose views answer the
+state the node's mined transactions (bond, addDPRequestV2, _cancelDPRequest,
+the token's approve, announce, pause, beat) and the test's events (a draw of
+the bond, a drop, the validators' cancel, a ban, a new record, an order)
+leave at a block; with the wallet's real queue of sends (sends.Sends), the
+release's PoX reads (pox_client.PoxClient), the node's matching standing
+(matching_node.MatchingNode on a ChainAdapter) and a standing.Standing over
+standing.json in a folder. `lag` holds the RPC that many blocks behind."""
+import json
+import logging
+from pathlib import Path
+from types import SimpleNamespace
+
+from eth_abi import decode
+from eth_account import Account
+from eth_utils import keccak
+from eth_utils.abi import collapse_if_tuple
+from web3 import Web3
+
+import config
+import matching
+import matching_node
+import node_record
+import pox20
+import pox_client
+import sends
+import standing
+from chain_stand_in import Chain, Contract, abi_of
+from test_matching_node import params, period_words
+
+CHAIN_ID = 8995
+NODE_KEY = keccak(b"the standing's node")
+ACCOUNT = Account.from_key(NODE_KEY)
+NODE = ACCOUNT.address
+POX = "0x" + "b1" * 20
+MATCHING = "0x" + "c2" * 20
+TOKEN = "0x" + "c6" * 20
+ZERO = "0x" + "00" * 20
+NAMED = {"matching": MATCHING, "pricing": "0x" + "c4" * 20, "reader": "0x" + "c5" * 20, "broker": ZERO,
+         "token": TOKEN, "approvals": "0x" + "a1" * 20}
+BOND_PER_OFFER = 20 * 10**18
+SLOT = 3600
+BLOCK_SECONDS = 5
+START = 1_800_000_000
+NAMES = ("etny-nodenithy-testnet-pox20",)
+# The template bit PoxMatching registers for NAMES[0].
+TEMPLATE_BIT = 3
+WORD = node_record.word_of({"cpu": 8, "memGB": 32, "storageGB": 37, "bandwidthMbps": 255, "enclaveGiB": 2,
+                            "epcUnits": 16, "gflops": 250})
+DIGEST = keccak(b"the record's bytes")
+LOG = logging.getLogger("test-standing")
+NETWORK_PRICE = SimpleNamespace(name="local", eip1559=False, gas_price=1_000_000, gas_price_measure="wei",
+                                max_fee_per_gas=0, max_priority_fee_per_gas=0, rpc_delay=0)
+NEVER = 2**32 - 1
+W3 = Web3(Chain(chain_id=CHAIN_ID))
+ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("broker"),
+        "token": json.loads(Path(config.erc20_abi_filepath).read_text())}
+CLIENT = pox_client.PoxClient(W3, POX, NAMED, ABIS)
+SENT = [e for e in ABIS["pox"] if e.get("type") == "function"
+        and e["name"] in ("bond", "addDPRequestV2", "_cancelDPRequest")]
+POX_SENDS = W3.eth.contract(address=Web3.to_checksum_address(POX), abi=SENT)
+TOKEN_SENDS = W3.eth.contract(address=Web3.to_checksum_address(TOKEN), abi=ABIS["token"])
+MATCHING_CONTRACT = pox20.bind(W3, MATCHING, ABIS["matching"], decode_tuples=True)
+
+
+class Clock:
+    def __init__(self):
+        self.t = 10_000.0
+
+    def __call__(self):
+        return self.t
+
+
+class TimedChain(Chain):
+    """The stand-in whose blocks after a jump stand that many seconds
+    later."""
+
+    def __init__(self):
+        super().__init__(chain_id=CHAIN_ID, head=1000, block_seconds=BLOCK_SECONDS, start_time=START)
+        self.jumps = []
+
+    def time_of(self, number):
+        return START + number * BLOCK_SECONDS + sum(s for after, s in self.jumps if number > after)
+
+
+class Net:
+    """The network, its node and the node's standing; `events` are the
+    test's ({block, kind, ...}), applied in the order of their blocks."""
+
+    def __init__(self, folder, bond=0, ledger=0, tokens=10**21, allowance=0, sets=None, record=True,
+                 offers=()):
+        self.folder = folder
+        self.chain = TimedChain()
+        W3.provider = self.chain
+        self.chain.deploy(POX, "pox")
+        self.chain.deploy(MATCHING, "matching")
+        self.chain.contracts[TOKEN.lower()] = Contract(TOKEN, ABIS["token"])
+        self.start = dict(bond=bond, ledger=ledger, tokens=tokens, allowance=allowance, offers=dict(offers))
+        self.events = []
+        self.sets = [params(effectAt=0, claims=False)] if sets is None else sets
+        self.record = dict(word=WORD, expiresAt=START + 10**7, version=1, admitted=record, reason=0, digest=DIGEST)
+        self.outcomes = {}
+        self.chain.outcome = lambda t: self.outcomes.get(t["name"], 1)
+        self._answers()
+        self.clock = Clock()
+        self.queue = sends.Sends(CHAIN_ID, NODE, LOG, self.clock)
+        self.queue.take_up(str(folder / "sends.json"))
+        self.queue.attach(W3, ACCOUNT, NETWORK_PRICE)
+        self.sender = sends.Sender(self.queue, NETWORK_PRICE)
+        self.record_ticks = 0
+        self.holding = ()
+        self.matching = matching_node.MatchingNode(
+            matching_node.ChainAdapter(W3, MATCHING_CONTRACT, POX_SENDS, NODE, self.sender), NODE,
+            matching_node.Settings(True, 690000), LOG)
+        self.matching.start(NAMES)
+        self.standing = self.new_standing()
+
+    def new_standing(self):
+        return standing.Standing(NODE, POX_SENDS, TOKEN_SENDS, CLIENT, self.sender, self.matching, self.record_tick,
+                                 standing.StandingFile(self.folder / "standing.json", POX), lambda: set(NAMES), 0,
+                                 LOG, self.clock)
+
+    def restart(self):
+        """The process ended and started again: a new queue taking up its
+        file, a new matching standing and a new standing over the same
+        files."""
+        self.queue._keep_file()
+        self.clock.t += 30
+        self.queue = sends.Sends(CHAIN_ID, NODE, LOG, self.clock)
+        self.queue.take_up(str(self.folder / "sends.json"))
+        self.queue.attach(W3, ACCOUNT, NETWORK_PRICE)
+        self.sender = sends.Sender(self.queue, NETWORK_PRICE)
+        self.matching = matching_node.MatchingNode(
+            matching_node.ChainAdapter(W3, MATCHING_CONTRACT, POX_SENDS, NODE, self.sender), NODE,
+            matching_node.Settings(True, 690000), LOG)
+        self.matching.start(NAMES)
+        self.standing = self.new_standing()
+
+    def record_tick(self):
+        self.record_ticks += 1
+
+    # ------------------------------------------------------------- passes
+
+    def tick(self):
+        """One pass of the idle loop and of the queue, then a block."""
+        self.matching.read_sets()
+        self.standing.tick(self.holding)
+        self.matching.heartbeat_tick(self.standing.announcing, bool(self.holding))
+        self.queue.step()
+        self.chain.mine()
+        self.clock.t += sends.PASS_SECONDS + 1
+
+    def run(self, passes):
+        for _ in range(passes):
+            self.tick()
+
+    def jump(self, seconds):
+        """The blocks after the head stand `seconds` later; the look's time
+        passes too."""
+        self.chain.jumps.append((self.chain.head, seconds))
+        self.clock.t += seconds
+
+    def at(self, kind, **values):
+        """A test's event in the next block."""
+        self.events.append(dict(values, block=self.chain.head + 1, kind=kind))
+
+    # ----------------------------------------------------------- the state
+
+    def sent(self, name=None):
+        """The names of the transactions mined, in order, but the beats (of
+        `name` alone where given): the heartbeat waits for no step of the
+        standing, so a beat may stand between them."""
+        return [t["name"] for t in self.chain.mined if t["status"] == 1
+                and (t["name"] == name if name is not None else t["name"] != "beat")]
+
+    def beat_slots(self):
+        """The slots of the beats mined, in order."""
+        return [self.slot_of(t["block"]) for t in self.chain.mined if t["status"] == 1 and t["name"] == "beat"]
+
+    def handed(self, name):
+        """The distinct transactions of `name` handed to the RPC."""
+        return {t["hash"] for t in self.chain.handed if t["name"] == name}
+
+    def slot_of(self, block):
+        return self.chain.time_of(block) // SLOT
+
+    def state(self, block):
+        """The state at `block`: the node's bond, ledger balance, tokens,
+        allowance, offers, period, last heartbeat's slot, ban's end, record
+        and live orders."""
+        s = dict(self.start, offers={i: dict(o) for i, o in self.start["offers"].items()}, period=None, beat=None,
+                 banned=0, record=dict(self.record), live=0, next=100)
+        happenings = [(t["block"], 0, t) for t in self.chain.mined if t["status"] == 1 and t["to"]]
+        happenings += [(e["block"], 1, e) for e in self.events]
+        for at, _, h in sorted(happenings, key=lambda x: (x[0], x[1])):
+            if at > block:
+                break
+            if "kind" in h:
+                self._event(s, h, at)
+            else:
+                self._mined(s, h, at)
+        return s
+
+    def _mined(self, s, t, at):
+        contract = self.chain.contracts[t["to"].lower()]
+        data = bytes.fromhex(t["data"][2:])
+        entry = contract.functions[data[:4]]
+        args = decode([collapse_if_tuple(i) for i in entry["inputs"]], data[4:])
+        name, when = t["name"], self.chain.time_of(at)
+        if name == "approve":
+            s["allowance"] = args[1]
+        elif name == "bond":
+            from_ledger = min(s["ledger"], args[0])
+            s["ledger"] -= from_ledger
+            s["tokens"] -= args[0] - from_ledger
+            s["allowance"] -= args[0] - from_ledger
+            s["bond"] += args[0]
+        elif name == "addDPRequestV2":
+            resources, tip, templates, _ = args
+            fields = dict(zip(standing.RESOURCE_FIELDS, resources))
+            s["offers"][s["next"]] = dict(status=standing.AVAILABLE, resources=node_record.word_of(fields), tip=tip,
+                                          templates=templates)
+            s["next"] += 1
+        elif name == "_cancelDPRequest":
+            self._cancel(s, args[0], at)
+        elif name == "announce":
+            s["period"] = dict(offer=args[0], start=when, to=0, reason=0, mask=args[1],
+                               ordinal=(s["period"]["ordinal"] + 1) if s["period"] else 0)
+            s["beat"] = when // SLOT
+        elif name == "pause":
+            s["period"].update(to=when, reason=matching.END_PAUSED)
+        elif name == "beat":
+            s["beat"] = when // SLOT
+
+    def _cancel(self, s, offer_id, at):
+        """An offer cancelled: the period open on it ends REMOVED."""
+        s["offers"][offer_id]["status"] = standing.CANCELED
+        p = s["period"]
+        if p is not None and p["to"] == 0 and p["offer"] == offer_id:
+            p.update(to=self.chain.time_of(at), reason=matching.END_REMOVED)
+
+    def _event(self, s, e, at):
+        kind = e["kind"]
+        if kind == "draw":
+            s["bond"] -= e["amount"]
+        elif kind == "drop":
+            for offer_id, o in list(s["offers"].items()):
+                if o["status"] == standing.AVAILABLE:
+                    self._cancel(s, offer_id, at)
+            s["bond"] -= e.get("amount", 0)
+        elif kind == "cancel":
+            self._cancel(s, e["offer"], at)
+        elif kind == "ban":
+            s["banned"] = e["until"]
+        elif kind == "record":
+            s["record"].update({k: v for k, v in e.items() if k not in ("kind", "block")})
+        elif kind == "book":
+            s["offers"][e["offer"]]["status"] = standing.BOOKED
+            s["live"] = 1
+        elif kind == "free":
+            s["offers"][e["offer"]]["status"] = standing.AVAILABLE
+            s["live"] = 0
+
+    def _answers(self):
+        chain = self.chain
+
+        def at(fn):
+            return lambda args, block: fn(self.state(block), args, block)
+
+        def standing_offers(s):
+            return [i for i, o in sorted(s["offers"].items()) if o["status"] != standing.CANCELED]
+
+        chain.answer(POX, "recordOf", at(lambda s, a, b: dict(s["record"], eventBlock=0, offerIds=standing_offers(s))))
+        chain.answer(POX, "offerOf", at(lambda s, a, b: {
+            "node": NODE, "resources": s["offers"][a[0]]["resources"], "tipPerCuHourWei": s["offers"][a[0]]["tip"],
+            "acceptsReservedOrders": False, "status": s["offers"][a[0]]["status"],
+            "templates": s["offers"][a[0]]["templates"]}))
+        chain.answer(POX, "bondOf", at(lambda s, a, b: {"amount": s["bond"], "unbonding": 0, "withdrawableAt": 0}))
+        chain.answer(POX, "endTerms", {"bondPerOffer": BOND_PER_OFFER, "noticeSeconds": 0, "judgingSeconds": 0,
+                                       "unbondSeconds": 0, "graceSeconds": 0})
+        chain.answer(POX, "balanceOfLedger", at(lambda s, a, b: s["ledger"]))
+        chain.answer(POX, "ordersOfNode", at(lambda s, a, b: {"liveOrders": s["live"], "found": False,
+                                                               "lastOrderId": 0}))
+        chain.answer(TOKEN, "allowance", at(lambda s, a, b: s["allowance"]))
+        chain.answer(TOKEN, "balanceOf", at(lambda s, a, b: s["tokens"]))
+        chain.answer(MATCHING, "slotSeconds", SLOT)
+        chain.answer(MATCHING, "parameterSetCount", lambda a, b: len(self.sets))
+        chain.answer(MATCHING, "parameterSet", lambda a, b: self.sets[a[0]]._asdict())
+        names = {keccak(text=n): TEMPLATE_BIT for n in NAMES}
+        chain.answer(MATCHING, "templateOf", lambda a, b: {
+            "word": (names[a[0]] | (1 << 8) | (1 << 48)) if a[0] in names else 0, "provider": ""})
+
+        def period(s, a, b):
+            p = s["period"]
+            if p is None:
+                return [0, 0]
+            offer = s["offers"].get(p["offer"], {})
+            fields = node_record.fields_of(offer.get("resources", 0))
+            words = period_words(matching.Period(p["ordinal"], p["start"], p["to"], 0, p["reason"], p["offer"],
+                                                 fields["cpu"], fields["memGB"], fields["storageGB"],
+                                                 fields["bandwidthMbps"], fields["gflops"], 2, p["mask"], 0, 0, 0))
+            return list(words)
+        chain.answer(MATCHING, "periodsOf", at(period))
+
+        def node_standing(s, a, b):
+            slot = self.chain.time_of(b) // SLOT
+            return {"score": 5000, "beatAgeSlots": NEVER if s["beat"] is None else slot - s["beat"],
+                    "bannedUntil": s["banned"]}
+        chain.answer(MATCHING, "nodeStanding", at(node_standing))
+        chain.answer(MATCHING, "beatCounts", at(lambda s, a, b: bool(standing_offers(s))
+                                                 and self.chain.time_of(b) >= s["banned"]))
+        chain.answer(MATCHING, "recordOf", {"beats": 0, "claims": 0, "lates": 0, "misses": 0, "failures": 0,
+                                            "pending": 0, "lastFailureSlot": 0})
+        chain.answer(MATCHING, "minimumOn", False)

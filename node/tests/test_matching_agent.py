@@ -1,7 +1,8 @@
 """etny-node.py on a network with PoX 2.0 matching (MATCHING-DESIGN.md
 section 7) and without it. __bind_matching binds a MatchingNode on the
 matching contract the PoX names. The tick of matching reads the parameter
-sets, sends the heartbeat and holds, and states no offer; an order's
+sets, ticks the standing where the handle holds one, sends the heartbeat
+and holds; an order's
 fetches keep the released sequence, and one whose content was not found is
 made again, the validators' nodes read again first, until fetchTrySeconds
 after the order's approval by the chain's time or the order's deadline,

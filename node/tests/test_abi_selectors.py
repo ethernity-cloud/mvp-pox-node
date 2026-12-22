@@ -4,8 +4,10 @@ calls and events of the agent are the release's: every function and event
 the sources call or scan, named in CALLS and EVENTS with the file they are
 bound under (each view of pox_client.VIEWS among them), is in that file at
 the signature the agent uses and carries its
-selector (an event its topic0) in spec/abi-selectors.json at that commit;
-a scan of the sources finds no call or event that the tables do not name;
+selector (an event its topic0) in spec/abi-selectors.json at that commit,
+and each call of the token, whose file abi-selectors.json does not cover, is
+in its file; a scan of the sources finds no call or event that the tables
+do not name;
 the functions, events and errors of each copied file that abi-selectors.json
 covers are exactly its entries of that file; the image registry's events
 and records etny-node.py binds in code are the registry file's; the
@@ -96,6 +98,10 @@ CALLS = {
         # record_step.RecordStep's sends.
         "setRecord(bytes,uint128,uint40,bytes)",
         "cancelRecord(address,uint8)",
+        # standing.Standing's sends.
+        "bond(uint256)",
+        "addDPRequestV2((uint16,uint16,uint16,uint16,uint16,uint16,uint32),uint256,uint16,bool)",
+        "_cancelDPRequest(uint256)",
     ],
     config.image_registry_abi_filepath: [
         "getLatestTrustedZoneImageCertPublicKey(string,string)",
@@ -133,6 +139,17 @@ CALLS = {
     config.approvals_abi_filepath: [
         "seats()",
         "registry()",
+    ],
+}
+
+# {ABI file abi-selectors.json does not cover: [signature the agent calls]}:
+# the token's approve of the PoX (standing.Standing) and pox_client.VIEWS of
+# the token.
+UNCOVERED_CALLS = {
+    config.erc20_abi_filepath: [
+        "approve(address,uint256)",
+        "allowance(address,address)",
+        "balanceOf(address)",
     ],
 }
 
@@ -226,11 +243,20 @@ def test_each_call_and_event_is_in_its_file_and_carries_its_spec_selector(path, 
     assert spec_values(kind).get(sig) == "0x" + value.hex(), f"abi-selectors.json lacks {sig}"
 
 
+@pytest.mark.parametrize("path,sig", [(path, sig) for path, sigs in UNCOVERED_CALLS.items() for sig in sigs],
+                         ids=[f"{Path(path).name}:{sig}" for path, sigs in UNCOVERED_CALLS.items() for sig in sigs])
+def test_each_call_of_a_file_the_specification_does_not_cover_is_in_its_file(path, sig):
+    spec = spec_json("abi-selectors.json")
+    assert COPIED_ABIS[path] not in spec["abis"]
+    assert keccak(text=sig)[:4] in selectors(Path(path), "function"), f"{Path(path).name} lacks {sig}"
+
+
 def test_every_view_of_the_client_is_a_call_of_its_contracts_file():
     files = {"pox": config.abi_filepath, "matching": config.matching_abi_filepath,
-             "broker": config.broker_abi_filepath}
+             "broker": config.broker_abi_filepath, "token": config.erc20_abi_filepath}
+    calls = {**CALLS, **UNCOVERED_CALLS}
     for name, contract in pox_client.VIEWS.items():
-        assert any(sig.partition("(")[0] == name for sig in CALLS[files[contract]]), name
+        assert any(sig.partition("(")[0] == name for sig in calls[files[contract]]), name
     logged = re.findall(r"_logs\('(\w+)', '(\w+)'", (NODE / "pox_client.py").read_text(encoding="utf-8"))
     assert logged
     for contract, event in logged:
@@ -238,7 +264,8 @@ def test_every_view_of_the_client_is_a_call_of_its_contracts_file():
 
 
 def test_a_scan_of_the_sources_finds_no_call_the_tables_do_not_name():
-    named = {sig.partition("(")[0] for table in (CALLS, EVENTS) for sigs in table.values() for sig in sigs}
+    named = {sig.partition("(")[0] for table in (CALLS, EVENTS, UNCOVERED_CALLS) for sigs in table.values()
+             for sig in sigs}
     named |= {function for _, function, _ in pox20.NAMED}
     named |= set(NOT_HELD) | {name for names in OTHER_CONTRACTS.values() for name in names}
     found = set()
