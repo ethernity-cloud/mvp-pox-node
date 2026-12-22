@@ -480,3 +480,72 @@ def test_a_ceiling_of_0_raises_no_send():
         rig.step()
     assert {t["price"] for t in rig.chain.handed} == {2_000_000}
     assert len(rig.queue.sends["row:4101:0"].versions) == 1
+
+
+# ------------------------------------------------------- the order of sends
+
+def out_keys(rig):
+    return [k for k, s in rig.queue.sends.items() if s.state == sends.OUT]
+
+
+def test_of_nine_sends_wanted_eight_go_out_and_the_ninth_when_one_is_mined():
+    rig = Rig()
+    for p in range(9):
+        rig.want(f"row:4101:{p}", rig.row(p), "row")
+    rig.step()
+    assert len(out_keys(rig)) == sends.MAX_OUT == 8 and state(rig, "row:4101:8") == sends.WAITING
+    rig.chain.mine()
+    rig.step()
+    assert state(rig, "row:4101:8") == sends.OUT and rig.queue.status("row:4101:8").nonce == 8
+    rig.chain.mine()
+    rig.step()
+    assert rig.nonces() == list(range(9))
+
+
+@pytest.mark.parametrize("block_gas, out", [(10_000_000, 2), (3_000_000, 1)])
+def test_rows_of_sixteen_first_records_take_half_a_blocks_gas_limit_and_one_alone_more(block_gas, out):
+    rig = Rig()
+    rig.chain.header_fields["all"] = {"gasLimit": hex(block_gas)}
+    figure = sends.table_figure(gas_table("bloxberg_testnet"), "row", records=[{"expectedVersion": 0}] * 16)
+    assert figure == 1_903_742
+    for p in range(3):
+        rig.want(f"row:4101:{p}", rig.row(p), "row", gas=sends.Table(figure))
+    rig.step()
+    assert out_keys(rig) == [f"row:4101:{p}" for p in range(out)]
+    assert rig.queue.sends["row:4101:0"].gas == figure
+    rig.chain.mine()
+    rig.step()
+    assert len(out_keys(rig)) == min(3 - out, out)
+
+
+def test_an_urgent_heartbeat_goes_first_then_the_rows_in_order_then_a_heartbeat_then_the_rest():
+    rig = Rig()
+    rig.want("pause:3", rig.matching.functions.pause(), "pause")
+    rig.want("beat:41550", rig.beat(), "beat")
+    rig.want("row:4101:0", rig.row(0), "row")
+    rig.want("row:4101:1", rig.row(1), "row")
+    rig.want("beat:41551", rig.beat(), "beat", urgent=True)
+    rig.step()
+    order = ["beat:41551", "row:4101:0", "row:4101:1", "beat:41550", "pause:3"]
+    assert [rig.queue.status(k).nonce for k in order] == [0, 1, 2, 3, 4]
+
+
+def test_a_heartbeat_waits_behind_the_rows_until_the_last_quarter_of_its_slot():
+    rig = Rig()
+    for p in range(8):
+        rig.want(f"row:4101:{p}", rig.row(p), "row")
+    rig.step()
+    rig.want("beat:41550", rig.beat(), "beat")
+    for p in range(8, 24):
+        rig.want(f"row:4101:{p}", rig.row(p), "row")
+    rig.chain.mine()
+    rig.step()
+    assert state(rig, "beat:41550") == sends.WAITING
+    assert out_keys(rig) == [f"row:4101:{p}" for p in range(8, 16)]
+    # Its tick in the last quarter of the slot marks it urgent: it goes
+    # before the rows waiting with it.
+    rig.want("beat:41550", rig.beat(), "beat", urgent=True)
+    rig.chain.mine()
+    rig.step()
+    assert rig.queue.status("beat:41550").nonce == 16 and rig.queue.status("row:4101:16").nonce == 17
+    assert state(rig, "row:4101:23") == sends.WAITING

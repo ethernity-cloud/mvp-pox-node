@@ -56,6 +56,10 @@ DEADLINE_KINDS = ('start', 'row', 'result')
 # nonce, its price doubled.
 STREAK_BLOCKS = 8
 FULL_BLOCKS_TO_RAISE = 2
+# The most sends out at once, and the share of the newest block's gas limit
+# their gas limits take together at most: half (one alone may take more).
+MAX_OUT = 8
+OUT_GAS_DIVISOR = 2
 
 # What a caller is answered: the send's state, its nonce and the hash of
 # its newest bytes once signed, the block it was mined in, its receipt
@@ -130,6 +134,17 @@ class _Send:
         send its caller marked urgent (a heartbeat in the last quarter of
         its slot)."""
         return self.urgent or self.kind in DEADLINE_KINDS
+
+    def rank(self):
+        """Its place among the waiting sends: an urgent one (a heartbeat in
+        the last quarter of its slot) first, then the starts, rows and
+        results, then a heartbeat, then the rest; each in the order it was
+        asked for."""
+        if self.urgent:
+            return 0, self.seq
+        if self.kind in DEADLINE_KINDS:
+            return 1, self.seq
+        return (2 if self.kind == 'beat' else 3), self.seq
 
     def limit(self, estimate):
         """Its gas limit at `estimate`: by its Table, by its rule (a callable
@@ -300,8 +315,11 @@ class Sends:
             send.note = f"a read failed ({e})"
 
     def _hand_waiting(self, head, count):
-        """Hands the waiting sends in the order they were asked for. Each is
-        priced (_price; one whose price stands above the ceiling waits; a
+        """Hands the waiting sends in their order (_Send.rank) while fewer
+        than MAX_OUT are out and their gas limits with those out stay within
+        the newest block's gas limit over OUT_GAS_DIVISOR (a send alone
+        takes any); the first that does not fit ends the pass's hands. Each
+        is priced (_price; one whose price stands above the ceiling waits; a
         send with a deadline starts at matching_rules.full_block_price over
         the full blocks up to `head`) and estimated: a refusal is its end,
         REFUSED, where no send is out; where one is, a send with a Table
@@ -310,8 +328,13 @@ class Sends:
         _Send.limit's, its nonce the higher of the wallet's count and the
         last one signed plus one."""
         with self.lock:
-            waiting = sorted((s for s in self.sends.values() if s.state == WAITING), key=lambda s: s.seq)
+            waiting = sorted((s for s in self.sends.values() if s.state == WAITING), key=_Send.rank)
         for send in waiting:
+            with self.lock:
+                out = [s for s in self.sends.values() if s.state == OUT]
+            if len(out) >= MAX_OUT:
+                send.note = f"{len(out)} sends are out"
+                return
             try:
                 fields = self._price(send, head)
                 if fields is not None and send.deadline():
@@ -337,6 +360,16 @@ class Sends:
             except Exception as e:
                 send.note = f"its estimate was not read ({e})"
                 return
+            if out:
+                try:
+                    bound = self.header(head)[1] // OUT_GAS_DIVISOR
+                except Exception as e:
+                    send.note = f"the header of block {head} was not read ({e})"
+                    return
+                if sum(s.gas for s in out) + send.gas > bound:
+                    send.note = (f"its gas limit {send.gas} with the {len(out)} sends out passes {bound}, half the "
+                                 f"gas limit of block {head}")
+                    return
             nonce = max(int(count), self.floor)
             try:
                 raw, tx_hash = self._sign(send, nonce, fields)
