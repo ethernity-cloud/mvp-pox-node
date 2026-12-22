@@ -299,11 +299,10 @@ def held_registry_image(pull_seconds=REGISTRY_PULL_SECONDS):
     again. An ID read anew is kept, written to REGISTRY_ID_FILE and tagged
     REGISTRY_HOLDER by that ID. One log line says when docker comes to hold
     the image and when it comes not to, with the last line the pull printed:
-    while it does not, no order is placed or approved on any network and no
-    integration test is started. The agent's start makes the first check;
-    one is made before every placement, every approval of a reserved order
-    and every integration test. The state is read and written under
-    registry_image_lock, which no pull holds."""
+    while it does not, no integration test or probe is started. The agent's
+    start makes the first check; one is made before every integration test,
+    every probe and every start of an order's enclaves. The state is read
+    and written under registry_image_lock, which no pull holds."""
     with registry_image_lock:
         kept = registry_image['id'] or kept_registry_image_id()
         found = kept if kept is not None and run_subprocess_bounded(
@@ -1195,9 +1194,9 @@ class EtnyPoXNode:
     def __replicate_protocol_results(self, scan_limit=None):
         """Pin the result CIDs of recent protocol-contract orders.
 
-        Every completed order has a result recorded on-chain by
-        _addResultToOrder in the form 'v<n>:<transaction_hex>:<result_cid>'
-        (_getResultFromOrder). The result lives on IPFS at result_cid; one
+        Every completed order has a result recorded on-chain in the form
+        'v<n>:<transaction_hex>:<result_cid>' (_getResultFromOrder). The
+        result lives on IPFS at result_cid; one
         pinned only by the producing node disappears with that node, so recent
         result CIDs are replicated here.
 
@@ -5325,7 +5324,7 @@ class EtnyPoXNode:
         """Whether this handle stops: the platform runs the -unsafe
         trustedzones alone (platform_is_unsafe_only) and none of this
         network's trustedzones is an -unsafe one. A stopped handle runs no
-        tick of matching or of the broker and no integration test until the
+        tick of matching and no integration test until the
         decision is made again (restart_unsafe_only_decision at the daily
         restart, which sets the network's stop). The stop is
         logged once per handle; a replication-only handle never stops."""
@@ -5338,8 +5337,8 @@ class EtnyPoXNode:
         if not self.__unsafe_only_stop_logged:
             self.__unsafe_only_stop_logged = True
             self.logger.warning("The platform runs the -unsafe trustedzones alone and this network has none: no "
-                                "heartbeat, broker work or integration test on it until the agent's next start or "
-                                "scheduler restart")
+                                "heartbeat or integration test on it until the agent's next start or scheduler "
+                                "restart")
         return True
 
     def __log_runnable_trustedzones(self):

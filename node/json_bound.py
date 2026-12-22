@@ -1,7 +1,5 @@
 """The reader of the JSON the agent takes from an image tree's manifests
-(scone_image._manifest), from objects of an enclave's bucket (an order's
-session output's commits, etny-node.py __session_staged_outputs; an
-order's staged authorization, gas_ledger.parse_authorization; an
+(scone_image._manifest), from an object of an enclave's bucket (an
 integration test's capability time statements,
 capability.parse_capability_time_etny), from the pin cache's file
 (utils.ListCacheWithTimestamp, by `load`), and from the answers of a CAS's
@@ -25,11 +23,9 @@ A text that nests deeper is refused before it is parsed.
 
 Each text but the pin cache's file reaches `loads` bounded in bytes by its
 caller: an image tree's manifest at most scone_image.MANIFEST_MAX_BYTES (1
-MiB); a session output's commits, a staged authorization and a capability's
-time statements as read from their bucket up to their objects' bounds
-(utils.SESSION_OUTPUT_COMMITS_MAX_BYTES, 32,768;
-AUTHORIZATION_OBJECT_MAX_BYTES, 1,024; CAPABILITY_TIME_OBJECT_MAX_BYTES,
-1,024); a CAS's answer at most cas_resolver.CAS_IDENTITY_MAX_BYTES (65,536)
+MiB); a capability's time statements as read from their bucket up to
+their object's bound (utils.CAPABILITY_TIME_OBJECT_MAX_BYTES, 1,024); a
+CAS's answer at most cas_resolver.CAS_IDENTITY_MAX_BYTES (65,536)
 within the resolver's probe time-out, and ipinfo.io's at most
 utils.NODE_GEO_MAX_BYTES (16,384) within utils.NODE_GEO_SECONDS (10), each
 read by load_answer."""

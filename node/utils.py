@@ -1049,8 +1049,8 @@ class DeadlinePassed(BaseException):
     value) before it ended: the step is not begun, or it is ended there. It
     derives from BaseException, so that no `except Exception` of a step it
     crosses (a fetch's attempt, a call of the object store) takes it for the
-    step's own failure; the order's run closes the order where it catches
-    it. str() names the step."""
+    step's own failure; the order's run ends where it catches it. str()
+    names the step."""
 
 
 def time_left(deadline, step):

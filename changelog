@@ -5,14 +5,17 @@ the PoX 2.0 networks alone: polygon_amoy_pox20, bloxberg_testnet_pox20,
   another word is passed over with one line
 a handle binds a PoX whose VERSION() answers "2.0" and the six contracts it
   names; any other answer is logged once, nothing is sent on the network and
-  its PoX is read again every 10 minutes
-no DP request is added, refreshed or cancelled and no order placed; the idle
-  loop ticks matching, which states no offer, and the broker
-no network's thread waits for the task slot or another network's order: the
-  daily restart starts each network again by itself
+  its PoX is read again every 10 minutes; no DP request is added, refreshed or
+  cancelled and no order placed; the idle loop ticks matching, which states no
+  offer; an order's run sends nothing and logs each of its ends in one line;
+  SIGHUP ends the agent; no network's thread waits for the task slot or
+  another network's order: the daily restart starts each network again by itself
+the state in node/<network>/, orders/ with it, is removed when contract.txt
+  names another PoX; the pin cache and the records of the enclave images stay
 HEARTBEAT_CONTRACT_ADDRESS, TASK_EXECUTION_PRICE, NETWORK_FEE, ENCLAVE_FEE,
-  REWARD_TYPE, ESR_RELAY_GAS_BUDGET_WEI and --price are no settings of this
-  release; a gas price cap of 0 bounds nothing
+  REWARD_TYPE, ESR_RELAY_GAS_BUDGET_WEI, DO_REQUEST_SCAN_REQUESTS, --price,
+  IPFS_INTAKE_UNSIGNED_PER_REQUEST, IPFS_INTAKE_MAX_ROWS and --handover are no
+  settings of this release; a gas price cap of 0 bounds nothing
 the settings of PoX 2.0 matching, each <NETWORK>_<SETTING>: PAYOUT_ADDRESS
   (none), CLAIM_AHEAD_BLOCKS (networks.ini 2 on the bloxberg testnet pair,
   else 0), CLAIM_SPREAD_NODES (8), CLAIM_STAND_LIMIT (2), CLAIM_HOLD_BACK

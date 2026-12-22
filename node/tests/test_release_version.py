@@ -33,17 +33,21 @@ def test_the_changelog_opens_with_the_release():
     assert top == "4.0.0"
 
 
-def test_the_400_entry_names_the_networks_the_binding_the_idle_loop_and_the_settings():
+def test_the_400_entry_names_the_networks_the_binding_the_idle_loop_the_run_the_state_and_the_settings():
     text = " ".join(dict(entries())["4.0.0"].split())
-    assert len(dict(entries())["4.0.0"].splitlines()) <= 24
+    assert len(dict(entries())["4.0.0"].splitlines()) <= 25
     for item in ("polygon_amoy_pox20", "bloxberg_testnet_pox20", "litvm_liteforge_pox20", "their -unsafe twins",
                  "on none of which networks.ini names a PoX", "pox20, auto, all, testnet and no --network",
                  "another word is passed over with one line", 'a handle binds a PoX whose VERSION() answers "2.0"',
                  "its PoX is read again every 10 minutes", "no DP request is added, refreshed or cancelled",
-                 "ticks matching, which states no offer", "waits for the task slot or another network's order",
-                 "the daily restart starts each network again by itself", "HEARTBEAT_CONTRACT_ADDRESS",
+                 "ticks matching, which states no offer", "an order's run sends nothing and logs each of its ends "
+                 "in one line", "SIGHUP ends the agent", "waits for the task slot or another network's order",
+                 "the daily restart starts each network again by itself",
+                 "the state in node/<network>/, orders/ with it, is removed when contract.txt names another PoX",
+                 "the pin cache and the records of the enclave images stay", "HEARTBEAT_CONTRACT_ADDRESS",
                  "TASK_EXECUTION_PRICE", "NETWORK_FEE", "ENCLAVE_FEE", "REWARD_TYPE", "ESR_RELAY_GAS_BUDGET_WEI",
-                 "--price", "a gas price cap of 0 bounds nothing", "PAYOUT_ADDRESS (none)",
+                 "DO_REQUEST_SCAN_REQUESTS", "IPFS_INTAKE_UNSIGNED_PER_REQUEST", "IPFS_INTAKE_MAX_ROWS",
+                 "--handover", "--price", "a gas price cap of 0 bounds nothing", "PAYOUT_ADDRESS (none)",
                  "CLAIM_AHEAD_BLOCKS (networks.ini 2 on the bloxberg testnet pair, else 0)", "CLAIM_SPREAD_NODES (8)",
                  "CLAIM_STAND_LIMIT (2)", "CLAIM_HOLD_BACK (false)", "CLAIM_MARKED_IMAGES (false)",
                  "TIP_KEEP_PERCENT (10)", "FEE_CEILING_PAUSE_PERCENT (80)", "MINIMUM_SCORE_HOLD (true)",

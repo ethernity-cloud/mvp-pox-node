@@ -380,8 +380,8 @@ def test_on_an_unsafe_only_platform_a_network_without_its_twin_stops_and_logs_it
     alone = bare(agent, selected["polygon_amoy_pox20"])
     for _ in range(3):
         assert alone._EtnyPoXNode__stopped_on_unsafe_only_platform()
-    line = ("The platform runs the -unsafe trustedzones alone and this network has none: no heartbeat, broker work "
-            "or integration test on it until the agent's next start or scheduler restart")
+    line = ("The platform runs the -unsafe trustedzones alone and this network has none: no heartbeat or "
+            "integration test on it until the agent's next start or scheduler restart")
     assert caplog.messages.count(line) == len(stopped) + 1
     assert not bare(agent, selected["polygon_amoy_pox20"],
                     replication_only=True)._EtnyPoXNode__stopped_on_unsafe_only_platform()
