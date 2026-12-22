@@ -56,9 +56,10 @@ def reads(net, name, *args):
 
 
 def taken(net, passes=1, holding=()):
-    """The requests the passes took up, each once, in order."""
+    """The requests the passes took up, each once, in order (passes alone,
+    which place nothing)."""
     found = []
-    for result in net.run(passes, holding):
+    for result in net.passes(passes, holding):
         for request_id in (result.taken if result is not None else []):
             if request_id not in found:
                 found.append(request_id)
@@ -394,7 +395,7 @@ def test_the_agent_binds_the_placement_and_its_idle_loop_ticks_it_with_the_reaso
     assert bound.images.tree_held.__name__ == "__placement_tree_held"
     assert isinstance(bound, placement.Placement)
     assert bound.node == NODE.lower() and bound.client == "client" and bound.sender == "sender"
-    assert bound.pox_address == POX and bound.file.path == str(tmp_path / "placement.json") and bound.file.pox == POX
+    assert bound.pox.address == POX and bound.file.path == str(tmp_path / "placement.json") and bound.file.pox == POX
     assert bound.max_age == DAY and bound.logs_chunk == 3000 and bound.registry == "registry"
     assert bound.offer() == "the offer" and bound.params(5) == "set"
     # The trustedzone: of this network with no passed test not now, of

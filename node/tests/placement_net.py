@@ -3,15 +3,19 @@ node's placement: the PoX, whose views answer the state its DO requests,
 the node's offer and the orders stand in at a block, and whose placement by
 eth_call answers as _checkPlacement and _matchPrice decide, in their order;
 the test's events (a request added, cancelled or its bid raised, another
-node's placement, the data owner's approval and reject) make that state,
-each in its block. The reads are the release's (pox_client.PoxClient) and
-the node's last sends mined are a real queue's (sends.Sends)."""
+node's placement, the data owner's approval and reject, an order's close)
+and the node's own transactions mined (_placeOrder, rejectOrder, each
+taken or reverted as the PoX would, with its _orderPlacedEV in its receipt
+and its OrderRejected log) make that state, each in its block. The reads
+are the release's (pox_client.PoxClient) and the node's sends go through a
+real queue (sends.Sends)."""
 import copy
 import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
 
+from eth_abi import decode
 from eth_account import Account
 from eth_utils import keccak
 from web3 import Web3
@@ -60,6 +64,7 @@ ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("
 # it keeps, as a process that starts holds none.
 CLIENT = pox_client.PoxClient(W3, POX, NAMED, ABIS)
 REGISTRY_CONTRACT = W3.eth.contract(address=Web3.to_checksum_address(REGISTRY), abi=abi_of("registry"))
+POX_CONTRACT = W3.eth.contract(address=Web3.to_checksum_address(POX), abi=ABIS["pox"])
 # The texts of _checkPlacement's and _matchPrice's refusals, in their order.
 RESOURCES = ("cpu core number exceeded", "memory size exceeded", "storage size exceeded", "bandwidth size exceeded")
 
@@ -88,6 +93,25 @@ class Held:
 
     def state(self, tree, compose):
         return placement.HELD, None
+
+
+class Slot:
+    """The task slot of the process: its holder, None while it is free."""
+
+    def __init__(self):
+        self.holder = None
+
+    def of(self, name):
+        def take():
+            if self.holder is not None and self.holder != name:
+                return False
+            self.holder = name
+            return True
+
+        def free():
+            if self.holder == name:
+                self.holder = None
+        return SimpleNamespace(take=take, free=free)
 
 
 def request(**values):
@@ -130,6 +154,13 @@ class Net:
         self.trustedzone = lambda metadata1: None
         # The node's images: every image held unless a test gives its own.
         self.held = Held()
+        # The task slot, the runs of the orders approved ((order, strings)),
+        # whether a receipt carries its _orderPlacedEV.
+        self.slot = Slot()
+        self.runs = []
+        self.receipt_events = True
+        self.chain.outcome = self._outcome
+        self.chain.included = self._included
         self._answers()
         self.clock = Clock()
         self.queue = sends.Sends(CHAIN_ID, NODE, LOG, self.clock)
@@ -140,10 +171,17 @@ class Net:
         self.placement = self.new_placement()
 
     def new_placement(self):
-        return placement.Placement(NODE, self.client, self.sender, POX,
+        return placement.Placement(NODE, self.client, self.sender, POX_CONTRACT,
                                    placement.PlacementFile(self.folder / "placement.json", POX), LOG, DAY, 9000,
                                    lambda: self.offer, lambda t: self.params,
-                                   lambda metadata1: self.trustedzone(metadata1), REGISTRY_CONTRACT, self.held)
+                                   lambda metadata1: self.trustedzone(metadata1), REGISTRY_CONTRACT, self.held,
+                                   self.slot.of("this network"), self.run)
+
+    def run(self, order_id, strings):
+        """The run of an approved order: recorded, and the order CLOSED in
+        the next block."""
+        self.runs.append((order_id, strings))
+        self.at("close", order=order_id)
 
     def restart(self):
         """The process ended and started again: a new queue taking up its
@@ -151,6 +189,7 @@ class Net:
         files."""
         self.queue._keep_file()
         CLIENT.strings.clear()
+        self.slot = Slot()
         self.queue = sends.Sends(CHAIN_ID, NODE, LOG, self.clock)
         self.queue.take_up(str(self.folder / "sends.json"))
         self.queue.attach(W3, ACCOUNT, NETWORK_PRICE)
@@ -167,8 +206,19 @@ class Net:
         self.clock.t += sends.PASS_SECONDS + 1
         return found
 
-    def run(self, passes, holding=()):
-        return [self.tick(holding) for _ in range(passes)]
+    def ticks(self, count, holding=()):
+        return [self.tick(holding) for _ in range(count)]
+
+    def passes(self, count, holding=()):
+        """`count` passes alone (Placement.pass_, which places nothing), each
+        followed by the queue's step and a block."""
+        found = []
+        for _ in range(count):
+            found.append(self.placement.pass_(placing=not holding))
+            self.queue.step()
+            self.chain.mine()
+            self.clock.t += sends.PASS_SECONDS + 1
+        return found
 
     def jump(self, seconds):
         self.chain.jumps.append((self.chain.head, seconds))
@@ -200,17 +250,77 @@ class Net:
 
     # ----------------------------------------------------------- the state
 
-    def state(self, block):
+    def state(self, block, ranks=3):
         """The state at `block`: the requests, the node's offer (status and
-        live orders), the orders and the node's record."""
+        live orders), the orders and the node's record. In a block the
+        events `before` come first (0), then the node's transactions mined
+        (1), then the other events (2); `ranks` leaves out those of `block`
+        from that rank on."""
         s = dict(requests={}, orders={}, offer=dict(status=self.start["offer_status"], live=0),
                  record=self.start["record"])
         happenings = [(e["block"], 0 if e["before"] else 2, i, e) for i, e in enumerate(self.events)]
-        for at, _, _, e in sorted(happenings, key=lambda x: x[:3]):
-            if at > block:
+        happenings += [(t["block"], 1, i, t) for i, t in enumerate(self.chain.mined)
+                       if t["status"] == 1 and str(t["to"]).lower() == POX.lower()]
+        for at, rank, _, h in sorted(happenings, key=lambda x: x[:3]):
+            if at > block or (at == block and rank >= ranks):
                 break
-            self._event(s, e, at)
+            if "kind" in h:
+                self._event(s, h, at)
+            else:
+                self._mined(s, h, at)
         return s
+
+    def _mined(self, s, t, at):
+        name, args = self._call_of(t)
+        if name == "_placeOrder":
+            self._placed(s, len(s["orders"]), args[0], NODE, args[1], self.chain.time_of(at))
+        elif name == "rejectOrder":
+            self._reject(s, args[0])
+
+    @staticmethod
+    def _call_of(t):
+        data = bytes.fromhex(t["data"][2:])
+        fn = POX_CONTRACT.get_function_by_selector(data[:4])
+        return fn.fn_name, decode([i["type"] for i in fn.abi["inputs"]], data[4:])
+
+    def _outcome(self, t):
+        """The status of the node's transaction `t` mined in the head block,
+        on the state before it."""
+        if str(t["to"]).lower() != POX.lower():
+            return 1
+        refused = self._refused(t["name"], self._call_of(t)[1], self.state(self.chain.head, ranks=2),
+                                self.chain.time_of(self.chain.head))
+        return 0 if refused is not None else 1
+
+    def _refused(self, name, args, s, when):
+        """The refusal of the node's send `name` with `args` on the state `s`
+        at time `when`; None where the PoX takes it."""
+        if name == "_placeOrder":
+            return self.refusal(s, args[0], NODE, when)
+        if name == "rejectOrder":
+            o = s["orders"].get(args[0])
+            if o is None:
+                return Revert(None)
+            if when < o["placed"] + o["timeout"]:
+                return Revert("order not yet rejectable")
+            if o["status"] != placement.ORDER_OPEN:
+                return Revert("order must be open")
+        return None
+
+    def _included(self, t):
+        """The logs of the node's transaction `t` included: its
+        _orderPlacedEV in its receipt, its OrderRejected."""
+        if t["status"] != 1 or str(t["to"]).lower() != POX.lower():
+            return
+        name, args = self._call_of(t)
+        if name == "_placeOrder" and self.receipt_events:
+            order_id = len(self.state(t["block"])["orders"]) - 1
+            log = self.chain.emit(POX, "_orderPlacedEV", t["block"], _orderNumber=order_id, _doRequestId=args[0],
+                                  _dpRequestId=args[1])
+            self.chain.receipt_logs[t["hash"]] = [log]
+        if name == "rejectOrder":
+            request_id = self.state(t["block"])["orders"][args[0]]["request"]
+            self.chain.emit(POX, "OrderRejected", t["block"], orderId=args[0], doRequestId=request_id)
 
     def _event(self, s, e, at):
         kind, when = e["kind"], self.chain.time_of(at)
@@ -351,3 +461,18 @@ class Net:
             return {"downer": s["requests"][o["request"]]["owner"], "dproc": o["node"], "doRequest": o["request"],
                     "dpRequest": o["offer"], "status": o["status"]}
         chain.answer(POX, "_getOrder", at(order))
+
+        def own(s):
+            return [i for i, o in sorted(s["orders"].items()) if o["node"].lower() == NODE.lower()]
+
+        chain.answer(POX, "ordersOfNode", at(lambda s, a, b: {
+            "liveOrders": sum(1 for i in own(s) if s["orders"][i]["status"] in (placement.ORDER_OPEN,
+                                                                                placement.ORDER_PROCESSING)),
+            "found": bool(own(s)), "lastOrderId": own(s)[-1] if own(s) else 0}))
+        chain.answer(POX, "orderPlacedAt", at(lambda s, a, b: s["orders"][a[0]]["placed"]))
+        chain.answer(POX, "orderDeclared", at(lambda s, a, b: {"commits": 0, "newKeys": 0,
+                                                              "startTimeoutSeconds": s["orders"][a[0]]["timeout"]}))
+        pox = chain.contracts[POX.lower()]
+        for name in ("_placeOrder", "rejectOrder"):
+            pox.estimates[name] = (lambda args, name=name: self._refused(
+                name, args, self.state(chain.rpc_head), chain.time_of(chain.rpc_head)) or 300_000)

@@ -22,7 +22,8 @@ blocks, each taking from the pool every sender's transactions from its
 count on, in order of nonce, with the status `outcome(transaction)` gives
 (1 unless a test sets it); a wallet's count at a block is the number of its
 transactions mined at or below it; a receipt is answered once its block is
-at or below the RPC's head. `estimates` of a contract answer
+at or below the RPC's head, with the logs a test gives it, and a test can
+follow each transaction included (`included`). `estimates` of a contract answer
 eth_estimateGas by the function's name: a figure, Revert, CustomError or a
 callable of the arguments giving one."""
 import json
@@ -128,6 +129,11 @@ class Chain(BaseProvider):
         self.handed = []
         self.outcome = lambda transaction: 1
         self.refuse_sends = None
+        # A transaction included in a block is given to `included`; a
+        # receipt carries the logs `receipt_logs` holds by its hash, each as
+        # emit gives it.
+        self.included = lambda transaction: None
+        self.receipt_logs = {}
 
     # ------------------------------------------------------- what a test sets
 
@@ -146,7 +152,7 @@ class Chain(BaseProvider):
 
     def emit(self, address, event, block, **arguments):
         """A log of `event` of the contract at `address` in `block`, of the
-        arguments by name."""
+        arguments by name; returns it."""
         contract = self.contracts[address.lower()]
         entry = contract.events[event]
         topics = ["0x" + keccak(text=signature(entry)).hex()]
@@ -161,6 +167,7 @@ class Chain(BaseProvider):
         self.logs.append({"address": contract.address, "topics": topics,
                           "data": "0x" + encode(data_types, data_values).hex(), "blockNumber": int(block),
                           "logIndex": len(self.logs)})
+        return self.logs[-1]
 
     def time_of(self, number):
         return self.times.get(number, self.start_time + number * self.block_seconds)
@@ -208,6 +215,7 @@ class Chain(BaseProvider):
         self.pool.pop((transaction["from"], transaction["nonce"]), None)
         self.mined.append(transaction)
         self.receipts[transaction["hash"]] = transaction
+        self.included(transaction)
 
     @property
     def rpc_head(self):
@@ -327,12 +335,16 @@ class Chain(BaseProvider):
             if any(want is not None and (i >= len(log["topics"]) or log["topics"][i] != want)
                    for i, want in enumerate(topics)):
                 continue
-            found.append({"address": log["address"], "topics": log["topics"], "data": log["data"],
-                          "blockNumber": hex(log["blockNumber"]),
-                          "blockHash": "0x" + keccak(log["blockNumber"].to_bytes(32, "big")).hex(),
-                          "transactionHash": "0x" + keccak(log["logIndex"].to_bytes(32, "big")).hex(),
-                          "transactionIndex": "0x0", "logIndex": hex(log["logIndex"]), "removed": False})
+            found.append(self._log_answer(log))
         return self._result(found)
+
+    @staticmethod
+    def _log_answer(log):
+        return {"address": log["address"], "topics": log["topics"], "data": log["data"],
+                "blockNumber": hex(log["blockNumber"]),
+                "blockHash": "0x" + keccak(log["blockNumber"].to_bytes(32, "big")).hex(),
+                "transactionHash": "0x" + keccak(log["logIndex"].to_bytes(32, "big")).hex(),
+                "transactionIndex": "0x0", "logIndex": hex(log["logIndex"]), "removed": False}
 
     def _receipt(self, tx_hash):
         transaction = self.receipts.get(str(tx_hash).lower())
@@ -342,7 +354,8 @@ class Chain(BaseProvider):
                 "blockHash": "0x" + keccak(transaction["block"].to_bytes(32, "big")).hex(),
                 "blockNumber": hex(transaction["block"]), "from": transaction["from"], "to": transaction["to"],
                 "cumulativeGasUsed": hex(transaction["gas"]), "gasUsed": hex(transaction["gas"]),
-                "effectiveGasPrice": hex(transaction["price"]), "contractAddress": None, "logs": [],
+                "effectiveGasPrice": hex(transaction["price"]), "contractAddress": None,
+                "logs": [self._log_answer(log) for log in self.receipt_logs.get(transaction["hash"], [])],
                 "logsBloom": "0x" + "00" * 256, "status": hex(transaction["status"]), "type": "0x0"}
 
     def _send(self, raw_text):

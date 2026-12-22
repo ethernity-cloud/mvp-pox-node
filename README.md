@@ -332,7 +332,7 @@ Each network runs on a thread of its own, whose idle loop makes a pass every blo
 
 The registry an order's images are pulled from runs from the image ID of `registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373`, which the agent also names `etny-agent-registry:<that digest>`. The agent keeps the image's ID in `node/registry-image.id` and asks docker by that ID first at a process start. Where an order's images are pulled, the agent runs the registry container from that ID on `localhost:5000` and pulls once the registry answers `GET /v2/` there with status 200, asked every 0.1 s (each request at most 2 s, through no proxy) for at most 30 s after `docker run` and within the start's deadline; the log line `Pulling the enclave images of <tree> from the registry, which answered <seconds> s after its start` gives the wait, and no answer by then ends the start with `the docker registry did not start - it did not answer GET /v2/ within 30 s`. A `docker pull` that exits other than 0 is logged and run once more 2 s later; the second failure ends the start with its error, and a pull ended at its time limit is not run again. The agent makes sure docker holds the registry image at its start and before it starts an integration test; while docker does not, it pulls it from Docker Hub at most once every 900 s and for at most 600 s, outside the lock of its state, holds each due test back for 60 s at a time, and logs each change of that state once with the last line the pull printed. No text of a request is quoted into a result or a log line beyond 64 characters.
 
-No road of this line places, approves or takes up an order: the run below is reached by none. The run (`process_order`) reads the order and its request, fetches the order's files, prepares its bucket, starts its enclave environment, waits for the enclaves and removes the environment; it sends nothing to the chain and pins no result. Each of its ends is one line at ERROR: `Refusing order <id>: <reason>` for a refusal, `Order <id>: its files were not fetched from IPFS`, `Order <id>: Task execution failed, <what>` or `Order <id>: Task execution timed out`; an execution that finished is logged as one whose `transaction.txt` and `result.txt` are read.
+The run below is reached by an order the node placed once it is approved (section "The placement"); no road of this line takes up a running order. The run (`process_order`) reads the order and its request, fetches the order's files, prepares its bucket, starts its enclave environment, waits for the enclaves and removes the environment; it sends nothing to the chain and pins no result. Each of its ends is one line at ERROR: `Refusing order <id>: <reason>` for a refusal, `Order <id>: its files were not fetched from IPFS`, `Order <id>: Task execution failed, <what>` or `Order <id>: Task execution timed out`; an execution that finished is logged as one whose `transaction.txt` and `result.txt` are read.
 
 An order is run only where the strings its DO request names for the image tree, the compose and the challenge (its image metadata, exactly six fields beginning `v3`), the code and the input, where it names one, are CIDs in canonical text of at most 128 characters; the run of an order of another request ends with a refusal before anything is fetched. Nothing of these fields is trimmed, and the code and the input metadata each need a field 1.
 
@@ -537,8 +537,9 @@ the agent ticks the node's standing there as below.
   it; a start of the service does) the node takes no order there, its
   AVAILABLE offer is cancelled, a BOOKED one once its order ends (paused
   before where others place on it), its heartbeats go on while an offer
-  stands, and nothing else is sent; its bond stays posted. The tick claims or
-  places no request.
+  stands, and nothing else is sent; its bond stays posted. The standing's
+  tick claims or places no request; the placement places (section "The
+  placement"), and claims none.
 - The tick reads PoxMatching's
   parameter sets (all of them where their count changed, the last one again
   while it is not in force yet) and sends one heartbeat per slot of
@@ -651,6 +652,29 @@ not. The line a node needs is therefore one that fetches an image tree by
 its size ahead of the placement, and, within the start time-out after an
 order's approval, the order's challenge, its code and its input, the code
 and the input each up to the parameter set's `fileMaxBytes`.
+
+The node places one order at a time, the first request the pass took up,
+and none while a reason to take no order stands: the task slot is tried,
+not waited for, and held from the placement to the order's end;
+`_placeOrder` goes through the wallet's queue of sends (section "The
+wallet's sends"), the placement written to `placement.json` before its send
+is asked for; the order's id comes from its receipt's `_orderPlacedEV`, else
+from the node's last order (`ordersOfNode`) read at or past its block. A
+placement that ends unmined (a lost race among them) decides its request's
+kind by the request's status and the refusal, as above, and frees the slot.
+The OPEN order is looked at each tick, its status read at the newest block:
+from `orderPlacedAt` plus `orderDeclared`'s `startTimeoutSeconds`, by the
+newest block's time, the node sends `rejectOrder`; whatever that send's end
+(`order must be open` where the approval came first), the order's own status
+decides: PROCESSING runs (`process_order` with the request's strings) and
+frees the slot after the run, CANCELED makes its request out for good and
+frees the slot. A request pinned to this node is approved by its placement.
+The order held stands in `placement.json`, and at the process's start an
+OPEN order of the node, named there or the node's last order the chain
+shows, takes the slot by the same clock. A placement and a reject that ends
+unapproved cost the node its gas: a node that loses a race to another node
+pays the reverted placement, and an order its data owner never approves
+holds the node until its start time-out.
 
 A refusal of that `eth_call` is decided by the request's own status at the
 same block first: a CANCELED request is out for good and a BOOKED one waits

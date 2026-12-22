@@ -97,8 +97,9 @@ CALLS = {
         "settlementOutcome(uint256)",
         "gasTableCount()",
         "gasTableOf(uint256)",
-        # pox_client.SIMULATED.
+        # pox_client.SIMULATED and placement.Placement's sends.
         "_placeOrder(uint256,uint256)",
+        "rejectOrder(uint256)",
         # record_step.RecordStep's sends.
         "setRecord(bytes,uint128,uint40,bytes)",
         "cancelRecord(address,uint8)",
@@ -159,7 +160,8 @@ UNCOVERED_CALLS = {
 
 # {ABI file: [event signature the agent scans]}
 EVENTS = {
-    config.abi_filepath: ["DORequestData(uint256,string,string,string,string)", "OrderRejected(uint256,uint256)"],
+    config.abi_filepath: ["DORequestData(uint256,string,string,string,string)", "OrderRejected(uint256,uint256)",
+                          "_orderPlacedEV(uint256,uint256,uint256)"],
     config.broker_abi_filepath: ["TemplateLogged(uint256,uint16,bytes32,string,string,string)"],
     config.esr_abi_filepath: ["StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)"],
     config.image_registry_abi_filepath: ["ImageRegistered(string,string,string,address,string)",

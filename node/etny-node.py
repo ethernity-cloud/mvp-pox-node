@@ -4320,18 +4320,32 @@ class EtnyPoXNode:
         folder, the network's do_request_max_age_seconds and
         logs_chunk_blocks, the offer the standing keeps, the parameter set in
         force of the matching standing, the trustedzones the node runs
-        (__placement_trustedzone), the image registry and the network's
-        images (placement.images_of), which fetch and read through this
-        handle."""
+        (__placement_trustedzone), the image registry, the network's images
+        (placement.images_of), which fetch and read through this handle, the
+        task slot of the network (try_acquire_task_slot, release_task_slot)
+        and the run of an approved order (__placement_run)."""
         network = self.__network_config
         images = placement.images_of(self.__network, self.logger)
         images.attach(self.__placement_fetch_compose, self.__placement_compose, self.__placement_fetch_tree,
                       self.__placement_tree_held)
+        name = self.__network
+        slot = SimpleNamespace(take=lambda: try_acquire_task_slot(name), free=lambda: release_task_slot(name))
         return placement.Placement(
-            self.__address, self.__pox_client, self.__sender, self.__etny.address,
+            self.__address, self.__pox_client, self.__sender, self.__etny,
             placement.PlacementFile(self.cache_config.placement_filepath, network.contract_address), self.logger,
             network.do_request_max_age_seconds, network.logs_chunk_blocks, lambda: self.__standing.offer,
-            self.__matching.params, self.__placement_trustedzone, self.__image_registry, images)
+            self.__matching.params, self.__placement_trustedzone, self.__image_registry, images, slot,
+            self.__placement_run)
+
+    def __placement_run(self, order_id, strings):
+        """The run of the approved order `order_id` of the request whose
+        strings are `strings` (process_order); a run that raises is logged
+        and its enclave environment removed."""
+        try:
+            self.process_order(order_id, strings)
+        except Exception as e:
+            self.logger.error(f"Order {order_id}: its run raised ({e})")
+            self.__enclave_environment_down()
 
     def __placement_fetch_compose(self, cid, deadline):
         """Fetches the compose `cid` as a file under the network's base path

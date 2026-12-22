@@ -38,6 +38,18 @@ request out for good; then the placement's eth_call, which answers for the
 price and the escrow. A request whose image is held is taken up before a
 newer one whose image is not.
 
+The node places one order at a time (Placement.tick): no placement while a
+reason to take no order stands; the task slot tried, not waited for, and
+held until the order's end; _placeOrder sent through the wallet's queue
+(sends.Sender), its order's id from the receipt, else read past its block;
+an OPEN order looked at each tick and rejected (rejectOrder) from its
+placement plus the start time-out frozen on it by the newest block's time,
+its status deciding what follows: PROCESSING runs, CANCELED makes its
+request out for good and frees the slot. A request pinned to this node is
+approved by its placement. The placement in flight and the order held
+stand in placement.json, and at the process's start an OPEN order of the
+node takes the slot by the same clock.
+
 A refusal of the placement's eth_call is decided by the request's own
 status, read at the same block, and then by its text (refusal_kind): a
 request that is CANCELED is out for good and a BOOKED one waits for an
@@ -51,8 +63,11 @@ import threading
 import time
 from collections import namedtuple
 
+from web3.logs import DISCARD
+
 import matching
 import node_record
+import sends
 from constants import ORDER_FETCH_SECONDS, RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd, Refused
 from utils import ArchiveRefused, BoundReached, DeadlinePassed, block_ranges, request_cids, suite_of, write_beside
@@ -136,14 +151,18 @@ def refusal_kind(reason, status):
 
 
 class PlacementFile:
-    """placement.json of the PoX `pox`: {pox, out}: the requests out for
-    good, {id: [createdAt, why]}. An absent file, one that does not read or
-    one of another PoX is a file of none."""
+    """placement.json of the PoX `pox`: {pox, out, placing, order}: the
+    requests out for good, {id: [createdAt, why]}; the placement whose send
+    was asked for and whose order is not known yet, {request, offer, key,
+    created}, None for none; the order of the node the placement holds,
+    {id, request, created}, None for none. Each is written before the step
+    it names. An absent file, one that does not read or one of another PoX
+    is a file of none."""
 
     def __init__(self, path, pox):
         self.path = str(path)
         self.pox = str(pox).lower()
-        self.out = self._load()
+        self.out, self.placing, self.order = self._load()
 
     def _load(self):
         try:
@@ -151,12 +170,19 @@ class PlacementFile:
                 held = json.load(f)
             if str(held['pox']).lower() != self.pox:
                 raise ValueError('another PoX')
-            return {int(i): (int(at), str(why)) for i, (at, why) in held['out'].items()}
+            out = {int(i): (int(at), str(why)) for i, (at, why) in held['out'].items()}
+            placing, order = held.get('placing'), held.get('order')
+            return (out, None if placing is None else dict(placing), None if order is None else dict(order))
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return {}
+            return {}, None, None
 
     def put(self, request_id, created_at, why):
         self.out[int(request_id)] = (int(created_at), str(why))
+        self._write()
+
+    def hold(self, placing=None, order=None):
+        """Writes the placement in flight and the order held."""
+        self.placing, self.order = placing, order
         self._write()
 
     def forget_before(self, limit):
@@ -169,7 +195,8 @@ class PlacementFile:
 
     def _write(self):
         write_beside(self.path, json.dumps({'pox': self.pox,
-                                            'out': {str(i): [at, why] for i, (at, why) in self.out.items()}}))
+                                            'out': {str(i): [at, why] for i, (at, why) in self.out.items()},
+                                            'placing': self.placing, 'order': self.order}))
 
 
 # The states of an image (Images.state): its compose and its tree held, the
@@ -312,23 +339,27 @@ def images_of(network, logger):
 
 class Placement:
     """The placement of the node `node` on one network: the reads of
-    `client` (pox_client.PoxClient), the sends of `sender` (sends.Sender),
-    whose last send mined to the PoX at `pox_address` a pass reads at or
-    past, placement.json `file` (PlacementFile), `max_age` the network's
+    `client` (pox_client.PoxClient), the sends of `sender` (sends.Sender)
+    to the PoX `pox` (a web3 contract under the PoX's ABI), whose last send
+    mined a pass reads at or past, placement.json `file` (PlacementFile),
+    `max_age` the network's
     do_request_max_age_seconds, `logs_chunk` its logs_chunk_blocks,
     `offer()` the offer the node keeps (matching_node.Offer, None for none),
     `params(t)` the parameter set in force at time `t`
     (matching_node.MatchingNode.params), `trustedzone(metadata1)` why the
     node does not run the trustedzone a request names, (kind, why), None
     where it runs it, `registry` the image registry (a web3 contract under
-    image_registry.abi) and `images` the images the node holds (Images)."""
+    image_registry.abi), `images` the images the node holds (Images), `slot`
+    the task slot (take() tries it and answers whether it was taken, free()
+    gives it back) and `run(order_id, strings)` the run of an approved order
+    of the request whose strings are `strings`."""
 
-    def __init__(self, node, client, sender, pox_address, file, logger, max_age, logs_chunk, offer, params,
-                 trustedzone, registry, images):
+    def __init__(self, node, client, sender, pox, file, logger, max_age, logs_chunk, offer, params,
+                 trustedzone, registry, images, slot, run):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
-        self.pox_address = pox_address
+        self.pox = pox
         self.file = file
         self.logger = logger
         self.max_age = int(max_age)
@@ -338,20 +369,261 @@ class Placement:
         self.trustedzone = trustedzone
         self.registry = registry
         self.images = images
+        self.slot = slot
+        self.run = run
         self.facts = {}
         self.booked = {}
         self.uncovered = {}
         self.uncovered_offer = None
         self.scanned = None
         self.said = {}
+        # The placement whose send is asked for (PlacementFile placing), the
+        # order held (PlacementFile order), whether the slot is taken for
+        # either, the start time-outs read of the orders held, and whether
+        # the process's start was taken up.
+        self.placing = None
+        self.order = None
+        self.slot_taken = False
+        self.deadlines = {}
+        self.taken_up = False
+        # The createdAt of the requests the last pass took up.
+        self.created = {}
 
     # ------------------------------------------------------------ a tick
 
     def tick(self, holding=()):
         """One call of the idle loop, `holding` the reasons the node takes no
-        order: a pass, which judges no request up to its placement while a
-        reason stands. Returns the Pass (None for none)."""
-        return self.pass_(placing=not holding)
+        order: at the process's first tick the placement and the order its
+        file names, else an OPEN order of the node the chain shows, taken up
+        (_take_up); then the placement in flight looked at
+        (_look_placing), else the order held looked at (_look_order), else a
+        pass, which judges no request up to its placement while a reason
+        stands, and the placement of the first request it took up where
+        none does (_place). Returns the Pass (None for none)."""
+        if not self.taken_up:
+            self.taken_up = self._take_up()
+            if not self.taken_up:
+                return None
+        if self.placing is not None:
+            self._look_placing()
+            return None
+        if self.order is not None:
+            self._look_order()
+            return None
+        found = self.pass_(placing=not holding)
+        if found is not None and found.taken and not holding:
+            self._place(found, found.taken[0])
+        return found
+
+    # --------------------------------------------- the placement and its order
+
+    def _head(self):
+        """The newest header at or past the node's last send to the PoX
+        mined."""
+        seen = self.sender.last_mined(self.pox.address)
+        return self.client.at_or_past(seen) if seen else self.client.header()
+
+    def _take_slot(self):
+        """Whether the slot is taken for the placement or the order: tried
+        where it is not, said where another holds it."""
+        if not self.slot_taken:
+            self.slot_taken = bool(self.slot.take())
+            if not self.slot_taken:
+                self._say('slot', None, "The task slot is held: the placement waits for it")
+            else:
+                self.said.pop('slot', None)
+        return self.slot_taken
+
+    def _free_slot(self):
+        if self.slot_taken:
+            self.slot.free()
+            self.slot_taken = False
+
+    def _take_up(self):
+        """The process's start: the placement in flight and the order held
+        that placement.json names, else an OPEN order of the node
+        (ordersOfNode, _getOrder) read at the head; each takes the slot by
+        the same clock. Whether the start was read."""
+        if self.file.placing is not None:
+            self.placing = dict(self.file.placing)
+        elif self.file.order is not None:
+            self.order = dict(self.file.order)
+        else:
+            try:
+                head = self._head()
+                orders = self.client.view('ordersOfNode', self.node, block=head.number)
+                if int(orders.liveOrders) and orders.found:
+                    order_id = int(orders.lastOrderId)
+                    order = self.client.view('_getOrder', order_id, block=head.number)
+                    if str(order.dproc).lower() == self.node and int(order.status) == ORDER_OPEN:
+                        stamp = self.client.view('getDORequestStamp', int(order.doRequest), block=head.number)
+                        self.order = {'id': order_id, 'request': int(order.doRequest),
+                                      'created': int(stamp.createdAt)}
+                        self.file.hold(order=self.order)
+            except ReadEnd as e:
+                self._say('start', None, f"The placement waits: the node's orders were not read ({e})")
+                return False
+        if self.order is not None:
+            self.logger.info(f"Order {self.order['id']} of DO request {self.order['request']} is this node's and "
+                             f"OPEN: it holds the task slot until its approval or its start time-out")
+        if self.placing is not None or self.order is not None:
+            self._take_slot()
+        return True
+
+    def _place(self, found, request_id):
+        """Asks for the placement of `request_id` on the pass's offer, the
+        slot tried first (a slot another holds places nothing), the
+        placement written to placement.json before its send is asked for."""
+        if not self._take_slot():
+            return
+        offer_id = found.offer.dp_request_id
+        self.placing = {'request': int(request_id), 'offer': int(offer_id),
+                        'key': f"place:{request_id}:{offer_id}", 'created': self.created[request_id]}
+        self.file.hold(placing=self.placing)
+        self.logger.info(f"DO request {request_id}: placing an order on offer {offer_id}")
+        self._want_placement()
+
+    def _want_placement(self):
+        p = self.placing
+        request_id, offer_id = p['request'], p['offer']
+
+        def test(block):
+            try:
+                return self._order_of(request_id, offer_id, block) is not None
+            except ReadEnd:
+                return None
+        return self.sender.want(p['key'], self.pox.functions._placeOrder(request_id, offer_id), 'placement', test)
+
+    def _order_of(self, request_id, offer_id, block):
+        """The node's last order (ordersOfNode) at `block` where it is the
+        one on `request_id` and the offer `offer_id` (_getOrder), None
+        otherwise."""
+        orders = self.client.view('ordersOfNode', self.node, block=block)
+        if not orders.found:
+            return None
+        order = self.client.view('_getOrder', int(orders.lastOrderId), block=block)
+        if int(order.doRequest) != int(request_id) or int(order.dpRequest) != int(offer_id):
+            return None
+        return int(orders.lastOrderId)
+
+    def _look_placing(self):
+        """The placement's send looked at, asked for by its key while the
+        queue holds it or holds none of it (a send taken up from the
+        queue's file gets its call and test): mined, its order held (its id
+        from the receipt's _orderPlacedEV, else the node's last order read
+        at or past its block); ended unmined, the order the node's last
+        order names held all the same, else the request's kind decided by
+        its status read at the head and the refusal's text (refusal_kind)
+        and the slot given back."""
+        p = self.placing
+        status = self.sender.status(p['key'])
+        if status is None or status.state in sends.HELD:
+            status = self._want_placement()
+        if status.state in (sends.WAITING, sends.OUT):
+            return
+        request_id = p['request']
+        try:
+            order_id = None
+            if status.state == sends.MINED:
+                order_id = self._receipt_order(status.receipt, request_id)
+                head = self.client.at_or_past(status.block)
+            else:
+                head = self._head()
+            if order_id is None:
+                order_id = self._order_of(request_id, p['offer'], head.number)
+            if order_id is None and status.state == sends.MINED:
+                return
+            if order_id is not None:
+                self.order = {'id': order_id, 'request': request_id, 'created': p['created']}
+                self.placing = None
+                self.file.hold(order=self.order)
+                self.logger.info(f"Order {order_id} is placed on DO request {request_id}")
+                return
+            stamp = self.client.view('getDORequestStamp', request_id, block=head.number)
+        except ReadEnd as e:
+            self._say('placing', None, f"The placement of DO request {request_id} waits: a read gave no answer ({e})")
+            return
+        kind = refusal_kind(status.reason, stamp.status)
+        self.logger.info(f"DO request {request_id}: its placement ended {status.state}"
+                         f"{f' ({status.reason})' if status.reason else ''}")
+        self._settle(request_id, p['created'], kind,
+                     f"its placement ended {status.state}{f' ({status.reason})' if status.reason else ''}")
+        self.placing = None
+        self.file.hold()
+        self._free_slot()
+
+    def _receipt_order(self, receipt, request_id):
+        """The order of `request_id` the receipt's _orderPlacedEV names; None
+        for a receipt of none."""
+        if receipt is None:
+            return None
+        for log in self.pox.events._orderPlacedEV().process_receipt(receipt, errors=DISCARD):
+            if int(log['args']['_doRequestId']) == int(request_id):
+                return int(log['args']['_orderNumber'])
+        return None
+
+    def _look_order(self):
+        """The order held looked at, its status read at the head: PROCESSING
+        is run (run) with the slot taken, then the slot given back; OPEN is
+        rejected from its placement plus the start time-out frozen on it
+        (orderPlacedAt, orderDeclared) by the head's time, the reject's end
+        deciding nothing (the status read at the next tick does); CANCELED
+        (rejected by either, or ended otherwise unapproved) makes its request
+        out for good and gives the slot back; CLOSED gives the slot back."""
+        o = self.order
+        order_id = o['id']
+        try:
+            head = self._head()
+            status = int(self.client.view('_getOrder', order_id, block=head.number).status)
+            if status == ORDER_OPEN:
+                if order_id not in self.deadlines:
+                    placed = int(self.client.view('orderPlacedAt', order_id, block=head.number))
+                    timeout = int(self.client.view('orderDeclared', order_id, block=head.number).startTimeoutSeconds)
+                    self.deadlines[order_id] = placed + timeout
+                self._take_slot()
+                if int(head.timestamp) >= self.deadlines[order_id]:
+                    self._reject(order_id)
+                return
+            strings = self.client.request_strings(o['request'], head.number) if status == ORDER_PROCESSING else None
+        except ReadEnd as e:
+            self._say('order', None, f"Order {order_id}: a read gave no answer ({e}); next tick")
+            return
+        self.said.pop('order', None)
+        if status == ORDER_PROCESSING:
+            if not self._take_slot():
+                return
+            self.logger.info(f"Order {order_id} of DO request {o['request']} is approved: it runs")
+            try:
+                self.run(order_id, strings)
+            finally:
+                self._end_order()
+            return
+        if status == ORDER_CANCELED:
+            self._settle(o['request'], o['created'], OUT, f"its order {order_id} with this node ended unapproved")
+            self.logger.info(f"Order {order_id} is CANCELED unapproved: the task slot is free")
+        self._end_order()
+
+    def _reject(self, order_id):
+        """Asks for the reject of the order `order_id`, OPEN past its start
+        time-out; its end is read in the order's status."""
+        key = f"reject:{order_id}"
+        status = self.sender.status(key)
+        if status is not None and status.state in sends.HELD:
+            return
+        self.logger.info(f"Order {order_id} is not approved within its start time-out: the node rejects it")
+
+        def test(block):
+            try:
+                found = int(self.client.view('_getOrder', order_id, block=block).status)
+            except ReadEnd:
+                return None
+            return None if found == ORDER_OPEN else found == ORDER_CANCELED
+        self.sender.want(key, self.pox.functions.rejectOrder(order_id), 'reject', test)
+
+    def _end_order(self):
+        self.order = None
+        self.file.hold()
+        self._free_slot()
 
     # ------------------------------------------------------------ a pass
 
@@ -370,8 +642,7 @@ class Placement:
             self._say('pass', None, "No placement: the node keeps no offer")
             return None
         try:
-            seen = self.sender.last_mined(self.pox_address)
-            head = self.client.at_or_past(seen) if seen else self.client.header()
+            head = self._head()
             block = head.number
             self._rejections(block)
             count = int(self.client.view('_getDORequestsCount', block=block))
@@ -391,7 +662,7 @@ class Placement:
             self.uncovered, self.uncovered_offer = {}, offer.dp_request_id
         limit = int(head.timestamp) - self.max_age
         self.file.forget_before(limit)
-        taken, seen_ids = [], set()
+        taken, seen_ids, self.created = [], set(), {}
         for request_id in range(count - 1, -1, -1):
             created = self._created(request_id)
             stamp = None
@@ -412,6 +683,7 @@ class Placement:
             self._settle(request_id, created, kind, why)
             if kind == TAKEN:
                 taken.append(request_id)
+                self.created[request_id] = created
         self._forget_unseen(seen_ids)
         return Pass(head, offer, taken)
 
