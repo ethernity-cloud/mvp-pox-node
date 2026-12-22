@@ -9,10 +9,11 @@ CustomError(name, *arguments) answer a refusal as geth does.
 The RPC can stand behind the chain: `lag` blocks behind its head, where an
 eth_call or a header of a block above the RPC's head is answered "header
 not found", and a query of logs past it answers none or, with
-`logs_past_head` "error", "block cannot be found"; with `silent` every
-request ends in a time-out and nothing is answered; a query of logs over
-more than `log_range` blocks is refused. Every request is recorded in
-`requests` as (method, params)."""
+`logs_past_head` "error", "block cannot be found"; the logs alone can stand
+`log_lag` blocks further behind, as a replica answering them apart from the
+calls; with `silent` every request ends in a time-out and nothing is
+answered; a query of logs over more than `log_range` blocks is refused.
+Every request is recorded in `requests` as (method, params)."""
 import json
 from pathlib import Path
 
@@ -100,6 +101,7 @@ class Chain(BaseProvider):
         self.contracts = {}
         self.logs = []
         self.lag = 0
+        self.log_lag = 0
         self.silent = False
         self.log_range = None
         self.logs_past_head = "none"
@@ -160,6 +162,8 @@ class Chain(BaseProvider):
             if number > self.rpc_head:
                 return self._result(None)
             return self._result(self._header(number))
+        if method == "eth_getCode":
+            return self._result("0x6080" if str(params[0]).lower() in self.contracts else "0x")
         if method == "eth_call":
             return self._call(params[0], self._block(params[1] if len(params) > 1 else "latest"))
         if method == "eth_getLogs":
@@ -230,15 +234,18 @@ class Chain(BaseProvider):
         first, last = self._block(query.get("fromBlock", "latest")), self._block(query.get("toBlock", "latest"))
         if self.log_range is not None and last - first + 1 > self.log_range:
             return self._error(-32005, f"eth_getLogs range exceeds {self.log_range} blocks; split the range")
-        if last > self.rpc_head and self.logs_past_head == "error":
+        logs_head = self.rpc_head - self.log_lag
+        if last > logs_head and self.logs_past_head == "error":
             return self._error(-32000, "block cannot be found")
         address = query.get("address")
+        addresses = None if address is None else {str(a).lower() for a in
+                                                  (address if isinstance(address, list) else [address])}
         topics = query.get("topics") or []
         found = []
         for log in self.logs:
-            if not first <= log["blockNumber"] <= min(last, self.rpc_head):
+            if not first <= log["blockNumber"] <= min(last, logs_head):
                 continue
-            if address is not None and log["address"].lower() != str(address).lower():
+            if addresses is not None and log["address"].lower() not in addresses:
                 continue
             if any(want is not None and (i >= len(log["topics"]) or log["topics"][i] != want)
                    for i, want in enumerate(topics)):

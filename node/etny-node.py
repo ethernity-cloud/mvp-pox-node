@@ -28,6 +28,7 @@ from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings
 import scone_image
 import compose_form
 import pox20
+import pox_client
 import capability
 import bench_record
 import epc_claim
@@ -549,6 +550,9 @@ class EtnyPoXNode:
     # The network's PoX 2.0 matching (matching_node.MatchingNode), None on a
     # network without it (__bind_matching).
     __matching = None
+    # The reads of the network's PoX (pox_client.PoxClient), None on a
+    # replication-only handle (__bind_pox).
+    __pox_client = None
 
     def close(self):
         """Close the HTTP sessions this handle opened.
@@ -2522,9 +2526,11 @@ class EtnyPoXNode:
             self.process_order_data["order_id"] = order_id
             self.process_order_data["process_order_retry_counter"] = 0
 
-        # The order and its request's metadata are read again until they
+        # The order and its request's strings are read again until they
         # answer, each read and each wait within the fetches' deadline
-        # (utils.read_within); where it passes, the run ends then.
+        # (utils.read_within); where it passes, the run ends then. The
+        # strings are the request's DORequestData (pox_client.RequestStrings,
+        # metadata1 to metadata4 at places 1 to 4), read at the newest block.
         if not metadata:
             step = "the read of the order's metadata"
             try:
@@ -2533,8 +2539,8 @@ class EtnyPoXNode:
                         time.sleep(min(self.__network_config.rpc_delay / 1000, time_left(fetch_deadline, step)))
                         order = read_within(lambda: Order(self.__etny.caller()._getOrder(order_id)), fetch_deadline,
                                             step)
-                        metadata = read_within(lambda: self.__etny.caller()._getDORequestMetadata(order.do_req),
-                                               fetch_deadline, step)
+                        metadata = read_within(lambda: self.__pox_client.request_strings(
+                            order.do_req, self.__pox_client.header().number), fetch_deadline, step)
                         break
                     except Exception as e:
                         logger.warning(f"Unable to get order metadata: {e}")
@@ -4084,16 +4090,18 @@ class EtnyPoXNode:
                                 f"compose's baked-in CAS address")
             return None
 
-    def __do_request_within_age(self, created_at):
-        """Whether a DO request created at `created_at` (its createdAt,
-        seconds since the epoch) is within the network's
+    def __do_request_within_age(self, request_id):
+        """Whether DO request `request_id` is within the network's
         do_request_max_age_seconds (DO_REQUEST_MAX_AGE_SECONDS, 86400 by
-        default) of the latest block's timestamp: a request created earlier
-        is neither judged nor placed. The network's rpc_delay is slept before
-        the read of the latest block."""
-        time.sleep(self.__network_config.rpc_delay / 1000)
-        head = self.__w3.eth.get_block('latest')
-        return int(created_at) >= int(head.timestamp) - int(self.__network_config.do_request_max_age_seconds)
+        default) of the newest block's timestamp: its createdAt
+        (getDORequestStamp), read at the newest block, at or past that
+        timestamp less the age. A request created earlier is neither judged
+        nor placed. The reads are the network's PoxClient's, which sleeps
+        the network's rpc_delay before each; a read that gives no value
+        raises its pox_client.ReadEnd."""
+        head = self.__pox_client.header()
+        stamp = self.__pox_client.view('getDORequestStamp', int(request_id), block=head.number)
+        return int(stamp.createdAt) >= head.timestamp - int(self.__network_config.do_request_max_age_seconds)
 
     def __reset_state_of_another_pox(self, network):
         """The network's state under its base path
@@ -4127,15 +4135,21 @@ class EtnyPoXNode:
         (pox20.release_addresses): the reader, the pricing, the reservation
         broker (None where the PoX names none) and the token, each under its
         ABI, the approvals contract's address, and, on a handle that is not
-        replication-only, matching on the matching contract the PoX names
-        (__bind_matching). Raises pox20.NotRelease where the PoX is not the
-        release's, after the reads that tell it and before any other. The
-        reads are tried ten times, three seconds apart, on an RPC failure;
-        past that the handle raises. Bound to the contract the handle is
-        built on (a changed contract address builds a new handle)."""
+        replication-only, the reads of the PoX (pox_client.PoxClient) and
+        matching on the matching contract the PoX names (__bind_matching).
+        Raises pox20.NotRelease where the PoX is not the release's, after the
+        reads that tell it and before any other. A handle that is not
+        replication-only then tests the network's chain against its
+        BLOCK_NUMBERS at the newest header (pox_client.block_numbers_refusal)
+        and raises pox_client.BlockNumbersRefused where it fails or where the
+        network counts its parent chain's blocks, before any send. The reads
+        are tried ten times, three seconds apart, on an RPC failure; past
+        that the handle raises. Bound to the contract the handle is built on
+        (a changed contract address builds a new handle)."""
         logger = self.logger
         address = self.__etny.address
         self.__matching = None
+        self.__pox_client = None
 
         def read():
             try:
@@ -4162,8 +4176,26 @@ class EtnyPoXNode:
         self.__approvals_address = named['approvals']
         logger.info(f"Protocol contract {address}: VERSION() {pox20.RELEASE_VERSION} "
                     + ' '.join(f"{name}={value}" for name, value in named.items()))
-        if not self.__replication_only:
-            self.__bind_matching(named['matching'])
+        if self.__replication_only:
+            return
+        kind = self.__network_config.block_numbers
+        answered, refusal = retry(pox_client.block_numbers_refusal, self.__w3, kind, attempts=10, delay=3)
+        if not answered:
+            raise Exception(f"Protocol contract {address}: the newest header was not read on the RPC")
+        if refusal is not None:
+            raise pox_client.BlockNumbersRefused(refusal)
+        if kind == pox_client.PARENT:
+            raise pox_client.BlockNumbersRefused(f"stands on a chain whose contracts count its parent chain's blocks "
+                                                 f"(BLOCK_NUMBERS {pox_client.PARENT}), which this agent does not "
+                                                 f"read")
+        client_abis = {}
+        for name, path in (('pox', config.abi_filepath), ('matching', config.matching_abi_filepath),
+                           ('broker', config.broker_abi_filepath)):
+            with open(path) as f:
+                client_abis[name] = json.load(f)
+        self.__pox_client = pox_client.PoxClient(self.__w3, address, named, client_abis,
+                                                 self.__network_config.rpc_delay / 1000)
+        self.__bind_matching(named['matching'])
 
     def __bind_matching(self, address):
         """Binds the node's standing in PoX 2.0 matching (MATCHING-DESIGN.md

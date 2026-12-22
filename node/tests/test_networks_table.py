@@ -237,6 +237,7 @@ def test_a_table_that_cannot_be_read_is_refused(tmp_path):
     ("CHAIN_ID=80002\n", "chain_id=80002\n", 0, "unknown key chain_id"),
     ("CHAIN_ID=80002\n", "CHAIN_ID=80x002\n", 0, "CHAIN_ID '80x002' is no int"),
     ("EIP1559=True\n", "EIP1559=maybe\n", 0, "EIP1559 'maybe' is no bool"),
+    ("BLOCK_NUMBERS=own\n", "BLOCK_NUMBERS=mine\n", 0, "BLOCK_NUMBERS 'mine' is none of own, parent"),
 ])
 def test_a_malformed_line_is_refused_naming_it(tmp_path, old, new, offset, message):
     """`new` in place of the table's first `old`; the line refused is the

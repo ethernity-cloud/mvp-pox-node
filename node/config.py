@@ -115,6 +115,10 @@ class NetworkConfig:
     gas_limit: int
     max_priority_fee_per_gas: int
     max_fee_per_gas: int
+    # Whose blocks the network's contracts count (BLOCK_NUMBERS_KINDS):
+    # own, the chain's own; parent, its parent chain's (pox-smart-contract-litvm
+    # spec/contract-blocks.json `networks`).
+    block_numbers: str
     # The widest eth_getLogs block range of one scan on this network
     # (<NETWORK>_LOGS_CHUNK_BLOCKS).
     logs_chunk_blocks: int = logs_chunk_blocks_default
@@ -367,8 +371,10 @@ NETWORKS_TABLE = Path(__file__).resolve().parents[1] / "networks.ini"
 # states none.
 RELEASE_FIELDS = ("network_type", "chain_id", "block_time", "contract_address",
                   "image_registry_contract_address", "token_name", "gas_price_measure", "eip1559", "middleware",
-                  "integration_test_images", "trustedzone_images",
+                  "integration_test_images", "trustedzone_images", "block_numbers",
                   "beat_gas_allowance", "matching_page_entries", "probe_image")
+# The values of BLOCK_NUMBERS (pox_client.OWN and pox_client.PARENT).
+BLOCK_NUMBERS_KINDS = ("own", "parent")
 # The NetworkConfig fields of PoX 2.0 matching the operator sets: their
 # argument takes any text, and a text that is no value of the field's type
 # is read as the network's default with one warning (matching_setting).
@@ -439,7 +445,8 @@ def load_table(path) -> dict:
     none of these, or holds a character of TABLE_REFUSED_CHARACTERS; when a
     section, a key of a section or a shortname stands twice; when a section
     has no shortname or one that names no network of NETWORKS; when a value
-    is no value of its field's type; when a network of NETWORKS has no
+    is no value of its field's type, or BLOCK_NUMBERS none of
+    BLOCK_NUMBERS_KINDS; when a network of NETWORKS has no
     section; and when a section lacks a field without a default in code,
     which every field of RELEASE_FIELDS but beat_gas_allowance,
     matching_page_entries and probe_image is."""
@@ -492,6 +499,8 @@ def load_table(path) -> dict:
                     values[field.name] = table_value(field, text)
                 except ValueError:
                     raise EnvironmentError(f"{where}: {key} {text!r} is no {field.type.__name__}") from None
+                if field.name == "block_numbers" and text not in BLOCK_NUMBERS_KINDS:
+                    raise EnvironmentError(f"{where}: {key} {text!r} is none of {', '.join(BLOCK_NUMBERS_KINDS)}")
         lacking = [key for key, field in field_of.items() if field.name not in values and field.default is MISSING]
         if lacking:
             raise EnvironmentError(f"{path} section [{name}]: {shortname} lacks {', '.join(lacking)}")

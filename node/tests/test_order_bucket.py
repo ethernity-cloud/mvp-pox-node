@@ -337,9 +337,9 @@ def test_an_order_without_an_input_uploads_an_empty_input_and_its_failure_closes
     client = Client()
     client.failing[("put_object", "input.txt")] = "X"
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
-    order_metadata = node._EtnyPoXNode__etny._getDORequestMetadata(3)
+    order_metadata = node._EtnyPoXNode__etny.metadata(3)
     without_input = (*order_metadata[:3], "v3:", order_metadata[4])
-    monkeypatch.setattr(type(node._EtnyPoXNode__etny), "_getDORequestMetadata", lambda chain, request: without_input)
+    monkeypatch.setattr(type(node._EtnyPoXNode__etny), "metadata", lambda chain, request: without_input)
     run(node)
     assert results[-1] == (ORDER, NOT_PREPARED.format("the upload of input.txt"))
     assert ("put_object", BUCKET, "input.txt") in client.calls

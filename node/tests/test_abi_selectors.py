@@ -110,6 +110,7 @@ CALLS = {
         "farmOf(address)",
         "joinFarm(address,uint64,bytes)",
         "supportsInterface(bytes4)",
+        "templateVersionOf(uint256,uint16)",
     ],
     config.matching_abi_filepath: [
         "slotSeconds()",
@@ -129,6 +130,8 @@ CALLS = {
 
 # {ABI file: [event signature the agent scans]}
 EVENTS = {
+    config.abi_filepath: ["DORequestData(uint256,string,string,string,string)"],
+    config.broker_abi_filepath: ["TemplateLogged(uint256,uint16,bytes32,string,string,string)"],
     config.esr_abi_filepath: ["StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)"],
     config.image_registry_abi_filepath: ["ImageRegistered(string,string,string,address,string)",
                                          "TrustedZoneImageRegistered(string,string,string,address,string)"],
@@ -220,6 +223,10 @@ def test_every_view_of_the_client_is_a_call_of_its_contracts_file():
              "broker": config.broker_abi_filepath}
     for name, contract in pox_client.VIEWS.items():
         assert any(sig.partition("(")[0] == name for sig in CALLS[files[contract]]), name
+    logged = re.findall(r"_logs\('(\w+)', '(\w+)'", (NODE / "pox_client.py").read_text(encoding="utf-8"))
+    assert logged
+    for contract, event in logged:
+        assert any(sig.partition("(")[0] == event for sig in EVENTS[files[contract]]), event
 
 
 def test_a_scan_of_the_sources_finds_no_call_the_tables_do_not_name():

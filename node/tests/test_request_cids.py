@@ -90,8 +90,9 @@ def snapshot(root):
 
 
 def metadata(**strings):
-    """A DO request's metadata (_getDORequestMetadata) whose strings are the
-    canonical CIDs but for `strings` ({field: string}); `image`, `code` and
+    """A DO request's strings at places 1 to 4, as pox_client.RequestStrings
+    holds them, naming the canonical CIDs but for `strings` ({field:
+    string}); `image`, `code` and
     `data` replace metadata1, 2 and 3 whole."""
     value = {"tree": TREE, "compose": COMPOSE, "challenge": CHALLENGE, "code": CODE, "input": INPUT, **strings}
     image = strings.get("image", f"v3:{value['tree']}:{TRUSTEDZONE}:{value['compose']}:{value['challenge']}:cert")

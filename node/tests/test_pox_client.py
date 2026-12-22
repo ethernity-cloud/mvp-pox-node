@@ -27,7 +27,7 @@ BROKER = "0x" + "a3" * 20
 NODE_ADDRESS = "0x" + "0b" * 20
 NAMED = {"matching": MATCHING, "pricing": "0x" + "a4" * 20, "reader": "0x" + "a5" * 20, "broker": BROKER,
          "token": "0x" + "a6" * 20, "approvals": "0x" + "a7" * 20}
-ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching")}
+ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("broker")}
 # One client of the module: web3 binds the PoX's ABI in seconds. Each test
 # puts the chain it reads under the client's web3 (client_on).
 CLIENT = pox_client.PoxClient(Web3(Chain()), POX, NAMED, ABIS)
@@ -231,7 +231,7 @@ def test_a_set_with_a_field_the_agent_does_not_know_is_refused():
     struct = next(e for e in abi if e.get("type") == "function" and e["name"] == "parameterSet")["outputs"][0]
     struct["components"].append({"name": "newField", "type": "uint32", "internalType": "uint32"})
     sets = [dict(parameter_set(effectAt=1000), newField=5)]
-    client = pox_client.PoxClient(Web3(sets_chain(sets, abi)), POX, NAMED, {"pox": ABIS["pox"], "matching": abi})
+    client = pox_client.PoxClient(Web3(sets_chain(sets, abi)), POX, NAMED, dict(ABIS, matching=abi))
     with pytest.raises(matching.UnknownParameters) as refused:
         client.parameters_in_force(2000, 990)
     assert "newField" in str(refused.value)

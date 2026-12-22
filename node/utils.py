@@ -1838,8 +1838,9 @@ def require_cid(value, outcome="nothing is fetched"):
         raise ValueError(f"{str(value)[:80]!r} is not a CID in canonical text; {outcome}")
 
 
-# The CIDs an order of a DO request fetches, read from the request's metadata
-# (_getDORequestMetadata: [owner, metadata1, metadata2, metadata3, node]):
+# The CIDs an order of a DO request fetches, read from the request's strings
+# (pox_client.RequestStrings: [doRequestId, metadata1, metadata2, metadata3,
+# metadata4]):
 # metadata1 is v3:<image tree>:<trustedzone>:<compose>:<challenge>:<certificate>,
 # field 1 of metadata2 is the code and field 1 of metadata3 the input, empty
 # for a request without one.

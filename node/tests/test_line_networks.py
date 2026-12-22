@@ -4,7 +4,12 @@ release's (pox20.NotRelease) it raises before any other read and before any
 send, and process_network says so in one line that names the network and
 the answer, sends nothing and reads the PoX again every UNBOUND_READ_SECONDS
 while the other networks go on; the same answer is said once, another one
-again. A network without a CONTRACT_ADDRESS asks the chain nothing. A
+again. A handle that is not replication-only then tests its chain against
+its BLOCK_NUMBERS at the newest header, and on a network of parent blocks or
+a chain that fails the test raises pox_client.BlockNumbersRefused, a
+NotRelease, before it binds its reads or its standing and before any send;
+one of own blocks binds both. A network without a CONTRACT_ADDRESS asks the
+chain nothing. A
 --network word that names no network of the table is passed over with one
 line that names it and says which networks this line runs and that the 3.8
 line runs the PoX 1.0 ones; the other networks go on, and with none left the
@@ -179,6 +184,72 @@ def test_a_network_without_its_pox_leaves_the_other_networks_going(agent, monkey
     assert other_ran.is_set() and unbound.is_alive()
     released.set()
     unbound.join(5)
+
+
+BOUND = {"matchingAddress": "0x" + "a2" * 20, "pricingAddress": "0x" + "a4" * 20, "readerAddress": "0x" + "a5" * 20,
+         "reservationBrokerAddress": "0x" + "a3" * 20, "erc20Address": "0x" + "a6" * 20,
+         "approvalsAddress": "0x" + "a7" * 20}
+
+
+def bound_on(agent, kind, l1_header=None, replication_only=False):
+    """An EtnyPoXNode built without __init__ whose __bind_pox runs on the
+    chain stand-in: its PoX answers VERSION() "2.0" and the six names, its
+    network's BLOCK_NUMBERS is `kind` and its newest header carries
+    l1BlockNumber `l1_header` (None: none). (node, chain)."""
+    from web3 import Web3
+
+    from chain_stand_in import Chain
+    chain = Chain(head=1000)
+    chain.deploy(POX, "pox")
+    chain.answer(POX, "VERSION", "2.0")
+    for function, address in BOUND.items():
+        chain.answer(POX, function, address)
+    if l1_header is not None:
+        chain.header_fields["all"] = {"l1BlockNumber": hex(l1_header)}
+    node = object.__new__(agent.EtnyPoXNode)
+    node.logger = logging.getLogger("test")
+    w3 = Web3(chain)
+    node._EtnyPoXNode__w3 = w3
+    node._EtnyPoXNode__etny = w3.eth.contract(address=Web3.to_checksum_address(POX),
+                                              abi=(NODE / "docker" / "pox.abi").read_text())
+    node._EtnyPoXNode__address = ADDRESS
+    node._EtnyPoXNode__replication_only = replication_only
+    node._EtnyPoXNode__network_config = SimpleNamespace(block_numbers=kind, rpc_delay=0, minimum_score_hold=True,
+                                                        beat_gas_allowance=1200000)
+    return node, chain
+
+
+@pytest.mark.parametrize("kind, l1_header, said", [
+    ("parent", 503, "whose contracts count its parent chain's blocks (BLOCK_NUMBERS parent)"),
+    ("parent", None, "counts its own blocks"),
+    ("own", 503, "newest header carries l1BlockNumber"),
+], ids=["a chain of parent", "parent named on an own chain", "own named on a parent chain"])
+def test_a_network_of_parent_blocks_or_a_chain_that_fails_its_check_binds_nothing_and_sends_nothing(
+        agent, monkeypatch, kind, l1_header, said):
+    import pox_client
+    monkeypatch.setattr(agent, "retry", lambda fn, *args, **kwargs: (True, fn(*args)))
+    node, chain = bound_on(agent, kind, l1_header)
+    with pytest.raises(pox_client.BlockNumbersRefused) as refused:
+        node._EtnyPoXNode__bind_pox()
+    assert isinstance(refused.value, pox20.NotRelease) and said in str(refused.value)
+    assert node._EtnyPoXNode__matching is None and node._EtnyPoXNode__pox_client is None
+    assert {method for method, _ in chain.requests} <= {"eth_chainId", "eth_getCode", "eth_call",
+                                                        "eth_getBlockByNumber"}
+
+
+def test_a_network_of_own_blocks_binds_its_reads_and_its_standing(agent, monkeypatch):
+    import matching_node
+    import pox_client
+    monkeypatch.setattr(agent, "retry", lambda fn, *args, **kwargs: (True, fn(*args)))
+    node, chain = bound_on(agent, "own")
+    node._EtnyPoXNode__bind_pox()
+    assert isinstance(node._EtnyPoXNode__pox_client, pox_client.PoxClient)
+    assert isinstance(node._EtnyPoXNode__matching, matching_node.MatchingNode)
+    # A replication-only handle tests no header and binds neither.
+    node, chain = bound_on(agent, "parent", replication_only=True)
+    node._EtnyPoXNode__bind_pox()
+    assert node._EtnyPoXNode__pox_client is None and node._EtnyPoXNode__matching is None
+    assert "eth_getBlockByNumber" not in {method for method, _ in chain.requests}
 
 
 def selected(monkeypatch, words, caplog):

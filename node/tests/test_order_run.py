@@ -38,6 +38,7 @@ from types import SimpleNamespace
 import pytest
 
 import compose_form
+import pox_client
 import utils
 from models import OrderStatus
 
@@ -104,7 +105,9 @@ def agent():
 
 class Chain:
     """The PoX of order ORDER, PROCESSING, of DO request DO_REQUEST, whose
-    metadata is METADATA and duration one hour."""
+    strings are those of METADATA (places 1 to 4) and duration one hour, as
+    the handle reads it (__etny) and as its PoxClient does (__pox_client):
+    the strings at the newest block, 1000."""
 
     def caller(self, **kwargs):
         return self
@@ -113,13 +116,20 @@ class Chain:
         assert order_id == ORDER
         return (CLIENT, NODE_ADDRESS, DO_REQUEST, 7, OrderStatus.PROCESSING)
 
-    def _getDORequestMetadata(self, request):
+    def metadata(self, request):
         assert request == DO_REQUEST
         return METADATA
 
     def _getDORequest(self, request):
         # Its status 1, BOOKED.
         return (CLIENT, 1, 1, 1, 1, 1, 3, 1)
+
+    def header(self, block="latest"):
+        return pox_client.Header(1000, int(time.time()))
+
+    def request_strings(self, request, at):
+        assert at == 1000
+        return pox_client.RequestStrings(request, *self.metadata(request)[1:5])
 
 
 class Store:
@@ -179,7 +189,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     named = utils.unixfs_cid(challenge) if named is None else named
     contents = {COMPOSE: COMPOSE_TEXT.encode(), named: challenge, CODE: CODE_BYTES, INPUT: INPUT_BYTES,
                 **(contents or {})}
-    request = Chain._getDORequestMetadata
+    request = Chain.metadata
 
     def naming(chain, request_id):
         owner, image, *others = request(chain, request_id)
@@ -187,7 +197,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
         fields[4] = named
         return (owner, ":".join(fields), *others)
 
-    monkeypatch.setattr(Chain, "_getDORequestMetadata", naming)
+    monkeypatch.setattr(Chain, "metadata", naming)
 
     def download_many(hashes, kind, attempts, delay, artefacts=False, deadline=None, limit=None):
         events.append(("download_many", tuple(hashes), kind, artefacts))
@@ -224,6 +234,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
                                         process_orders_cache_filepath=tmp_path / "caches" / "process_order_data.json")
     node.process_order_data = {}
     node._EtnyPoXNode__etny = Chain()
+    node._EtnyPoXNode__pox_client = node._EtnyPoXNode__etny
     node._EtnyPoXNode__network = "bloxberg_testnet"
     node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", rpc_delay=0, block_time=5,
                                                         chain_id=8995, contract_address="0x" + "aa" * 20,
@@ -301,7 +312,7 @@ def test_an_order_whose_compose_is_outside_the_form_is_refused_before_its_tree_a
     compose = utils.unixfs_cid(text.encode())
     metadata = (CLIENT, f"v3:{TREE}:{TRUSTEDZONE}:{compose}:{CHALLENGE}:cert", f"v3:{CODE}", f"v3:{INPUT}",
                 "0x" + "00" * 20)
-    monkeypatch.setattr(Chain, "_getDORequestMetadata", lambda self, request: metadata)
+    monkeypatch.setattr(Chain, "metadata", lambda self, request: metadata)
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode(),
                                              contents={compose: text.encode()})
     run(node)
@@ -570,7 +581,7 @@ def stored_order(monkeypatch, base, challenge, code=CODE_BYTES):
     stored_challenge = utils.unixfs_cid(challenge)
     metadata = (CLIENT, f"v3:{TREE}:{TRUSTEDZONE}:{COMPOSE}:{stored_challenge}:cert", f"v3:{CODE}", f"v3:{INPUT}",
                 "0x" + "00" * 20)
-    monkeypatch.setattr(Chain, "_getDORequestMetadata", lambda self, request: metadata)
+    monkeypatch.setattr(Chain, "metadata", lambda self, request: metadata)
     for cid, content in ((stored_challenge, challenge), (COMPOSE, COMPOSE_TEXT.encode()), (CODE, code),
                          (INPUT, INPUT_BYTES)):
         (base / cid).write_bytes(content)
@@ -607,7 +618,7 @@ def test_the_eleventh_run_runs_a_compose_named_by_the_cidv0_its_bytes_give(agent
     (base / compose).write_bytes(COMPOSE_TEXT.encode())
     metadata = (CLIENT, f"v3:{TREE}:{TRUSTEDZONE}:{compose}:{CHALLENGE}:cert", f"v3:{CODE}", f"v3:{INPUT}",
                 "0x" + "00" * 20)
-    monkeypatch.setattr(Chain, "_getDORequestMetadata", lambda self, request: metadata)
+    monkeypatch.setattr(Chain, "metadata", lambda self, request: metadata)
     (base / TREE / utils.IMAGE_TREE_REGISTRY).mkdir(parents=True)
     eleventh_run(node)
     run(node)
@@ -887,7 +898,7 @@ def test_a_refusal_names_the_field_whose_fetch_was_refused_where_an_earlier_fiel
     fields[shared] = TREE
     metadata = (CLIENT, f"v3:{TREE}:{TRUSTEDZONE}:{fields['compose']}:{CHALLENGE}:cert", f"v3:{fields['code']}",
                 f"v3:{fields['input']}", "0x" + "00" * 20)
-    monkeypatch.setattr(Chain, "_getDORequestMetadata", lambda self, request: metadata)
+    monkeypatch.setattr(Chain, "metadata", lambda self, request: metadata)
     download_many = node.storage.download_many
 
     def refusing(hashes, kind, attempts, delay, artefacts=False, **bounds):

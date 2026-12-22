@@ -190,8 +190,11 @@ value of the setting `<NETWORK>_<KEY>` of that network. A section holds:
   `IMAGE_REGISTRY_CONTRACT_ADDRESS`, `TOKEN_NAME`, `GAS_PRICE_MEASURE` (the
   unit of the gas settings), `EIP1559`, `MIDDLEWARE`,
   `INTEGRATION_TEST_IMAGES` (the trustedzones
-  the node tests) and `TRUSTEDZONE_IMAGES` (the network's trustedzones, a
-  name followed by `:sgx` for one that runs without a CAS), and where the
+  the node tests), `TRUSTEDZONE_IMAGES` (the network's trustedzones, a
+  name followed by `:sgx` for one that runs without a CAS) and
+  `BLOCK_NUMBERS` (whose blocks the network's contracts count: `own`, the
+  chain's own, on the Amoy and bloxberg pairs, `parent`, its parent
+  chain's, on the LiteForge pair), and where the
   network has them `ESR_CONTRACT_ADDRESS` (the Enclave State Registry),
   `CAS_SESSION_REGISTRY_ADDRESS`, `VALIDATOR_REGISTRY_ADDRESS` and
   `IPFS_ENDPOINTS_ADDRESS` (the ethernity-cas contracts);
@@ -378,12 +381,12 @@ The pin cache, `node/<network>/ipfs_cache.txt`, names the CIDs the agent pinned 
 ## DO request age
 
 A DO request created more than `DO_REQUEST_MAX_AGE_SECONDS` (86400) before
-the timestamp of the chain's latest block is not within the agent's age
-rule (`__do_request_within_age`, which takes the request's `createdAt` and
-reads the latest block after the network's `RPC_DELAY`);
-`<NETWORK>_DO_REQUEST_MAX_AGE_SECONDS` or the argument
-`--<network>_do_request_max_age_seconds` sets one network's. No road of
-this line judges a request by it.
+the timestamp of the chain's newest block is not within the agent's age
+rule (`__do_request_within_age`, which reads the newest block and the
+request's `createdAt` of `getDORequestStamp` at that block, each after the
+network's `RPC_DELAY`); `<NETWORK>_DO_REQUEST_MAX_AGE_SECONDS` or the
+argument `--<network>_do_request_max_age_seconds` sets one network's. No
+road of this line judges a request by it.
 
 ## The 2.0 PoX
 
@@ -402,6 +405,22 @@ this network, and its PoX is read again every 10 minutes`, and nothing is
 sent on the network; the other networks go on. A read the RPC does not
 answer is made again up to ten times, three seconds apart. The pricing's
 `params()` is read by its fields' names.
+
+A handle that is not the mirror's then tests the network's chain against
+its `BLOCK_NUMBERS` at the newest header: on `own` the header carries no
+`l1BlockNumber`; on `parent` the parent chain's number of the newest block
+(the header's `l1BlockNumber`, or `blockL1Num` at
+`0x00000000000000000000000000000000000000C8`) is answered and is not the
+block's own. A chain that fails the test, and every network of `parent`
+(the LiteForge pair), is logged once in the same line, `The PoX at
+<address> stands on a chain ...`, and nothing is sent on it. On the other
+networks the agent reads the PoX through `node/pox_client.py`: each read at
+a block it names, each answer by the ABI's names, and a DO request's
+strings, which stand in one `DORequestData` event alone, from the block its
+`getDORequestStamp` names, by one `eth_getLogs` over that block, read again
+where the RPC answers no such log, two, or that it cannot find the block;
+the run of an order reads its request's strings so. The ABI files under
+`node/` are those of the release's contracts.
 
 The node makes no offer on this line. Its capability record comes from the
 trustedzone's integration test, which waits `INTEGRATION_TEST_SECONDS`
