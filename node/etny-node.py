@@ -42,7 +42,7 @@ from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_B
 from models import *
 from error_messages import errorMessages
 from swift_stream_service import SwiftStreamService, object_store_up, OBJECT_STORE_UP_SECONDS, StoreNotReached
-from cache_config import CacheConfig
+from cache_config import CacheConfig, ORDERS_DIR, POX_FILE
 
 logger = config.logger 
 # The task slot: the network whose order, integration test or probe runs,
@@ -103,10 +103,11 @@ unsafe_only_decision_lock = threading.Lock()
 # spool's directory, so that two threads that spool one seq of one order
 # stand one at a time there.
 predecessor_spool_lock = threading.Lock()
-# The folder an order's files live in, under the network's base path
-# (EtnyPoXNode.orders_dir): its placement record (utils.order_placed_at) and
-# its order folder.
-ORDERS_DIR = 'orders'
+# Held by each handle's removal of the state of another PoX
+# (EtnyPoXNode.__reset_state_of_another_pox) over its read and write of the
+# network's POX_FILE and its removals, so that two handles of one network
+# made at once remove the state and write the file once.
+pox_state_lock = threading.Lock()
 # The container names every published dApp compose gives its enclaves, polled
 # while an order's result is awaited (wait_for_enclave_v2): the trustedzone
 # writes the awaited result, the securelock writes its own for the trustedzone.
@@ -794,7 +795,7 @@ class EtnyPoXNode:
         logger.info("Integration tests: %s", ", ".join(self.__integration_images))
 
         self.cache_config = CacheConfig(network.name)
-        self.__reset_caches_of_another_contract(network)
+        self.__reset_state_of_another_pox(network)
         # The passed integration tests and their capability records of this
         # network, kept across process starts (capability.RecordStore).
         self.__record_store = capability.RecordStore(self.cache_config.capability_filepath)
@@ -4095,22 +4096,32 @@ class EtnyPoXNode:
         head = self.__w3.eth.get_block('latest')
         return int(created_at) >= int(head.timestamp) - int(self.__network_config.do_request_max_age_seconds)
 
-    def __reset_caches_of_another_contract(self, network):
-        """The caches of CacheConfig.contract_caches hold ids of the protocol
-        contract they were built against. When a network's contract changes,
-        they start again: `contract.txt` beside them names the contract they
-        belong to. A directory without the marker keeps its caches and takes
-        one."""
-        marker = self.cache_config.base_path / 'contract.txt'
-        current = str(network.contract_address).strip().lower()
-        previous = marker.read_text().strip().lower() if marker.exists() else ''
-        if previous and previous != current:
-            for path in self.cache_config.contract_caches:
-                if os.path.exists(path):
-                    os.remove(path)
-            logger.info(f"Protocol contract changed from {previous} to {current}: the caches of its ids start again")
-        if previous != current:
-            marker.write_text(current)
+    def __reset_state_of_another_pox(self, network):
+        """The network's state under its base path
+        (CacheConfig.pox_state_paths: the order data, the replication's
+        progress, the capability and bench records, the gas profile, the
+        farm's refusal, the orders' folders and the tested LAS files)
+        belongs to the PoX that POX_FILE beside it names. Where that file
+        names another PoX than the network's, each of them is removed, a
+        folder with all it holds, before the handle reads any of them, and
+        the file then names the network's PoX; the pin cache and what it
+        names stay. A base path without the file keeps its state and takes
+        one. A removal that raises raises here, the file left as it was, so
+        the next start removes again. Runs under pox_state_lock."""
+        with pox_state_lock:
+            marker = self.cache_config.base_path / POX_FILE
+            current = str(network.contract_address).strip().lower()
+            previous = marker.read_text().strip().lower() if marker.exists() else ''
+            if previous and previous != current:
+                for path in self.cache_config.pox_state_paths():
+                    if os.path.isdir(path) and not os.path.islink(path):
+                        shutil.rmtree(path)
+                    elif os.path.lexists(path):
+                        os.remove(path)
+                logger.info(f"The PoX changed from {previous} to {current}: the network's state of {previous} "
+                            f"is removed")
+            if previous != current:
+                marker.write_text(current)
 
     def __bind_pox(self):
         """Binds the PoX of this network's table and the contracts it names

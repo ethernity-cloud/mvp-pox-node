@@ -9,6 +9,13 @@ import os
 TESTED_LAS_PREFIX = 'las-tested-'
 # The pin cache's file under a network's base path (CacheConfig.ipfs_cache_filepath).
 IPFS_CACHE_FILE = 'ipfs_cache.txt'
+# The folder of a network's orders under its base path
+# (EtnyPoXNode.orders_dir): each order's placement record
+# (utils.order_placed_at) and its order folder.
+ORDERS_DIR = 'orders'
+# The file under a network's base path that names the PoX the network's
+# state belongs to (CacheConfig.pox_state_paths).
+POX_FILE = 'contract.txt'
 
 
 def tested_las_files(base_path):
@@ -58,10 +65,15 @@ class CacheConfig:
         self.gas_profile_filepath = base_path / 'gas_profile.json'
         # The farm invitation a broker refused (broker.farm_refusal_path).
         self.farm_refusal_filepath = base_path / 'farm.json'
+        # The orders' folders (ORDERS_DIR).
+        self.orders_path = base_path / ORDERS_DIR
 
-        # The caches built against a network's protocol contract, removed
-        # when the contract changes.
-        self.contract_caches = (self.process_orders_cache_filepath,)
+        # The files and folders of state under the base path that belong to
+        # the PoX POX_FILE names, beside the tested LAS files
+        # (pox_state_paths). The pin cache is not among them.
+        self.pox_state = (self.process_orders_cache_filepath, self.esr_progress_filepath, self.capability_filepath,
+                          self.bench_filepath, self.gas_profile_filepath, self.farm_refusal_filepath,
+                          self.orders_path)
 
         # Define all cache limits
         self.ipfs_version_cache_limit = 10_000
@@ -80,3 +92,12 @@ class CacheConfig:
         <tree>, "id": <image ID>} (etny-node.py __keep_tested_las); kept
         beside tested_las_filepath for a tree with a LAS."""
         return self.base_path / f'{TESTED_LAS_PREFIX}{trustedzone}.id'
+
+    def pox_state_paths(self):
+        """The paths of pox_state and of every tested LAS file under the base
+        path (a name that begins with TESTED_LAS_PREFIX and ends in .id or
+        .yml): the state that belongs to the PoX POX_FILE names. Raises
+        OSError when the base path cannot be listed."""
+        tested = [self.base_path / name for name in sorted(os.listdir(self.base_path))
+                  if name.startswith(TESTED_LAS_PREFIX) and name.endswith(('.id', '.yml'))]
+        return list(self.pox_state) + tested
