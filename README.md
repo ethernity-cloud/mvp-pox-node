@@ -160,6 +160,22 @@ $ ./etny-node-installer.sh
 
 `git reset --hard` puts the files of the release in place; `config` and `Vagrantfile`, which hold the node's own settings, are no files of the release and stay as they are. A file of the release that was changed on the host is put back. The agent in the VM takes the release when its service next starts: `sudo systemctl restart etny-vagrant`.
 
+### Another branch on a test machine
+
+At every start of the agent's service the start script updates the VM's checkout of the agent (`/home/vagrant/etny/node/etny-repo`): `git fetch origin`, `git reset --hard origin/master`, `git pull`. Two settings of that checkout make the update take another branch of the repository, `<branch>`, in place of `master`, `<current>` being the branch the checkout stands on (`git symbolic-ref --short HEAD`, `master` on an installed node):
+```
+$ cd /home/vagrant/etny/node/etny-repo
+$ git config remote.origin.fetch '+refs/heads/<branch>:refs/remotes/origin/master'
+$ git config branch.<current>.merge refs/heads/<branch>
+$ sudo systemctl restart etny-node
+```
+The fetch then writes `<branch>` as `origin/master`, the reset puts its head in place and the pull merges it, at every start while the branch moves. The way back to `master` is the two settings as a clone writes them:
+```
+$ git config remote.origin.fetch '+refs/heads/*:refs/remotes/origin/*'
+$ git config branch.<current>.merge refs/heads/master
+$ sudo systemctl restart etny-node
+```
+
 ## Configuration
 
 The agent takes its settings from four places, in this order: its

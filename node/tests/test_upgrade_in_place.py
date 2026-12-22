@@ -144,6 +144,56 @@ def test_a_hard_reset_to_the_release_leaves_no_node_env_and_a_node_env_written_a
     assert (again["version"], again["warnings"]) == ("4.0.0", [])
 
 
+def committed(git, work, branch, name):
+    """A commit of the file `name` on `branch` of the clone `work`, pushed
+    to its origin; its hash."""
+    if run_git(git, work, "symbolic-ref", "--short", "HEAD").strip() != branch:
+        run_git(git, work, "checkout", "-q", branch)
+    (work / name).write_text(name, encoding="utf-8")
+    run_git(git, work, "add", name)
+    run_git(git, work, "commit", "-q", "-m", name)
+    run_git(git, work, "push", "-q", "origin", branch)
+    return run_git(git, work, "rev-parse", "HEAD").strip()
+
+
+def started_update(git, checkout):
+    """The start script's update of its checkout (ubuntu/etny-node-start.sh
+    as read): fetch origin, reset hard to origin/master, pull; the commit it
+    then stands on."""
+    run_git(git, checkout, "fetch", "-q", "origin")
+    run_git(git, checkout, "reset", "-q", "--hard", "origin/master")
+    run_git(git, checkout, "-c", "pull.rebase=false", "pull", "-q")
+    return run_git(git, checkout, "rev-parse", "HEAD").strip()
+
+
+def test_two_settings_make_the_start_scripts_update_take_another_branch_and_undone_take_master_again(git, tmp_path):
+    """README "Another branch on a test machine": the checkout's fetch of
+    origin maps the branch onto origin/master and its branch merges the
+    branch; three updates while both branches move stand at the branch's
+    head; the settings undone, the next three at master's."""
+    origin, work, checkout = tmp_path / "origin.git", tmp_path / "work", tmp_path / "etny-repo"
+    run_git(git, tmp_path, "init", "-q", "--bare", str(origin))
+    run_git(git, tmp_path, "clone", "-q", str(origin), str(work))
+    run_git(git, work, "checkout", "-q", "-b", "master")
+    committed(git, work, "master", "first")
+    run_git(git, work, "checkout", "-q", "-b", "pox-2.0")
+    committed(git, work, "pox-2.0", "line")
+    run_git(git, tmp_path, "clone", "-q", "--branch", "master", str(origin), str(checkout))
+    run_git(git, checkout, "config", "remote.origin.fetch", "+refs/heads/pox-2.0:refs/remotes/origin/master")
+    run_git(git, checkout, "config", "branch.master.merge", "refs/heads/pox-2.0")
+    for round_ in range(3):
+        committed(git, work, "master", f"master-{round_}")
+        head = committed(git, work, "pox-2.0", f"line-{round_}")
+        assert started_update(git, checkout) == head
+    run_git(git, checkout, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    run_git(git, checkout, "config", "branch.master.merge", "refs/heads/master")
+    for round_ in range(3):
+        committed(git, work, "pox-2.0", f"line-back-{round_}")
+        head = committed(git, work, "master", f"master-back-{round_}")
+        assert started_update(git, checkout) == head
+    assert run_git(git, checkout, "status", "--porcelain") == ""
+
+
 def test_the_state_files_3825_writes_are_read_by_this_release(agent, tmp_path):
     """3.8.25's .enclave-images (a JSON list of tree hashes), its
     las-tested-<trustedzone>.yml (the las service block of the tested
