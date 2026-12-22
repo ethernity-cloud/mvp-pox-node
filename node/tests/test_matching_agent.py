@@ -1,18 +1,9 @@
 """etny-node.py on a network with PoX 2.0 matching (MATCHING-DESIGN.md
-section 7) and without it. __bind_matching binds a MatchingNode only when
-the pricing names a matching contract and that contract's reader() names
-its PoxMatchReader; a pricing with no matching(), the zero address and a
-reader() of zero leave the network as today. On a matching network the
-heartbeat goes to PoxMatching alone; an
-unpinned request served by claims is claimed and never placed, one that is
-not served by claims is placed as today (roll-out step 2), and a PoX 1.0
-network keeps the rotation; the offer states its enclave memory and EPC
-units above its GFLOPS from the bench record its DP request carries beside
-the trustedzone record (an -unsafe-only offer its readings), and a request
-of a trustedzone record without a bench record is held where the pricing
-names a PoxMatching; the refresh keeps the period's tip while a claim stands; no
-integration test starts while a claim can be approved, and an approved
-order ends a running one; an order's fetches keep the released sequence,
+section 7) and without it. __bind_matching binds a MatchingNode on the
+matching contract the PoX names when that contract's reader() names its
+PoxMatchReader; a reader() of zero leaves the network without matching.
+The tick of matching states no offer; no integration test starts while a
+claim can be approved; an order's fetches keep the released sequence,
 and one whose content was not found is made again, the validators' nodes
 read again first, until fetchTrySeconds after the order's approval by the
 chain's time or the order's deadline, whichever comes first, while content
@@ -34,10 +25,7 @@ import os
 
 from web3 import Web3
 
-import bench_record
-import capability
 import config
-import matching
 import matching_node
 import utils
 from test_order_bucket import failed
@@ -71,33 +59,22 @@ def agent():
 
 
 class StubMatching:
-    """A MatchingNode as etny-node.py drives it: serve answers `served`; the
-    ticks are recorded."""
+    """A MatchingNode as etny-node.py drives it: the ticks are recorded."""
 
-    def __init__(self, served='claimed', approvable=False, standing=False, period=None, fetch_seconds=600,
-                 banned=False, farm_ready=(True, None)):
+    def __init__(self, approvable=False, fetch_seconds=600, farm_ready=(True, None)):
         self.farm_ready = farm_ready
-        self.served = served
         self.approvable = approvable
-        self.standing = standing
-        self.period = period
         self.calls = []
         self.fetch = fetch_seconds
-        self.banned = banned
-        self.chain = SimpleNamespace(request_image=lambda request_id: (b"\x6f" * 31, 0))
-
-    def serve(self, request_id, terms, offer):
-        self.calls.append(('serve', request_id))
-        return self.served
 
     def follow(self):
         self.calls.append(('follow',))
 
-    def heartbeat_tick(self, offer, holding, refresh):
-        self.calls.append(('heartbeat', holding))
+    def heartbeat_tick(self, offer, holding):
+        self.calls.append(('heartbeat', offer, holding))
 
     def hold_tick(self, offer, reasons):
-        self.calls.append(('hold', tuple(reasons)))
+        self.calls.append(('hold', offer, tuple(reasons)))
 
     def hold_reasons(self, *args):
         return []
@@ -105,29 +82,11 @@ class StubMatching:
     def correction_tick(self):
         self.calls.append(('correction',))
 
-    def skip_tick(self):
-        self.calls.append(('skip',))
-
-    def wide_tick(self):
-        self.calls.append(('wide',))
-
     def claim_approvable(self):
         return self.approvable
 
-    def standing_claim_or_mandate(self):
-        return self.standing
-
-    def own_period(self):
-        return self.period
-
-    def is_banned(self):
-        return self.banned
-
     def params(self):
         return SimpleNamespace(fetchTrySeconds=self.fetch)
-
-    def payout_tick(self, setting):
-        self.calls.append(('payout', setting))
 
     def farm_join_ready(self, farm):
         self.calls.append(('farm', farm))
@@ -190,244 +149,6 @@ def test_the_poxs_matching_contract_and_its_reader_bind_matching(agent, monkeypa
     assert m.settings.claim_spread_nodes == 8 and m.settings.claim_stand_limit == 2
 
 
-# ------------------------------------------------------------- the offer
-
-GIB = 2**30
-
-
-def params_node(agent, monkeypatch, tmp_path, stub, record, memory=(64 * GIB, 60 * GIB),
-                storage=(200 * GIB, 150 * GIB), bench=None, epc_mib=0):
-    """A node whose host has `memory` (total, MemAvailable) and `storage`
-    (total, free) bytes and the free figures of today's offer, 16 GB and
-    100 GB, advertising `record` and holding the bench record `bench`; its
-    pricing names a PoxMatching when `stub` is a MatchingNode stand-in."""
-    node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("test")
-    network = network_config(monkeypatch)
-    node._EtnyPoXNode__network_config = network.__class__(**{**network.__dict__, "enclave_memory_gib": 0,
-                                                             "epc_mib": epc_mib})
-    node._EtnyPoXNode__matching = stub
-    node._EtnyPoXNode__bench_store = bench_record.BenchStore(tmp_path / "bench.json")
-    if bench is not None:
-        node._EtnyPoXNode__bench_store.put(bench, "QmProbe", bench["t1"])
-    node._EtnyPoXNode__no_bench_logged = False
-    node._EtnyPoXNode__enclave_memory = capability.enclave_memory_book(tmp_path / "broker_cursor.json")
-    node._EtnyPoXNode__offer_storage = capability.storage_book(tmp_path / "broker_cursor.json")
-    node._EtnyPoXNode__offer_epc = capability.epc_book(tmp_path / "broker_cursor.json")
-    node._EtnyPoXNode__offer_gflops = capability.gflops_book(tmp_path / "broker_cursor.json")
-    node.cache_config = SimpleNamespace(base_path=tmp_path)
-    node.storage = SimpleNamespace(peer_id=lambda: "peer")
-    node._EtnyPoXNode__price = 1
-    node._EtnyPoXNode__bandwidth = 100
-    node._EtnyPoXNode__duration = 24
-    node._EtnyPoXNode__uuid = "uuid"
-    node._EtnyPoXNode__node_geo = "geo"
-    node._EtnyPoXNode__broker = None
-    monkeypatch.setattr(agent, "HardwareInfoProvider", SimpleNamespace(
-        get_number_of_cpus=lambda: 8, get_free_memory=lambda: 16, get_free_storage=lambda: 100,
-        get_total_memory_bytes=lambda: memory[0], get_available_memory_bytes=lambda: memory[1],
-        get_storage_bytes=lambda path: storage))
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__advertised_record", lambda self: ("img", record))
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__runnable_trustedzones", lambda self: {"img"})
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__current_tip", lambda self, gflops: 5)
-    monkeypatch.setattr(capability, "metadata3", lambda geo, record: "m3")
-    return node
-
-
-RECORD = {"gflops": 250, "cuv": 4, "t1": 1761724830, "sig_der_hex": "3065AB", "heap": "2G", "workers": 4}
-NOW = int(time.time())
-# A bench record of a 32 GiB probe that read 120 GiB of storage and proved
-# 2,048 MiB of EPC (32 units) over a 20 s window: its region's work, 32 x
-# 8,192 x 4 x 8,388,608 is at least 0.1 x 250 GFLOPS over the window.
-BENCH = {"gflops": 118, "cuv": 4, "heap": "34G", "workers": 4, "encmem": 32, "custorage": 120, "epc": 2048,
-         "t0": NOW - 20, "t1": NOW, "block0": 1, "block1": 11, "validator": "0x" + "2a" * 20,
-         "nonce": "0x" + "a8" * 32, "salt": "0x" + "82" * 32, "sig0": "0x" + "d5" * 65, "sig1": "0x" + "1e" * 65,
-         "sig_der_hex": "3066CD", "size": 32}
-BENCH_KEY = "3066cd"
-
-
-def test_the_offer_states_the_largest_bench_size_its_record_passed_above_its_gflops(agent, monkeypatch, tmp_path):
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD, bench={**BENCH, "encmem": 8})
-    name, arguments = node._EtnyPoXNode__dp_request_params()
-    assert name == utils.DP_ADD_V2_EPC and arguments[5] == 250 | (8 << 16) | (32 << 24)
-    node._EtnyPoXNode__enclave_memory.refuse(BENCH_KEY, 8)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[5] == 250 | (4 << 16) | (32 << 24)
-
-
-def test_the_offer_states_the_epc_units_the_bench_record_proves_lowered_by_the_setting_and_a_refusal(
-        agent, monkeypatch, tmp_path):
-    """MATCHING-SYNC-PLAN.md A03; OD21 A: floor(epc / 64) of the bench
-    record in bits 24 to 39, at most the setting's units, below a reason-12
-    refusal under the record."""
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD, bench=BENCH)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[5] >> 24 == 32 and node._EtnyPoXNode__offer_epc_sent == 32
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD, bench=BENCH, epc_mib=640)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[5] >> 24 == 10
-    node._EtnyPoXNode__offer_epc.refuse(BENCH_KEY, 8)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[5] >> 24 == 7
-
-
-def test_the_dp_request_carries_the_bench_records_keys_after_the_cu_keys(agent, monkeypatch, tmp_path):
-    """MATCHING-SYNC-PLAN.md B04; OD1 A: metadata4 and metadata3 each carry
-    the bench record's pb keys after the trustedzone record's."""
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD, bench=BENCH)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[10].endswith(bench_record.metadata4_keys(BENCH))
-    assert ";cuworkers=4;pbgflops=118;pbcuv=4;pbsig=3066cd;" in arguments[10]
-    assert arguments[9] == "m3" + bench_record.metadata3_keys(BENCH)
-    assert ";encmem=" not in arguments[10] and ";custorage=" not in arguments[10]
-
-
-def test_the_dp_add_is_bound_by_the_signature_of_the_epc_forms(agent, monkeypatch, tmp_path):
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD, bench={**BENCH, "encmem": 8, "epc": 0})
-    bound_to = []
-    node._EtnyPoXNode__etny = SimpleNamespace(
-        get_function_by_signature=lambda signature: (lambda *args: bound_to.append(signature) or signature))
-    monkeypatch.setattr(bench_record, "share_holds", lambda bench, cugflops: True)
-    fn, arguments = node._EtnyPoXNode__dp_request_function()
-    assert fn == utils.DP_ADD_V2_EPC and bound_to == [utils.DP_ADD_V2_EPC]
-    assert arguments[5] == 250 | (8 << 16)
-
-
-def test_the_offer_states_the_reserved_figures_at_most_the_bench_records_readings(agent, monkeypatch, tmp_path):
-    # 64 GiB of memory, 60 available: 60 GiB; 200 GiB of storage, 150 free:
-    # 150 GiB; the bench record read 32 GiB allocated and 120 GiB of storage.
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD, bench=BENCH)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[:4] == [8, 32, 120, 100]
-    assert arguments[5] == 250 | (32 << 16) | (32 << 24)
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD,
-                       bench={**BENCH, "encmem": 64, "custorage": 190}, storage=(200 * GIB, 195 * GIB))
-    monkeypatch.setattr(bench_record, "share_holds", lambda bench, cugflops: True)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    # memory min(64 - 1, 60) = 60, the record's 64 above it; storage
-    # min(200 - 20, 195) = 180, the record's 190 above it.
-    assert arguments[:4] == [8, 60, 180, 100]
-    assert arguments[5] == 250 | (32 << 16) | (32 << 24)
-
-
-def test_a_reason_11_refusal_keeps_the_storage_below_it(agent, monkeypatch, tmp_path):
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD, bench=BENCH,
-                       storage=(200 * GIB, 195 * GIB))
-    node._EtnyPoXNode__offer_storage.refuse(BENCH_KEY, 120)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[2] == 119
-    # A figure refused under the trustedzone record's key is not the bench
-    # record's.
-    node._EtnyPoXNode__offer_storage.refuse("3065ab", 100)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[2] == 119
-
-
-def test_without_a_bench_record_the_request_states_no_enclave_memory_or_epc_and_is_held(agent, monkeypatch,
-                                                                                       tmp_path, caplog):
-    caplog.set_level(logging.WARNING)
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[:4] == [8, 60, 150, 100]
-    assert arguments[5] == 250
-    assert ";pb" not in arguments[10] and arguments[9] == "m3"
-    assert node._EtnyPoXNode__dp_request_held() is True
-    assert sum("carries no bench record" in m for m in caplog.messages) == 1
-
-
-def test_a_bench_record_that_proves_nothing_beside_the_record_is_not_carried(agent, monkeypatch, tmp_path):
-    """A bench record whose region's rate is below the share of the
-    trustedzone record's GFLOPS (bench_record.share_holds) is judged as no
-    bench record: the request carries neither its keys nor its figures."""
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), {**RECORD, "gflops": 6400}, bench=BENCH)
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert ";pb" not in arguments[10] and arguments[5] == 6400
-
-
-def test_an_offer_of_unsafe_trustedzones_alone_states_its_readings_and_no_gflops(agent, monkeypatch, tmp_path):
-    # Weakness (d), MATCHING-SYNC-PLAN.md A19, D05 (OD9 (iii) A): an offer
-    # with no capability record, as an -unsafe-only node's, states 0 in bits
-    # 0 to 15 of its gflops argument (stored as 100, one CU, never above it:
-    # reason 13 on a passed-over offer judges above 100) and no cu or pb
-    # keys; its enclave memory is the largest listed size its memory figure
-    # admits and its EPC its claim, at most the settings.
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), None)
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__runnable_trustedzones",
-                        lambda self: {"ecld-nodenithy-amoy-unsafe", "ecld-pynithy-amoy-unsafe"})
-    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (2048, "CPUID leaf 0x12"))
-    name, arguments = node._EtnyPoXNode__dp_request_params()
-    assert name == utils.DP_ADD_V2_EPC
-    assert arguments[5] & 0xFFFF == 0
-    assert arguments[5] == (32 << 16) | (32 << 24)
-    assert "cugflops=" not in arguments[10] and "cusig=" not in arguments[10] and ";pb" not in arguments[10]
-    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (None, "no EPC"))
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[5] == 32 << 16
-
-
-def test_an_offer_without_a_record_naming_a_cas_trustedzone_states_no_readings(agent, monkeypatch, tmp_path):
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), None)
-    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (2048, "CPUID leaf 0x12"))
-    _, arguments = node._EtnyPoXNode__dp_request_params()
-    assert arguments[5] == 0
-
-
-def test_no_offer_is_posted_while_a_figure_is_below_one_gb(agent, monkeypatch, tmp_path):
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD, bench=BENCH, storage=(15 * GIB, 15 * GIB))
-    assert node._EtnyPoXNode__dp_request_held() is True
-    node = params_node(agent, monkeypatch, tmp_path, StubMatching(), RECORD, bench=BENCH)
-    node._EtnyPoXNode__record_missing_hold = SimpleNamespace(disposition=lambda advertised, runnable: 'post')
-    assert node._EtnyPoXNode__dp_request_held() is False
-
-
-# ------------------------------------------------------------ the refresh
-
-class RefreshPox:
-    def __init__(self):
-        self.tips = []
-
-    @property
-    def functions(self):
-        pox = self
-
-        def refresh(req_id, tip):
-            pox.tips.append(tip)
-            return SimpleNamespace(build_transaction=lambda fields: {})
-        return SimpleNamespace(refreshDPRequest=refresh)
-
-    def caller(self):
-        return SimpleNamespace(dpTerms=lambda req_id: (250, 7, True, 2_000_000_000, True))
-
-
-def refreshed_tip(agent, monkeypatch, stub, computed):
-    node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("test")
-    network = network_config(monkeypatch)
-    node._EtnyPoXNode__network_config = network
-    node._EtnyPoXNode__matching = stub
-    pox = RefreshPox()
-    node._EtnyPoXNode__etny = pox
-    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(
-        wait_for_transaction_receipt=lambda h, timeout: SimpleNamespace(status=1)))
-    node.get_transaction_build = lambda: {}
-    node.send_transaction = lambda txn: "0xhash"
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__current_tip", lambda self, gflops: computed)
-    monkeypatch.setattr(agent, "time", SimpleNamespace(sleep=lambda s: None, time=lambda: 0))
-    node._EtnyPoXNode__refresh_dp_request(7, SimpleNamespace(gflops=250))
-    return pox.tips[0]
-
-
-def period(tip):
-    return matching.Period(0, 1, 0, 0, 0, 7, 4, 8, 40, 100, 250, 64, 1, tip, 0)
-
-
-def test_the_refresh_keeps_the_periods_tip_while_a_claim_stands(agent, monkeypatch):
-    assert refreshed_tip(agent, monkeypatch, StubMatching(standing=True, period=period(100)), 300) == 100
-    assert refreshed_tip(agent, monkeypatch, StubMatching(standing=False, period=period(100)), 300) == 300
-    assert refreshed_tip(agent, monkeypatch, StubMatching(standing=False, period=period(100)), 105) == 100
-    assert refreshed_tip(agent, monkeypatch, None, 300) == 300
-
-
 # ------------------------------------------------- the integration test
 
 def test_no_integration_test_starts_while_a_claim_can_be_approved(agent, monkeypatch):
@@ -447,23 +168,6 @@ def test_no_integration_test_starts_while_a_claim_can_be_approved(agent, monkeyp
     assert taken == []
 
 
-def test_an_approved_order_ends_a_running_integration_test(agent, monkeypatch):
-    node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("test")
-    clock = [1000.0]
-    monkeypatch.setattr(agent, "time", SimpleNamespace(time=lambda: clock[0], sleep=lambda s: clock.__setitem__(
-        0, clock[0] + s), monotonic=lambda: clock[0]))
-    node._EtnyPoXNode__esr = None
-    node._EtnyPoXNode__matching = StubMatching()
-    node.swift_stream_service = SimpleNamespace(is_object_in_bucket=lambda bucket, name: (False, ""))
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__enclave_failure", lambda self: None)
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__refresh_standing_dp_request", lambda self: None)
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__matching_order_appeared", lambda self: True)
-    with pytest.raises(agent.EnclaveFailed):
-        node.wait_for_enclave_v2(agent.INTEGRATION_BUCKET, "context_test.etny", 900)
-    assert clock[0] - 1000 < agent.MATCHING_TEST_POLL_SECONDS + 2
-
-
 # ------------------------------------------------------------ fetching
 
 def matching_fetch(agent, monkeypatch, tmp_path, tree_answers, matching=True, fetch_seconds=600,
@@ -480,8 +184,6 @@ def matching_fetch(agent, monkeypatch, tmp_path, tree_answers, matching=True, fe
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     approved = int(time.time())
     monkeypatch.setattr(Chain, "orderApprovedAt", lambda self, order_id: approved, raising=False)
-    # The order's deadline counts from the run's begin (__order_begun).
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__order_begun", lambda self, order_id: agent.time.monotonic())
     times = iter(approved + t for t in heads)
     node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(
         get_block=lambda tag: SimpleNamespace(timestamp=next(times))))
@@ -515,7 +217,7 @@ def test_a_tree_found_at_the_second_try_after_the_peers_are_read_again_runs_the_
     node, events, results, tree_fetches, synced, waits = matching_fetch(agent, monkeypatch, tmp_path,
                                                                         [False, True])
     run(node)
-    assert results == [] and events[-2][0] == "start"
+    assert results == [] and events[-1][0] == "start"
     assert tree_fetches == [utils.DIRECTORY_KIND] * 2 and synced == [1] and waits == [agent.FETCH_AGAIN_SECONDS]
     # The released sequence: the challenge, the compose, the tree (its second
     # try fetched it), then the code and the input.
@@ -539,8 +241,9 @@ def test_a_fetch_is_given_up_at_the_orders_deadline_where_that_is_earlier(agent,
         agent, monkeypatch, tmp_path, [False], fetch_seconds=10**6, heads=range(0, 10**6, 100))
     # The order's one deadline half a second from the run's begin; the wait
     # before the next try sleeps what is left of it.
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__order_begun",
-                        lambda self, order_id: agent.time.monotonic() - agent.ORDER_START_SECONDS + 0.5)
+    deadline = agent.EtnyPoXNode._EtnyPoXNode__fetch_deadline
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__fetch_deadline",
+                        lambda self, begun: deadline(self, begun - agent.ORDER_START_SECONDS + 0.5))
     monkeypatch.setattr(agent, "stop_event", SimpleNamespace(wait=lambda seconds: time.sleep(seconds) or False))
     run(node)
     assert results == [(ORDER, failed(f"the enclave environment did not start within {agent.ORDER_START_SECONDS} s"))]

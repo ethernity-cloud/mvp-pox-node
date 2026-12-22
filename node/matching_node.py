@@ -29,9 +29,8 @@ PARAMETER_EVENTS = ('ParametersAdded', 'ParametersReplaced')
 # time, round, state and stated steps, and the tip it was admitted at.
 Claim = namedtuple('Claim', 'dp_request_id block time round state steps tip')
 # The node's offer as the agent's tick passes it: its DP request id, whether
-# it is AVAILABLE and whether it has expired, its tip in the PoX, and
-# whether an order on it is placed and not started.
-Offer = namedtuple('Offer', 'dp_request_id available expired tip placed_unstarted')
+# it is AVAILABLE, and its tip in the PoX.
+Offer = namedtuple('Offer', 'dp_request_id available tip')
 # The matching settings of one network (config.NetworkConfig); `lag_blocks`
 # is how far below the head the copy reads the logs and the requests.
 Settings = namedtuple('Settings', 'claim_ahead_blocks claim_spread_nodes claim_stand_limit claim_hold_back '
@@ -213,9 +212,6 @@ class ChainAdapter:
     def charge(self, request_id, number):
         return int(self.matching.functions.chargeOf(int(request_id), int(number), self.address).call())
 
-    def ambiguous(self, order_id):
-        return int(self.matching.functions.ambiguousOf(int(order_id)).call())
-
     def failure(self, order_id):
         """The failure record of an order (failureOf's word)."""
         return int(self.matching.functions.failureOf(int(order_id)).call())
@@ -223,17 +219,6 @@ class ChainAdapter:
     def charged_in(self, slot):
         """The node's charges of a slot (chargedInOf's word)."""
         return int(self.matching.functions.chargedInOf(self.address, int(slot)).call())
-
-    def early33(self, order_id, block):
-        """PoxMatching's early33: whether a code 33 in the order's stored
-        result is a timeout before its time on its request's marked
-        template."""
-        return bool(self.matching.functions.early33(int(order_id)).call(**self._at(block)))
-
-    def result_at(self, order_id, block):
-        """The time of the order's result in the PoX, 0 while it has none."""
-        at, _ = self.pox.functions.orderResultAt(int(order_id)).call(**self._at(block))
-        return int(at)
 
     def payout_of(self):
         return self.pox.functions.payoutAddressOf(self.address).call()
@@ -302,17 +287,16 @@ class ChainAdapter:
 
 
 class MatchingNode:
-    """The node's matching state on one network, in memory only but for the
-    local list of images (rules.ImageFailureList): the copy of the roll, the
-    slot of the last counted heartbeat and its attempts, the node's roll
-    entries (from its Beat logs), the steps it stated per request and
-    round, its claims and unanswered mandates, the corrections it asks for
-    and the orders it proves wide. `terms_of(request_id)` and
+    """The node's matching state on one network, in memory only: the copy of
+    the roll, the slot of the last counted heartbeat and its attempts, the
+    node's roll entries (from its Beat logs), the steps it stated per
+    request and round, its claims and unanswered mandates and the
+    corrections it asks for. `terms_of(request_id)` and
     `order_end_of(order_id, placed_at, terminated_at)` are the agent's: a
     request's terms (request_of) and the time from which expireOrder was
     admitted for an order."""
 
-    def __init__(self, chain, address, settings, logger, failure_list_path, terms_of=None, order_end_of=None):
+    def __init__(self, chain, address, settings, logger, terms_of=None, order_end_of=None):
         self.chain = chain
         self.address = matching.address_text(address)
         self.settings = settings
@@ -337,11 +321,6 @@ class MatchingNode:
         self.own_entries = {}
         self.corrections = rules.CorrectionBook()
         self.late_records = set()
-        self.wide_pending = {}
-        # The node's ends in code 33 on a paid class, {order id: (image key
-        # hex, time noted)}, until PoxMatching's early33 judges them.
-        self.early_pending = {}
-        self.failures = rules.ImageFailureList(failure_list_path)
         self.ban_logged = None
         self.hold_logged = None
         self.payout_logged = None
@@ -523,15 +502,14 @@ class MatchingNode:
 
     # ------------------------------------------------------- the heartbeat
 
-    def heartbeat_tick(self, offer, holding, refresh):
+    def heartbeat_tick(self, offer, holding):
         """The slot's heartbeat (7.2): once the latest block's time has
         passed the node's offset, unless nodeStanding shows it counted or the
-        node is banned; the leg beatCounts shows; the refresh first when the
-        offer has expired (`refresh()`); the announce as the heartbeat when
-        the node has no open period and does not hold; nothing between a
-        placement and its start row; nothing while no parameter set is in
-        force (set_in_force). A send that fails is tried at the next tick, at
-        most BEAT_ATTEMPTS_PER_SLOT times in the slot. Returns what it did."""
+        node is banned; the leg beatCounts shows; the announce as the
+        heartbeat when the node has no open period, does not hold and its
+        offer is AVAILABLE; nothing while no parameter set is in force
+        (set_in_force). A send that fails is tried at the next tick, at most
+        BEAT_ATTEMPTS_PER_SLOT times in the slot. Returns what it did."""
         t = self.now()
         slot = rules.slot_of(t, self.slot_seconds)
         self._note_unbeaten(slot)
@@ -547,14 +525,10 @@ class MatchingNode:
         if self.attempts.get(slot, 0) >= rules.BEAT_ATTEMPTS_PER_SLOT:
             return 'idle'
         period = self.own_period()
-        action = rules.beat_action(self.chain.beat_counts(), age, False, offer is not None and offer.expired,
-                                   period is not None and period.to == 0, holding,
-                                   offer is not None and offer.placed_unstarted)
+        action = rules.beat_action(self.chain.beat_counts(), age, False, period is not None and period.to == 0,
+                                   holding)
         if action == 'done':
             self.beat_slot = slot
-            return action
-        if action == 'refresh':
-            refresh()
             return action
         if action == 'wait' or (action == 'announce' and (offer is None or not offer.available)):
             return 'wait'
@@ -647,7 +621,7 @@ class MatchingNode:
             return 'idle'
         paused_at = period.to if period is not None and period.end_reason == matching.END_PAUSED else None
         tip_changed = open_period and int(period.tip) != int(offer.tip)
-        if rules.announce_due(offer.available, offer.expired, open_period, False, paused_at, params.minPauseSeconds,
+        if rules.announce_due(offer.available, open_period, False, paused_at, params.minPauseSeconds,
                               now, tip_changed):
             if mined(self.announce(offer, 'its tip changed' if tip_changed else 'no open period')):
                 return 'announced'
@@ -1065,103 +1039,6 @@ class MatchingNode:
         self.corrections.asked(now, due)
         self.logger.info(f"Matching: correction list of {len(due)} entries {'sent' if mined(receipt) else 'reverted'}")
         return 'sent' if mined(receipt) else 'failed'
-
-    # ------------------------------------------------- the image list
-
-    def note_order_end(self, order_id, request_id, image, code, paid_class):
-        """An end of one of the node's orders (7.15, 7.21): counted in the
-        local list when the image likely caused it, a 33 on a paid class once
-        PoxMatching's early33 judges it a timeout before its time
-        (_judge_early_ends); a 20, 33, 59, 62 or 63 is queued for its proof
-        of three nodes."""
-        now = self.now()
-        image = bytes(image).hex()
-        if int(code) == 33 and paid_class:
-            self.early_pending[int(order_id)] = (image, now)
-        else:
-            self.failures.note(image, order_id, code, paid_class, False, now)
-        if int(code) in (20, 33, 59, 62, 63):
-            self.wide_pending[int(order_id)] = (int(request_id), now + rules.LOCAL_LIST_WINDOW_SECONDS)
-
-    def _judge_early_ends(self, now):
-        """Counts in the local list, at the time it was noted, each pending
-        33 whose result PoxMatching's early33 judges a timeout before its
-        time (7.15, D153), both reads answered at the block the copy has
-        read the logs to. One whose result the PoX does not answer at that
-        block is read again at the next tick; one noted 7 days or more
-        before `now` is dropped."""
-        block = self.copy.block
-        for order_id, (image, at) in list(self.early_pending.items()):
-            if at + rules.LOCAL_LIST_WINDOW_SECONDS <= now:
-                del self.early_pending[order_id]
-                continue
-            if block is None or self.chain.result_at(order_id, block) == 0:
-                continue
-            if self.chain.early33(order_id, block):
-                self.failures.note(image, order_id, 33, True, True, at)
-            del self.early_pending[order_id]
-
-    def skip_tick(self):
-        """skipImage for each image of the local list with 3 counted ends in
-        7 days (7.15, D161), simulated before it is sent, after the pending
-        33s are judged."""
-        now = self.now()
-        self._judge_early_ends(now)
-        sent = 0
-        for image in list(self.failures.ends):
-            due = self.failures.skip_due(image, now)
-            if due is None:
-                continue
-            until, ids = due
-            fn = self.chain.function('skipImage', bytes.fromhex(image), until, ids)
-            try:
-                self.chain.simulate(fn)
-            except Exception as e:
-                self.logger.warning(f"Matching: the skip of image {image} is refused ({e})")
-                continue
-            if mined(self.chain.transact(fn, 'skipImage', None, 0)):
-                self.failures.skip_sent(image, ids)
-                self.logger.info(f"Matching: image {image} skipped until {until} for orders {ids}")
-                sent += 1
-        return sent
-
-    def wide_tick(self):
-        """proveWide for a queued order with no proof yet (7.21): simulated
-        first and sent when the simulation passes, once its end is recorded;
-        an order is dropped after 7 days or once proven."""
-        now = self.now()
-        for order_id, (request_id, until) in list(self.wide_pending.items()):
-            if now > until or (self.chain.ambiguous(order_id) >> 16) & 255:
-                del self.wide_pending[order_id]
-                continue
-            hints = self._hints(request_id)
-            if hints is None:
-                continue
-            fn = self.chain.function('proveWide', int(order_id), hints)
-            try:
-                self.chain.simulate(fn)
-            except Exception:
-                continue
-            if mined(self.chain.transact(fn, 'proveWide', None, 0)):
-                del self.wide_pending[order_id]
-                self.logger.info(f"Matching: order {order_id} proven wide")
-
-    def _hints(self, request_id):
-        """Three matching nodes of the list of the round the request was
-        approved in, on the copy."""
-        _, _, fill_round, _, _ = decode_fill(self.chain.fill(request_id))
-        terms = self.terms_of(request_id) if self.terms_of is not None else None
-        if terms is None:
-            return None
-        info = self.chain.request_info(request_id, self.copy.block)
-        request = self.request_of(request_id, info, terms)
-        if request is None:
-            return None
-        rounds = self.rounds_of(request_id, info)
-        if fill_round >= len(rounds) or matching.roll_slot(rounds[fill_round], self.slot_seconds) not in self.copy.rolls:
-            return None
-        eligible, _, _ = matching.full_list(self.copy, request, rounds[fill_round], self.slot_seconds)
-        return rules.wide_hints(request, eligible)
 
     # --------------------------------------------------- the rewards wallet
 

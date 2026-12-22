@@ -166,7 +166,7 @@ def probe_node(agent, monkeypatch, tmp_path, registry="0x" + "70" * 20, pattern=
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__validator_registry_address", lambda self: registry)
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__advertised_record", lambda self: advertised)
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__offer_figures",
-                        lambda self, bench: SimpleNamespace(memory_gib=20, storage_gib=100))
+                        lambda self: SimpleNamespace(memory_gib=20, storage_gib=100))
     # Docker holds the registry image (held_registry_image).
     monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "a" * 64)
     return node

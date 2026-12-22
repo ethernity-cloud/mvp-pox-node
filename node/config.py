@@ -1,7 +1,6 @@
 import os, sys, signal
 import argparse
 import logging.handlers
-from os.path import expanduser
 from dataclasses import dataclass, fields, replace, MISSING
 from typing import List
 from pathlib import Path
@@ -79,7 +78,7 @@ kubo_version_default = os.environ.get('KUBO_VERSION', "0.36.0")
 logs_chunk_blocks_default = 9000
 # A DO request created more than this many seconds before the timestamp of
 # the chain's latest block takes no order from the agent (etny-node.py
-# __do_request_age_boundary). <NETWORK>_DO_REQUEST_MAX_AGE_SECONDS sets a
+# __do_request_within_age). <NETWORK>_DO_REQUEST_MAX_AGE_SECONDS sets a
 # network's; DO_REQUEST_MAX_AGE_SECONDS (86400) every other's.
 do_request_max_age_seconds_default = int(os.environ.get('DO_REQUEST_MAX_AGE_SECONDS', 86400))
 
@@ -188,8 +187,7 @@ class NetworkConfig:
     enclave_memory_gib: int = 0
     # The EPC in MiB the operator claims and offers at most; 0: the
     # platform's (<NETWORK>_EPC_MIB; MATCHING-SYNC-PLAN.md A03, B03; OD21 A):
-    # it lowers the probe's claim (epc_claim.claim_mib) and the offer's EPC
-    # units (capability.offer_epc_units), and never raises either.
+    # it lowers the probe's claim (epc_claim.claim_mib), and never raises it.
     epc_mib: int = 0
     # The image registry name of the memory probe of each enclave size, with
     # {size} for the size in GiB (MATCHING-SYNC-PLAN.md B02, OD17), a value
@@ -532,13 +530,11 @@ image_registry_address = None
 
 base_path = Path(__file__).parent
 
-# The PoX ABI is the 2.0 union (pox-smart-contract-litvm
-# abi/EthernityImplementationV2_2_0.json): the 1.0/1.1 entries are a subset
-# of it, so one file binds a legacy and a 2.0 contract alike. It holds both
-# signatures of addDPRequestV2, the uint32 gflops of the PoX whose VERSION()
-# is "1.2" and the uint40 gflops of the one whose VERSION() is "2.0", with
-# doStamp's three outputs, farmJoinOf and farmApprovalOf of the latter, from
-# abi/IEthernityCloudV2.json at 52e36e0 (utils.dp_request_arguments).
+# The PoX ABI, the 2.0 union (pox-smart-contract-litvm
+# abi/EthernityImplementationV2_2_0.json). It holds both signatures of
+# addDPRequestV2, the uint32 gflops and the uint40 gflops, with doStamp's
+# three outputs, farmJoinOf and farmApprovalOf, from
+# abi/IEthernityCloudV2.json at 52e36e0.
 abi_filepath = base_path / 'docker/pox.abi'
 image_registry_abi_filepath = base_path / 'image_registry.abi'
 # The contracts the PoX names (readerAddress, pricingAddress,
@@ -559,7 +555,6 @@ matching_abi_filepath = base_path / 'matching.abi'
 match_reader_abi_filepath = base_path / 'match_reader.abi'
 # The first sample of each network's gas profile (gas_profile.load_seed).
 gas_profile_seed_filepath = base_path / 'gas_profile_seed.json'
-uuid_filepath = Path(expanduser("~")) / "opt/etny/node/UUID"
 
 # --- Enclave State Registry (ESR) ------------------------------------------
 # Enclaves publish an IPFS CID of their encrypted state to this registry. Nodes

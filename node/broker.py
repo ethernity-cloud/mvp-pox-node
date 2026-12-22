@@ -3,9 +3,8 @@ E27-E33; RESERVATION-DESIGN.md sections 2 and 3): the broker's structs read
 by position, the commitment window's extension, the handover window's
 arithmetic and the announcement's refusals, the --handover marker file the
 running agent answers, the acceptance of an announced handover, the farm
-invitation, the offer's disposition on a broker-placed order and the
-supervise decisions. Every function is pure over the values the agent reads
-from the chain; the agent sends what they decide."""
+invitation and the supervise decisions. Every function is pure over the
+values the agent reads from the chain; the agent sends what they decide."""
 import argparse
 import json
 import os
@@ -14,7 +13,6 @@ import time
 from collections import namedtuple
 
 from constants import BROKER_TX_PER_TICK, COMMIT_WINDOW_FACTOR, HANDOVER_REQUEST_TIMEOUT_SECONDS
-from models import OrderStatus, RequestStatus
 from utils import canonical_cid
 
 DAY = 86400
@@ -423,26 +421,13 @@ def acceptance_due(event, now, self_address, my_farm, params, commitment, farm_a
 
 def acceptance_standing(accepted, window):
     """Whether the acceptance recorded in accepted.json ({'orderId',
-    'predecessor_gflops'}) still holds the node's offer: until the window's
-    successor is placed or the window is gone (handoverOf found false or
-    fromBlock 0)."""
+    'reservation'}) still stands: until the window's successor is placed or
+    the window is gone (handoverOf found false or fromBlock 0)."""
     if not accepted:
         return False
     if window is None or not window.found or window.from_block == 0:
         return False
     return not window.successor_placed
-
-
-def bounded_gflops(record_gflops, accepted):
-    """The gflops argument of this node's DP request while an acceptance
-    stands: min(record gflops, the predecessor's gflops); the record's
-    otherwise."""
-    if not accepted:
-        return int(record_gflops)
-    predecessor_gflops = int(accepted.get('predecessor_gflops') or 0)
-    if predecessor_gflops <= 0:
-        return int(record_gflops)
-    return min(int(record_gflops), predecessor_gflops)
 
 
 # ------------------------------------------------------------------ the farm
@@ -489,31 +474,6 @@ def record_farm_join_refused(path, invite, broker_address, refused):
     with open(temporary, 'w') as f:
         json.dump({'invite': str(invite), 'broker': str(broker_address), 'refused': str(refused)}, f)
     os.replace(temporary, path)
-
-
-# --------------------------------------------------------- the offer's order
-
-def offer_disposition(found, order_status, reserved, dp_status):
-    """What the node does with the order orderOfDPRequest names for its
-    standing request: 'approve' (found, OPEN, reserved: _approveOrder at
-    once), 'run' (found, PROCESSING: the node's order to run), 'offer'
-    (found, CANCELLED, the request AVAILABLE: the broker rejected an order
-    the node did not approve in time and the offer waits for the next
-    placement; the orders-cache entry is dropped), 'closed' (found, CLOSED),
-    'none' (not found, or an OPEN order of a spot request, kept for the
-    client's approval as today). The statuses are models.OrderStatus and
-    models.RequestStatus."""
-    if not found:
-        return 'none'
-    if int(order_status) == OrderStatus.PROCESSING:
-        return 'run'
-    if int(order_status) == OrderStatus.OPEN:
-        return 'approve' if reserved else 'none'
-    if int(order_status) == OrderStatus.CANCELLED:
-        return 'offer' if int(dp_status) == RequestStatus.AVAILABLE else 'none'
-    if int(order_status) == OrderStatus.CLOSED:
-        return 'closed'
-    return 'none'
 
 
 # ------------------------------------------------------------- the supervise

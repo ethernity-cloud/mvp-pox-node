@@ -2,10 +2,6 @@
 section 7; 3.2, 3.3, 3.9 to 3.12, 3.16, 3.17, 3.18, 4.8, 4.9). Every function
 is pure over the values the agent reads from the chain and its settings;
 matching_node.py reads, decides with them and sends."""
-import json
-import os
-from collections import namedtuple
-
 from eth_utils import keccak
 
 import matching
@@ -39,17 +35,6 @@ CORRECTION_OF_FAILURE = {FAIL_NEVER_STARTED: CORRECTION_START, FAIL_EXPIRED: COR
 CHARGE_LATE = 1
 CHARGE_MISS = 2
 CHARGE_FALSE = 3
-# The task codes a node's local list of images counts (7.15, D153): 59 and
-# 63 in every class; 20, 62 and a 33 before its time on the paid classes
-# (a custom securelock or native Python) only.
-LOCAL_LIST_EVERY_CLASS = frozenset({59, 63})
-LOCAL_LIST_PAID_CLASS = frozenset({20, 62})
-LOCAL_LIST_COUNT = 3
-LOCAL_LIST_WINDOW_SECONDS = 7 * 86400
-SKIP_SECONDS = 7 * 86400
-
-Hint = namedtuple('Hint', 'band roll_index listed_ordinal step_ordinal')
-
 
 # ---------------------------------------------------------------- slots
 
@@ -75,24 +60,18 @@ def in_last_quarter(t, slot_seconds):
     return int(t) - slot_of(t, slot_seconds) * int(slot_seconds) >= 3 * int(slot_seconds) // 4
 
 
-def beat_action(counts, beat_age_slots, banned, offer_expired, period_open, holding, placed_unstarted):
+def beat_action(counts, beat_age_slots, banned, period_open, holding):
     """What the heartbeat of a due slot does (7.2, 7.12, D15): 'banned' while
     the node is banned (nothing is sent); 'done' once the slot's heartbeat is
-    counted (nodeStanding's age 0); 'beat' when beatCounts holds; 'refresh'
-    when the offer has expired (the refresh comes first); 'announce' when
-    the node has no open period and does not hold, the announce being the
-    slot's heartbeat; 'wait' between an order's placement and its etny-sw
-    row, when neither leg holds, and otherwise."""
+    counted (nodeStanding's age 0); 'beat' when beatCounts holds; 'announce'
+    when the node has no open period and does not hold, the announce being
+    the slot's heartbeat; 'wait' otherwise."""
     if banned:
         return 'banned'
     if int(beat_age_slots) == 0:
         return 'done'
     if counts:
         return 'beat'
-    if offer_expired:
-        return 'refresh'
-    if placed_unstarted:
-        return 'wait'
     if not period_open and not holding:
         return 'announce'
     return 'wait'
@@ -119,37 +98,13 @@ def offer_shape(setting, total, reserve):
     return max(1, min(255, value))
 
 
-def refresh_tip(computed, period_tip, standing, keep_percent):
-    """The tip the hourly refresh sends (7.3): the open period's tip while a
-    claim of the node can still be approved or it holds a mandate it has
-    not answered (`standing`), and while the computed tip is within
-    `keep_percent` of it; the computed tip otherwise. None for no open
-    period: the computed tip."""
-    if period_tip is None:
-        return int(computed)
-    if standing:
-        return int(period_tip)
-    if abs(int(computed) - int(period_tip)) * 100 <= int(keep_percent) * int(period_tip):
-        return int(period_tip)
-    return int(computed)
-
-
-def gflops_argument(gflops, enclave_memory, epc_units=0):
-    """The V2 offer add's gflops argument (D167, D191; pox-smart-contract-litvm
-    spec/matching.md section 3, item 33): GFLOPS in bits 0 to 15, the enclave
-    memory in GiB in bits 16 to 23, the EPC units of 64 MiB in bits 24 to
-    39."""
-    return ((int(gflops) & matching.UINT16_MAX) | ((int(enclave_memory) & 255) << 16)
-            | ((int(epc_units) & matching.UINT16_MAX) << 24))
-
-
-def announce_due(available, expired, period_open, holding, paused_at, min_pause, now, tip_changed):
-    """Whether the node announces now (7.3, 7.10): its offer AVAILABLE and
-    unexpired, it does not hold, and it has no open period (after an add, a
-    period ended EXPIRED, PAUSED or MISS, a rejected reserved order) or its
-    period's tip is not the offer's (a refresh changed it); a pause admits
-    a new announce minPauseSeconds after it."""
-    if not available or expired or holding:
+def announce_due(available, period_open, holding, paused_at, min_pause, now, tip_changed):
+    """Whether the node announces now (7.3, 7.10): its offer AVAILABLE, it
+    does not hold, and it has no open period (after an add, a period ended
+    EXPIRED, PAUSED or MISS, a rejected reserved order) or its period's tip
+    is not the offer's; a pause admits a new announce minPauseSeconds after
+    it."""
+    if not available or holding:
         return False
     if paused_at is not None and int(now) < int(paused_at) + int(min_pause):
         return False
@@ -488,75 +443,6 @@ def left_behind_route(join, node, setting):
     return 'wallet', stored
 
 
-# ------------------------------------------- the local list of images
-
-class ImageFailureList:
-    """The node's local list of images (7.15; D120, D153, D161): the ends of
-    its own orders that the image likely caused, per image: codes 59 and 63
-    in every class, and 20, 62 and a 33 before its time on the paid classes.
-    After 3 of them within 7 days, whichever data owners sent them, the
-    agent sends skipImage(image, now + 7 days, the 3 order ids). Kept in a
-    JSON file of the network's directory, so a restart keeps the ends of
-    the last 7 days."""
-
-    def __init__(self, filepath):
-        self.filepath = str(filepath)
-        try:
-            with open(self.filepath) as f:
-                loaded = json.load(f)
-        except (OSError, ValueError):
-            loaded = {}
-        self.ends = loaded.get('ends', {}) if isinstance(loaded, dict) else {}
-        self.skipped = loaded.get('skipped', {}) if isinstance(loaded, dict) else {}
-
-    def __write(self):
-        temporary = f"{self.filepath}.tmp"
-        with open(temporary, 'w') as f:
-            json.dump({'ends': self.ends, 'skipped': self.skipped}, f)
-        os.replace(temporary, self.filepath)
-
-    @staticmethod
-    def counts(code, paid_class, early_timeout):
-        """Whether an end counts (D153): 59 or 63 in every class; 20, 62 or
-        an early 33 on a paid class; a default-class 20 or 62 not."""
-        code = int(code)
-        if code in LOCAL_LIST_EVERY_CLASS:
-            return True
-        if not paid_class:
-            return False
-        return code in LOCAL_LIST_PAID_CLASS or (code == 33 and bool(early_timeout))
-
-    def note(self, image, order_id, code, paid_class, early_timeout, at):
-        """Adds the end of order `order_id` of `image` (its key, hex) at `at`
-        when it counts; returns whether it did."""
-        if not self.counts(code, paid_class, early_timeout):
-            return False
-        ends = [e for e in self.ends.get(image, []) if int(e[1]) + LOCAL_LIST_WINDOW_SECONDS > int(at)
-                and int(e[0]) != int(order_id)]
-        ends.append([int(order_id), int(at)])
-        self.ends[image] = ends
-        self.__write()
-        return True
-
-    def skip_due(self, image, now):
-        """(until, order ids) of the skip the agent sends for `image` at `now`:
-        3 counted ends within the last 7 days, none sent for them; None
-        otherwise."""
-        ends = sorted((e for e in self.ends.get(image, []) if int(e[1]) + LOCAL_LIST_WINDOW_SECONDS > int(now)),
-                      key=lambda e: e[1])
-        if len(ends) < LOCAL_LIST_COUNT:
-            return None
-        chosen = ends[-LOCAL_LIST_COUNT:]
-        ids = [int(e[0]) for e in chosen]
-        if sorted(ids) == sorted(self.skipped.get(image, [])):
-            return None
-        return int(now) + SKIP_SECONDS, ids
-
-    def skip_sent(self, image, order_ids):
-        self.skipped[image] = [int(i) for i in order_ids]
-        self.__write()
-
-
 # ----------------------------------------------------------- fetching
 
 def fetch_closure_due(now, approved_at, fetch_try_seconds):
@@ -564,20 +450,3 @@ def fetch_closure_due(now, approved_at, fetch_try_seconds):
     fetchable (7.14, D85): only once fetchTrySeconds have passed since its
     approval."""
     return int(now) >= int(approved_at) + int(fetch_try_seconds)
-
-
-def hint_word(band, roll_index, listed_ordinal, step_ordinal):
-    """A ballot or proof hint (3.13): band << 80 | rollIndex << 48 |
-    listedOrdinal << 24 | stepOrdinal."""
-    return (int(band) << 80) | (int(roll_index) << 48) | (int(listed_ordinal) << 24) | int(step_ordinal)
-
-
-def wide_hints(request, eligible, count=3):
-    """The hints of `count` matching nodes of the list of the round of an
-    order's approval (proveWide; 4.9 wide, PoxMatchingResults._wide): the
-    first by the list's order, each with its listed ordinal as both
-    ordinals; None when the list holds fewer."""
-    order = [e for e in matching.list_order(request, eligible) if e.match]
-    if len(order) < count:
-        return None
-    return [hint_word(e.band, e.index, e.listed_ordinal, e.listed_ordinal) for e in order[:count]]

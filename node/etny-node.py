@@ -6,7 +6,6 @@ import math
 import stat
 import signal
 from types import SimpleNamespace
-from collections import defaultdict
 import concurrent.futures
 import shutil
 from pathlib import Path
@@ -24,7 +23,7 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import order_bucket_name, scone_queues, enclave_compose_env, get_or_generate_uuid, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, revert_reason, wallet_covers, insufficient_funds, transaction_known, transaction_refused, nonce_held, placement_block_of, block_ranges, WALLET_GAS_TRANSACTIONS, retry, holds_within, pinned_within, FetchDeferrals, staging_plan, remaining_order_seconds, record_order_placement, order_placed_at, pending_approvals, record_pending_approval, forget_pending_approval, ORDER_STARTED_KEY, order_started_row, ORDER_GRACE_SECONDS, session_wallet_attestation, Storage, Cache, ListCache, ListCacheWithTimestamp, MergedOrdersCache, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, GetTimedOut, refused_content, remove_other_entry, stored_as_cid, hold_collection, FILE_KIND, DIRECTORY_KIND, unixfs_file_cid, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, dp_terms, GFLOPS_PER_CU, tip_per_cu_hour_wei, dp_request_arguments, metadata_key, record_key, resume_admits, has_standing_dp_request, read_cursor, write_cursor, dp_request_disposition, bounded_cancel, do_request_verdict, refusal_cached, do_request_compare, resource_refusal_holds, ResourceRefusals, gas_with_headroom, placement_refusal_disposition, settlement_line, settlement_reward_wei, order_window, order_relay_ledger_path, ledger_rebuild, result_fields, result_end_fields, result_send_decision, SESSION_WALLET_KEY, SESSION_OUTPUT_KEY, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, AUTHORIZATION_OBJECT_MAX_BYTES, ESR_LEDGER_OBJECT_MAX_BYTES, STATE_CID_OBJECT_MAX_BYTES, SESSION_WALLET_PROOF_MAX_BYTES, SESSION_OUTPUT_PROOF_MAX_BYTES, SESSION_OUTPUT_COMMITS_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, uint256_of, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
+from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, revert_reason, wallet_covers, insufficient_funds, transaction_known, transaction_refused, nonce_held, block_ranges, retry, pinned_within, FetchDeferrals, staging_plan, remaining_order_seconds, order_placed_at, ORDER_GRACE_SECONDS, session_wallet_attestation, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, GetTimedOut, refused_content, remove_other_entry, stored_as_cid, hold_collection, FILE_KIND, DIRECTORY_KIND, unixfs_file_cid, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, has_standing_dp_request, read_cursor, write_cursor, settlement_line, settlement_reward_wei, order_window, order_relay_ledger_path, ledger_rebuild, result_fields, result_send_decision, SESSION_WALLET_KEY, SESSION_OUTPUT_KEY, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, AUTHORIZATION_OBJECT_MAX_BYTES, ESR_LEDGER_OBJECT_MAX_BYTES, STATE_CID_OBJECT_MAX_BYTES, SESSION_WALLET_PROOF_MAX_BYTES, SESSION_OUTPUT_PROOF_MAX_BYTES, SESSION_OUTPUT_COMMITS_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, uint256_of, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside, raw_file_cid
 import scone_image
 import compose_form
@@ -38,11 +37,10 @@ import gas_profile
 import gas_ledger
 import broker
 import replay
-import do_request_age
 import matching_node
 import matching_rules
 import offer_shape
-from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, RPC_REPLICA_LAG_BLOCKS, DP_TERMS_POLL_SECONDS, CANCEL_ATTEMPTS, RELAY_BATCH_MIN, ESR_LEDGER_CAP, RESULT_SEND_GRACE_SECONDS, FENCE_STAGE_SECONDS, FENCE_STAGE_TICKS, HANDOVER_REQUEST_TIMEOUT_SECONDS, CU_VERSION_MIN
+from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, RPC_REPLICA_LAG_BLOCKS, RELAY_BATCH_MIN, ESR_LEDGER_CAP, RESULT_SEND_GRACE_SECONDS, FENCE_STAGE_SECONDS, FENCE_STAGE_TICKS, HANDOVER_REQUEST_TIMEOUT_SECONDS, CU_VERSION_MIN
 from models import *
 from error_messages import errorMessages
 from swift_stream_service import SwiftStreamService, object_store_up, OBJECT_STORE_UP_SECONDS, StoreNotReached
@@ -107,8 +105,8 @@ unsafe_only_decision_lock = threading.Lock()
 # among them, at the same time.
 predecessor_spool_lock = threading.Lock()
 # The folder an order's files live in, under the network's base path
-# (EtnyPoXNode.orders_dir): its placement record (utils.record_order_placement)
-# and its order folder.
+# (EtnyPoXNode.orders_dir): its placement record (utils.order_placed_at) and
+# its order folder.
 ORDERS_DIR = 'orders'
 # The container names every published dApp compose gives its enclaves, polled
 # while an order's result is awaited (wait_for_enclave_v2): the trustedzone
@@ -231,27 +229,12 @@ registry_image = {'id': None, 'held': None, 'pull_after': 0.0, 'said': ''}
 # docker by that ID first, with no name of the repository `registry` and no
 # pull.
 REGISTRY_ID_FILE = os.path.join(str(config.base_path), 'registry-image.id')
-# How many times a placement whose simulation reverts without a reason is
-# simulated again, a block apart, and how many times the started row is sent
-# when its transaction fails: an RPC replica behind the chain answers both for
-# a DP request or an order created moments ago (utils.revert_reason).
-PLACEMENT_SIMULATION_ATTEMPTS = 3
-STARTED_ROW_ATTEMPTS = 3
-# The margin a PoX 2.0 order's deadline takes off ORDER_START_SECONDS counted
-# from the order's approval on chain (__order_begun): the 120 s the agent
-# waits for the started row's receipt before it sends the row again
-# (__confirm_order_started). The
-# run that sends the row (one of an order whose row is not recorded,
-# orders/<id>/started_row) counts from the approval less this margin; a run
-# of an order whose row is recorded counts from its own begin, with none.
-STARTED_ROW_MARGIN_SECONDS = 120
 # The most characters of a request's text the agent quotes into a result or
 # a log line.
 REQUEST_TEXT_QUOTED_MAX = 64
-# The bound of the read of an order's approval time (__order_begun).
-APPROVAL_READ_SECONDS = 30
 # How often, at most, a wallet that cannot pay its transactions is logged
-# (__wallet_covers_transactions, __await_funding, __session_broadcast_row).
+# (__await_funding, __session_broadcast_row), and a result held by the
+# operator's fee ceiling.
 WALLET_GAS_LOG_SECONDS = 600
 # How often the wallet's balance is read while an order's result waits for
 # the wallet to be funded (__await_funding).
@@ -263,20 +246,14 @@ RESULT_SEND_ATTEMPTS = 20
 RESULT_SEND_RETRY_SECONDS = 5
 # How long the send of an order's result waits after the RPC refused it
 # because another transaction of this wallet holds its nonce
-# (utils.nonce_held), before the order's kept transactions and its started
-# row are settled once and the result is built again (add_result_to_order);
-# and the most seconds such refusals of one send of a result are waited out,
-# counted from the first of them.
+# (utils.nonce_held), before the order's kept transactions are settled once
+# and the result is built again (add_result_to_order); and the most seconds
+# such refusals of one send of a result are waited out, counted from the
+# first of them.
 RESULT_NONCE_WAIT_SECONDS = 30
 RESULT_NONCE_HELD_SECONDS = 1800
-# How many blocks beyond an order's window and grace this node's placement of
-# it is looked for on the chain (__placement_time_from_chain): the block time
-# the window is converted with is the configured average.
-PLACEMENT_LOOKBACK_MARGIN_BLOCKS = 20
 # How long a transaction's receipt is waited for, in seconds. web3's default
-# of 120 s is shorter than a receipt takes on the bloxberg testnet under load;
-# a placement sent again after its receipt timed out matches as another
-# node's.
+# of 120 s is shorter than a receipt takes on the bloxberg testnet under load.
 RECEIPT_TIMEOUT_SECONDS = 600
 # How long the send of an order's rows or commits waits for its receipt
 # (__hand_over) before the transaction is kept (gas_ledger.KeptSend) and
@@ -295,22 +272,10 @@ CAS_SELECTION_TTL_SECONDS = 900
 # not staged into its bucket (stage_esr_state_for_read); the objects are
 # kilobytes, so only a disk about to be full stops them.
 ESR_STAGING_MIN_FREE_GB = 1
-# How long a placed order waits for the data owner's approval (the runner's
-# _approveOrder) before the node moves to a new DP request: at least
-# ORDER_APPROVAL_WINDOW_SECONDS and at least ORDER_APPROVAL_WINDOW_BLOCKS new
-# blocks (the runner needs one block to see the order and one to mine the
-# approval), at most ORDER_APPROVAL_MAX_SECONDS. The order is read every block
-# time and once more when the window ends. An order approved after the window
-# is still this node's: it is recorded (utils.record_pending_approval) and run
-# once the approval lands, while the order's window is open.
-ORDER_APPROVAL_WINDOW_SECONDS = 60
-ORDER_APPROVAL_WINDOW_BLOCKS = 8
-ORDER_APPROVAL_MAX_SECONDS = 900
 # On a matching network: how often an order's enclave wait runs the
-# heartbeat (MATCHING-DESIGN.md 7.2), and how often a running integration
-# test looks for an approved order on the node's offer, which ends it (7.7).
+# heartbeat (MATCHING-DESIGN.md 7.2), and how often the idle tick runs the
+# correction list.
 MATCHING_ORDER_TICK_SECONDS = 60
-MATCHING_TEST_POLL_SECONDS = 15
 # On a matching network: the wait before an order's fetch whose content was
 # not found is made again (__fetch_again).
 FETCH_AGAIN_SECONDS = 5
@@ -336,8 +301,8 @@ HANDOVER_POLL_SECONDS = 15
 handover_signal = threading.Event()
 reserved_orders_running = {}
 # The networks whose running agent announced a handover (__announce_handover):
-# no DP request is added on them for the rest of the process, through the
-# daily restart's new handles, until the operator stops it (E28).
+# they idle for the rest of the process, through the daily restart's new
+# handles, until the operator stops it (E28).
 drained_networks = set()
 
 
@@ -561,12 +526,6 @@ _registered_image_gc = {'at': 0, 'due': False}
 # publisher before calling it unreachable (__peer_publisher).
 PUBLISHER_DIALS = 6
 PUBLISHER_DIAL_WAIT = 10
-# A pass whose DO request age boundary is not established
-# (__do_request_age_boundary) logs it at most once every
-# DO_REQUEST_AGE_LOG_SECONDS per network and level: {(network, level):
-# time.monotonic() of the last line}, kept across the network's handles.
-DO_REQUEST_AGE_LOG_SECONDS = 3600
-do_request_age_logged = {}
 
 
 def collect_garbage(storage, logger):
@@ -600,9 +559,6 @@ class EtnyPoXNode:
     # The network's PoX 2.0 matching (matching_node.MatchingNode), None on a
     # network without it (__bind_matching).
     __matching = None
-    # The offer figures last logged as below what the PoX admits
-    # (__dp_request_held), None while they are not.
-    __offer_figures_logged = None
 
     def close(self):
         """Close the HTTP sessions this handle opened.
@@ -656,8 +612,6 @@ class EtnyPoXNode:
         self.__ipfs_timeout = None
         self.__kubo_url = None
         self.__kubo_version = None
-        self.__orders = defaultdict(lambda: None)
-        self.__do_requests_build_pending = True
 
 
         self.parse_arguments(config.arguments, config.parser)
@@ -833,53 +787,26 @@ class EtnyPoXNode:
         self.__peerings_checked = False
 
         self.__nonce = self.__w3.eth.get_transaction_count(self.__address)
-        # The started row sent for the order in process and not confirmed yet
-        # (__send_order_started), the last started row transaction handed to
-        # the RPC and not recorded (__settle_started_row), the DP request sent
-        # with an order's result and not confirmed yet (__send_dp_request), and
-        # whether an order's enclave compose is up (__start_enclave_environment).
-        self.__started_row_pending = None
-        self.__started_row_held = None
-        self.__dp_request_pending = None
+        # Whether an order's enclave compose is up (__start_enclave_environment).
         self.__enclave_up = False
         # The CAS selected for this network's tasks and when (__resolve_cas_for_task).
         self.__cas_selection = None
-        # The standing DP request's chain id, or None before one is adopted;
-        # the first request on a storage has id 0 (utils.has_standing_dp_request).
+        # The node's standing DP request, which __supervise_hint offers;
+        # nothing sets it.
         self.__dprequest = None
-        # The block the current DP request was confirmed in, where the idle
-        # tick's DPRequestCancelled scan starts without a persisted cursor.
-        self.__cancel_scan_from = None
-        # The capability record the current DP request carries on a 2.0
-        # contract (utils.record_key of its metadata4), None for none.
-        self.__dprequest_record_key = None
-        # Whether this process recorded its accept_reserved flag on the 2.0
-        # contract (__set_accepts_reserved_once).
-        self.__accepts_reserved_set = False
-        # The (DP request, reason) placement refusals of this node's offer
-        # logged, each once.
-        self.__placement_refusals_logged = set()
         # The reservation broker's side (broker.py): its params() read once
         # per handle; the running order's window state (__handover_tick); a
-        # handover announced for the running order (no next DP request, the
-        # process idle after the result; drained_networks keeps it past this
-        # handle) and whether SIGHUP asked for the exit after it; the spot
-        # placement held while an acceptance stands, logged once. The
-        # HandoverRequested events whose acceptance is due later ({order id:
-        # HandoverRequested}) and the started reservations without an order
-        # since ({id: block}) are loaded from broker_cursor.json below.
+        # handover announced for the running order (the process idle after
+        # the result; drained_networks keeps it past this handle) and whether
+        # SIGHUP asked for the exit after it. The HandoverRequested events
+        # whose acceptance is due later ({order id: HandoverRequested}) and
+        # the started reservations without an order since ({id: block}) are
+        # loaded from broker_cursor.json below.
         self.__broker_params_read = None
         self.__order_handover = None
         self.__handover_drain = False
         self.__handover_exit = False
-        self.__placement_held_logged = False
         self.__order_id = 0
-        # The contract and layout the DO requests' createdAt is read from
-        # (__do_request_age_boundary), None until established; the lowest id
-        # of a DO request created within the network's
-        # do_request_max_age_seconds, as last established.
-        self.__do_request_ages = None
-        self.__do_request_boundary = 0
         # {trustedzone name: platform requirement} and the images whose
         # integration tests prove those requirements on this platform.
         self.__trustedzones = config.trustedzone_requirements(self.__network_config.trustedzone_images)
@@ -913,35 +840,14 @@ class EtnyPoXNode:
         # network, kept across process starts (capability.RecordStore).
         self.__record_store = capability.RecordStore(self.cache_config.capability_filepath)
         # The bench record of this network's memory probe, kept across
-        # process starts (bench_record.BenchStore), and whether the DP
-        # request's want of one is logged (__advertised_bench).
+        # process starts (bench_record.BenchStore).
         self.__bench_store = bench_record.BenchStore(self.cache_config.bench_filepath)
-        self.__no_bench_logged = False
         # The probe runs that admitted no record in a row and when the next
         # may run (time.monotonic), on the integration test's backoff
         # (__run_probe_if_due; OD22 A).
         self.__probe_retry = (0, 0.0)
-        # The RecordMissing hold of this network (capability.RecordMissingHold),
-        # kept in broker_cursor.json across process starts, and whether the
-        # hold's current state is logged (__dp_request_held).
-        self.__record_missing_hold = capability.RecordMissingHold(self.cache_config.broker_cursor_filepath)
-        self.__record_missing_hold_logged = False
-        # The enclave memory, the storage, the EPC units and the GFLOPS each DP
-        # request of this node stated and the figures a reason-10, 11, 12 or
-        # 13 cancel refused, kept in broker_cursor.json
-        # (capability.OfferFigureBook).
-        self.__enclave_memory = capability.enclave_memory_book(self.cache_config.broker_cursor_filepath)
-        self.__offer_storage = capability.storage_book(self.cache_config.broker_cursor_filepath)
-        self.__offer_epc = capability.epc_book(self.cache_config.broker_cursor_filepath)
-        self.__offer_gflops = capability.gflops_book(self.cache_config.broker_cursor_filepath)
-        # The enclave memory, the storage, the EPC units and the GFLOPS the DP
-        # request being sent states (__dp_request_params).
-        self.__offer_enclave_memory_sent = 0
-        self.__offer_storage_sent = 0
-        self.__offer_epc_sent = 0
-        self.__offer_gflops_sent = 0
-        # The gas this node's own transactions use, priced into its tip
-        # (gas_profile.GasProfile), seeded for the network at its first start.
+        # The gas this node's own transactions use (gas_profile.GasProfile),
+        # seeded for the network at its first start.
         self.__gas_profile = gas_profile.GasProfile.load(
             self.cache_config.gas_profile_filepath,
             gas_profile.load_seed(config.gas_profile_seed_filepath, network.name))
@@ -966,11 +872,6 @@ class EtnyPoXNode:
                                                            self.__access_key,
                                                            self.__secret_key)
 
-        self.orders_cache = Cache(self.cache_config.orders_cache_limit, self.cache_config.orders_cache_filepath)
-        self.dpreq_cache = ListCache(self.cache_config.dpreq_cache_limit, self.cache_config.dpreq_filepath)
-        self.doreq_cache = ListCache(self.cache_config.doreq_cache_limit, self.cache_config.doreq_filepath)
-        self.resource_refusals = ResourceRefusals(self.cache_config.doreq_cache_limit,
-                                                  self.cache_config.doreq_resources_filepath)
         # The network's pin cache, one object for every handle of the
         # network in this process (the order-processing and the replication
         # handle).
@@ -986,16 +887,12 @@ class EtnyPoXNode:
                                self.ipfs_cache, self.ipfs_version_cache, logger, self.cache_config.base_path, self.__kubo_url,
                                self.__kubo_version, self.__network)
 
-        self.merged_orders_cache = MergedOrdersCache(self.cache_config.merged_orders_cache_limit, self.cache_config.merged_orders_cache)
         self.process_order_data = {}
         # The running order's gas ledger (gas_ledger.OrderGasLedger), opened
         # by process_order (__open_order_ledger) and charged by the relays.
         self._order_ledger = None
         # When a result held by the operator's fee ceiling was last logged.
         self._result_ceiling_logged = 0
-
-
-        self.__uuid = get_or_generate_uuid(config.uuid_filepath)
 
         # The platform is classified by what its integration tests show it
         # runs, not by its driver: each of this network's test images runs
@@ -2790,341 +2687,23 @@ class EtnyPoXNode:
             for arg in args:
                 setattr(self, "_" + self.__class__.__name__ + "__" + arg, args_type(getattr(parser, arg)))
 
-    def cache_dp_requests(self):
-        logger = self.logger
-
-        if not stop_event.is_set():
-            try:
-                time.sleep(self.__network_config.rpc_delay/1000)
-                my_dp_requests = self.__etny.functions._getMyDPRequests().call({'from': self.__address})
-                cached_ids = self.dpreq_cache.get_values
-                req_to_process = sorted(set(my_dp_requests) - set(cached_ids))
-       
-                total_requests = len(req_to_process)
-                threshold = 0
-
-                for idx, req_id in enumerate(req_to_process, start=1):
-
-                    self.__call_heart_beat()
-
-                    if stop_event.is_set():
-                        break
-
-                    percent_complete = (idx * 100) // total_requests
-                
-                    if percent_complete >= threshold and total_requests > 1:
-                        logger.info(f"Building DP requests cache [STAGE 1]: {percent_complete}% ({idx} / {total_requests})")
-                        threshold += 10  # Increment to the next threshold
-                  
-                    logger.debug(f"Cleaning up DP request {req_id}")
-                    time.sleep(self.__network_config.rpc_delay/1000)
-                    req_uuid = self.__etny.caller()._getDPRequestMetadata(req_id)[1]
-                    if req_uuid != self.__uuid:
-                        logger.debug(f"Skipping DP request {req_id}, not mine")
-                        self.__dprequest = req_id
-                        order_details = self._getOrder()
-                        self.dpreq_cache.add(req_id)
-                        continue
-                    time.sleep(self.__network_config.rpc_delay/1000)
-                    req = DPRequest(self.__etny.caller()._getDPRequest(req_id))
-                    if req.status == RequestStatus.CANCELED:
-                        self.__dprequest = req_id
-                        order_details = self._getOrder()
-                        self.dpreq_cache.add(req_id)
-                    elif req.status == RequestStatus.BOOKED:
-                        logger.debug(f"DP Request {req_id} already assigned to order")
-                        self.__dprequest = req_id
-                        order_details = self._getOrder()
-                        [order_id, order] = order_details
-                        if order.status == OrderStatus.CLOSED:
-                            logger.debug(f"DP request {self.__dprequest} completed successfully!")
-                            self.dpreq_cache.add(self.__dprequest)
-                        if order.status == OrderStatus.OPEN:
-                            logger.debug("Order was never approved, skipping")
-
-                if total_requests > 1 and not stop_event.is_set():
-                    logger.info(f"Building DP requests cache [STAGE 1]: 100%")
-                    logger.info(f"Finished building DP requests cache [STAGE 1]")
-                        
-            except Exception as e:
-                logger.info(f'error = {e}, type = {type(e)}')
-
-    def resume_pending_dp_requests(self):
-        logger = self.logger
-
-        if not stop_event.is_set():
-            try:
-                time.sleep(self.__network_config.rpc_delay/1000)
-                my_dp_requests = self.__etny.functions._getMyDPRequests().call({'from': self.__address})
-                cached_ids = self.dpreq_cache.get_values
-                req_to_process = sorted(set(my_dp_requests) - set(cached_ids))
-
-                total_requests = len(req_to_process)
-                threshold = 0
-
-                for idx, req_id in enumerate(req_to_process, start=1):
-
-                    balance = self.__w3.eth.get_balance(self.__address)
-
-                    if balance < int(self.__network_config.minimum_gas_at_start):
-                        logger.error("Not enough gas to run on this network, exiting")
-                        break
-
-                    if stop_event.is_set():
-                        break
-
-                    percent_complete = (idx * 100) // total_requests
-
-                    if percent_complete >= threshold and total_requests > 1:
-                        logger.info(f"Building DP requests cache [STAGE 2]: {percent_complete}% ({idx} / {total_requests})")
-                        threshold += 10  # Increment to the next threshold
-
-                    time.sleep(self.__network_config.rpc_delay/1000)
-                    req = DPRequest(self.__etny.caller()._getDPRequest(req_id))
-                    if req.status == RequestStatus.BOOKED:
-                        logger.debug(f"DP Request {req_id} already assigned to order")
-                        self.__dprequest = req_id
-                        self.process_dp_request()
-
-                if total_requests > 1 and not stop_event.is_set():
-                    logger.info(f"Building DP requests cache [STAGE 2]: 100%")
-                    logger.info(f"Finished building DP requests cache [STAGE 2]")
-
-
-            except Exception as e:
-                logger.info(f'error = {e}, type = {type(e)}')
-
-    def resume_available_dp_requests(self):
-        logger = self.logger
-
-        if not stop_event.is_set():
-            try:
-                time.sleep(self.__network_config.rpc_delay/1000)
-                my_dp_requests = self.__etny.functions._getMyDPRequests().call({'from': self.__address})
-                cached_ids = self.dpreq_cache.get_values
-                req_to_process = sorted(set(my_dp_requests) - set(cached_ids))
-
-
-                for idx, req_id in enumerate(req_to_process, start=1):
-                    if stop_event.is_set():
-                        break
-
-                    time.sleep(self.__network_config.rpc_delay/1000)
-                    req = DPRequest(self.__etny.caller()._getDPRequest(req_id))
-                    if req.status == RequestStatus.AVAILABLE:
-                        # The request's terms (utils.resume_admits): one
-                        # added without terms is replaced; one about to
-                        # expire is refreshed first.
-                        terms = dp_terms(self.__etny.caller().dpTerms(req_id))
-                        action = resume_admits(terms, time.time())
-                        if action == 'cancel':
-                            logger.info(f"DP Request {req_id} has no terms on the 2.0 contract; cancelled, a new one follows")
-                            self.cancel_dp_request(req_id)
-                            self.dpreq_cache.add(req_id)
-                            continue
-                        if action == 'refresh':
-                            self.__refresh_dp_request(req_id, terms)
-                        logger.info(f"DP Request {req_id} resumed. Unlocking the value of decentralization. ")
-                        self.__adopt_dp_request(req_id, None)
-                        self.process_dp_request()
-                    else:
-                        logger.debug(f"DP Request {req_id} should be in cache already with status {req.status}")
-
-            except Exception as e:
-                logger.info(f'error = {e}, type = {type(e)}')
-
-
-
-    def _limited_arg(self, item, allowed_max=255):
-        return allowed_max if item > allowed_max else item
-
     def __advertised_record(self):
-        """(image, record) of the capability record this node's DP request
-        carries (capability.RecordStore.advertised: the newest among the
-        runnable trustedzones' admitted records), None without one."""
+        """(image, record) of the newest capability record among the
+        runnable trustedzones' admitted records
+        (capability.RecordStore.advertised), None without one."""
         return self.__record_store.advertised(self.__runnable_trustedzones(), time.time())
 
-    def __advertised_bench(self, record):
-        """The bench record this node's DP request carries beside the
-        trustedzone record `record` (MATCHING-SYNC-PLAN.md B04; OD1 A): the
-        stored bench record (bench_record.BenchStore) younger than
-        CU_TTL_SECONDS whose share and floor checks pass beside `record`'s
-        GFLOPS (bench_record.share_holds); None otherwise, and always without
-        `record` (a request never carries the bench record alone). A want of
-        one is logged once until one is carried."""
-        if record is None:
-            return None
-        bench = self.__bench_store.record(time.time())
-        if bench is not None and not bench_record.share_holds(bench, record['gflops']):
-            bench = None
-        if bench is None and not self.__no_bench_logged:
-            self.__no_bench_logged = True
-            self.logger.warning("The DP request carries no bench record: none is held, or the held one proves "
-                                "nothing beside the trustedzone record; the offer states no enclave memory and no "
-                                "EPC until the probe admits one")
-        elif bench is not None:
-            self.__no_bench_logged = False
-        return bench
-
-    def __unsafe_readings(self, record):
-        """Whether the offer states the node's own readings as its enclave
-        memory and EPC (MATCHING-SYNC-PLAN.md D05; OD9 (iii) A): a request
-        without a trustedzone record whose trustedzones= list names only
-        -unsafe trustedzones, which the validators pass over and judge on no
-        reason of 10 to 12 (pox-smart-contract-litvm 2f600f6
-        spec/metadata-keys.md)."""
-        return record is None and capability.unsafe_only(self.__runnable_trustedzones())
-
-    def __quote(self):
-        """The reader's quote() on a 2.0 contract with a reader:
-        (pricePerCuHourWei, tokenPerPol, avgGasPriceWei, smoothedUtilization,
-        capacityGflops, loadGflops, epochIndex, params); None without a
-        reader."""
-        if self.__reader is None:
-            return None
-        return self.__reader.caller().quote()
-
-    def __current_tip(self, gflops):
-        """The tip of this node's 2.0 DP request for `gflops` GFLOPS (0: one
-        CU) (utils.tip_per_cu_hour_wei): the configured tip plus its own gas
-        (the gas profile's figures of the kinds the node sends on this
-        network, gas_profile.kinds_for: the claim network's where the
-        parameter set in force takes claims, MatchingNode.claims_on) at the
-        quote's avgGasPriceWei and tokenPerPol; the configured tip alone
-        without a reader."""
-        quote = self.__quote()
-        if quote is None:
-            return tip_per_cu_hour_wei(self.__network_config.tip_per_cu_hour_wei, {}, 0, 0, gflops)
-        kinds = gas_profile.kinds_for(self.__claim_network())
-        return tip_per_cu_hour_wei(self.__network_config.tip_per_cu_hour_wei, self.__gas_profile.figures(kinds),
-                                   quote[2], quote[1], gflops)
-
-    def __claim_network(self):
-        """Whether this network's PoxMatching holds a parameter set in force
-        that takes claims; False without matching, and when the read fails
-        (logged at debug)."""
-        if self.__matching is None:
-            return False
-        try:
-            return self.__matching.claims_on()
-        except Exception as e:
-            self.logger.debug(f"The parameter set in force was not read ({e}); the tip is priced as without claims")
-            return False
-
-    def __dp_request_params(self):
-        """(function name, arguments) of this node's DP request
-        (utils.dp_request_arguments): its hardware resources, read now,
-        bandwidth, duration, then the advertised record's gflops (0 without
-        one) and the tip (__current_tip), uuid, protocol
-        version, geography with the trustedzone record's time statements
-        (capability.metadata3) and capabilities (__dp_metadata4), each
-        followed by the bench record's pb keys when the request carries one
-        (__advertised_bench, bench_record.metadata3_keys and
-        metadata4_keys)."""
-        self.__number_of_cpus = int(HardwareInfoProvider.get_number_of_cpus())
-        self.__free_memory = int(HardwareInfoProvider.get_free_memory())
-        self.__free_storage = int(HardwareInfoProvider.get_free_storage())
-        advertised = self.__advertised_record()
-        record = advertised[1] if advertised else None
-        bench = self.__advertised_bench(record)
-        resources = (self._limited_arg(self.__number_of_cpus), self._limited_arg(self.__free_memory),
-                     self._limited_arg(self.__free_storage), self._limited_arg(self.__bandwidth))
-        # On a network with matching the memory and the storage are the
-        # host's totals less their reserves, at most what the bench record
-        # shows (__offer_figures, 7.4).
-        figures = self.__offer_figures(bench) if self.__matching is not None else None
-        if figures is not None:
-            resources = (resources[0], figures.memory_gib, figures.storage_gib, resources[3])
-            self.__offer_storage_sent = figures.storage_gib
-        # The record's GFLOPS, below a figure a reason-13 cancel refused under
-        # it (capability.offer_gflops); 0 without a record.
-        gflops = (capability.offer_gflops(record['gflops'], self.__offer_gflops.refused(record_key(record)))
-                  if record is not None else 0)
-        # While this node's acceptance of a handover stands, its offer is at
-        # most the predecessor's gflops (broker.bounded_gflops).
-        if gflops and self.__broker is not None:
-            gflops = broker.bounded_gflops(gflops, self.__accepted_handover())
-        self.__offer_gflops_sent = gflops
-        tip = self.__current_tip(gflops)
-        # On a network with matching the offer states the node's enclave
-        # memory and EPC above its GFLOPS (7.24, D146, D167, D191): the
-        # largest listed size the bench record states, the operator's setting
-        # and a reason-10 refusal admit (capability.offer_enclave_memory), and
-        # the EPC units it proves, lowered by the setting and below a reason-12
-        # refusal (capability.offer_epc_units); 0 and 0 without one. An offer
-        # of -unsafe trustedzones alone states the node's readings and
-        # settings instead (__unsafe_readings): the largest listed size its
-        # memory figure admits and its EPC claim (epc_claim.read_claim).
-        argument = gflops
-        self.__offer_epc_sent = 0
-        if figures is not None:
-            key = bench_record.bench_key(bench)
-            size, units = capability.record_enclave_memory(bench), capability.record_epc_units(bench)
-            if self.__unsafe_readings(record):
-                listed = offer_shape.bench_sizes(figures.memory_gib, capability.ENCLAVE_SIZES_GIB)
-                size = listed[-1] if listed else None
-                claim, _ = epc_claim.read_claim(self.__network_config.epc_mib)
-                units = claim // capability.EPC_UNIT_MIB if claim is not None else None
-            self.__offer_enclave_memory_sent = capability.offer_enclave_memory(
-                self.__network_config.enclave_memory_gib, size, self.__enclave_memory.refused(key),
-                figures.memory_gib)
-            self.__offer_epc_sent = capability.offer_epc_units(units, self.__network_config.epc_mib,
-                                                               self.__offer_epc.refused(key))
-            argument = matching_rules.gflops_argument(gflops, self.__offer_enclave_memory_sent, self.__offer_epc_sent)
-        return dp_request_arguments(resources, self.__duration, argument, tip, self.__uuid,
-                                    capability.metadata3(self.__node_geo, record) + bench_record.metadata3_keys(bench),
-                                    self.__dp_metadata4(advertised) + bench_record.metadata4_keys(bench))
-
-    def __offer_figures(self, bench):
-        """The memory and storage of the offer on a network with matching
-        (offer_shape, 7.4): the host's total memory less the larger of
-        config.offer_memory_reserve_gib and the memory in use (MemAvailable),
-        the total storage of the network's working filesystem less the larger
-        of config.offer_storage_reserve_gib and the space in use, each at
-        most the reading the bench record `bench` carries
-        (capability.record_enclave_memory, capability.record_storage), which
-        travels in the request's pb keys, the storage below a figure reason
-        11 refused under that record."""
+    def __offer_figures(self):
+        """The memory and storage of the node's offer (offer_shape): the
+        host's total memory less the larger of config.offer_memory_reserve_gib
+        and the memory in use (MemAvailable), the total storage of the
+        network's working filesystem less the larger of
+        config.offer_storage_reserve_gib and the space in use."""
         total_storage, free_storage = HardwareInfoProvider.get_storage_bytes(self.cache_config.base_path)
-        shape = offer_shape.offer_shape(HardwareInfoProvider.get_total_memory_bytes(),
-                                        HardwareInfoProvider.get_available_memory_bytes(),
-                                        config.offer_memory_reserve_gib, total_storage, free_storage,
-                                        config.offer_storage_reserve_gib)
-        return offer_shape.bounded(shape, capability.record_enclave_memory(bench), capability.record_storage(bench),
-                                   self.__offer_storage.refused(bench_record.bench_key(bench)))
-
-    def __dp_request_function(self):
-        """The bound contract call adding this node's DP request, by the
-        signature __dp_request_params names: the union ABI holds both V2
-        adds under one name."""
-        signature, arguments = self.__dp_request_params()
-        return self.__etny.get_function_by_signature(signature)(*arguments), arguments
-
-    def __adopt_dp_request(self, req_id, block):
-        """Makes `req_id` this node's current DP request. Without a
-        'dp_request_cancelled' cursor the DPRequestCancelled scan starts at
-        `block` (None: the head at its first run). On a 2.0 contract the
-        capability record the request carries is read from its metadata4
-        (__dp_request_record_key) for the idle tick's comparison with the
-        advertised record and for a validators' cancel; a metadata read the
-        RPC does not answer in ten tries leaves the key None, and the tick
-        replaces the request when a record is advertised."""
-        self.__dprequest = req_id
-        self.__cancel_scan_from = block
-        self.__dprequest_record_key = self.__dp_request_record_key(req_id)
-
-    def __dp_request_from_receipt(self, receipt):
-        """Makes the DP request a confirmed add receipt created this node's
-        current one, and records the receipt's gas in the profile."""
-        processed_logs = self.__etny.events._addDPRequestEV().process_receipt(receipt)
-        self.__record_gas('dpRequest', receipt)
-        self.__adopt_dp_request(processed_logs[0].args._rowNumber, receipt.blockNumber)
-        self.__offer_gflops.record_stated(self.__dprequest, self.__offer_gflops_sent)
-        if self.__matching is not None:
-            self.__enclave_memory.record_stated(self.__dprequest, self.__offer_enclave_memory_sent)
-            self.__offer_storage.record_stated(self.__dprequest, self.__offer_storage_sent)
-            self.__offer_epc.record_stated(self.__dprequest, self.__offer_epc_sent)
-        self.logger.info(f"DP Request {self.__dprequest} initialized. Unlocking the value of decentralization.")
+        return offer_shape.offer_shape(HardwareInfoProvider.get_total_memory_bytes(),
+                                       HardwareInfoProvider.get_available_memory_bytes(),
+                                       config.offer_memory_reserve_gib, total_storage, free_storage,
+                                       config.offer_storage_reserve_gib)
 
     def __record_gas(self, kind, receipt):
         """Folds a status-1 receipt of this node's `kind` transaction
@@ -3134,135 +2713,6 @@ class EtnyPoXNode:
             self.__gas_profile.record(kind, receipt)
         except Exception as e:
             self.logger.debug(f"The gas profile did not record the {kind} receipt ({e})")
-
-    def __set_accepts_reserved_once(self):
-        """Records this node's accept_reserved setting on a 2.0 contract with a
-        reservation broker (setAcceptsReserved, read into each DP request it
-        adds), once per process start: the contract has no getter for it. The
-        call is simulated, sent and awaited; a failure propagates and the
-        setting is tried again before the next request."""
-        if self.__broker is None or self.__accepts_reserved_set:
-            return
-        accepts = bool(self.__network_config.accept_reserved)
-        fn = self.__etny.functions.setAcceptsReserved(accepts)
-        fn.call({'from': self.__address})
-        _hash = self.send_transaction(fn.build_transaction(self.get_transaction_build()))
-        receipt = self.__w3.eth.wait_for_transaction_receipt(_hash, timeout=RECEIPT_TIMEOUT_SECONDS)
-        if receipt.status != 1:
-            raise Exception(f"setAcceptsReserved({accepts}) reverted (TXID {_hash})")
-        self.__accepts_reserved_set = True
-        self.logger.info(f"This node's DP requests {'accept' if accepts else 'do not accept'} reserved orders (TXID {_hash})")
-
-    def __refresh_dp_request(self, req_id, terms):
-        """Refreshes DP request `req_id` (refreshDPRequest: its expiry moves to
-        now + the pricing's dpRequestTtl) with the current tip for the gflops of
-        `terms` (utils.DPTerms), awaits the receipt and logs the new expiry and
-        tip; True when the refresh landed. A failure is logged, and the next
-        tick tries again."""
-        logger = self.logger
-        try:
-            tip = self.__current_tip(terms.gflops)
-            # On a network with matching the refresh keeps the open period's
-            # tip while a claim of the node can be approved or it holds an
-            # unanswered mandate, and while the tip computed is within
-            # tip_keep_percent of it (7.3); a changed tip is announced at the
-            # next tick.
-            if self.__matching is not None:
-                period = self.__matching.own_period()
-                period_tip = (period.tip if period is not None and period.to == 0
-                              and period.dp_request_id == int(req_id) else None)
-                tip = matching_rules.refresh_tip(tip, period_tip, self.__matching.standing_claim_or_mandate(),
-                                                 self.__network_config.tip_keep_percent)
-            time.sleep(self.__network_config.rpc_delay / 1000)
-            fn = self.__etny.functions.refreshDPRequest(int(req_id), int(tip))
-            _hash = self.send_transaction(fn.build_transaction(self.get_transaction_build()))
-            logger.info(f"TXID {_hash} pending (refresh of DP request {req_id})... ")
-            receipt = self.__w3.eth.wait_for_transaction_receipt(_hash, timeout=RECEIPT_TIMEOUT_SECONDS)
-            if receipt.status != 1:
-                logger.warning(f"DP request {req_id}: the refresh reverted (TXID {_hash}); tried again next tick")
-                return False
-            refreshed = dp_terms(self.__etny.caller().dpTerms(int(req_id)))
-        except Exception as e:
-            logger.warning(f"DP request {req_id}: the refresh failed ({e}); tried again next tick")
-            return False
-        logger.info(f"DP request {req_id} refreshed: expires at {refreshed.expires_at}, tip {refreshed.tip}")
-        return True
-
-    def __dp_request_terms_tick(self):
-        """The idle tick's read of the standing DP request's terms on a 2.0
-        contract (utils.dp_request_disposition). A request without terms, one
-        carrying another capability record than the advertised one, or one
-        recording the other accept_reserved flag than this process set, is
-        cancelled (cancel_dp_request) and a new one sent (__send_dp_request,
-        whose receipt add_dp_request adopts; none while the RecordMissing
-        hold keeps it back); the loop then ends, so the return is (True,
-        terms). A request whose refresh is due is refreshed
-        (__refresh_dp_request). Returns (False, terms) otherwise, terms None
-        when the read failed."""
-        if not has_standing_dp_request(self.__dprequest):
-            return False, None
-        logger = self.logger
-        try:
-            terms = dp_terms(self.__etny.caller().dpTerms(self.__dprequest))
-        except Exception as e:
-            logger.warning(f"DP request {self.__dprequest}: its terms were not read ({e}); next tick")
-            return False, None
-        advertised = self.__advertised_record()
-        record = advertised[1] if advertised else None
-        # The records the request would carry now, the trustedzone record and
-        # the bench record beside it (bench_record.offer_key): a change of
-        # either replaces the request.
-        advertised_key = bench_record.offer_key(record_key(record),
-                                                bench_record.bench_key(self.__advertised_bench(record)))
-        accepts = bool(self.__network_config.accept_reserved) if self.__accepts_reserved_set else None
-        disposition = dp_request_disposition(terms, time.time(), self.__dprequest_record_key, advertised_key, accepts)
-        # A standing acceptance bounds the offer at the predecessor's gflops:
-        # a request recorded above it is replaced.
-        accepted = self.__accepted_handover() if self.__broker is not None else None
-        gflops_bound = broker.bounded_gflops(terms.gflops, accepted) if terms.gflops else terms.gflops
-        if disposition in ('keep', 'refresh') and gflops_bound < terms.gflops:
-            disposition = 'readd'
-        if disposition == 'refresh':
-            self.__refresh_dp_request(self.__dprequest, terms)
-            return False, terms
-        if disposition != 'readd':
-            return False, terms
-        if not terms.recorded:
-            why = 'it has no terms on the 2.0 contract'
-        elif self.__dprequest_record_key != advertised_key:
-            why = 'the advertised capability record or bench record changed'
-        elif gflops_bound < terms.gflops:
-            why = (f"its gflops {terms.gflops} is above the predecessor's {gflops_bound} of the handover this node "
-                   f"accepted")
-        else:
-            why = 'its accept-reserved flag differs from the configuration'
-        logger.info(f"DP request {self.__dprequest} is replaced: {why}")
-        self.cancel_dp_request(self.__dprequest)
-        self.dpreq_cache.add(self.__dprequest)
-        try:
-            self.__set_accepts_reserved_once()
-            self.__send_dp_request(None)
-        except Exception as e:
-            logger.warning(f"The new DP request was not sent ({e}); it is sent after this one")
-        return True, terms
-
-    def __refresh_standing_dp_request(self):
-        """The enclave wait's refresh check (every DP_TERMS_POLL_SECONDS): on a
-        2.0 contract, while this node's current DP request is AVAILABLE and
-        its refresh is due, it is refreshed; nothing is read for a request an
-        order holds. A read that fails is logged at debug."""
-        if not has_standing_dp_request(self.__dprequest):
-            return
-        try:
-            request = DPRequest(self.__etny.caller()._getDPRequest(self.__dprequest))
-            if request.status != RequestStatus.AVAILABLE:
-                return
-            terms = dp_terms(self.__etny.caller().dpTerms(self.__dprequest))
-        except Exception as e:
-            self.logger.debug(f"DP request {self.__dprequest}: its terms were not read during the enclave wait ({e})")
-            return
-        if terms.recorded and resume_admits(terms, time.time()) == 'refresh':
-            self.__refresh_dp_request(self.__dprequest, terms)
 
     # ------------------------------------------------------------ the broker
 
@@ -3302,8 +2752,7 @@ class EtnyPoXNode:
     def __broker_start(self):
         """The broker's start calls on a 2.0 contract with a reservation
         broker (PHASE-E-PLAN.md E27, E30): the commitment window committed or
-        extended when accept_reserved is set (the flag itself is recorded by
-        add_dp_request before the first request), the farm joined on the
+        extended when accept_reserved is set, the farm joined on the
         configured invitation, the payout address pointed at the farm's
         reward address. Each failure is logged; the idle tick extends the
         commitment again."""
@@ -3395,8 +2844,8 @@ class EtnyPoXNode:
         self.logger.info(f"Payout address set to the farm's reward address {reward}")
 
     def __accepted_handover(self):
-        """The acceptance standing in accepted.json ({orderId,
-        predecessor_gflops, reservation}), None for none."""
+        """The acceptance standing in accepted.json ({orderId, reservation}),
+        None for none."""
         try:
             with open(self.cache_config.accepted_handover_filepath) as f:
                 record = json.load(f)
@@ -3404,12 +2853,11 @@ class EtnyPoXNode:
         except (OSError, ValueError):
             return None
 
-    def __record_accepted_handover(self, order_id, predecessor_gflops, reservation):
+    def __record_accepted_handover(self, order_id, reservation):
         path = self.cache_config.accepted_handover_filepath
         temporary = f"{path}.tmp"
         with open(temporary, 'w') as f:
-            json.dump({'orderId': int(order_id), 'predecessor_gflops': int(predecessor_gflops),
-                       'reservation': int(reservation)}, f)
+            json.dump({'orderId': int(order_id), 'reservation': int(reservation)}, f)
         os.replace(temporary, path)
 
     def __forget_accepted_handover(self):
@@ -3421,35 +2869,20 @@ class EtnyPoXNode:
     def __refresh_acceptance(self):
         """Drops the standing acceptance once the window's successor is
         placed or the window is gone (broker.acceptance_standing over
-        handoverOf of the announced order); the acceptance that stands."""
+        handoverOf of the announced order)."""
         accepted = self.__accepted_handover()
         if not accepted or self.__broker is None:
-            return None
+            return
         try:
             window = broker.handover_of(self.__broker.caller().handoverOf(int(accepted['orderId'])))
         except Exception as e:
             self.logger.debug(f"handoverOf({accepted['orderId']}) not read ({e}); the acceptance stands")
-            return accepted
+            return
         if broker.acceptance_standing(accepted, window):
-            return accepted
-        self.logger.info(f"The acceptance of order {accepted['orderId']}'s handover no longer holds this node's offer "
+            return
+        self.logger.info(f"The acceptance of order {accepted['orderId']}'s handover does not stand "
                          f"({'successor placed' if window.successor_placed else 'window gone'})")
         self.__forget_accepted_handover()
-        self.__placement_held_logged = False
-        return None
-
-    def __spot_placement_held(self):
-        """Whether the DO-request scan skips the spot placement: while an
-        acceptance stands, the offer is kept for the handover's successor
-        order (logged once per acceptance)."""
-        accepted = self.__refresh_acceptance()
-        if not accepted:
-            return False
-        if not self.__placement_held_logged:
-            self.__placement_held_logged = True
-            self.logger.info(f"The offer is held for the handover of order {accepted['orderId']} this node accepted; "
-                             f"no spot order is placed until its successor is placed")
-        return True
 
     def __broker_logs(self, event_name, from_block, to_block):
         """The broker's `event_name` logs over [from_block, to_block], read in
@@ -3578,15 +3011,8 @@ class EtnyPoXNode:
                 logger.info(f"The handover of order {order_id} (reservation {event.id}) was not accepted ({e}); not retried")
                 self.__set_scan_cursor('refused_acceptances', sorted(refused | {order_id}))
                 continue
-            predecessor_gflops = 0
-            try:
-                predecessor = Order(self.__etny.caller()._getOrder(int(order_id)))
-                predecessor_gflops = dp_terms(self.__etny.caller().dpTerms(int(predecessor.dp_req))).gflops
-            except Exception as e:
-                logger.debug(f"The predecessor's gflops of order {order_id} was not read ({e}); the offer is not bounded")
-            self.__record_accepted_handover(order_id, predecessor_gflops, event.id)
-            logger.info(f"Accepted the handover of order {order_id} (reservation {event.id}, announced by {event.dproc}); "
-                        f"the offer is held for its successor at most gflops {predecessor_gflops or 'unbounded'}")
+            self.__record_accepted_handover(order_id, event.id)
+            logger.info(f"Accepted the handover of order {order_id} (reservation {event.id}, announced by {event.dproc})")
         return sent
 
     def __supervise_hint(self, reservation, kind, next_due):
@@ -3645,6 +3071,7 @@ class EtnyPoXNode:
             self.__scan_broker_events(sent)
         except Exception as e:
             self.logger.warning(f"The broker's event scan failed ({e}); next tick")
+        self.__refresh_acceptance()
         self.__answer_idle_handover_request()
 
     def __answer_idle_handover_request(self):
@@ -3660,112 +3087,6 @@ class EtnyPoXNode:
         broker.write_handover_answer(path, {'refused': 'no order is running on this network'})
         self.logger.info("A --handover request was refused: no order is running")
 
-    def __broker_placed_order(self):
-        """The order orderOfDPRequest names for this node's standing request
-        (PHASE-E-PLAN.md E32, broker.offer_disposition): a reserved OPEN order
-        the broker placed is approved at once and run under the task slot
-        ('approve'); a PROCESSING one is run ('run'); a CANCELED one on an
-        AVAILABLE request is the offer waiting for the next placement, its
-        orders-cache entry dropped ('offer'). True when an order was run. On
-        a network with matching the approval of the node's claim is such a
-        PROCESSING order: the node holds no task slot waiting for it and runs
-        it when it appears (7.7)."""
-        if (self.__broker is None and self.__matching is None) or not has_standing_dp_request(self.__dprequest):
-            return False
-        logger = self.logger
-        try:
-            found, order_id = self.__etny.caller().orderOfDPRequest(int(self.__dprequest))
-            if not found:
-                return False
-            order_id = int(order_id)
-            order = Order(self.__etny.caller()._getOrder(order_id))
-            reserved = bool(self.__etny.caller().orderReport(order_id)[0])
-            dp_status = DPRequest(self.__etny.caller()._getDPRequest(self.__dprequest)).status
-        except Exception as e:
-            logger.debug(f"orderOfDPRequest({self.__dprequest}) not read ({e}); next tick")
-            return False
-        disposition = broker.offer_disposition(found, order.status, reserved, dp_status)
-        if disposition == 'offer':
-            if self.orders_cache.rem(str(self.__dprequest)) is not None:
-                logger.info(f"Order {order_id} on DP request {self.__dprequest} was cancelled; the offer waits for "
-                            f"the next placement")
-            return False
-        if disposition not in ('approve', 'run'):
-            return False
-        return self.__approve_and_run(order_id, order, disposition == 'approve')
-
-    def __approve_and_run(self, order_id, order, approve):
-        """Approves (_approveOrder, simulated then sent) a reserved order the
-        broker placed on this node's offer and runs it under the task slot;
-        the placement is recorded from orderPlacedAt. True when the order
-        was run (whatever its outcome), False when the approval failed. An
-        order is not approved while docker holds no registry image
-        (held_registry_image, which logs the change), nor while the object
-        store holds back the trustedzone its request names
-        (__store_holds_back), nor while an enclave environment's removal did
-        not read back that nothing stands (__environment_holds_back), nor
-        where the request's metadata is not read:
-        it is left unapproved, as a spot placement is held back, and judged
-        again at the next tick (False). An order is approved only after
-        every check of its request that needs no fetch: its strings
-        (utils.request_cids, the check an order's run makes before it fetches
-        anything) and its trustedzone (__trustedzone_refusal: one of this
-        network whose integration test passed on this platform): an order
-        whose request fails one is left unapproved at every tick (False),
-        logged once (_reserved_refused)."""
-        logger = self.logger
-        if approve:
-            if held_registry_image() is None:
-                return False
-            try:
-                metadata = self.__etny.caller()._getDORequestMetadata(order.do_req)
-            except Exception as e:
-                logger.warning(f"Order {order_id} (reserved): its request's metadata was not read ({e}); next tick")
-                return False
-            # Every check of the request that needs no fetch: its strings
-            # (request_cids) and its trustedzone (__trustedzone_refusal, a
-            # name whose test has not passed among them, judged again at
-            # each tick).
-            _, refusal = request_cids(metadata)
-            refusal = refusal or self.__trustedzone_refusal(metadata[1])
-            if refusal:
-                with _reserved_refused_lock:
-                    first = (self.__network, int(order_id)) not in _reserved_refused
-                    _reserved_refused.add((self.__network, int(order_id)))
-                if first:
-                    logger.warning(f"Order {order_id} (reserved, DO request {order.do_req}) is not approved: "
-                                   f"{refusal}")
-                return False
-            if self.__store_holds_back(self.__requested_trustedzone(metadata[1])):
-                return False
-            if self.__environment_holds_back():
-                return False
-            try:
-                self.__broker_tx(f"_approveOrder({order_id})", self.__etny.functions._approveOrder(int(order_id)))
-                logger.info(f"Order {order_id} (reserved, DO request {order.do_req}, DP request {order.dp_req}) approved")
-            except Exception as e:
-                logger.error(f"Order {order_id} (reserved) was not approved ({e}); next tick")
-                return False
-        placed_at = self.__order_placed_at_on_chain(order_id)
-        if placed_at:
-            try:
-                record_order_placement(self.orders_dir(), order_id, placed_at)
-            except Exception as e:
-                logger.warning(f"Order {order_id}: its placement time was not recorded ({e})")
-        self.__order_id = order_id
-        acquire_task_slot(self.__network)
-        try:
-            self.merged_orders_cache.add(do_req_id=int(order.do_req), dp_req_id=int(order.dp_req), order_id=order_id)
-            self.process_order(order_id)
-            logger.info(f"Order {order_id} (DO request {order.do_req}, DP request {order.dp_req}) completed.")
-        except Exception as e:
-            logger.error(f"Unable to process order {order_id}: {e}")
-            self.__enclave_environment_down()
-            self.merged_orders_cache.rem(order_id=order_id)
-        finally:
-            release_task_slot(self.__network)
-        return True
-
     def __scan_cursor(self, name):
         """The next block the idle tick's `name` log scan reads
         (broker_cursor.json, utils.read_cursor), None when none is recorded."""
@@ -3777,356 +3098,6 @@ class EtnyPoXNode:
         reservations' mapping) under `name` in broker_cursor.json
         (utils.write_cursor), the file replaced whole."""
         write_cursor(self.cache_config.broker_cursor_filepath, name, value)
-
-    def __dp_request_cancelled_logs(self, from_block, to_block):
-        """DPRequestCancelled logs naming this node as `dproc` (an indexed
-        topic) over [from_block, to_block], read in ranges of the network's
-        logs_chunk_blocks as __esr_state_committed_logs reads."""
-        out = []
-        for start, stop in block_ranges(from_block, to_block, self.__network_config.logs_chunk_blocks):
-            out.extend(self.__etny.events.DPRequestCancelled().get_logs(
-                argument_filters={'dproc': self.__address}, from_block=start, to_block=stop))
-        return out
-
-    def __scan_dp_request_cancellations(self):
-        """Scans the validators' cancels of this node's DP requests
-        (cancelDPRequestByValidators, a 2.0 contract's DPRequestCancelled
-        with `dproc` this node) from the 'dp_request_cancelled' cursor (the
-        standing request's confirmation block without one, the head without
-        either) to RPC_REPLICA_LAG_BLOCKS below the head. Each cancel is
-        handled (__dp_request_cancelled) before the cursor moves past it, so
-        a RecordMissing hold is written first. resume_processing runs it
-        before every add, a process start's first included, and the idle
-        tick at every pass. Returns whether the standing request was
-        cancelled; a scan the RPC does not answer returns False and keeps
-        the cursor."""
-        start = self.__scan_cursor('dp_request_cancelled')
-        if start is None:
-            start = self.__cancel_scan_from
-        try:
-            head = self.__w3.eth.block_number
-            end = head - RPC_REPLICA_LAG_BLOCKS
-            if start is None:
-                start = end
-            if start > end:
-                return False
-            logs = self.__dp_request_cancelled_logs(start, end)
-        except Exception as e:
-            self.logger.warning(f"The DPRequestCancelled scan failed ({e}); next tick")
-            return False
-        standing = False
-        for log in logs:
-            if self.__dp_request_cancelled(int(log.args.id), int(log.args.reason)):
-                standing = True
-        self.__set_scan_cursor('dp_request_cancelled', end + 1)
-        return standing
-
-    def __dp_request_cancelled(self, req, reason):
-        """Handles the validators' cancel of this node's DP request `req` for
-        `reason` (capability.cancel_reaction over the records `req` carried:
-        __dprequest_record_key for the standing request, its metadata read
-        for another, bench_record.split_offer_key giving the trustedzone
-        record's cusig and the bench record's pbsig). The reason is logged by
-        name. RecordMissing (capability.REASON_RECORD_MISSING) sets this
-        network's hold (capability.RecordMissingHold), written at once: until
-        an integration test produces a capability record, no DP request
-        without one is posted unless it names only -unsafe trustedzones, and
-        the passed tests whose images can carry a record and whose pass holds
-        none run again (__retest_for_record). A reason that faults the
-        trustedzone record on a request that carried one drops that record
-        (RecordStore.image_of) with its trustedzone's passed test, so the
-        test runs again before the next request, reason 13 refusing the
-        GFLOPS the request stated under it; reasons 10 to 12 refuse the
-        figure under the bench record (__figure_refused); the strike reason,
-        and a record reason on a request without a record, leave both.
-        Returns whether `req` is the standing request."""
-        logger = self.logger
-        standing = has_standing_dp_request(self.__dprequest) and int(req) == int(self.__dprequest)
-        key, bench_key = bench_record.split_offer_key(
-            self.__dprequest_record_key if standing else self.__dp_request_record_key(req))
-        hold, retest = capability.cancel_reaction(reason, key)
-        cancelled = (f"DP request {req} was cancelled by the validators: "
-                     f"{capability.cancel_reason_name(reason)} ({reason})")
-        if capability.cancel_disposition(reason) in ('memory', 'storage', 'epc'):
-            self.__figure_refused(capability.cancel_disposition(reason), req, bench_key, cancelled)
-        if int(reason) == capability.REASON_GFLOPS_ABOVE_RECORD:
-            # The GFLOPS the request stated is refused under the record it
-            # carried, which the retest drops (OD7).
-            self.__offer_gflops.refuse(key, self.__offer_gflops.stated(req))
-        if hold:
-            self.__record_missing_hold.set(True)
-        if retest:
-            image = self.__record_store.image_of(key)
-            if image is None:
-                logger.warning(f"{cancelled}; the capability record it carried is not in the store")
-            else:
-                logger.warning(f"{cancelled}; the capability record of {image} is dropped and its integration "
-                               f"test runs again")
-                with integration_test_lock:
-                    self.__record_store.drop(image)
-                    integration_test_passed.pop(image, None)
-                    integration_test_remeasure.discard(image)
-                    integration_test_retry[image] = (0, 0.0)
-        if hold:
-            logger.warning(f"{cancelled}; the RecordMissing hold is set: until an integration test produces a "
-                           f"capability record, no DP request without one is posted on this network unless it "
-                           f"names only -unsafe trustedzones, and the tests whose images can carry one run again")
-            self.__record_missing_hold_logged = True
-            self.__retest_for_record()
-        elif not retest:
-            logger.warning(f"{cancelled}; a new request follows" if standing else cancelled)
-        self.dpreq_cache.add(int(req))
-        return standing
-
-    def __figure_refused(self, figure, req, key, cancelled):
-        """The reaction to a cancel of DP request `req` for reason 10,
-        EnclaveMemoryAboveRecord (`figure` 'memory'), 11, StorageAboveRecord
-        ('storage'), or 12, EpcAboveRecord ('epc', in EPC units), by
-        capability.figure_after_cancel: the figure the request stated
-        (capability.OfferFigureBook) is refused under the bench record `key`
-        it carried, so no later request states it on that record; the next
-        request states the record's reading below it, and when the record
-        carries none, or none below it, the bench record is dropped and the
-        probe runs again. A request that carried no bench record (key None:
-        an -unsafe-only offer's readings, D05) books nothing. The
-        RecordMissing hold is not touched."""
-        if key is None:
-            self.logger.warning(f"{cancelled}; the request carried no bench record, nothing is refused")
-            return
-        book, reading = {'memory': (self.__enclave_memory, capability.record_enclave_memory),
-                         'storage': (self.__offer_storage, capability.record_storage),
-                         'epc': (self.__offer_epc, capability.record_epc_units)}[figure]
-        stated = book.stated(req)
-        held = self.__bench_store.entry['record'] if self.__bench_store.entry else None
-        bench = held if bench_record.bench_key(held) == key else None
-        record_figure = reading(bench)
-        next_figure, rerun = capability.figure_after_cancel(stated, record_figure)
-        book.refuse(key, stated)
-        unit = 'EPC units' if figure == 'epc' else 'GiB'
-        if not rerun:
-            self.logger.warning(f"{cancelled}; it stated {stated} {unit} of {figure}, its bench record "
-                                f"{record_figure} {unit}: the next request states {next_figure} {unit}")
-        elif bench is not None:
-            self.logger.warning(f"{cancelled}; it stated {stated} {unit} of {figure}, its bench record "
-                                f"{record_figure}: the bench record is dropped and the probe runs again")
-            self.__bench_store.drop()
-        else:
-            self.logger.warning(f"{cancelled}; the bench record it carried is not held")
-
-    def __dp_request_record_key(self, req):
-        """The records DP request `req` carries (bench_record.request_offer_key
-        of its metadata3 and metadata4: the cusig of its trustedzone record
-        and the pbsig of a bench record beside it); None without a
-        trustedzone record, and when the RPC does not answer the metadata
-        read in ten tries (logged)."""
-        answered, metadata = retry(self.__etny.caller()._getDPRequestMetadata, int(req), attempts=10, delay=3)
-        if not answered:
-            self.logger.warning(f"DP request {req}: its metadata was not read; its capability record is unknown")
-            return None
-        return bench_record.request_offer_key(metadata[3], metadata[4])
-
-    def __dp_request_held(self):
-        """Whether this node posts no DP request now: on a 2.0 contract, the
-        RecordMissing hold stands, no capability record is advertised and
-        the request's trustedzones= list names no trustedzone or one that can
-        carry a record (capability.RecordMissingHold.disposition 'hold'). An
-        advertised record clears the hold ('clear'), and the request carries
-        it. The hold and its clearing are each logged once per change. On a
-        network with matching it posts none either while the offer's memory or
-        storage figure (__offer_figures) is below the 1 GB the PoX admits,
-        logged once per figure, nor, where the pricing names a PoxMatching,
-        an offer carrying a trustedzone record without a bench record beside
-        it (__advertised_bench, which logs it): the validators judge its
-        storage against 0 there (reason 11), so the request waits for the
-        probe's record."""
-        if self.__matching is not None:
-            advertised = self.__advertised_record()
-            bench = self.__advertised_bench(advertised[1] if advertised else None)
-            if advertised is not None and bench is None:
-                return True
-            figures = self.__offer_figures(bench)
-            short = min(figures) < offer_shape.OFFER_RESOURCE_MIN
-            if short and self.__offer_figures_logged != figures:
-                self.logger.warning(f"No DP request is posted on this network: the offer's memory is "
-                                    f"{figures.memory_gib} GB and its storage {figures.storage_gib} GB, after the "
-                                    f"reserves of {config.offer_memory_reserve_gib} GiB and "
-                                    f"{config.offer_storage_reserve_gib} GiB and the bench record's readings; "
-                                    f"the PoX admits 1 GB at least")
-            self.__offer_figures_logged = figures if short else None
-            if short:
-                return True
-        disposition = self.__record_missing_hold.disposition(self.__advertised_record(),
-                                                             self.__runnable_trustedzones())
-        if disposition == 'clear':
-            self.__record_missing_hold.set(False)
-            self.__record_missing_hold_logged = False
-            self.logger.info("A capability record is advertised: the RecordMissing hold is cleared and the DP "
-                             "request carries the record")
-        elif disposition == 'hold':
-            if not self.__record_missing_hold_logged:
-                self.__record_missing_hold_logged = True
-                self.logger.warning("No DP request is posted on this network: the validators cancelled an offer "
-                                    "without a capability record (RecordMissing, 9), no record is held and the "
-                                    "request would name a trustedzone that can carry one, or none; the request "
-                                    "is posted once an integration test produces a record")
-        else:
-            self.__record_missing_hold_logged = False
-        return disposition == 'hold'
-
-    def __retest_for_record(self):
-        """Marks this network's passed integration tests that the
-        RecordMissing hold runs again (capability.RecordMissingHold.retest_due:
-        the image can carry a record and its pass holds none) to run now, the
-        pass standing."""
-        with integration_test_lock:
-            for image in self.__integration_images:
-                entry = self.__record_store.get(image)
-                if (image in integration_test_passed and entry is not None
-                        and self.__record_missing_hold.retest_due(self.__trustedzones.get(image),
-                                                                  entry.get('record'))):
-                    integration_test_remeasure.add(image)
-                    integration_test_retry[image] = (0, 0.0)
-
-    def __send_dp_request(self, nonce):
-        """Sends this node's next DP request with `nonce` and returns without
-        awaiting its receipt, which add_dp_request awaits. Sent with the nonce
-        after an order's result, the two are mined together, and the node
-        takes its next request as soon as the order is closed. Nothing is
-        sent while the RecordMissing hold keeps the request back
-        (__dp_request_held)."""
-        logger = self.logger
-        if self.__dp_request_held():
-            return
-        # The rewards wallet of <NETWORK>_PAYOUT_ADDRESS is named before the
-        # next offer while none is named (7.13, D34); not before a request
-        # sent behind an order's result, whose nonce is taken.
-        if self.__matching is not None and nonce is None:
-            try:
-                self.__matching.payout_tick(self.__network_config.payout_address)
-            except Exception as e:
-                logger.warning(f"The rewards wallet was not named ({e}); tried again before the next request")
-        logger.info("Preparing transaction for new DP request")
-        fn, _arguments = self.__dp_request_function()
-        unicorn_txn = fn.build_transaction(self.get_transaction_build(existing_nonce=nonce))
-        # The EIP-1559 build's limit is an estimate at the head block; the
-        # request is mined in a later one, behind the result when sent with
-        # the nonce after it, where the call costs more
-        # (utils.DP_REQUEST_GAS_HEADROOM_PERCENT). The legacy build carries
-        # the configured gas_limit.
-        if self.__network_config.eip1559:
-            unicorn_txn['gas'] = gas_with_headroom(unicorn_txn['gas'])
-        self.__dp_request_pending = self.send_transaction(unicorn_txn)
-        logger.info(f"TXID {self.__dp_request_pending} pending... ")
-
-    def add_dp_request(self, waiting_period_on_error=15, beginning_of_recursion=None):
-        """Makes this node's next DP request current: the one __send_dp_request
-        sent with the last order's result, once its receipt confirms it, else
-        a new one sent and awaited here. Returns whether a request is
-        current: False, nothing sent, while the RecordMissing hold keeps the
-        request back (__dp_request_held)."""
-        logger = self.logger
-
-        try:
-            self.__set_accepts_reserved_once()
-        except Exception as e:
-            logger.warning(f"The accept-reserved setting was not recorded ({e}); tried again before the next request")
-
-        pending = self.__dp_request_pending
-        if pending is not None:
-            self.__dp_request_pending = None
-            try:
-                receipt = self.__w3.eth.wait_for_transaction_receipt(pending, timeout=RECEIPT_TIMEOUT_SECONDS)
-                if receipt.status == 1:
-                    logger.info(f"TXID {pending} confirmed!")
-                    self.__dp_request_from_receipt(receipt)
-                    return True
-                logger.warning(f"The DP request sent with the result (TXID {pending}) reverted; sending a new one")
-            except Exception as ex:
-                logger.warning(f"The DP request sent with the result (TXID {pending}) was not confirmed ({ex}); "
-                               f"sending a new one")
-
-        if self.__dp_request_held():
-            return False
-
-        max_retries = 20
-        retries = 0
-
-        while True:
-            try:
-                logger.info("Preparing transaction for new DP request")
-                time.sleep(self.__network_config.rpc_delay/1000)
-                fn, params = self.__dp_request_function()
-                unicorn_txn = fn.build_transaction(self.get_transaction_build())
-                _hash = self.send_transaction(unicorn_txn)
-                logger.info(f"TXID {_hash} pending... ")
-                receipt = self.__w3.eth.wait_for_transaction_receipt(_hash, timeout=RECEIPT_TIMEOUT_SECONDS)
-                if receipt.status != 1:
-                    raise Exception(f"TXID {_hash} reverted with parameters {params[:7]}")
-                logger.info(f"TXID {_hash} confirmed!")
-                self.__dp_request_from_receipt(receipt)
-                return True
-            except Exception as ex:
-                retries += 1
-                logger.warning(f"Warning while adding DP request. Retry {retries}/{max_retries}. Message: {ex}")
-                if retries == max_retries:
-                    logger.error("Maximum retries reached. Aborting.")
-                    raise
-                time.sleep(5)
-
-
-    def cancel_dp_request(self, req):
-        """Cancels this node's DP request `req` (utils.bounded_cancel). A
-        request no longer AVAILABLE is left as it is: the contract refuses its
-        cancel for good. Otherwise at most CANCEL_ATTEMPTS sends a block
-        apart, each simulated before it is sent; a request still standing
-        after them is logged and cached as abandoned. A status read the RPC
-        does not answer counts the request as AVAILABLE. Returns the outcome:
-        'cancelled', 'not-available' or 'abandoned'."""
-        logger = self.logger
-        logger.info(f"Cancelling DP request {req}")
-        cancel = self.__etny.functions._cancelDPRequest(int(req))
-
-        def available():
-            try:
-                return DPRequest(self.__etny.caller()._getDPRequest(int(req))).status == RequestStatus.AVAILABLE
-            except Exception as e:
-                logger.warning(f"DP request {req}: its status was not read ({e}); the cancel goes on")
-                return True
-
-        def simulate():
-            try:
-                cancel.call({'from': self.__address})
-                return True
-            except Exception as e:
-                logger.warning(f"DP request {req}: the cancel simulation failed ({revert_reason(e) or e})")
-                return False
-
-        def send():
-            try:
-                time.sleep(self.__network_config.rpc_delay / 1000)
-                _hash = self.send_transaction(cancel.build_transaction(self.get_transaction_build()))
-                logger.info(f"TXID {_hash} pending... ")
-                receipt = self.__w3.eth.wait_for_transaction_receipt(_hash, timeout=RECEIPT_TIMEOUT_SECONDS)
-                if receipt.status == 1:
-                    logger.info(f"TXID {_hash} confirmed!")
-                    return True
-                logger.warning(f"DP request {req}: the cancel reverted (TXID {_hash})")
-            except Exception as e:
-                logger.warning(f"Unable to cancel DP request {req}: {e}")
-            return False
-
-        def wait():
-            time.sleep(self.__network_config.block_time)
-
-        outcome = bounded_cancel(available, simulate, send, wait)
-        if outcome == 'cancelled':
-            logger.info(f"DP request {req} cancelled successfully!")
-        elif outcome == 'not-available':
-            logger.info(f"DP request {req} is not AVAILABLE; nothing to cancel")
-        else:
-            logger.warning(f"DP request {req} was not cancelled in {CANCEL_ATTEMPTS} attempts; abandoned")
-            self.dpreq_cache.add(req)
-        return outcome
 
     def __fetch_again(self, order_id, limits, deadline):
         """Whether a fetch of order `order_id` whose content was not found is
@@ -4215,7 +3186,7 @@ class EtnyPoXNode:
             self.__release_order_handover()
             raise
 
-    def __fetch_order_files(self, order_id, order, cids, fetches, passed, limits=None, deadline=None):
+    def __fetch_order_files(self, order_id, cids, fetches, passed, limits=None, deadline=None):
         """Runs `fetches`, pairs (fields, fetch) in order, `fetch` a call that
         fetches the fields `fields` of `cids` (utils.RequestCids) and answers
         True once it fetched them; True when every one did. A fetch that
@@ -4229,8 +3200,7 @@ class EtnyPoXNode:
         refusal that names the object and the bound; a fetch that failed
         closes it as the order whose files IPFS did not give, and a fetch the
         deadline ended (DeadlinePassed) as one whose environment did not
-        start, with `passed`. The failed fetch and the ended one cache the DP
-        request of `order`; each of these answers False, and nothing after
+        start, with `passed`. Each of these answers False, and nothing after
         it is fetched."""
         fields = ()
         try:
@@ -4240,8 +3210,7 @@ class EtnyPoXNode:
                     fetched = fetch()
                 if not fetched:
                     self.logger.info("Cannot download data from IPFS, cancelling processing")
-                    if self.ipfs_timeout_cancel(order_id):
-                        self.dpreq_cache.add(order.dp_req)
+                    self.ipfs_timeout_cancel(order_id)
                     return False
         except BoundReached as reached:
             self.logger.error(f"Refusing order {order_id}: {reached}")
@@ -4254,19 +3223,17 @@ class EtnyPoXNode:
             return False
         except DeadlinePassed as ended:
             self.logger.error(f"Order {order_id}: {ended}; it closes as one whose environment did not start")
-            if self.add_result_to_order(order_id, self.build_result_format_v3("[WARN]",
-                                                                              f"Task execution failed, {passed}")):
-                self.dpreq_cache.add(order.dp_req)
+            self.add_result_to_order(order_id, self.build_result_format_v3("[WARN]", f"Task execution failed, {passed}"))
             return False
         return True
 
     def __run_order(self, order_id, metadata=None):
         logger = self.logger
-        # The deadline of the order's fetches, counted from the order's begin
-        # (__order_begun), and the text the order closes with where a step
-        # ends at it (__fetch_deadline); on a PoX 2.0 network it is the
-        # order's one deadline up to its enclaves' start.
-        fetch_deadline, fetch_passed = self.__fetch_deadline(self.__order_begun(order_id))
+        # The deadline of the order's fetches, counted from this run's begin,
+        # and the text the order closes with where a step ends at it
+        # (__fetch_deadline): the order's one deadline up to its enclaves'
+        # start.
+        fetch_deadline, fetch_passed = self.__fetch_deadline(time.monotonic())
 
         logger.debug(f"Processing order {order_id}")
 
@@ -4312,8 +3279,6 @@ class EtnyPoXNode:
         if gas_ledger.cap_refuses_start(self.__read_order_terms(order_id, fetch_deadline)):
             logger.error(f"Order {order_id}: its recorded gasPriceCapWei is 0; the order is not started")
             return
-
-        self.__send_order_started(order_id)
 
         # The five strings the order fetches, the image tree, the compose,
         # the challenge, the code and the input, are CIDs in canonical text
@@ -4392,7 +3357,7 @@ class EtnyPoXNode:
         fetch = self.process_order_data['process_order_retry_counter'] <= 10
         if fetch:
             logger.info(f"Fetching task data for DO Request {order.do_req} from IPFS.")
-            if not self.__fetch_order_files(order_id, order, cids, [
+            if not self.__fetch_order_files(order_id, cids, [
                     (('challenge',), lambda: self.storage.download_many(
                         [challenge_hash], kind=FILE_KIND, attempts=5, delay=3, artefacts=True,
                         deadline=fetch_deadline, limit=limits['challenge']))], fetch_passed, limits, fetch_deadline):
@@ -4416,7 +3381,6 @@ class EtnyPoXNode:
                     logger.warning(f"Order {order_id}: the stored file of {cid} does not give its CID; the run that "
                                    f"fetches nothing does not run it")
                     self.ipfs_timeout_cancel(order_id)
-                    self.dpreq_cache.add(order.dp_req)
                     return
 
         # The challenge's stored bytes, nothing trimmed, cut or changed, are
@@ -4446,7 +3410,7 @@ class EtnyPoXNode:
         # The compose is read as bytes and held to the form (compose_form);
         # one outside the form closes the order with a refusal, as the
         # challenge's does.
-        if fetch and not self.__fetch_order_files(order_id, order, cids, [
+        if fetch and not self.__fetch_order_files(order_id, cids, [
                 (('compose',), lambda: self.storage.download_many(
                     [docker_compose_hash], kind=FILE_KIND, attempts=5, delay=3, deadline=fetch_deadline,
                     limit=limits['compose']))], fetch_passed, limits, fetch_deadline):
@@ -4457,7 +3421,7 @@ class EtnyPoXNode:
             self.add_result_to_order(order_id, f"[Warn] Order refused by the node: {refusal}")
             return
 
-        if fetch and not self.__fetch_order_files(order_id, order, cids, [
+        if fetch and not self.__fetch_order_files(order_id, cids, [
                 (('tree',), lambda: self.__fetch_image_tree(enclave_image_hash, attempts=5, delay=3,
                                                             deadline=fetch_deadline, limit=limits['tree'])),
                 (('code', 'input'), lambda: self.storage.download_many(
@@ -4532,10 +3496,8 @@ class EtnyPoXNode:
             placed_on_chain = read_within(lambda: self.__order_placed_at_on_chain(order_id), start_deadline, step)
         except DeadlinePassed as passed:
             logger.error(f"Order {order_id}: {passed}; no enclave is started for it")
-            self.__confirm_order_started()
-            if self.add_result_to_order(order_id, self.build_result_format_v3("[WARN]", f"Task execution failed, "
-                                                                                        f"{start_passed}")):
-                self.dpreq_cache.add(self.__dprequest)
+            self.add_result_to_order(order_id, self.build_result_format_v3("[WARN]", f"Task execution failed, "
+                                                                                     f"{start_passed}"))
             return
         placed_at = placed_on_chain or order_placed_at(self.orders_dir(), order_id)
         order_end, order_deadline = order_window(placed_at, do_req.duration, time.time())
@@ -4555,11 +3517,9 @@ class EtnyPoXNode:
         # environment did not start.
         if unprepared is not None:
             logger.error(f"Order {order_id}: {unprepared}; no enclave is started for it")
-            self.__confirm_order_started()
             result = self.build_result_format_v3("[WARN]", f"Task execution failed, {unprepared}")
-            if self.add_result_to_order(order_id, result, until=order_deadline, after_send=self.__order_result_sent,
-                                        order_end=order_end):
-                self.dpreq_cache.add(self.__dprequest)
+            self.add_result_to_order(order_id, result, until=order_deadline, after_send=self.__order_result_sent,
+                                     order_end=order_end)
             self._order_ledger = None
             self.__end_order_handover()
             return
@@ -4584,25 +3544,19 @@ class EtnyPoXNode:
         self._order_objects_refused = set()
         self._order_pinned_bytes = [0]
         try:
-            try:
-                with integration_test_lock:
-                    passed = dict(integration_test_passed)
-                self.__start_enclave_environment(
-                    enclave_image_hash, compose, start_deadline,
-                    candidate_las_names(enclave_image_name, self.__trustedzones, passed))
-                # The enclave reads its ESR state as soon as it is up, and
-                # the started row's confirmation below can take a block:
-                # the state objects are staged first (the waits stage
-                # them again, which costs nothing for an object present).
-                if self.__esr is not None:
-                    try:
-                        self.stage_esr_state_for_read(bucket_name)
-                    except Exception as e:
-                        logger.debug(f'[esr-read] staging before the started row skipped: {e}')
-            finally:
-                # The waits relay the enclave's transactions from this
-                # wallet; the started row is confirmed before them.
-                self.__confirm_order_started()
+            with integration_test_lock:
+                passed = dict(integration_test_passed)
+            self.__start_enclave_environment(
+                enclave_image_hash, compose, start_deadline,
+                candidate_las_names(enclave_image_name, self.__trustedzones, passed))
+            # The enclave reads its ESR state as soon as it is up: the state
+            # objects are staged first (the waits stage them again, which
+            # costs nothing for an object present).
+            if self.__esr is not None:
+                try:
+                    self.stage_esr_state_for_read(bucket_name)
+                except Exception as e:
+                    logger.debug(f'[esr-read] staging at the start skipped: {e}')
             logger.info('Docker environment ready. Execution started in SGX enclave')
 
             # First wait
@@ -4760,7 +3714,6 @@ class EtnyPoXNode:
             if sent:
                 logger.info("ZK proof added. Task integrity submitted for validation.")
                 self.calculate_reward(order_id)
-                self.__matching_note_end(order_id, order.do_req, task_code, transaction.result)
 
             if sent and task_code == ResultStatus.EXECVE:
                 logger.info(f"Process EXECVE is still running")
@@ -4781,13 +3734,9 @@ class EtnyPoXNode:
             # its readers take the second field.
             message = f"Task execution failed, {failure}" if failure else "Task execution timed out"
             result = self.build_result_format_v3("[WARN]", message)
-            sent = self.add_result_to_order(order_id, result, until=order_deadline, after_send=self.__order_result_sent,
-                                            order_end=order_end)
+            self.add_result_to_order(order_id, result, until=order_deadline, after_send=self.__order_result_sent,
+                                     order_end=order_end)
 
-        # The request is recorded as done only where its result's send was
-        # confirmed (add_result_to_order answered True).
-        if sent:
-            self.dpreq_cache.add(self.__dprequest)
         self.__enclave_environment_down()
         self._order_ledger = None
         self.__end_order_handover()
@@ -4929,8 +3878,7 @@ class EtnyPoXNode:
         broker's params, the template's handoverTimeOfDay, orderEndSlot, the
         reservation's end and the order's PoX end; the deposit approved to
         the broker, the request simulated and sent. On success the agent
-        drains: no next DP request, idle after the result, the exit when
-        `exit_asked`. Returns the answer written to the marker file."""
+        drains: idle after the result, the exit when `exit_asked`. Returns the answer written to the marker file."""
         logger = self.logger
         st = self.__order_handover
         if self.__handover_drain:
@@ -4978,7 +3926,7 @@ class EtnyPoXNode:
         self.__handover_exit = self.__handover_exit or exit_asked
         tx = receipt.transactionHash.hex()
         logger.info(f"Order {order_id}: handover announced for blocks {window.from_block} to {window.to_block} (slot "
-                    f"{window.slot}, appointee {successor}, TXID {tx}); no next DP request follows the result")
+                    f"{window.slot}, appointee {successor}, TXID {tx}); this network idles after the result")
         self.__poll_handover_window(order_id)
         return {'announced': True, 'tx': tx, 'fromBlock': window.from_block, 'toBlock': window.to_block,
                 'slot': window.slot}
@@ -5235,7 +4183,7 @@ class EtnyPoXNode:
         registry = self.__image_registry.caller()
         certs = replay.registry_certificates(registry.trustedZoneVersionsHash,
                                              registry.getTrustedZoneImageCertPublicKey, predecessor['trustedzone'])
-        wallet = replay.attested_wallet(wallet_values, predecessor['order'], certs, True)
+        wallet = replay.attested_wallet(wallet_values, predecessor['order'], certs)
         rows = replay.replay_set(predecessor['order'], input_values, output_rows, wallet, replay.first_late_row(logs))
         logger.info(f"Order {order_id}: predecessor {predecessor['order']} at block {at_block}: {len(input_values)} input "
                     f"row(s), {len(output_rows)} output row(s), wallet {wallet or 'unattested'}, {len(rows)} to replay")
@@ -5517,25 +4465,6 @@ class EtnyPoXNode:
                          f"is the attested one; the staged file was ahead of it")
         return rebuilt
 
-    def __placement_time_from_chain(self, order_id, duration_hours):
-        """The timestamp of the block in which this node placed `order_id`:
-        the _placeOrderEV it emitted for the order (utils.placement_block_of),
-        looked for over the blocks of the order's window and grace plus
-        PLACEMENT_LOOKBACK_MARGIN_BLOCKS, read in ranges of the network's
-        logs_chunk_blocks. None when no such event is there, the placement
-        being older than the window. Raises when the chain cannot be read."""
-        latest = int(self.__w3.eth.block_number)
-        span = int((duration_hours * 3600 + ORDER_GRACE_SECONDS) / int(self.__network_config.block_time))
-        logs = []
-        for start, stop in block_ranges(latest - span - PLACEMENT_LOOKBACK_MARGIN_BLOCKS, latest,
-                                        self.__network_config.logs_chunk_blocks):
-            logs.extend(self.__etny.events._placeOrderEV().get_logs(
-                from_block=start, to_block=stop, argument_filters={'_from': self.__address}))
-        block = placement_block_of(logs, order_id)
-        if block is None:
-            return None
-        return int(self.__w3.eth.get_block(block).timestamp)
-
     @staticmethod
     def __enclave_compose_env():
         """The environment of a docker-compose run on an order's or an
@@ -5588,36 +4517,6 @@ class EtnyPoXNode:
         An integration test and the memory probe count it from the end of
         their fetches (__run_integration_test, __run_probe)."""
         return begun + ORDER_START_SECONDS
-
-    def __order_begun(self, order_id):
-        """The time.monotonic() value an order's deadline counts from. For
-        the run that sends the order's started row (one of an order whose
-        row is not recorded: no orders/<id>/started_row where the run
-        begins), the order's approval on chain less
-        STARTED_ROW_MARGIN_SECONDS: the approval's time read from the PoX
-        (orderApprovedAt, within APPROVAL_READ_SECONDS) and set on this
-        node's clock (time.time()), never later than now. A row sent whose
-        receipt this node did not record is not recorded, and its run counts
-        from the approval. A run of an order whose started row is recorded
-        (one that takes the order up again after a restart of the process,
-        or after a send of its result that did not confirm) counts from its
-        own begin, with no margin. Where the approval's read does not
-        answer, or answers 0: now, the run's begin."""
-        now = time.monotonic()
-        if os.path.exists(self.order_path(order_id, 'started_row')):
-            self.logger.info(f"Order {order_id}: its started row is recorded; its deadline counts from this run's "
-                             f"begin")
-            return now
-        try:
-            approved = int(read_within(lambda: self.__etny.caller().orderApprovedAt(int(order_id)),
-                                       now + APPROVAL_READ_SECONDS, f"orderApprovedAt({order_id})"))
-        except (Exception, DeadlinePassed) as e:
-            self.logger.info(f"Order {order_id}: its approval time was not read ({e}); its deadline counts from "
-                             f"its run's begin")
-            return now
-        if approved <= 0:
-            return now
-        return min(now, now - (time.time() - approved) - STARTED_ROW_MARGIN_SECONDS)
 
     def __fetch_deadline(self, begun):
         """(deadline, text) of the fetches of an order begun at `begun`
@@ -5681,18 +4580,8 @@ class EtnyPoXNode:
 
     def __order_result_sent(self, transaction):
         """Runs once an order's result transaction is in the pool, while its
-        receipt is awaited: the next DP request is sent with the nonce after
-        the result's, so the two are mined together (__send_dp_request), and
-        the order's enclave containers are removed (__enclave_environment_down).
-        A DP request not sent here is sent by add_dp_request; none is sent
-        after a handover announced for the order (the agent drains)."""
-        if self.__handover_drain:
-            self.logger.info("No next DP request: a handover was announced for this order")
-        else:
-            try:
-                self.__send_dp_request(int(transaction['nonce']) + 1)
-            except Exception as e:
-                self.logger.info(f"The next DP request was not sent with the result ({e}); it is sent after it")
+        receipt is awaited: the order's enclave containers are removed
+        (__enclave_environment_down)."""
         self.__enclave_environment_down()
 
     def __start_enclave_environment(self, enclave_image_hash, compose, deadline, trustedzones=()):
@@ -6399,10 +5288,6 @@ class EtnyPoXNode:
         # The first container poll comes one interval after compose up, once
         # the containers have left 'created'.
         last_container_poll = time.time()
-        # The standing DP request's refresh check runs every
-        # DP_TERMS_POLL_SECONDS, the first one interval in: the idle tick read
-        # the terms before this wait.
-        last_terms_poll = time.time()
         last_matching_poll = time.time()
         while time.time() < deadline:
             exists, msg = self.swift_stream_service.is_object_in_bucket(bucket_name, object_name)
@@ -6410,18 +5295,11 @@ class EtnyPoXNode:
                 logger.info('Enclave execution finished!')
                 return True
             # On a network with matching the heartbeat runs through an order
-            # (MATCHING-DESIGN.md 7.2), and an approval of the node's claim
-            # ends an integration test, which would hold the task slot
-            # through the 15 minutes the order has to start (7.7).
-            if self.__matching is not None:
-                poll = MATCHING_ORDER_TICK_SECONDS if order_id is not None else MATCHING_TEST_POLL_SECONDS
-                if time.time() - last_matching_poll >= poll:
-                    last_matching_poll = time.time()
-                    if order_id is not None:
-                        self.__matching_tick(in_order=True)
-                    elif (bucket_name == getattr(self, 'integration_bucket_name', INTEGRATION_BUCKET)
-                          and self.__matching_order_appeared()):
-                        raise EnclaveFailed('an order on this node\'s offer was approved; the integration test ends')
+            # (MATCHING-DESIGN.md 7.2).
+            if (self.__matching is not None and order_id is not None
+                    and time.time() - last_matching_poll >= MATCHING_ORDER_TICK_SECONDS):
+                last_matching_poll = time.time()
+                self.__matching_tick(in_order=True)
             # An enclave container that will not finish the task ends the wait
             # (EnclaveFailed) instead of letting it run to the deadline. The
             # trustedzone exits once it has written the result, so the object
@@ -6436,11 +5314,6 @@ class EtnyPoXNode:
                         return True
                     logger.error(f'Enclave failed while waiting for {object_name} in {bucket_name}: {reason}')
                     raise EnclaveFailed(reason)
-            # A DP request standing AVAILABLE through this wait (an integration
-            # test's) is refreshed when its refresh falls due.
-            if time.time() - last_terms_poll >= DP_TERMS_POLL_SECONDS:
-                last_terms_poll = time.time()
-                self.__refresh_standing_dp_request()
             # The session transport (the wallet row of every order, a
             # session's inputs and output rows) runs every 5 s and does not
             # depend on ESR being deployed on this network. It runs before
@@ -6868,9 +5741,8 @@ class EtnyPoXNode:
         refusal of the call, and not past RESULT_SEND_GRACE_SECONDS after
         `until`: the send waits RESULT_NONCE_WAIT_SECONDS (no longer than to
         that end), settles each of the order's kept row and commit
-        transactions once (__settle_order_kept) and the order's started row
-        (__settle_started_row), an exception of either said at WARNING,
-        reads the order's status and builds the result again; it is logged
+        transactions once (__settle_order_kept), an exception said at
+        WARNING, reads the order's status and builds the result again; it is logged
         at WARNING at the first such refusal and at most every
         KEPT_LOG_SECONDS after it. Any other failure, a
         transaction mined with a status other than 1 among them, and a
@@ -6934,7 +5806,6 @@ class EtnyPoXNode:
                 receipt = self.__w3.eth.wait_for_transaction_receipt(_hash, timeout=RECEIPT_TIMEOUT_SECONDS)
                 if receipt.status == 1:
                     logger.info(f"TXID {_hash} confirmed!")
-                    self.dpreq_cache.add(self.__dprequest)
                     return True
                 raise RuntimeError(f"TXID {_hash} was mined with status {receipt.status}")
             except Exception as ex:
@@ -6962,10 +5833,9 @@ class EtnyPoXNode:
                     time.sleep(min(RESULT_NONCE_WAIT_SECONDS, max(0.0, held_end - time.time())))
                     try:
                         self.__settle_order_kept(order_id, ledger)
-                        self.__settle_started_row(order_id)
                     except Exception as e:
-                        logger.warning(f"Order {order_id}: a kept transaction or the started row was not settled "
-                                       f"during the result's wait ({e}); the result is built again")
+                        logger.warning(f"Order {order_id}: a kept transaction was not settled during the result's "
+                                       f"wait ({e}); the result is built again")
                     continue
                 retries += 1
                 logger.warning(f"Warning while adding result to Order. Retry {retries}/{RESULT_SEND_ATTEMPTS}. "
@@ -7298,989 +6168,23 @@ class EtnyPoXNode:
                                 f"compose's baked-in CAS address")
             return None
 
-    def _getOrder(self):
-        logger = self.logger
-
-        order_id = self.find_order_by_dp_req()
-        if order_id is not None:
-            order = Order(self.__etny.caller()._getOrder(order_id))
-            return [order_id, order]
-        return None
-
-    def __do_request_age_boundary(self, count):
-        """The lowest id of the network's `count` DO requests whose createdAt
-        is at or after the latest block's timestamp less the network's
-        do_request_max_age_seconds, `count` when none is; None when it is not
-        established this pass. It is searched from the boundary established
-        before, which does not move back (do_request_age.boundary), and
-        createdAt is read from the contract and layout do_request_age.bind
-        takes, bound at the first search and again after a createdAt the
-        search refuses. The network's rpc_delay is slept before every read:
-        the latest block, ethStorageAddress() and each storage word. An
-        implausible layout or createdAt is logged at ERROR, an RPC failure or
-        a createdAt of 0 at WARNING (__log_do_request_age_failure); a boundary
-        that moved is logged at INFO."""
-        limit = self.__network_config.do_request_max_age_seconds
-        try:
-            time.sleep(self.__network_config.rpc_delay / 1000)
-            head = self.__w3.eth.get_block('latest')
-            if self.__do_request_ages is None:
-                time.sleep(self.__network_config.rpc_delay / 1000)
-                tried = do_request_age.candidates(self.__etny.functions.ethStorageAddress().call, self.__etny.address)
-                self.__do_request_ages = do_request_age.bind(tried, self.__storage_word, count, head.timestamp)
-                self.logger.info(f"DO request ages: createdAt is read from {self.__do_request_ages[0]} "
-                                 f"(layout {self.__do_request_ages[1].name})")
-            address, layout = self.__do_request_ages
-            boundary = do_request_age.boundary(self.__storage_word, address, layout, self.__do_request_boundary, count,
-                                               head.timestamp, limit)
-        except do_request_age.AgeUnknown as e:
-            self.__do_request_ages = None
-            self.__log_do_request_age_failure(logging.ERROR, f"DO request ages are not established ({e}); "
-                                                             f"no order is placed until they are")
-            return None
-        except Exception as e:
-            # A createdAt of 0 binds the contract again at the next search.
-            if isinstance(e, do_request_age.NotHeld):
-                self.__do_request_ages = None
-            self.__log_do_request_age_failure(logging.WARNING, f"DO request ages were not read ({e}); "
-                                                               f"no order is placed this pass")
-            return None
-        if boundary != self.__do_request_boundary:
-            self.__do_request_boundary = boundary
-            self.logger.info(f"DO requests below {boundary} (of {count}) were created more than {limit} s before block "
-                             f"{head.number} ({do_request_age.utc(head.timestamp)}); none of them is judged or placed")
-        return boundary
-
-    def __storage_word(self, address, slot):
-        """The storage word at `slot` of the contract at `address`, as an
-        int, read after the network's rpc_delay."""
+    def __do_request_within_age(self, created_at):
+        """Whether a DO request created at `created_at` (its createdAt,
+        seconds since the epoch) is within the network's
+        do_request_max_age_seconds (DO_REQUEST_MAX_AGE_SECONDS, 86400 by
+        default) of the latest block's timestamp: a request created earlier
+        is neither judged nor placed. The network's rpc_delay is slept before
+        the read of the latest block."""
         time.sleep(self.__network_config.rpc_delay / 1000)
-        return int.from_bytes(self.__w3.eth.get_storage_at(address, slot), 'big')
-
-    def __log_do_request_age_failure(self, level, message):
-        """Logs `message` at `level` unless this network logged one at that
-        level in the last DO_REQUEST_AGE_LOG_SECONDS (do_request_age_logged)."""
-        key = (self.__network, level)
-        now = time.monotonic()
-        last = do_request_age_logged.get(key)
-        if last is not None and now - last < DO_REQUEST_AGE_LOG_SECONDS:
-            return
-        do_request_age_logged[key] = now
-        self.logger.log(level, message)
-
-    def process_dp_request(self):
-        logger = self.logger
-       
-        order_details = self._getOrder()
-        timeout_in_seconds = int(self.__network_config.block_time) - 1.3
-
-        if order_details is not None:
-            [order_id, order] = order_details
-            if order.status == OrderStatus.PROCESSING:
-                # An order whose window has passed is not resumed: its client
-                # has given up on it, and the validators settle it.
-                do_req = DORequest(self.__etny.caller()._getDORequest(order.do_req))
-                placed_at = order_placed_at(self.orders_dir(), order_id)
-                if placed_at is None:
-                    # An agent that did not record the placement (one that
-                    # took the placement for failed): the block of this
-                    # node's _placeOrderEV for the order gives it, looked for
-                    # over the order's window; none there means the window has
-                    # passed. A chain read that fails leaves the time unknown,
-                    # and the order is resumed with the full window.
-                    try:
-                        placed_at = self.__placement_time_from_chain(order_id, do_req.duration)
-                    except Exception as e:
-                        logger.warning(f"Order {order_id}: its placement could not be read from the chain ({e}); "
-                                       f"resumed with the full window")
-                    else:
-                        if placed_at is None:
-                            logger.info(f"Order {order_id}: this node placed it before its window; not resumed")
-                            self.dpreq_cache.add(self.__dprequest)
-                            return
-                        record_order_placement(self.orders_dir(), order_id, placed_at)
-                if placed_at is not None:
-                    left = remaining_order_seconds(placed_at, do_req.duration)
-                    if left <= 0:
-                        logger.info(f"Order {order_id}: its window ended {int(-left)} s ago; not resumed")
-                        self.dpreq_cache.add(self.__dprequest)
-                        return
-                logger.debug(f"DP request never finished, processing order {order_id}")
-
-                # The resumed order takes the task slot as every other order
-                # does, tested and taken under one hold of its lock
-                # (try_acquire_task_slot), the poll reading stop_event between
-                # tries; the slot is released and the environment removed on
-                # every way out of the order.
-                while True:
-                    time.sleep(timeout_in_seconds)
-                    if stop_event.is_set():
-                        return
-                    if try_acquire_task_slot(self.__network):
-                        break
-                try:
-                    self.process_order(order_id)
-                except Exception:
-                    self.__enclave_environment_down()
-                    raise
-                finally:
-                    release_task_slot(self.__network)
-            if order.status == OrderStatus.CLOSED:
-                logger.debug(f"DP request {self.__dprequest} completed successfully!")
-                self.dpreq_cache.add(self.__dprequest)
-            if order.status == OrderStatus.OPEN:
-                # A reserved order the broker placed is approved at once and
-                # run (broker.offer_disposition 'approve'); a spot order is
-                # kept for the client's approval.
-                if self.__broker_placed_order():
-                    return
-                record_pending_approval(self.orders_dir(), order_id, self.__dprequest, order.do_req)
-                logger.info(f"Order {order_id} is not approved yet; kept for its approval")
-            if order.status == OrderStatus.CANCELLED:
-                # The broker rejected an order this node did not approve in
-                # time (or a client cancelled one): the request is AVAILABLE
-                # again and the offer waits for the next placement, so the
-                # orders cache no longer maps the request to that order and
-                # the request is served below.
-                self.orders_cache.rem(str(self.__dprequest))
-                logger.info(f"Order {order_id} on DP request {self.__dprequest} was cancelled; the offer waits for "
-                            f"the next placement")
-            else:
-                return
-
-        logger.debug(f"Processing DP request {self.__dprequest}")
-        time.sleep(self.__network_config.rpc_delay/1000)
-        resp, req_id = retry(self.__etny.caller()._getDPRequest, self.__dprequest, attempts=10, delay=3)
-        if resp is False:
-            logger.info(f"DP {self.__dprequest} wasn't found")
-            return
-
-        req = DPRequest(req_id)
-
-
-        if req.status != RequestStatus.AVAILABLE:
-            logger.debug(
-                f'''Skipping Order, DORequestId = {_doreq[i]}, DPRequestId = {i}, Order has different status: '{RequestStatus._status_as_string(doreq[i].status)}' ''')
-            return
-
-        seconds = 0
-
-        _doreq = {}
-        doreq = {}
-        metadata = {}
-        # On a 2.0 contract with a reader: each DO request's recorded terms
-        # (models.DORequestV2) and, for a legacy one, its publishers' fees,
-        # read once; the quote is read every pass.
-        do_v2 = {}
-        publisher_fees = {}
-        quote = None
-        terms = None
-
-        runnable = self.__runnable_trustedzones()
-        if not runnable:
-            logger.error('No trustedzone of this network passed its integration test. Agent will not perform requests on this network until one does')
-        else:
-            logger.info(f"System ready for the next DO request ({', '.join(sorted(runnable))})")
-
-        next_dp_request = False
-
-        while not stop_event.is_set():
-
-            time.sleep(timeout_in_seconds)
-
-            # The loop ends on a stop on an unsafe-only platform, before the
-            # pass's heartbeat; resume_processing holds the handle then.
-            if self.__stopped_on_unsafe_only_platform():
-                break
-
-            try:
-                self.__call_heart_beat()
-
-                # Reclaim expired pins, at most once per
-                # IPFS_CLEANUP_INTERVAL_MINUTES; a pass within the interval
-                # costs one timestamp check.
-                self.__maybe_clear_ipfs_cache()
-
-                # Peering with the validators' IPFS nodes and re-announcing
-                # recent pins; throttled to IPFS_PEER_SYNC_SECONDS.
-                self.__maybe_sync_ipfs_peers()
-
-                # The Storage's connection state follows the daemon's answer.
-                self.storage.connected = self.storage.connect(1)
-
-                if get_task_running_on():
-                     continue
-
-                if stop_event.is_set():
-                     break
-
-                self.__maybe_retry_integration_tests()
-
-                # A request the validators cancelled takes no order: the loop
-                # ends and resume_processing re-tests where the reason asks
-                # for it, then adds the next request, or holds it back while
-                # the RecordMissing hold keeps it (__dp_request_held).
-                if self.__scan_dp_request_cancellations():
-                    next_dp_request = True
-                    break
-
-                # The standing request's terms on a 2.0 contract: refreshed
-                # when due; replaced, the loop ending for the new request,
-                # when it has no terms, carries another capability record or
-                # the other accept-reserved flag.
-                ended, terms = self.__dp_request_terms_tick()
-                if ended:
-                    next_dp_request = True
-                    break
-
-                if self.__take_up_approved_order():
-                    continue
-
-                # The broker's order on this node's offer, approved and run
-                # at once; then the broker's tick (the commitment, the log
-                # scan, a --handover request while idle); and no spot
-                # placement while this node's acceptance of a handover holds
-                # its offer for the successor order.
-                if self.__broker_placed_order():
-                    continue
-                self.__broker_tick()
-                if self.__spot_placement_held():
-                    continue
-
-                if not self.__wallet_covers_transactions():
-                    continue
-
-                # With a reader the DO requests are judged against the
-                # standing request's terms (utils.do_request_compare); a pass
-                # whose terms were not read judges none.
-                compare = do_request_compare(self.__reader is not None, terms)
-                if compare == 'skip':
-                    continue
-
-                time.sleep(self.__network_config.rpc_delay/1000)
-                count = self.__etny.caller()._getDORequestsCount()
-                # The pass's quote, which the DO requests are judged against
-                # (utils.admits_do_request) with the standing request's terms.
-                quote = self.__quote() if compare == 'terms' else None
-            except Exception as e:
-                logger.warning(f"Warning while trying to get DORequestCount, Message: {e}")
-                continue
-
-            if count == 0:
-                continue;
-
-            # The requests refused for their resources stay out while this
-            # offer is below their needs; one the offer serves is judged
-            # again this pass.
-            offer = (req.cpu, req.memory, req.storage, req.bandwidth)
-            cached_do_requests = self.doreq_cache.get_values + self.resource_refusals.held(offer)
-
-            # Only the DO requests created within the network's
-            # do_request_max_age_seconds of the latest block are judged, the
-            # ids from the age boundary on (__do_request_age_boundary): it is
-            # established when a request from the boundary of the pass before
-            # on is not cached, and a pass whose boundary is not established
-            # judges none. A request below the boundary is never read.
-            req_to_process = list(set(range(self.__do_request_boundary, count)) - set(cached_do_requests))
-            if req_to_process:
-                boundary = self.__do_request_age_boundary(count)
-                if boundary is None:
-                    continue
-                req_to_process = [i for i in req_to_process if i >= boundary]
-
-            total_requests = len(req_to_process)
-            threshold = 0
-
-            for idx, i in enumerate(reversed(req_to_process), start=1):
-
-                self.__call_heart_beat()
-
-                if stop_event.is_set():
-                    break
-
-                percent_complete = (idx * 100) // total_requests
-
-                if percent_complete >= threshold and self.__do_requests_build_pending:
-                    logger.info(f"Building DO Requests cache: {percent_complete}% ({idx} / {total_requests})")
-                    threshold += 1   # Increment to the next threshold
-
-                if i not in metadata:
-                    metadata[i] = [None, None, None, None, None]
-
-                if metadata[i][4] is None:
-                    logger.debug(f"Fetching DO request and metadata for index {i}")
-
-                    def _fetch_once() -> bool:
-                        raw = self.__etny.caller()._getDORequest(i)
-                        doreq[i] = DORequest(raw)
-                        meta = self.__etny.caller()._getDORequestMetadata(i)
-                        if meta[4] is None:
-                            raise ValueError("metadata field[4] is still None")
-                        metadata[i] = meta
-                        return True
-
-                    attempts = 20
-                    delay_s = self.__network_config.rpc_delay / 1000.0
-
-                    success, _ = retry(_fetch_once, attempts=attempts, delay=delay_s)
-
-                    if not success:
-                        logger.info(
-                            f"Failed to fetch DORequest/metadata after {attempts} attempts; skipping to next DO request"
-                        )
-                        next_dp_request = True
-                        release_task_slot(self.__network)
-                        break
-
-                    logger.debug("Fetch succeeded; proceeding with DO request processing.")
-
-                needs = (doreq[i].cpu, doreq[i].memory, doreq[i].storage, doreq[i].bandwidth)
-                if resource_refusal_holds(needs, offer):
-                    self.resource_refusals.add(i, needs)
-                    logger.debug("Not enough resources to process this DO request, skipping to next request")
-                    logger.debug(f"resource:requested/available| cpu:{doreq[i].cpu}/{req.cpu} memory:{doreq[i].memory}/{req.memory} storage:{doreq[i].storage}/{req.storage} bandwidth:{doreq[i].bandwidth}/{req.bandwidth}");
-                    continue
-
-                # An unpinned request carries no node: the contract stores that
-                # as the zero address, and a client may leave the field empty.
-                # Both mean that any node may take it.
-                delegated_to = (metadata[i][4] or '').strip()
-                try:
-                    unpinned = delegated_to == '' or int(delegated_to, 16) == 0
-                except ValueError:
-                    unpinned = False
-
-                # On a network with matching an unpinned request served by
-                # claims is claimed and never placed (MATCHING-DESIGN.md 7.6):
-                # its price is tested on the round's stamp, not on the quote of
-                # the moment. A claim mined, or nothing left to do, caches the
-                # request; a request not served by claims is placed below when
-                # the node's offer covers it as a claim's cover would
-                # (MatchingNode.placement_covers), and skipped this pass when
-                # it does not. A request its trustedzone refuses is skipped
-                # and cached as the check below caches it.
-                if unpinned and self.__matching is not None:
-                    refusal = self.__trustedzone_refusal(metadata[i][1])
-                    if refusal:
-                        logger.info(f"Skipping DO Request {i}: {refusal}")
-                        if not (registry_image['held'] is False
-                                and self.__requested_trustedzone(metadata[i][1]) in self.__trustedzones):
-                            self.doreq_cache.add(i)
-                        continue
-                    served = self.__matching_serve(i)
-                    if served in ('claimed', 'done'):
-                        self.doreq_cache.add(i)
-                    if served != 'placement':
-                        continue
-
-                # The price (utils.do_request_verdict): without a quote the
-                # legacy uint8 compare; with the pass's quote the request's
-                # recorded terms against the quote's price plus this node's
-                # tip and its gflops. A refusal that holds for the request's life
-                # is cached (utils.refusal_cached), a price refusal is not.
-                if quote is None:
-                    refusal = do_request_verdict(doreq[i].price, req.price)
-                else:
-                    # The terms and the publishers' fees are kept together or
-                    # not at all: a pass that finds none of a request reads
-                    # both again.
-                    try:
-                        if i not in do_v2:
-                            request_terms = DORequestV2(self.__reader.caller()._getDORequestV2(i))
-                            if request_terms.max_price == 0 and request_terms.reserved_price == 0:
-                                fees = tuple(self.__reader.caller().publisherFees(metadata[i][1]))
-                            else:
-                                fees = (0, 0)
-                            do_v2[i], publisher_fees[i] = request_terms, fees
-                    except Exception as e:
-                        logger.debug(f"DO request {i}: its terms were not read ({e}); next pass")
-                        continue
-                    refusal = do_request_verdict(doreq[i].price, req.price, quote[0], do_v2[i], terms.tip, terms.gflops,
-                                                 self.__fee_percents, publisher_fees[i])
-                if refusal is not None:
-                    if refusal_cached(refusal):
-                        self.doreq_cache.add(i)
-                    logger.debug(f"DO request {i}: {refusal.text}; skipping to next request")
-                    continue
-
-                if not unpinned and delegated_to.lower() != self.__address.lower():
-                    logger.debug(f'Skipping DO Request: {i}. Request is delegated to a different Node.')
-                    self.doreq_cache.add(i)
-                    continue
-
-                while True:
-                    try:
-                        time.sleep(self.__network_config.rpc_delay/1000)
-                        _doreq[i] = self.__etny.caller()._getDORequest(i)
-                        doreq[i] = DORequest(_doreq[i])
-                        break
-                    except Exception as e:
-                        logger.warning(f"Failed to read DO request metadata")
-
-                if doreq[i].status != RequestStatus.AVAILABLE:
-                    logger.debug(
-                        f'''Skipping Order, DORequestId = {_doreq[i]}, DPRequestId = {i}, Order has different status: '{RequestStatus._status_as_string(doreq[i].status)}' ''')
-
-                    logger.info(f"DO request {i} is matched with another operator, skipping processing")
-                    self.doreq_cache.add(i)
-                    continue
-
-                if self._check_installed_drivers():
-                    logger.error('SGX configuration error. Both isgx drivers are installed. Skipping order placing ...')
-                    self.doreq_cache.add(i)
-                    continue
-
-                # Field 2 of the image metadata names the trustedzone the
-                # request's challenge is sealed to; a node takes only requests
-                # whose trustedzone its platform runs.
-                # A request refused for a test of this network that has not
-                # passed is not cached while docker holds no registry image,
-                # which holds every test back: it is judged again once the
-                # tests can run.
-                refusal = self.__trustedzone_refusal(metadata[i][1])
-                if refusal:
-                    logger.info(f"Skipping DO Request {i}: {refusal}")
-                    if not (registry_image['held'] is False
-                            and self.__requested_trustedzone(metadata[i][1]) in self.__trustedzones):
-                        self.doreq_cache.add(i)
-                    continue
-
-                # Every string an order of the request fetches is a CID in
-                # canonical text (utils.request_cids), or the request is not
-                # taken.
-                _, refusal = request_cids(metadata[i])
-                if refusal:
-                    logger.info(f"Skipping DO Request {i}: {refusal}")
-                    self.doreq_cache.add(i)
-                    continue
-
-                # A banned node places no order, a request pinned to it
-                # included: the placement would revert (7.12, D33).
-                if self.__matching is not None and self.__matching.is_banned():
-                    continue
-
-                # No order is placed while docker holds no registry image
-                # (held_registry_image, which logs the change), nor while the
-                # object store holds back the request's trustedzone
-                # (__store_holds_back), nor while an enclave environment's
-                # removal did not read back that nothing stands
-                # (__environment_holds_back): the cause is this node's, so the
-                # request is judged again.
-                if held_registry_image() is None:
-                    continue
-                if self.__store_holds_back(self.__requested_trustedzone(metadata[i][1])):
-                    continue
-                if self.__environment_holds_back():
-                    continue
-
-                acquire_task_slot(self.__network)
-
-                logger.info(f"DO Request {i} detected. Starting order placement. ")
-                try:
-                    self.place_order(i)
-                    self.doreq_cache.add(i)
-
-                    # store merged log
-                    self.merged_orders_cache.add(do_req_id=i, dp_req_id=self.__dprequest, order_id=self.__order_id)
-
-                except (exceptions.ContractLogicError, IndexError) as e:
-                    logger.warning(f"Falied placing order: {e}")
-                    release_task_slot(self.__network)
-                    # A DP request of this node that is matched takes no
-                    # further order: the loop ends here and a new DP request
-                    # is created.
-                    if 'DP request' in str(e) and 'already matched' in str(e):
-                        logger.info(
-                            f"DP request {self.__dprequest} is consumed; "
-                            f"moving to a new DP request")
-                        next_dp_request = True
-                        break
-                    continue
-
-                if metadata[i][4] == '':
-                    logger.info(f"Awaiting approval for order")
-                    if not holds_within(self.order_is_approved, ORDER_APPROVAL_WINDOW_SECONDS,
-                                        interval=self.__network_config.block_time,
-                                        min_blocks=ORDER_APPROVAL_WINDOW_BLOCKS,
-                                        block=lambda: self.__w3.eth.block_number,
-                                        max_seconds=ORDER_APPROVAL_MAX_SECONDS):
-                        # The order stays this node's: it is run once the
-                        # approval lands (__take_up_approved_order), while
-                        # the next requests are served meanwhile.
-                        record_pending_approval(self.orders_dir(), self.__order_id, self.__dprequest, i)
-                        logger.info(f"Order {self.__order_id} was not approved within {ORDER_APPROVAL_WINDOW_SECONDS} s "
-                                    f"and {ORDER_APPROVAL_WINDOW_BLOCKS} blocks; kept for its approval, next DP request")
-                        next_dp_request = True
-                        release_task_slot(self.__network)
-                        break
-
-                    logger.info(f"Approval granted. Order processing continues.")
-
-                try:
-                    self.process_order(self.__order_id)
-                    logger.info(
-                        f"Order {self.__order_id} (DO request {i}, DP request {self.__dprequest}) completed.")
-                    release_task_slot(self.__network)
-                    next_dp_request = True
-                    break
-                except Exception as e:
-                    logger.error(f"Unable to process order {self.__order_id}: {e}")
-                    self.__enclave_environment_down()
-                    self.doreq_cache.rem(i)
-
-                    self.merged_orders_cache.rem(order_id=self.__order_id)
-
-                    release_task_slot(self.__network)
-
-            if self.__do_requests_build_pending and threshold > 0:
-                logger.info(f"Building DO Requests cache: 100%")
-                logger.info("Finished building DO requests cache")
-                logger.info("System ready for the next DO request")
-
-            self.__do_requests_build_pending = False
-
-            if next_dp_request == True:
-                break
-
-        collect_garbage(self.storage, logger)  # Running garbage collection on ipfs before exiting
-
-
-    def order_is_approved(self):
-        return Order(self.__etny.caller()._getOrder(self.__order_id)).status == OrderStatus.PROCESSING
-
-    def __started_row_transaction(self, order_id):
-        """The signed transaction adding the started row of `order_id`
-        (utils.order_started_row) to the order's DP request from this node's
-        wallet, and the row."""
-        order = Order(self.__etny.caller()._getOrder(order_id))
-        value = order_started_row(order_id, self.__w3.eth.block_number)
-        fn = self.__etny.functions._addMetadataToDPRequest(order.dp_req, ORDER_STARTED_KEY, value)
-        _price, fee_fields = self.__esr_fee()
-        opts = {
-            'from': self.__address,
-            'nonce': self.__w3.eth.get_transaction_count(self.__address),
-            'chainId': self.__network_config.chain_id,
-            'gas': fn.estimate_gas({'from': self.__address}) + 30000,
-        }
-        opts.update(fee_fields)
-        txn = fn.build_transaction(opts)
-        return self.__w3.eth.account.sign_transaction(txn, private_key=self.__acct.key).raw_transaction, value
-
-    def __record_order_started(self, order_id, value):
-        """Writes orders/<id>/started_row: the row `value` is on chain. No
-        started row transaction is held after it (__settle_started_row). On
-        a claim network the order counts as one won in the gas profile's
-        claims per order (gas_profile.GasProfile.record_won)."""
-        self.__started_row_held = None
-        marker = self.order_path(order_id, 'started_row')
-        os.makedirs(os.path.dirname(marker), exist_ok=True)
-        with open(marker, 'w') as f:
-            f.write(value)
-        self.logger.info(f"Order {order_id}: started row {value} is on chain")
-        if self.__claim_network():
-            try:
-                self.__gas_profile.record_won()
-            except Exception as e:
-                self.logger.debug(f"The gas profile did not count order {order_id} won ({e})")
-
-    def __send_order_started(self, order_id):
-        """Sends the started row of `order_id` (__started_row_transaction) and
-        returns without awaiting its receipt, which __confirm_order_started
-        awaits before this wallet's next transaction: the order's data is
-        fetched and its enclave environment started meanwhile. Nothing is sent
-        for an order whose row is recorded (orders/<id>/started_row). A send
-        that fails, as the gas estimate of a row for an order placed moments
-        ago does on an RPC replica behind the chain, leaves the row to
-        __confirm_order_started. A transaction the RPC took is held
-        (__settle_started_row) until the row is recorded."""
-        if os.path.exists(self.order_path(order_id, 'started_row')):
-            return
-        try:
-            raw, value = self.__started_row_transaction(order_id)
-            self.__started_row_pending = (order_id, self.__w3.eth.send_raw_transaction(raw), value)
-            self.__started_row_held = (order_id, raw, value)
-        except Exception as e:
-            self.logger.info(f"Order {order_id}: the started row was not sent ({e}); "
-                             f"it is sent once the enclave environment is up")
-            self.__started_row_pending = (order_id, None, None)
-
-    def __confirm_order_started(self):
-        """Awaits the receipt of the started row __send_order_started sent and
-        records the row; a row that was not sent, reverted or is not mined
-        within 120 s is sent again and awaited by __broadcast_order_started.
-        Runs before this wallet's next transaction, which would otherwise be
-        built with the row's nonce (get_transaction_build), and before the
-        enclave waits, whose relays build their own transactions."""
-        pending = self.__started_row_pending
-        if pending is None:
-            return
-        self.__started_row_pending = None
-        order_id, tx_hash, value = pending
-        if tx_hash is not None:
-            try:
-                receipt = self.__w3.eth.wait_for_transaction_receipt(tx_hash, timeout=120)
-                if receipt.status == 1:
-                    self.__record_gas('startedRow', receipt)
-                    self.__record_order_started(order_id, value)
-                    return
-                self.logger.info(f"Order {order_id}: the started row reverted; sending it again")
-            except Exception as e:
-                self.logger.info(f"Order {order_id}: the started row was not confirmed ({e}); sending it again")
-        self.__broadcast_order_started(order_id)
-
-    def __broadcast_order_started(self, order_id):
-        """Adds the started row (__started_row_transaction) to the order's DP
-        request and awaits it, once per order: orders/<id>/started_row is
-        written when the row is on chain. The row is sent up to
-        STARTED_ROW_ATTEMPTS times a block apart, since the gas estimate of a
-        row for an order placed moments ago reverts on an RPC replica behind
-        the chain; a row that does not land is logged and the run goes on
-        without it. A transaction the RPC took is held
-        (__settle_started_row) until the row is recorded."""
-        logger = self.logger
-        if os.path.exists(self.order_path(order_id, 'started_row')):
-            return
-        for attempt in range(1, STARTED_ROW_ATTEMPTS + 1):
-            try:
-                raw, value = self.__started_row_transaction(order_id)
-                tx_hash = self.__w3.eth.send_raw_transaction(raw)
-                self.__started_row_held = (order_id, raw, value)
-                receipt = self.__w3.eth.wait_for_transaction_receipt(tx_hash, timeout=120)
-                if receipt.status != 1:
-                    raise Exception('the transaction reverted')
-                self.__record_gas('startedRow', receipt)
-                self.__record_order_started(order_id, value)
-                return
-            except Exception as e:
-                if attempt < STARTED_ROW_ATTEMPTS:
-                    logger.info(f"Order {order_id}: the started row was not added ({e}); sending it again next block")
-                    time.sleep(self.__network_config.block_time)
-                else:
-                    logger.warning(f"Order {order_id}: the started row was not added ({e})")
-
-    def __settle_started_row(self, order_id):
-        """One attempt to settle the started row transaction of `order_id`
-        held since the RPC took it (__send_order_started,
-        __broadcast_order_started) and not recorded: its receipt, read by its
-        hash, records the row where its status is 1 (__record_order_started)
-        and forgets the transaction where it is 0; without a receipt nothing
-        is done."""
-        held = self.__started_row_held
-        if held is None or held[0] != order_id:
-            return
-        _held_order, raw, value = held
-        tx_hash = self.__w3.to_hex(self.__w3.keccak(raw))
-        try:
-            try:
-                receipt = self.__w3.eth.get_transaction_receipt(tx_hash)
-            except (exceptions.TransactionNotFound, exceptions.TransactionIndexingInProgress):
-                receipt = None
-            if receipt is None:
-                return
-            if int(receipt.status) == 1:
-                self.__record_gas('startedRow', receipt)
-                self.__record_order_started(order_id, value)
-            else:
-                self.__started_row_held = None
-        except Exception as e:
-            self.logger.debug(f"Order {order_id}: the started row transaction {tx_hash} was not settled ({e})")
-
-    def __wallet_covers_transactions(self):
-        """Whether this node's wallet pays WALLET_GAS_TRANSACTIONS transactions
-        at the network's gas limit and price (utils.wallet_covers): the gas
-        price configured, or the configured maximum fee on an EIP-1559
-        network. A wallet that does not is logged at ERROR at most every
-        WALLET_GAS_LOG_SECONDS, and the node takes no request meanwhile; a
-        balance that cannot be read counts as covering, so an RPC failure
-        does not stop the node."""
-        try:
-            balance = self.__w3.eth.get_balance(self.__address)
-            measure = self.__network_config.gas_price_measure
-            price = self.__w3.to_wei(self.__network_config.max_fee_per_gas if self.__network_config.eip1559 == True
-                                     else self.__network_config.gas_price, measure)
-            gas_limit = int(self.__network_config.gas_limit)
-        except Exception as e:
-            self.logger.debug(f"wallet balance not read ({e}); taking requests")
-            return True
-        if wallet_covers(balance, gas_limit, price):
-            return True
-        now = time.time()
-        if now - (getattr(self, '_EtnyPoXNode__wallet_gas_logged_at', 0) or 0) >= WALLET_GAS_LOG_SECONDS:
-            self.__wallet_gas_logged_at = now
-            self.logger.error(f"Wallet {self.__address} holds {balance} wei, below the {WALLET_GAS_TRANSACTIONS * gas_limit * price} wei "
-                              f"that {WALLET_GAS_TRANSACTIONS} transactions need at gas limit {gas_limit} and price {price} wei; "
-                              f"taking no request until it is funded")
-        return False
-
-    def __take_up_approved_order(self):
-        """Run the oldest order this node placed whose approval landed after
-        the approval window (utils.pending_approvals) while its window is
-        still open, with the DP request it was placed with; the records of
-        orders that are closed, cancelled or past their window are dropped.
-        Returns whether an order was run."""
-        logger = self.logger
-        for order_id, record in pending_approvals(self.orders_dir()).items():
-            try:
-                time.sleep(self.__network_config.rpc_delay / 1000)
-                order = Order(self.__etny.caller()._getOrder(order_id))
-            except Exception as e:
-                logger.debug(f"Order {order_id}, awaiting approval, is not readable ({e})")
-                continue
-            if order.status in (OrderStatus.CLOSED, OrderStatus.CANCELLED):
-                forget_pending_approval(self.orders_dir(), order_id)
-                continue
-            placed_at = order_placed_at(self.orders_dir(), order_id)
-            if placed_at is not None:
-                try:
-                    do_req = DORequest(self.__etny.caller()._getDORequest(order.do_req))
-                except Exception as e:
-                    logger.debug(f"Order {order_id}: its request is not readable ({e})")
-                    continue
-                if remaining_order_seconds(placed_at, do_req.duration) <= 0:
-                    logger.info(f"Order {order_id}: its window ended before it was approved; no longer kept")
-                    forget_pending_approval(self.orders_dir(), order_id)
-                    continue
-            if order.status != OrderStatus.PROCESSING:
-                continue
-            logger.info(f"Order {order_id} (DO request {record['do_req']}, DP request {record['dp_req']}) "
-                        f"was approved after its window; running it now")
-            current_dp_request = self.__dprequest
-            self.__dprequest = record['dp_req']
-            self.__order_id = order_id
-            acquire_task_slot(self.__network)
-            try:
-                self.process_order(order_id)
-                logger.info(f"Order {order_id} (DO request {record['do_req']}, DP request {record['dp_req']}) completed.")
-            except Exception as e:
-                logger.error(f"Order {order_id}, approved after its window, failed: {e}")
-                self.__enclave_environment_down()
-            finally:
-                release_task_slot(self.__network)
-                forget_pending_approval(self.orders_dir(), order_id)
-                self.__dprequest = current_dp_request
-            return True
-        return False
-
-    def find_order_by_dp_req(self):
-        logger = self.logger
-
-        logger.debug(f"Checking if DP request {self.__dprequest} has an order associated")
-
-        order_id = self.orders_cache.get(str(self.__dprequest))
-        if order_id is not None:
-            logger.debug(f"Found in cache, order_id = {order_id}")
-            return order_id
-
-        my_orders = self.__etny.functions._getMyDOOrders().call({'from': self.__address})
-        cached_order_ids = self.orders_cache.get_values
-
-        orders_to_process = list(set(my_orders))
-        total_requests = len(orders_to_process)
-        threshold = 0
-        building = False
-
-        for idx, _order_id in enumerate(reversed(orders_to_process), start=1):
-
-            self.__call_heart_beat()
-
-            if stop_event.is_set():
-                break
-
-            if _order_id in cached_order_ids:
-                dp_req = self.orders_cache.get_key(_order_id)
-                order = {'dp_req': dp_req}
-                self.__orders[_order_id] = order
-                order_dp_req = dp_req
-            else:
-              try:
-
-                if _order_id not in self.__orders or self.__orders[_order_id] is None:
-                    building = True
-                    percent_complete = (idx * 100) // total_requests
-
-                    if percent_complete >= threshold and idx > 1:
-                        logger.info(f"Building orders cache: {percent_complete}% ({idx} / {total_requests})")
-                        threshold += 10
-
-                    time.sleep(self.__network_config.rpc_delay/1000)
-                    self.__orders[_order_id] = self.__etny.caller()._getOrder(_order_id)
-
-                order = Order(self.__orders[_order_id])
-                self.orders_cache.add(order.dp_req, _order_id)
-                order_dp_req = order.dp_req
-
-              except Exception as e:
-                logger.error(f"Unable to find order: {e}")
-
-            if order_dp_req == self.__dprequest:
-                return _order_id
-
-        if total_requests > 1 and building == True and not stop_event.is_set():
-            logger.info(f"Building orders cache: 100%")
-            logger.info(f"Finished building orders cache")
-
-        logger.debug(f"DP request {self.__dprequest} hash no order associated")
-        return None
-
-    def place_order(self, doreq_id):
-        logger = self.logger
-
-        order_id = 0
-        max_retries = 20
-        retries = 0
-        max_reverts = 3
-        reverts = 0
-        simulation_reverts = 0
-
-        while True:
-          try:
-            time.sleep(self.__network_config.rpc_delay/1000)
-            placement = self.__etny.functions._placeOrder(int(doreq_id), int(self.__dprequest))
-            # Simulated before it is sent: a placement the contract refuses
-            # reverts again on every attempt, each one paying gas. On bloxberg
-            # a request whose metadata4 is the zero address is such a one:
-            # _placeOrder takes a non-empty metadata4 as the node it is pinned
-            # to, and no node is the zero address. A revert without a reason
-            # is not a refusal: the RPC replica that answered may not hold
-            # this node's DP request, created moments ago, or the DO request;
-            # the simulation is repeated PLACEMENT_SIMULATION_ATTEMPTS times a
-            # block apart, and a request still reverting so is left, uncached,
-            # for a later pass.
-            try:
-                placement.call({'from': self.__address})
-            except exceptions.ContractLogicError as refusal:
-                placed = self.__raise_if_matched(doreq_id)
-                if placed is not None:
-                    receipt, order_id = None, placed
-                    break
-                reason = revert_reason(refusal)
-                if reason is None:
-                    simulation_reverts += 1
-                    if simulation_reverts < PLACEMENT_SIMULATION_ATTEMPTS:
-                        logger.info(f"DO request {doreq_id}: the placement simulation reverted without a reason "
-                                    f"({simulation_reverts}/{PLACEMENT_SIMULATION_ATTEMPTS}); simulating again next block")
-                        time.sleep(self.__network_config.block_time)
-                        continue
-                    logger.info(f"DO request {doreq_id}: the placement simulation reverted without a reason "
-                                f"{simulation_reverts} times; left for a later pass")
-                    raise exceptions.ContractLogicError(f"DO request {doreq_id} placement simulation reverted without a reason")
-                # A refusal naming this node's own DP request
-                # (utils.placement_refusal_disposition) is not held against
-                # the DO request: its terms are mended by the idle tick's
-                # terms read, or its offer cannot serve this request, logged
-                # once per request and reason.
-                disposition = placement_refusal_disposition(reason)
-                if disposition == 'cache':
-                    logger.info(f"DO request {doreq_id} cannot be placed with DP request "
-                                f"{self.__dprequest}: the protocol contract refuses it ({reason}), skipping processing")
-                    self.doreq_cache.add(doreq_id)
-                elif disposition == 'terms':
-                    logger.info(f"DO request {doreq_id}: the placement was refused for this node's DP request "
-                                f"{self.__dprequest} ({reason}); the request is mended at the next tick and the DO request kept")
-                elif (self.__dprequest, reason) not in self.__placement_refusals_logged:
-                    self.__placement_refusals_logged.add((self.__dprequest, reason))
-                    logger.info(f"DO request {doreq_id}: this node's DP request {self.__dprequest} cannot serve it "
-                                f"({reason}); the DO request is kept for another offer")
-                raise exceptions.ContractLogicError(f"DO request {doreq_id} refused by the contract")
-            # The transaction is built inside the retry loop so every attempt
-            # takes a fresh nonce: a reverted transaction consumes its nonce,
-            # and a transaction built before it fails with "Transaction nonce
-            # is too low".
-            unicorn_txn = placement.build_transaction(self.get_transaction_build())
-            _hash = self.send_transaction(unicorn_txn)
-            logger.info(f"TXID {_hash} pending... fingers crossed")
-            receipt = self.__w3.eth.wait_for_transaction_receipt(_hash, timeout=RECEIPT_TIMEOUT_SECONDS)
-
-            if receipt.status == 1:
-              logger.info(f"TXID {_hash} confirmed!")
-              self.__record_gas('placement', receipt)
-              break
-            else:
-              logger.info(f"TXID {_hash} is reverted")
-
-            placed = self.__raise_if_matched(doreq_id)
-            if placed is not None:
-                receipt, order_id = None, placed
-                break
-            reverts += 1
-            if reverts == max_reverts:
-                logger.info(f"DO request {doreq_id}: {reverts} placements reverted, skipping processing")
-                self.doreq_cache.add(doreq_id)
-                raise exceptions.ContractLogicError(f"DO request {doreq_id}: {reverts} placements reverted")
-
-          except (exceptions.ContractLogicError, IndexError) as e:
-              logger.warning(f"ContractLogicError: {e}");
-              raise
-          except Exception as ex:
-              retries += 1
-              logger.warning(f"Error while placing Order. Retry {retries}/{max_retries}. Error Message: {ex}")
-              if retries == max_retries:
-                  logger.error("Maximum retries reached. Aborting.")
-                  raise
-              time.sleep(5)
-          continue
-
-        # The receipt is None when the order was found placed by a transaction
-        # sent before (__raise_if_matched); order_id holds it then.
-        while receipt is not None:
-          try:
-            time.sleep(self.__network_config.rpc_delay/1000)
-            processed_logs = self.__etny.events._placeOrderEV().process_receipt(receipt)
-            order_id = processed_logs[0].args._orderNumber
-            if order_id != None:
-                self.__order_id = order_id
-                break
-          except Exception as e:
-            logger.warn(f"Exception while parsing transaction receipt: {e}")
-            logger.warn(f"{receipt}")
-            continue
-
-        if receipt is None:
-            self.__order_id = order_id
-        logger.info(f"Order {self.__order_id} secured!")
-        try:
-            # Without the receipt, the block of the send that placed the order
-            # is not known: the window is counted from the latest block,
-            # minutes after it at most.
-            record_order_placement(self.orders_dir(), self.__order_id,
-                                   self.__w3.eth.get_block(receipt.blockNumber if receipt is not None
-                                                           else 'latest').timestamp)
-        except Exception as e:
-            logger.warning(f"Order {self.__order_id}: its placement time was not recorded ({e}); "
-                           f"a run resumed after a restart would take the full duration")
-
-    def __raise_if_matched(self, doreq_id):
-        """When this node's DP request is no longer AVAILABLE and the order
-        placed with it (find_order_by_dp_req) is `doreq_id`'s, that order's
-        id: the placement sent before, whose receipt did not come in time,
-        made the match. Raises ContractLogicError when the DP request is
-        matched with another DO request's order, or the DO request was matched
-        by another node, the placement having been refused for it; None when
-        both are AVAILABLE. The error carries the skip out of place_order's
-        retry loop, which retries any other exception."""
-        logger = self.logger
-        doreq = DORequest(self.__etny.caller()._getDORequest(doreq_id))
-        dpreq = DPRequest(self.__etny.caller()._getDPRequest(self.__dprequest))
-        if dpreq.status != RequestStatus.AVAILABLE:
-            order_id = self.find_order_by_dp_req()
-            if order_id is not None and int(Order(self.__etny.caller()._getOrder(order_id)).do_req) == int(doreq_id):
-                logger.info(f"DO request {doreq_id} is matched with this node's DP request {self.__dprequest}: "
-                            f"order {order_id}, placed by the transaction sent before")
-                return order_id
-            logger.info(f"DP request {self.__dprequest} is matched with another order, skipping processing")
-            self.doreq_cache.add(doreq_id)
-            raise exceptions.ContractLogicError(f"DP request {self.__dprequest} already matched")
-        if doreq.status != RequestStatus.AVAILABLE:
-            logger.info(f"DO request {doreq_id} is matched with another operator, skipping processing")
-            self.doreq_cache.add(doreq_id)
-            raise exceptions.ContractLogicError(f"DO request {doreq_id} already matched")
-        return None
+        head = self.__w3.eth.get_block('latest')
+        return int(created_at) >= int(head.timestamp) - int(self.__network_config.do_request_max_age_seconds)
 
     def __reset_caches_of_another_contract(self, network):
-        """The request and order caches hold ids of the protocol contract they
-        were built against. When a network's contract changes, they start
-        again: `contract.txt` beside them names the contract they belong to.
-        A directory without the marker keeps its caches and takes one."""
+        """The caches of CacheConfig.contract_caches hold ids of the protocol
+        contract they were built against. When a network's contract changes,
+        they start again: `contract.txt` beside them names the contract they
+        belong to. A directory without the marker keeps its caches and takes
+        one."""
         marker = self.cache_config.base_path / 'contract.txt'
         current = str(network.contract_address).strip().lower()
         previous = marker.read_text().strip().lower() if marker.exists() else ''
@@ -8288,7 +6192,7 @@ class EtnyPoXNode:
             for path in self.cache_config.contract_caches:
                 if os.path.exists(path):
                     os.remove(path)
-            logger.info(f"Protocol contract changed from {previous} to {current}: the request and order caches start again")
+            logger.info(f"Protocol contract changed from {previous} to {current}: the caches of its ids start again")
         if previous != current:
             marker.write_text(current)
 
@@ -8329,24 +6233,10 @@ class EtnyPoXNode:
         self.__broker = pox20.bind(self.__w3, named['broker'], abis['broker'])
         self.__token = pox20.bind(self.__w3, named['token'], abis['token'])
         self.__approvals_address = named['approvals']
-        # (NETWORK_FEE_PERCENT, VALIDATOR_FEE_PERCENT), the fee-inclusive
-        # compare of the DO requests without terms; None on a
-        # replication-only handle.
-        self.__fee_percents = None
-        if not self.__replication_only:
-            answered, self.__fee_percents = retry(self.__read_fee_percents, attempts=10, delay=3)
-            if not answered:
-                raise Exception(f"Protocol contract {address}: NETWORK_FEE_PERCENT and VALIDATOR_FEE_PERCENT were not "
-                                f"read on the RPC")
         logger.info(f"Protocol contract {address}: VERSION() {pox20.RELEASE_VERSION} "
                     + ' '.join(f"{name}={value}" for name, value in named.items()))
         if not self.__replication_only:
             self.__bind_matching(named['matching'])
-
-    def __read_fee_percents(self):
-        """(NETWORK_FEE_PERCENT, VALIDATOR_FEE_PERCENT) of the PoX."""
-        return (int(self.__etny.functions.NETWORK_FEE_PERCENT().call()),
-                int(self.__etny.functions.VALIDATOR_FEE_PERCENT().call()))
 
     def __bind_matching(self, address):
         """Binds PoX 2.0 matching (MATCHING-DESIGN.md section 7) on the
@@ -8381,9 +6271,9 @@ class EtnyPoXNode:
             self.__network_config.minimum_score_hold, self.__network_config.beat_gas_allowance,
             self.__network_config.matching_page_entries, self.__network_config.matching_lag_blocks)
         self.__matching = matching_node.MatchingNode(
-            chain, self.__address, settings, logger, CacheConfig(self.__network).base_path / 'image_failures.json',
-            terms_of=self.__matching_terms, order_end_of=self.__expiry_admitted_at)
-        # When the idle tick last ran the corrections, the skips and the proofs.
+            chain, self.__address, settings, logger, terms_of=self.__matching_terms,
+            order_end_of=self.__expiry_admitted_at)
+        # When the idle tick last ran the corrections.
         self.__matching_duties_at = 0.0
         logger.info(f"Protocol contract {self.__etny.address}: matching={address} match_reader={reader_address}")
 
@@ -8455,22 +6345,6 @@ class EtnyPoXNode:
         epoch = int(self.__pricing.caller().params()[10])
         return (terminated_at if terminated_at else placed_at + int(hours) * 3600) + epoch
 
-    def __matching_offer(self):
-        """The standing DP request as matching_node.Offer: AVAILABLE, expired
-        at the latest block's time, its tip, and whether an order on it is
-        PROCESSING with no start in the PoX; None without one."""
-        if not has_standing_dp_request(self.__dprequest):
-            return None
-        request = DPRequest(self.__etny.caller()._getDPRequest(self.__dprequest))
-        terms = dp_terms(self.__etny.caller().dpTerms(self.__dprequest))
-        now = self.__w3.eth.get_block('latest').timestamp
-        placed_unstarted = False
-        found, order_id = self.__etny.caller().orderOfDPRequest(int(self.__dprequest))
-        if found and Order(self.__etny.caller()._getOrder(int(order_id))).status == OrderStatus.PROCESSING:
-            placed_unstarted = int(self.__etny.caller().orderStartedAt(int(order_id))) == 0
-        return matching_node.Offer(int(self.__dprequest), request.status == RequestStatus.AVAILABLE,
-                                   now >= terms.expires_at, terms.tip, placed_unstarted)
-
     def __matching_hold_reasons(self):
         """Why the offer is held (7.8, 7.19): the task slot taken on another
         network, a standing acceptance of a hand-over, the fee it would offer
@@ -8487,76 +6361,26 @@ class EtnyPoXNode:
                                             self.__network_config.fee_ceiling_pause_percent)
 
     def __matching_tick(self, in_order=False):
-        """The idle tick of matching (7.2, 7.8, 7.15, 7.18, 7.21): the copy
-        follows the logs, the slot's heartbeat, the hold or the announce,
-        the correction list, the skips and the proofs; in an order's
-        enclave wait the copy and the heartbeat alone. A duty that raises is
-        logged and the next tick runs it again."""
+        """The tick of matching (7.2, 7.8, 7.18): the copy follows the logs,
+        the slot's heartbeat, the hold and the correction list; in an
+        order's enclave wait the copy and the heartbeat alone. The node
+        states no offer to MatchingNode (None). A duty that raises is logged
+        and the next tick runs it again."""
         matching = self.__matching
         try:
             matching.follow()
-            offer = self.__matching_offer()
             reasons = [] if in_order else self.__matching_hold_reasons()
-            matching.heartbeat_tick(offer, bool(reasons), lambda: self.__refresh_for_beat(offer))
+            matching.heartbeat_tick(None, bool(reasons))
             if in_order:
                 return
-            matching.hold_tick(offer, reasons)
+            matching.hold_tick(None, reasons)
             if time.monotonic() - self.__matching_duties_at >= MATCHING_ORDER_TICK_SECONDS:
                 self.__matching_duties_at = time.monotonic()
                 matching.correction_tick()
-                matching.skip_tick()
-                matching.wide_tick()
         except Exception as e:
             self.logger.warning(f"Matching: the tick failed ({e}); next tick")
 
-    def __refresh_for_beat(self, offer):
-        """The refresh of an expired offer before the slot's heartbeat (7.2)."""
-        if offer is not None:
-            self.__refresh_dp_request(offer.dp_request_id, dp_terms(self.__etny.caller().dpTerms(offer.dp_request_id)))
-
-    def __matching_serve(self, request_id):
-        """What matching does with an unpinned DO request (7.6): 'placement'
-        when the request is not served by claims, the agent placing as
-        today; otherwise the claim's outcome, the request never placed by
-        the node."""
-        try:
-            return self.__matching.serve(request_id, self.__matching_terms(request_id), self.__matching_offer())
-        except Exception as e:
-            self.logger.warning(f"Matching: DO request {request_id} was not served ({e}); next pass")
-            return 'wait'
-
-    def __matching_order_appeared(self):
-        """Whether an order on the node's standing DP request is PROCESSING:
-        an approval of its claim, which ends a running integration test
-        (7.7)."""
-        if not has_standing_dp_request(self.__dprequest):
-            return False
-        found, order_id = self.__etny.caller().orderOfDPRequest(int(self.__dprequest))
-        return bool(found) and Order(self.__etny.caller()._getOrder(int(order_id))).status == OrderStatus.PROCESSING
-
-    def __matching_note_end(self, order_id, request_id, task_code, result_string):
-        """The end of an order of this node on a matching network (7.15,
-        7.21): its code with the class its signed result states
-        (utils.result_end_fields: a v6 result; an older result states no
-        class, and only 59 and 63 count) into the local list, a 33 on a paid
-        class once PoxMatching's early33 judges it, and the proof queue. A
-        result whose task code was not read (`task_code` None) is not noted,
-        logged."""
-        if self.__matching is None:
-            return
-        if task_code is None:
-            self.logger.warning(f"Matching: the end of order {order_id} was not noted (its task code was not read)")
-            return
-        try:
-            code = int(task_code)
-            end = result_end_fields(result_string)
-            paid_class = end is not None and end[2] == 0
-            image, _ = self.__matching.chain.request_image(request_id)
-            self.__matching.note_order_end(order_id, request_id, image, code, paid_class)
-        except Exception as e:
-            self.logger.warning(f"Matching: the end of order {order_id} was not noted ({e})")
-
-    def get_transaction_build(self, existing_nonce=None, fee_fields=None):
+    def get_transaction_build(self, fee_fields=None):
         """The transaction fields of this wallet's next transaction. On an
         EIP-1559 network the fee is the latest base fee plus a tenth and the
         configured priority fee, and a base fee that takes it over the
@@ -8565,10 +6389,7 @@ class EtnyPoXNode:
         order's result) replace that fee and its raise."""
         logger = self.logger
 
-        # A started row in flight holds this wallet's next nonce until it is
-        # mined; the transaction built here takes the one after it.
-        self.__confirm_order_started()
-        self.__nonce = existing_nonce if existing_nonce else self.__w3.eth.get_transaction_count(self.__address)
+        self.__nonce = self.__w3.eth.get_transaction_count(self.__address)
 
         if self.__network_config.eip1559 == True:
             if fee_fields is not None:
@@ -9447,20 +7268,26 @@ class EtnyPoXNode:
         return _hash
 
     def resume_processing(self):
+        """The handle's idle loop, a pass every block time until stop_event:
+        the tick of matching (__matching_tick), the IPFS cleanup and
+        peering, the storage's connection state and, while no task runs,
+        the integration tests that are due (__maybe_retry_integration_tests)
+        and the broker's tick (__broker_tick). A duty that raises is logged
+        and the next pass runs it again."""
         drain_logged = False
-        while True and not stop_event.is_set():
+        while not stop_event.is_set():
 
-            # After a handover announced on this network the agent adds no
-            # request: it idles until the operator stops it. The exit SIGHUP
-            # asked for happens here when the order's thread did not reach it
-            # (its run raised), once no reserved order runs.
+            # After a handover announced on this network the agent idles
+            # until the operator stops it. The exit SIGHUP asked for happens
+            # here when the order's thread did not reach it (its run raised),
+            # once no reserved order runs.
             if self.__handover_drain:
                 if self.__handover_exit and not reserved_orders_running:
                     logger.info("The handed-over order is done; exiting as SIGHUP asked")
                     os._exit(0)
                 if not drain_logged:
                     drain_logged = True
-                    logger.info("The handed-over order is done; no new DP request is added until the agent is restarted")
+                    logger.info("The handed-over order is done; this network idles until the agent is restarted")
                 answer_drained_handover_request(self.__network)
                 time.sleep(60)
                 continue
@@ -9472,53 +7299,22 @@ class EtnyPoXNode:
                 stop_event.wait()
                 continue
 
-            balance = self.__w3.eth.get_balance(self.__address)
-
-            if balance < int(self.__network_config.minimum_gas_at_start):
-                logger.error("Not enough gas to run on this network, exiting")
-                break
-
-            # The validators' cancels of this node's requests are read before
-            # the add (a cancel that landed while the agent was stopped
-            # included), so a RecordMissing hold applies to it. A test due now
-            # (one dropped by a validators' cancel, one the RecordMissing hold
-            # runs for a record, a stale or failed one past its backoff) runs
-            # before the request, so the request carries the record it
-            # produces. While the hold keeps the request back (add_dp_request
-            # False), the duties that need no standing request run
-            # (__held_tick) and the loop waits
-            # capability.RECORD_MISSING_POLL_SECONDS before it looks again.
-            self.__scan_dp_request_cancellations()
-            self.__maybe_retry_integration_tests()
-            if not self.add_dp_request():
-                self.__held_tick()
-                stop_event.wait(capability.RECORD_MISSING_POLL_SECONDS)
-                continue
-            self.process_dp_request()
-
-    def __held_tick(self):
-        """The idle tick's duties that need no standing DP request, run while
-        the RecordMissing hold keeps the request back: the heartbeat, the IPFS
-        cleanup and peering, then, while no task runs, an order approved
-        after its window (__take_up_approved_order) and the broker's tick
-        (the commitment, the log scan, a --handover request answered). A
-        duty that raises is logged and the next pass runs it again."""
-        try:
-            self.__call_heart_beat()
-            self.__maybe_clear_ipfs_cache()
-            self.__maybe_sync_ipfs_peers()
-            if get_task_running_on():
-                return
-            if self.__take_up_approved_order():
-                return
-            self.__broker_tick()
-        except Exception as e:
-            self.logger.warning(f"An idle duty failed while the RecordMissing hold keeps the DP request back ({e}); "
-                                f"next pass")
-
-    def _check_installed_drivers(self):
-        driver_list = os.listdir('/dev')
-        return 'isgx' in driver_list and 'sgx_enclave' in driver_list
+            try:
+                if self.__matching is not None:
+                    self.__matching_tick()
+                # Reclaim expired pins, at most once per
+                # IPFS_CLEANUP_INTERVAL_MINUTES, and peer with the validators'
+                # IPFS nodes, at most once per IPFS_PEER_SYNC_SECONDS.
+                self.__maybe_clear_ipfs_cache()
+                self.__maybe_sync_ipfs_peers()
+                # The Storage's connection state follows the daemon's answer.
+                self.storage.connected = self.storage.connect(1)
+                if not get_task_running_on():
+                    self.__maybe_retry_integration_tests()
+                    self.__broker_tick()
+            except Exception as e:
+                self.logger.warning(f"An idle duty failed ({e}); next pass")
+            stop_event.wait(int(self.__network_config.block_time))
 
     def get_env_for_integration_test(self):
         """The integration test's .env (utils.integration_env): the
@@ -9778,9 +7574,7 @@ class EtnyPoXNode:
         ran on, replacing the standing pass and record, or the next attempt
         after a backoff that doubles from INTEGRATION_TEST_RETRY_MIN_SECONDS
         up to INTEGRATION_TEST_RETRY_MAX_SECONDS, a standing pass left as it
-        is. A pass without a capability record that the RecordMissing hold
-        runs again (capability.RecordMissingHold.retest_due) is recorded and
-        stays due on the same backoff. A test is not started while docker
+        is. A test is not started while docker
         holds no registry image (held_registry_image): it waits
         REGISTRY_TEST_WAIT_SECONDS, its failure count left as it is, and the
         line logged says so with the last line the registry image's pull
@@ -9835,19 +7629,14 @@ class EtnyPoXNode:
                 record = self.__admit_capability_record(image, capability_etny, capability_time_etny, deadline)
                 self.__record_store.put(image, image_hash, time.time(), record)
                 integration_test_passed[image] = image_hash
-                if not self.__record_missing_hold.retest_due(self.__trustedzones.get(image), record):
-                    integration_test_remeasure.discard(image)
-                    integration_test_retry.pop(image, None)
-                    return True
-                integration_test_remeasure.add(image)
-                outcome = "passed without a capability record under the RecordMissing hold"
-            else:
-                outcome = "failed"
+                integration_test_remeasure.discard(image)
+                integration_test_retry.pop(image, None)
+                return True
             failures += 1
             backoff = min(INTEGRATION_TEST_RETRY_MIN_SECONDS * 2 ** (failures - 1),
                           INTEGRATION_TEST_RETRY_MAX_SECONDS)
             integration_test_retry[image] = (failures, time.monotonic() + backoff)
-            logger.warning(f"Integration test of {image} {outcome} {failures} time(s); "
+            logger.warning(f"Integration test of {image} failed {failures} time(s); "
                            f"next attempt in {backoff // 60} min")
             return True
 
@@ -9876,10 +7665,9 @@ class EtnyPoXNode:
         this wallet and this network's chain id and PoX contract, a seated
         validator signed both time statements, the image requires dcap, the
         network has a validator set, the run length, gflops, cuv and t1 are
-        within the bounds, a v2 record passes the closing checks and the
-        rate bound, and a v1 record is refused where the pricing names a
-        PoxMatching), None otherwise, the reason logged. A registry read
-        that fails, or that `deadline` (time.monotonic(), None for none;
+        within the bounds, the record passes the closing checks and the rate
+        bound), None otherwise, the reason logged. A registry read that
+        fails, or that `deadline` (time.monotonic(), None for none;
         utils.read_within) ends, refuses the record and keeps the test's
         pass."""
         logger = self.logger
@@ -9889,8 +7677,7 @@ class EtnyPoXNode:
                 capability_etny, capability_time_etny, self.__address, self.__trustedzones[image], bool(registry),
                 time.time(), self.__network_config.chain_id, self.__network_config.contract_address, registry,
                 lambda address: read_within(lambda: self.__is_seated(address), deadline,
-                                            "the read of the validator's seat"),
-                matching_network=True)
+                                            "the read of the validator's seat"))
         except (Exception, DeadlinePassed) as e:
             record, reason = None, f"the validator seat could not be read ({e})"
         if record is None:
@@ -9907,11 +7694,10 @@ class EtnyPoXNode:
         (capability.remeasure_due) or without its tested LAS kept
         (__tested_las_kept) or whose record the store dropped at a load
         (RecordStore.retest_pending: below CU_VERSION_MIN or without gflops,
-        held in the file until the next pass) or that the RecordMissing hold
-        runs again (capability.RecordMissingHold.retest_due) into
-        integration_test_remeasure as well (it runs again now, the pass
-        standing), and drops the records that reached CU_TTL_SECONDS; then
-        marks the loaded tests the image registry's latest made stale."""
+        held in the file until the next pass) into integration_test_remeasure
+        as well (it runs again at once, the pass standing), and drops the records
+        that reached CU_TTL_SECONDS; then marks the loaded tests the image
+        registry's latest made stale."""
         now = time.time()
         with integration_test_lock:
             for image in self.__integration_images:
@@ -9921,25 +7707,12 @@ class EtnyPoXNode:
                 if entry.get('record') is not None and capability.record_expired(entry['record']['t1'], now):
                     self.logger.info(f"The capability record of {image} reached CU_TTL_SECONDS; dropped")
                     self.__record_store.drop_record(image)
-                elif (entry.get('record') is not None
-                      and not capability.record_admitted_on(entry['record'], True)):
-                    self.logger.info(f"The capability record of {image} is v1, which the pricing's PoxMatching does "
-                                     f"not admit; dropped, and the integration test runs again")
-                    self.__record_store.drop_record(image)
-                    integration_test_remeasure.add(image)
-                    integration_test_retry[image] = (0, 0.0)
                 integration_test_passed[image] = entry['image_hash']
                 self.logger.info(f"Integration test of {image} passed at {entry['passed_at']} on {entry['image_hash']}"
                                  f"{' with a capability record' if entry.get('record') else ''}; loaded")
                 if self.__record_store.retest_pending(image) and image not in integration_test_remeasure:
                     self.logger.info(f"Integration test of {image}: its stored capability record is dropped (below "
                                      f"CU_VERSION_MIN {CU_VERSION_MIN} or without gflops); it runs again")
-                    integration_test_remeasure.add(image)
-                    integration_test_retry[image] = (0, 0.0)
-                elif (self.__record_missing_hold.retest_due(self.__trustedzones.get(image), entry.get('record'))
-                      and image not in integration_test_remeasure):
-                    self.logger.info(f"Integration test of {image}: its pass holds no capability record and the "
-                                     f"RecordMissing hold stands; it runs again")
                     integration_test_remeasure.add(image)
                     integration_test_retry[image] = (0, 0.0)
                 elif capability.remeasure_due(entry['passed_at'], now) and image not in integration_test_remeasure:
@@ -10012,13 +7785,12 @@ class EtnyPoXNode:
         bench record (probe_run.run_largest over probe_run.sizes_to_try of
         the offer's memory figure, the probes found by __find_probe and run
         by __run_probe), on the EPC claim of epc_claim.read_claim lowered by
-        the network's epc_mib, and stores the record (bench_record.BenchStore)
-        for the DP request. A claim that is not read runs no probe. A run
-        that admits no record leaves the stored one standing until it
-        expires and tries the same claim again after a backoff doubling from
+        the network's epc_mib, and stores the record (bench_record.BenchStore).
+        A claim that is not read runs no probe. A run that admits no record
+        leaves the stored one standing until it expires and tries the same
+        claim again after a backoff doubling from
         INTEGRATION_TEST_RETRY_MIN_SECONDS up to
-        INTEGRATION_TEST_RETRY_MAX_SECONDS (OD22 A); meanwhile the offer
-        states no EPC beyond the stored record's. A run that raises removes
+        INTEGRATION_TEST_RETRY_MAX_SECONDS (OD22 A). A run that raises removes
         its environment and its bucket (__clean_up_integration_test), as an
         integration test that raises does, and counts as one that admitted
         none. While docker holds no registry image (held_registry_image) the
@@ -10042,7 +7814,7 @@ class EtnyPoXNode:
                 logger.warning(f"The memory probe does not run: no EPC claim is read ({source})")
             else:
                 logger.info(f"The memory probe runs on an EPC claim of {claim} MiB ({source})")
-                memory = self.__offer_figures(None).memory_gib
+                memory = self.__offer_figures().memory_gib
                 probe, record = probe_run.run_largest(
                     probe_run.sizes_to_try(memory), self.__find_probe, lambda found: self.__run_probe(found, claim),
                     lambda found, objects: self.__admit_bench_record(found, objects, advertised), logger.info)
@@ -10320,8 +8092,8 @@ class EtnyPoXNode:
     def __stopped_on_unsafe_only_platform(self):
         """Whether this handle stops: the platform runs the -unsafe
         trustedzones alone (platform_is_unsafe_only) and none of this
-        network's trustedzones is an -unsafe one. A stopped handle sends no
-        heartbeat and no DP request and runs no integration test until the
+        network's trustedzones is an -unsafe one. A stopped handle runs no
+        tick of matching or of the broker and no integration test until the
         decision is made again (reset_unsafe_only_decision). The stop is
         logged once per handle; a replication-only handle never stops."""
         if self.__replication_only:
@@ -10333,7 +8105,7 @@ class EtnyPoXNode:
         if not self.__unsafe_only_stop_logged:
             self.__unsafe_only_stop_logged = True
             self.logger.warning("The platform runs the -unsafe trustedzones alone and this network has none: no "
-                                "heartbeat, DP request or integration test on it until the agent's next start or "
+                                "heartbeat, broker work or integration test on it until the agent's next start or "
                                 "scheduler restart")
         return True
 
@@ -10444,27 +8216,6 @@ class EtnyPoXNode:
                     f"integration test passed on this platform")
         return None
 
-    def __dp_metadata4(self, advertised):
-        """A DP request's metadata4 (capability.metadata4): the trustedzones
-        of this network this node runs, the record's first, the peer id of
-        its IPFS node, empty when Kubo does not answer, the started-row
-        capability and, with `advertised` = (image, record), the record's
-        six cu keys."""
-        try:
-            peer_id = self.storage.peer_id()
-        except Exception as e:
-            self.logger.warning(f"IPFS peer id unavailable for the DP request: {e}")
-            peer_id = ""
-        image, record = advertised if advertised else (None, None)
-        return capability.metadata4(self.__runnable_trustedzones(), image, peer_id, record)
-
-    def __call_heart_beat(self):
-        """The heartbeat of a network with matching: PoxMatching's, once per
-        slot of its slotSeconds at the node's offset (MATCHING-DESIGN.md
-        7.2, D20, __matching_tick)."""
-        if self.__matching is not None:
-            self.__matching_tick()
-
 # The SGX provisioning script, ubuntu/etny-node-provision-sgx.sh of the
 # agent's checkout (the directory above node/, where this file is): the file
 # `../ubuntu/etny-node-provision-sgx.sh` names from node/, the directory a
@@ -10530,8 +8281,8 @@ def process_network(network):
 
     if network.name in drained_networks:
         # A handover was announced on this network earlier in the process
-        # (the daily restart rebuilds the handles): no handle, no integration
-        # test, no DP request; idle until the operator stops the process.
+        # (the daily restart rebuilds the handles): no handle and no
+        # integration test; idle until the operator stops the process.
         logger.info(f"[{network.name}] A handover was announced on this network; idle until the agent is stopped")
         while not stop_event.is_set():
             answer_drained_handover_request(network.name)
@@ -10556,9 +8307,6 @@ def process_network(network):
                 forget_test_images(network.name)
                 raise
         say_unbound(network, None)
-        app.cache_dp_requests()
-        app.resume_pending_dp_requests()
-        app.resume_available_dp_requests()
         app.resume_processing()
 
         logger.info(f"[{network.name}] Exiting")
@@ -10682,11 +8430,6 @@ ORDER_PINNED_OBJECTS_FACTOR = 10
 # logged as an error.
 _buckets_unprepared = {}
 _buckets_unprepared_lock = threading.Lock()
-# The reserved orders left unapproved for their request's strings,
-# {(network, order id)}, so that each is logged once
-# (EtnyPoXNode.__approve_and_run).
-_reserved_refused = set()
-_reserved_refused_lock = threading.Lock()
 STORE_PREPARATION_RETRY_SECONDS = 300
 STORE_PREPARATION_TRY_SECONDS = 120
 STORE_PREPARATION_TRIES_WARNED = 3

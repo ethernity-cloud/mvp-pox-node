@@ -263,7 +263,7 @@ def test_the_seat_read_of_a_retests_record_ends_by_the_orders_deadline(agent, mo
     node._EtnyPoXNode__validator_registry_address = lambda: "0x" + "cc" * 20
     node._EtnyPoXNode__is_seated = call
 
-    def record_from(*args, matching_network):
+    def record_from(*args):
         return (None, "unseated") if not args[-1]("0x" + "dd" * 20) else ({}, None)
 
     monkeypatch.setattr(agent.capability, "capability_record_from", record_from)

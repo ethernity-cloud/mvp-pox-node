@@ -124,59 +124,55 @@ def test_the_output_row_signer_is_recovered_over_its_fields():
 
 # --------------------------------------------------------- the attestation
 
-@pytest.mark.parametrize("statement_form", [True, False])
-def test_the_task_wallet_is_attested_under_a_registry_certificate(statement_form):
+def test_the_task_wallet_is_attested_under_a_registry_certificate():
     private, other = p384_key(), p384_key()
-    row = replay.parse_wallet_row(wallet_row(private, statement_form=statement_form))
-    assert replay.wallet_attested_by(row, PREDECESSOR, [pem_of(other), pem_of(private)], False) == WALLET
-    assert replay.wallet_attested_by(row, PREDECESSOR, [pem_of(other)], False) is None
-    assert replay.wallet_attested_by(row, PREDECESSOR, [], False) is None
-    assert replay.wallet_attested_by(row, 4102, [pem_of(private)], False) is None
-    assert replay.wallet_attested_by(None, PREDECESSOR, [pem_of(private)], False) is None
+    row = replay.parse_wallet_row(wallet_row(private, statement_form=True))
+    assert replay.wallet_attested_by(row, PREDECESSOR, [pem_of(other), pem_of(private)]) == WALLET
+    assert replay.wallet_attested_by(row, PREDECESSOR, [pem_of(other)]) is None
+    assert replay.wallet_attested_by(row, PREDECESSOR, []) is None
+    assert replay.wallet_attested_by(row, 4102, [pem_of(private)]) is None
+    assert replay.wallet_attested_by(None, PREDECESSOR, [pem_of(private)]) is None
     # The DER of the key as hex is a certificate text too.
     der_hex = private.public_key().public_bytes(serialization.Encoding.DER,
                                                 serialization.PublicFormat.SubjectPublicKeyInfo).hex()
-    rows = [wallet_row(other, statement_form=statement_form), wallet_row(private, statement_form=statement_form)]
-    assert replay.attested_wallet(rows, PREDECESSOR, ['0x' + der_hex], False) == WALLET
+    rows = [wallet_row(other, statement_form=True), wallet_row(private, statement_form=True)]
+    assert replay.attested_wallet(rows, PREDECESSOR, ['0x' + der_hex]) == WALLET
 
 
-def test_on_a_matching_network_only_the_statement_form_attests_the_wallet():
+def test_only_the_statement_form_attests_the_wallet():
     """reserved-prefixes.json statementForm.cutRule at
     pox-smart-contract-litvm 2f600f6: an etny-sw row verifies in the
-    statement form alone where the pricing names a PoxMatching, in the
-    plain form and the statement form elsewhere."""
+    statement form alone on a network whose PoX names a PoxMatching."""
     private = p384_key()
     plain = replay.parse_wallet_row(wallet_row(private))
     statement = replay.parse_wallet_row(wallet_row(private, statement_form=True))
-    assert replay.wallet_attested_by(statement, PREDECESSOR, [pem_of(private)], True) == WALLET
-    assert replay.wallet_attested_by(plain, PREDECESSOR, [pem_of(private)], True) is None
-    assert replay.attested_wallet([wallet_row(private)], PREDECESSOR, [pem_of(private)], True) is None
+    assert replay.wallet_attested_by(statement, PREDECESSOR, [pem_of(private)]) == WALLET
+    assert replay.wallet_attested_by(plain, PREDECESSOR, [pem_of(private)]) is None
+    assert replay.attested_wallet([wallet_row(private)], PREDECESSOR, [pem_of(private)]) is None
     prefixes = spec_json("reserved-prefixes.json")
     rule = {r["statement"]: r for r in prefixes["statementForm"]["cutRule"]["rows"]}["etny-sw row"]
-    assert (rule["matchingNetwork"], rule["otherNetwork"]) == (
-        "the statement form only", "the plain form and the statement form")
+    assert rule["matchingNetwork"] == "the statement form only"
 
 
-@pytest.mark.parametrize("matching_network", [True, False])
-def test_the_spec_statement_vectors_verify_in_their_form(matching_network):
+def test_the_spec_statement_vectors_verify_in_their_form():
     """reserved-prefixes.json's signed statements under capability-record.json's
     trustedzone key: the etny-sw row and the etny-cu|v2 line in the
-    statement form verify on every network; the plain-form signature of the
-    v2 line verifies as a statement on none; the v2 line's cusig verifies
-    over its statement bytes and not as plain text."""
+    statement form verify; the plain-form signature of the v2 line verifies
+    as a statement on none; the v2 line's cusig verifies over its statement
+    bytes and not as plain text."""
     record, prefixes = spec_json("capability-record.json"), spec_json("reserved-prefixes.json")
     pem = record["trustedzoneKey"]["publicKeyPem"]
     examples = {e["name"]: e for e in prefixes["statementForm"]["examples"]}
     assert capability.STATEMENT_PREFIX.hex() == prefixes["statementForm"]["prefixHex"] == record["statementPrefixHex"]
     sw = examples["etny-sw"]
     assert hashlib.sha256(capability.statement_bytes(sw["statement"])).hexdigest() == sw["statementBytesSha256"]
-    assert capability.verify_statement(pem, sw["statement"], sw["signatureDerHex"], matching_network)
+    assert capability.verify_statement(pem, sw["statement"], sw["signatureDerHex"])
     order, wallet, sig = sw["row"].split(":")[1:]
     row = replay.WalletRow(int(order), wallet, sig)
-    assert replay.wallet_attested_by(row, int(order), [pem], matching_network) == wallet.lower()
+    assert replay.wallet_attested_by(row, int(order), [pem]) == wallet.lower()
     v2 = examples["etny-cu-v2"]
     assert v2["statement"] == record["line"] and v2["signatureDerHex"] == record["signatureDerHex"]
-    assert capability.verify_statement(pem, v2["statement"], v2["signatureDerHex"], matching_network)
+    assert capability.verify_statement(pem, v2["statement"], v2["signatureDerHex"])
     assert capability.verify_p384(pem, capability.statement_bytes(record["line"]), record["signatureDerHex"])
     assert not capability.verify_p384(pem, record["line"], record["signatureDerHex"])
     plain = examples["etny-cu-v2-plain"]

@@ -2,16 +2,14 @@
 FakeChain stands in for: the copy of the roll rebuilt by one paged scan and
 fed from the Beat, Announced, Left and Skipped logs, equal to a rebuild at
 the later block (D183); the heartbeat once per slot at the node's offset at
-43,200 and 3,600 seconds, its two legs, the refresh before it, the announce
-as the heartbeat, its retries and its gas limit; the announce after a tip
-change and the pause of a hold; the claim on a settled read with the
-round's stamp and the steps of every round, sent ahead by a mandated node,
-under 7.6's rule by a node that is not mandated, after a heartbeat when the
-pending list is full, never while banned, on a request marked at its add or
-on one whose parameter set (requestInfo's parameterSet) the copy does not
-hold; the corrections of full blocks and the recount; the skip of an
-image, a 33 on a paid class counted once PoxMatching's early33 judges it,
-the proof of three nodes and the rewards wallet. The cases of
+43,200 and 3,600 seconds, its two legs, the announce as the heartbeat, its
+retries and its gas limit; the announce after a tip change and the pause of
+a hold; the claim on a settled read with the round's stamp and the steps of
+every round, sent ahead by a mandated node, under 7.6's rule by a node that
+is not mandated, after a heartbeat when the pending list is full, never
+while banned, on a request marked at its add or on one whose parameter set
+(requestInfo's parameterSet) the copy does not hold; the corrections of
+full blocks and the recount; and the rewards wallet. The cases of
 pox-smart-contract-litvm spec/ranking.json and spec/matching-rank.json are
 read at SPEC_COMMIT (tests/litvm_spec.py; the tests that read them skip where
 no checkout holds the commit)."""
@@ -102,10 +100,6 @@ class FakeChain:
         self.charges = {}
         self.payout = self.me
         self.times_of_orders = {}
-        self.ambiguous_words = {}
-        self.result_times = {}
-        self.early_orders = set()
-        self.judged_at = []
         self.simulate_refusal = set()
         self.estimates = 80000
         self.request_epc = {}
@@ -209,22 +203,11 @@ class FakeChain:
     def charge(self, request_id, number):
         return self.charges.get((request_id, number), 0)
 
-    def ambiguous(self, order_id):
-        return self.ambiguous_words.get(order_id, 0)
-
     def failure(self, order_id):
         return self.failure_words.get(order_id, 1 << 112)
 
     def charged_in(self, slot):
         return self.charged_in_words.get(slot, 0)
-
-    def early33(self, order_id, block):
-        self.judged_at.append(block)
-        return order_id in self.early_orders
-
-    def result_at(self, order_id, block):
-        self.judged_at.append(block)
-        return self.result_times.get(order_id, 0)
 
     def payout_of(self):
         return self.payout
@@ -318,7 +301,7 @@ NODES = ["0x%040x" % (i + 1) for i in range(6)]
 
 
 def node_on(chain, tmp_path, settings=SETTINGS, address=ME):
-    return matching_node.MatchingNode(chain, address, settings, LOG, tmp_path / "image_failures.json")
+    return matching_node.MatchingNode(chain, address, settings, LOG)
 
 
 def copies_equal(a, b):
@@ -395,8 +378,8 @@ def test_the_rebuild_reads_the_periods_an_open_round_can_find_and_no_older(tmp_p
 
 # -------------------------------------------------------- the heartbeat
 
-def offer(dp=7, available=True, expired=False, tip=10**17, placed_unstarted=False):
-    return matching_node.Offer(dp, available, expired, tip, placed_unstarted)
+def offer(dp=7, available=True, tip=10**17):
+    return matching_node.Offer(dp, available, tip)
 
 
 @pytest.mark.parametrize("slot_seconds", [43200, 3600])
@@ -409,16 +392,16 @@ def test_one_heartbeat_per_slot_from_the_nodes_offset(slot_seconds, tmp_path):
     node.start()
     chain.t = 41550 * slot_seconds + offset - 1
     chain.times[chain.head] = chain.t
-    assert node.heartbeat_tick(offer(), False, lambda: None) == 'idle'
+    assert node.heartbeat_tick(offer(), False) == 'idle'
     chain.t += 1
     chain.times[chain.head] = chain.t
-    assert node.heartbeat_tick(offer(), False, lambda: None) == 'beat'
+    assert node.heartbeat_tick(offer(), False) == 'beat'
     assert chain.names() == ['beat']
-    assert node.heartbeat_tick(offer(), False, lambda: None) == 'idle'
+    assert node.heartbeat_tick(offer(), False) == 'idle'
     # The next slot: once more from the offset.
     chain.t = 41551 * slot_seconds + offset
     chain.times[chain.head] = chain.t
-    assert node.heartbeat_tick(offer(), False, lambda: None) == 'beat'
+    assert node.heartbeat_tick(offer(), False) == 'beat'
     assert chain.names() == ['beat', 'beat']
 
 
@@ -443,54 +426,47 @@ def test_the_announce_names_the_template_bits_of_the_nodes_trustedzones(tmp_path
 
 def test_a_counted_slot_and_a_ban_send_nothing(tmp_path):
     chain, node = beat_node(tmp_path, age=0)
-    assert node.heartbeat_tick(offer(), False, lambda: None) == 'done'
+    assert node.heartbeat_tick(offer(), False) == 'done'
     chain, node = beat_node(tmp_path, banned_until=10**10)
-    assert node.heartbeat_tick(offer(), False, lambda: None) == 'banned'
+    assert node.heartbeat_tick(offer(), False) == 'banned'
     assert chain.sent == []
-
-
-def test_an_expired_offer_is_refreshed_before_the_heartbeat(tmp_path):
-    chain, node = beat_node(tmp_path, counts=False)
-    refreshed = []
-    assert node.heartbeat_tick(offer(expired=True), False, lambda: refreshed.append(1)) == 'refresh'
-    assert refreshed == [1] and chain.sent == []
 
 
 def test_a_node_with_no_period_announces_and_the_announce_is_the_heartbeat(tmp_path):
     chain, node = beat_node(tmp_path, counts=False)
     chain.leave(ME, matching.END_BUSY)
-    assert node.heartbeat_tick(offer(), False, lambda: None) == 'announce'
+    assert node.heartbeat_tick(offer(), False) == 'announce'
     assert chain.sent[0][:2] == ('announce', (7, 1))
-    assert node.heartbeat_tick(offer(), False, lambda: None) == 'idle'
+    assert node.heartbeat_tick(offer(), False) == 'idle'
 
 
-def test_no_heartbeat_between_a_placement_and_its_start_row_or_while_holding(tmp_path):
+def test_no_heartbeat_while_holding_or_without_an_offer(tmp_path):
     chain, node = beat_node(tmp_path, counts=False)
-    assert node.heartbeat_tick(offer(placed_unstarted=True), False, lambda: None) == 'wait'
     chain.leave(ME, matching.END_PAUSED)
-    assert node.heartbeat_tick(offer(), True, lambda: None) == 'wait'
+    assert node.heartbeat_tick(offer(), True) == 'wait'
+    assert node.heartbeat_tick(None, False) == 'wait'
     assert chain.sent == []
 
 
 def test_the_heartbeats_gas_limit_carries_the_settlement_allowance_while_claims_are_pending(tmp_path):
     chain, node = beat_node(tmp_path, pending=3)
-    node.heartbeat_tick(offer(), False, lambda: None)
+    node.heartbeat_tick(offer(), False)
     assert chain.sent[0][2] == 80000 + 690000
     chain, node = beat_node(tmp_path, pending=0)
-    node.heartbeat_tick(offer(), False, lambda: None)
+    node.heartbeat_tick(offer(), False)
     assert chain.sent[0][2] == 80000
 
 
 def test_a_failed_heartbeat_is_sent_again_at_each_tick_twenty_times_at_most(tmp_path):
     chain, node = beat_node(tmp_path, status='raise')
     for _ in range(25):
-        node.heartbeat_tick(offer(), False, lambda: None)
+        node.heartbeat_tick(offer(), False)
     assert len(chain.sent) == rules.BEAT_ATTEMPTS_PER_SLOT
     # The slot ended unbeaten: its kind 5 entry needs a full window.
     chain.t = 41551 * 3600 + 3000
     chain.times[chain.head] = chain.t
     chain.status = 1
-    node.heartbeat_tick(offer(), False, lambda: None)
+    node.heartbeat_tick(offer(), False)
     assert 41550 in node.unbeaten
 
 
@@ -500,7 +476,7 @@ def test_a_heartbeat_in_the_last_quarter_takes_the_full_block_price(tmp_path):
     chain.times[chain.head] = chain.t
     for n in range(chain.head - 3, chain.head + 1):
         chain.gas[n] = 9_500_000
-    node.heartbeat_tick(offer(), False, lambda: None)
+    node.heartbeat_tick(offer(), False)
     assert chain.sent[0][3] == 4
 
 
@@ -514,7 +490,7 @@ def test_nothing_is_sent_before_the_first_sets_effect_at(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     assert node.params() is None
     for _ in range(3):
-        assert node.heartbeat_tick(offer(), False, lambda: None) == 'idle'
+        assert node.heartbeat_tick(offer(), False) == 'idle'
         assert node.hold_tick(offer(), []) == 'idle'
     node.unbeaten.add(41549)
     assert node.correction_tick() == 'idle'
@@ -522,7 +498,7 @@ def test_nothing_is_sent_before_the_first_sets_effect_at(tmp_path, caplog):
     assert sum("no parameter set of PoxMatching is in force" in m for m in caplog.messages) == 1
     chain.t = effect_at
     chain.times[chain.head] = chain.t
-    assert node.heartbeat_tick(offer(), False, lambda: None) == 'announce'
+    assert node.heartbeat_tick(offer(), False) == 'announce'
     assert chain.names() == ['announce']
 
 
@@ -1101,69 +1077,7 @@ def test_a_ballot_that_writes_a_lower_count_adds_a_recount(tmp_path):
     assert rules.correction_entry(6, request_id=9, rnd=0, step=0) in chain.sent[-1][1][0]
 
 
-# ------------------------------------------- skip, proof, the wallet
-
-def test_three_counted_ends_send_the_skip_of_the_image(tmp_path):
-    chain, node = correction_node(tmp_path)
-    image = b"\x6f" * 31
-    for order_id, code in ((1, 59), (2, 63), (3, 59)):
-        node.note_order_end(order_id, 9, image, code, False)
-    now = node.now()
-    assert node.skip_tick() == 1
-    name, args, _, _ = chain.sent[-1]
-    assert name == 'skipImage' and args[0] == image and args[2] == [1, 2, 3]
-    assert args[1] == now + 7 * 86400
-    assert node.skip_tick() == 0
-
-
-def test_a_skip_the_contract_refuses_is_not_sent(tmp_path):
-    chain, node = correction_node(tmp_path)
-    chain.simulate_refusal.add('skipImage')
-    for order_id in (1, 2, 3):
-        node.note_order_end(order_id, 9, b"\x6f" * 31, 59, False)
-    assert node.skip_tick() == 0 and chain.sent == []
-
-
-def test_a_33_on_a_paid_class_counts_once_early33_judges_it_a_timeout_before_its_time(tmp_path):
-    chain, node = correction_node(tmp_path)
-    image = b"\x6f" * 31
-    noted = node.now()
-    for order_id in (1, 2):
-        node.note_order_end(order_id, 9, image, 33, True)
-    node.note_order_end(3, 9, image, 33, False)
-    assert node.failures.ends == {} and set(node.early_pending) == {1, 2}
-    # Order 2's result is early; order 1's result the PoX does not answer
-    # yet, so it is read again at the next tick.
-    chain.result_times[2] = noted
-    chain.early_orders.add(2)
-    node.skip_tick()
-    assert set(node.early_pending) == {1}
-    assert node.failures.ends == {image.hex(): [[2, noted]]}
-    # Both reads are answered at the block the copy has read the logs to.
-    assert set(chain.judged_at) == {node.copy.block}
-    # Answered and not early: dropped, not counted.
-    chain.result_times[1] = noted
-    node.skip_tick()
-    assert node.early_pending == {} and node.failures.ends == {image.hex(): [[2, noted]]}
-    # Two more early 33s make three counted ends: the skip is sent.
-    for order_id in (4, 5):
-        chain.result_times[order_id] = chain.t
-        chain.early_orders.add(order_id)
-        node.note_order_end(order_id, 9, image, 33, True)
-    assert node.skip_tick() == 1
-    assert chain.sent[-1][0] == 'skipImage' and chain.sent[-1][1][2] == [2, 4, 5]
-    # Every 33 is queued for its proof of three nodes.
-    assert {1, 2, 3, 4, 5} <= set(node.wide_pending)
-
-
-def test_a_33_whose_result_is_not_answered_in_seven_days_is_dropped(tmp_path):
-    chain, node = correction_node(tmp_path)
-    node.note_order_end(1, 9, b"\x6f" * 31, 33, True)
-    chain.t += 7 * 86400
-    chain.times[chain.head] = chain.t
-    node.skip_tick()
-    assert node.early_pending == {} and node.failures.ends == {}
-
+# ------------------------------------------------------------ the wallet
 
 def test_the_rewards_wallet_is_named_once_and_never_changed(tmp_path):
     chain, node = correction_node(tmp_path)
@@ -1234,18 +1148,3 @@ def test_the_farm_join_reads_the_wallet_and_its_approval(tmp_path):
     assert node.farm_join_ready(FARM) == (False, other)
     chain.join = (ZERO, BROKER, True)
     assert node.farm_join_ready(FARM) == (True, ZERO)
-
-
-def test_an_order_end_of_the_image_health_is_proven_wide_once_its_record_admits_it(tmp_path):
-    chain, node, terms, own = example_one(tmp_path, N1)
-    node.terms_of = lambda request_id: terms
-    chain.fills[301] = int(N1, 16)
-    node.note_order_end(55, 301, b"\x6f" * 31, 62, True)
-    chain.simulate_refusal.add('proveWide')
-    node.wide_tick()
-    assert chain.sent == []
-    chain.simulate_refusal.clear()
-    node.wide_tick()
-    name, args, _, _ = chain.sent[-1]
-    assert name == 'proveWide' and args[0] == 55 and len(args[1]) == 3
-    assert node.wide_pending == {}

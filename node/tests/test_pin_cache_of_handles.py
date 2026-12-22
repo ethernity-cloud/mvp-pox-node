@@ -81,7 +81,6 @@ def test_every_handle_of_a_network_holds_the_one_pin_cache_of_its_file_and_its_s
     for probe in ("get_number_of_cpus", "get_free_memory", "get_free_storage"):
         monkeypatch.setattr(agent.HardwareInfoProvider, probe, staticmethod(lambda: 8))
     monkeypatch.setattr(agent, "CacheConfig", config_of)
-    monkeypatch.setattr(agent, "get_or_generate_uuid", lambda path: "uuid")
     monkeypatch.setattr(agent, "Storage", Storage)
     network = SimpleNamespace(name="bloxberg_testnet", rpc_url="http://rpc.invalid",
                               middleware=None, contract_address=ADDRESS, minimum_gas_at_start=0,

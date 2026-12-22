@@ -82,11 +82,11 @@ def time_answer():
 
 
 def capability_text():
-    """capability.etny at its widest: the record line of
+    """capability.etny at its widest: the v2 record line of
     capability_record.py line, its DER hex and the platform line of
     integration_record.py platform_line, the cpu model 63 characters."""
-    line = "|".join(["etny-cu", "v1", f"{UINT256_MAX}:{ADDRESS}", ADDRESS, str(U64_MAX), str(U64_MAX), ADDRESS,
-                     "0x" + "12" * 32, str(U64_MAX), str(U64_MAX), SIGNATURE, SIGNATURE,
+    line = "|".join(["etny-cu", "v2", f"{UINT256_MAX}:{ADDRESS}", ADDRESS, str(U64_MAX), str(U64_MAX), ADDRESS,
+                     "0x" + "12" * 32, "0x" + "34" * 32, str(U64_MAX), str(U64_MAX), SIGNATURE, SIGNATURE,
                      f"heap={'9' * 13}G;workers={U64_MAX}"])
     return f"{line}\n{DER}\nplatform|cpu={'m' * 63}|cores={U64_MAX}|mhz={U64_MAX}\n"
 
@@ -101,7 +101,7 @@ WIDEST = {
     "session.output.<seq>.commits": (compact([COMMIT] * 256), utils.SESSION_OUTPUT_COMMITS_MAX_BYTES, 31233),
     "context_test.etny": (b"Trusted zone status:success. Block number:" + str(U64_MAX).encode(),
                           utils.CONTEXT_TEST_OBJECT_MAX_BYTES, 62),
-    "capability.etny": (capability_text().encode(), utils.CAPABILITY_OBJECT_MAX_BYTES, 1023),
+    "capability.etny": (capability_text().encode(), utils.CAPABILITY_OBJECT_MAX_BYTES, 1090),
     "capability.time.etny": (f"{time_answer()}\n{time_answer()}\n".encode(), utils.CAPABILITY_TIME_OBJECT_MAX_BYTES,
                              766),
 }

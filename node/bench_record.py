@@ -9,11 +9,8 @@ B04, C01):
 parsed from the integration bucket's probe.<g>.etny and probe.time.<g>.etny,
 admitted by the checks the validators' members make (bench_verdict, in
 benchChecks' order) and those of a reader that holds both time answers'
-bodies (capability.closing_check), persisted per network in bench.json
-(BenchStore), and carried in the DP request's metadata4 and metadata3 under
-the seventeen pb keys after the trustedzone record's cu keys
-(metadata4_keys, metadata3_keys). A request carries a bench record only
-beside a trustedzone record."""
+bodies (capability.closing_check), and persisted per network in bench.json
+(BenchStore)."""
 import json
 import math
 import os
@@ -36,15 +33,10 @@ EPC_MAX_MIB = 2**31 - 1
 # The integration-bucket objects of the probe of size <g> GiB.
 PROBE_OBJECT = 'probe.{size}.etny'
 PROBE_TIME_OBJECT = 'probe.time.{size}.etny'
-# The pb keys, appended after the cu keys of the same string.
+# The pb keys of a DP request's metadata4 and metadata3.
 METADATA4_KEYS = ('pbgflops', 'pbcuv', 'pbsig', 'pbheap', 'pbworkers', 'pbencmem', 'pbstorage', 'pbepc')
 METADATA3_KEYS = ('pbval', 'pbn', 'pbs', 'pbt0', 'pbt1', 'pbb0', 'pbb1', 'pbsig0', 'pbsig1')
 BENCH_KEYS = METADATA4_KEYS + METADATA3_KEYS
-# The trustedzone record's cu keys; cus only on a v2 record (a request
-# without it carries a v1 record).
-TRUSTEDZONE_METADATA4_KEYS = ('cugflops', 'cuv', 'cuat', 'cusig', 'cuheap', 'cuworkers')
-TRUSTEDZONE_METADATA3_KEYS = ('cuval', 'cun', 'cus', 'cut0', 'cut1', 'cub0', 'cub1', 'cusig0', 'cusig1')
-TRUSTEDZONE_OPTIONAL_KEYS = ('cus',)
 
 # The members' bench checks in their order (benchChecks.order) and their
 # figures, placeholders to be calibrated on bare metal (OD16).
@@ -130,46 +122,6 @@ def region_work(encmem, workers, epc):
     slices = max(1, min(EPC_SLICES, visits // pages))
     rounds = -(-visits // (slices * STRIDE_SEGMENTS * int(workers)))
     return slices * rounds * int(workers) * BENCHMARK_OPS_PER_ROUND
-
-
-def entries_of(text, positional):
-    """[(key, value)] of a metadata string's ;-separated entries, each key
-    up to its first '='; the first field skipped for metadata3's geography
-    (`positional`); a bare flag's value None."""
-    parts = str(text or '').split(';')[1 if positional else 0:]
-    entries = []
-    for part in parts:
-        key, separator, value = part.partition('=')
-        entries.append((key, value if separator else None))
-    return entries
-
-
-def family_keys(metadata3, metadata4, names, optional=()):
-    """{key: value} of the keys `names` in a DP request's two strings, taken
-    order-free (metadata-keys.md, bench-record.json keyRules); None when a
-    key of `names` is missing or any key of `names` or `optional` is written
-    twice; a key of `optional` present once is included."""
-    entries = entries_of(metadata3, True) + entries_of(metadata4, False)
-    found = {}
-    for name in tuple(names) + tuple(optional):
-        values = [value for key, value in entries if key == name]
-        if len(values) > 1 or (not values and name not in optional):
-            return None
-        if values:
-            found[name] = values[0]
-    return found
-
-
-def request_records(metadata3, metadata4):
-    """(trustedzone keys, bench keys) a DP request carries by the key rules:
-    each the {key: value} of its family (family_keys), None when the request
-    carries no such record. A bench record stands only beside a trustedzone
-    record's cugflops, which its share check reads; the members judge that
-    (bench_verdict)."""
-    trustedzone = family_keys(metadata3, metadata4,
-                              [k for k in TRUSTEDZONE_METADATA4_KEYS + TRUSTEDZONE_METADATA3_KEYS
-                               if k not in TRUSTEDZONE_OPTIONAL_KEYS], TRUSTEDZONE_OPTIONAL_KEYS)
-    return trustedzone, family_keys(metadata3, metadata4, BENCH_KEYS)
 
 
 def rebuilt_line(keys, chain_id, pox, dproc):
@@ -335,81 +287,6 @@ def bench_record_from(probe_etny, probe_time_etny, size, node_address, now, chai
     if failed is not None:
         return None, f'{failed}: the bench checks refuse the record'
     return record, None
-
-
-def bench_key(record):
-    """What identifies a bench record on the chain: its pbsig, the DER
-    signature hex lower-cased without 0x; None for no record."""
-    return None if record is None else record_keys(record)['pbsig']
-
-
-def metadata4_keys(record):
-    """The pb keys a DP request's metadata4 carries after the cu keys, ';'
-    first; '' without a record."""
-    if record is None:
-        return ''
-    keys = record_keys(record)
-    return ''.join(f';{name}={keys[name]}' for name in METADATA4_KEYS)
-
-
-def metadata3_keys(record):
-    """The pb keys a DP request's metadata3 carries after the cu keys, ';'
-    first; '' without a record."""
-    if record is None:
-        return ''
-    keys = record_keys(record)
-    return ''.join(f';{name}={keys[name]}' for name in METADATA3_KEYS)
-
-
-def share_holds(record, cugflops):
-    """Whether an admitted bench record passes the share and floor checks
-    beside a trustedzone record of `cugflops` (bench_verdict's share and
-    floor, from the record's attested window and region work): a request
-    carries the bench record only beside a trustedzone record it proves
-    something with."""
-    if record is None or cugflops is None:
-        return False
-    work = region_work(record['encmem'], record['workers'], record['epc'])
-    window = int(record['t1']) - int(record['t0'])
-    return (work is not None and work * 1000 >= SHARE_MILLI * int(cugflops) * window * 10**9
-            and work >= lowest_floor() * window * 10**9)
-
-
-# The separator of an offer's key: the trustedzone record's cusig, then the
-# bench record's pbsig when the request carries one.
-OFFER_KEY_SEPARATOR = '|'
-
-
-def offer_key(trustedzone_key, bench):
-    """What identifies the records a DP request carries: the trustedzone
-    record's key (utils.record_key, None for none), and after
-    OFFER_KEY_SEPARATOR the bench record's pbsig when it carries one; None
-    without a trustedzone record, beside which alone a bench record is
-    carried."""
-    if trustedzone_key is None:
-        return None
-    return trustedzone_key if bench is None else f'{trustedzone_key}{OFFER_KEY_SEPARATOR}{bench}'
-
-
-def split_offer_key(key):
-    """(trustedzone record key, bench record key) of an offer_key, each None
-    when absent."""
-    if key is None:
-        return None, None
-    trustedzone, _, bench = str(key).partition(OFFER_KEY_SEPARATOR)
-    return trustedzone or None, bench or None
-
-
-def request_offer_key(metadata3, metadata4):
-    """The offer_key of the records a DP request's metadata3 and metadata4
-    carry by the key rules (request_records): the cusig lower-cased without
-    0x, and the pbsig beside it."""
-    trustedzone, bench = request_records(metadata3, metadata4)
-    if trustedzone is None:
-        return None
-    cusig = trustedzone['cusig']
-    cusig = (cusig[2:] if cusig.lower().startswith('0x') else cusig).lower()
-    return offer_key(cusig, bench['pbsig'].lower() if bench is not None else None)
 
 
 def record_expired(record, now):

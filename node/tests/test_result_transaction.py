@@ -277,9 +277,8 @@ def sending_node(agent, monkeypatch, tmp_path, receipts=(1,), statuses=(OrderSta
         return SimpleNamespace(status=receipts.pop(0) if len(receipts) > 1 else receipts[0])
 
     node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(wait_for_transaction_receipt=receipt))
-    node._EtnyPoXNode__dprequest = 7
     node._order_ledger = None
-    node.get_transaction_build = lambda existing_nonce=None, fee_fields=None: {}
+    node.get_transaction_build = lambda fee_fields=None: {}
     node.send_transaction = lambda transaction: log.append("send") or TX_HASH
     monkeypatch.setattr(agent.time, "sleep", lambda seconds: seconds and log.append(("sleep", seconds)))
     return node, chain, log
@@ -320,17 +319,6 @@ def test_an_order_read_open_after_a_failed_send_lets_the_send_go_on(agent, monke
     node, chain, log = sending_node(agent, monkeypatch, tmp_path, receipts=(0, 1), statuses=(OrderStatus.OPEN,))
     assert node.add_result_to_order(ORDER, "v3:x:y") is True
     assert log == ["send", ("sleep", agent.RESULT_SEND_RETRY_SECONDS), "read", "send"]
-
-
-@pytest.mark.parametrize("statuses, recorded", [((OrderStatus.CLOSED,), []), ((OrderStatus.PROCESSING,), [7])],
-                         ids=["the send ended unconfirmed", "the send confirmed"])
-def test_a_request_is_recorded_as_done_only_once_its_result_was_sent(agent, monkeypatch, tmp_path, statuses,
-                                                                      recorded):
-    node, chain, log = sending_node(agent, monkeypatch, tmp_path, receipts=(0, 1), statuses=statuses, failed=True)
-    cached = []
-    node.dpreq_cache = SimpleNamespace(add=cached.append)
-    run(node)
-    assert sorted(set(cached)) == recorded
 
 
 def test_the_failed_sends_of_one_result_are_bounded(agent, monkeypatch, tmp_path):

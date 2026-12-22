@@ -146,10 +146,9 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     write the order's files there (the tree a directory with the registry
     layout, the challenge the bytes `challenge` under the CID the request
     names), raise the refusal of the CID `refused` when they come to it, and
-    end False when `failed`, whose object store, docker commands, started
-    row, ledger, handover, started row's confirmation, environment's start
-    and DP request cache append to `events` in order, and whose results
-    append to `results`; the working directory `cwd`, the base path by
+    end False when `failed`, whose object store, docker commands, ledger,
+    handover and environment's start append to `events` in order, and whose
+    results append to `results`; the working directory `cwd`, the base path by
     default, and `moved_to`, where given, from each docker command on, as
     another network's handle moves it."""
     base = tmp_path / "repo" / "node" / "bloxberg_testnet"
@@ -212,20 +211,16 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
                                                         rpc_url="https://rpc.example")
     node._EtnyPoXNode__address = NODE_ADDRESS
     node._EtnyPoXNode__number_of_cpus = 8
-    node._EtnyPoXNode__pox_is_20 = True
     node._EtnyPoXNode__trustedzones = {TRUSTEDZONE: "dcap"}
     node._EtnyPoXNode__integration_images = [TRUSTEDZONE]
     node._EtnyPoXNode__replication_only = False
-    node._EtnyPoXNode__send_order_started = lambda order_id: events.append(("started", order_id))
     node._EtnyPoXNode__advertised_record = lambda: None
     node._EtnyPoXNode__order_placed_at_on_chain = lambda order_id: int(time.time())
     node._EtnyPoXNode__open_order_ledger = lambda order_id, order_end, deadline: events.append(("ledger", order_id))
     node._EtnyPoXNode__begin_order_handover = lambda order_id, deadline: events.append(("handover", order_id))
-    node._EtnyPoXNode__confirm_order_started = lambda: events.append(("confirmed",))
     node._EtnyPoXNode__start_enclave_environment = start
     node.add_result_to_order = lambda order_id, result, **kwargs: results.append((order_id, result)) or True
     node.calculate_reward = lambda order_id: None
-    node.dpreq_cache = SimpleNamespace(add=lambda request: events.append(("dpreq_cache", request)))
     node.storage = SimpleNamespace(download_many=download_many, fetch_bounds=fetch_bounds)
     node.swift_stream_service = Store(events)
     monkeypatch.chdir(cwd or base)
@@ -253,7 +248,6 @@ def test_an_order_with_canonical_strings_runs_to_the_start_of_its_environment_wi
                     f"ETNY_WEB3_PROVIDER=https://rpc.example\nETNY_CLIENT_CHALLENGE={CHALLENGE_TEXT}\n"
                     f"ETNY_ORDER_ID={ORDER}\nETNY_NODE_ADDRESS={NODE_ADDRESS}\n").encode()
     assert events == [
-        ("started", ORDER),
         ("download_many", (CHALLENGE,), utils.FILE_KIND, True),
         ("download_many", (COMPOSE,), utils.FILE_KIND, False),
         ("download_many", (TREE,), utils.DIRECTORY_KIND, False),
@@ -269,7 +263,6 @@ def test_an_order_with_canonical_strings_runs_to_the_start_of_its_environment_wi
         ("ledger", ORDER),
         ("handover", ORDER),
         ("start", TREE, (TRUSTEDZONE,), os.path.join(folder, "docker-compose.yml"), str(base)),
-        ("confirmed",),
     ]
     assert utils.extracted_image_trees(str(base)) == [TREE]
     assert (Path(folder) / "docker-compose.yml").read_bytes() == WRITTEN_COMPOSE.encode()
@@ -301,7 +294,7 @@ def test_an_order_whose_compose_is_outside_the_form_is_refused_before_its_tree_a
     run(node)
     assert results == [(ORDER, "[Warn] Order refused by the node: its compose (metadata1 field 3) is not in the "
                                f"form ({compose_form.RULES[rule]})")]
-    assert events == [("started", ORDER), ("download_many", (CHALLENGE,), utils.FILE_KIND, True),
+    assert events == [("download_many", (CHALLENGE,), utils.FILE_KIND, True),
                       ("download_many", (compose,), utils.FILE_KIND, False)]
     assert not (base / "orders").exists() and not (base / TREE).exists()
 
@@ -319,10 +312,7 @@ def test_the_orders_folder_and_compose_are_under_the_base_path_whatever_the_work
     assert os.listdir(elsewhere) == []
     assert sorted(os.listdir(folder)) == ["docker-compose.yml", f"etny-order-{ORDER}"]
     assert os.listdir(node.order_folder) == [".env"]
-    assert events[-2] == ("start", TREE, (TRUSTEDZONE,), os.path.join(folder, "docker-compose.yml"), str(elsewhere))
-    node._EtnyPoXNode__record_order_started(ORDER, f"v1:{ORDER}:100")
-    utils.record_order_placement(node.orders_dir(), ORDER, 1_700_000_000)
-    assert sorted(os.listdir(folder)) == ["docker-compose.yml", f"etny-order-{ORDER}", "placed_at", "started_row"]
+    assert events[-1] == ("start", TREE, (TRUSTEDZONE,), os.path.join(folder, "docker-compose.yml"), str(elsewhere))
     assert os.listdir(elsewhere) == []
 
 
@@ -362,12 +352,12 @@ def written_challenge(events):
 
 
 def assert_refused_before_anything_else(base, events, results, refusal, named=CHALLENGE):
-    """The order is closed with `refusal` after its started row and the
-    fetch of its challenge alone, the CID `named`: nothing else of it is
-    fetched, nothing is uploaded, no bucket is touched, no docker command
-    runs and no enclave environment is started."""
+    """The order is closed with `refusal` after the fetch of its challenge
+    alone, the CID `named`: nothing else of it is fetched, nothing is
+    uploaded, no bucket is touched, no docker command runs and no enclave
+    environment is started."""
     assert results == [(ORDER, refusal)]
-    assert events == [("started", ORDER), ("download_many", (named,), utils.FILE_KIND, True)]
+    assert events == [("download_many", (named,), utils.FILE_KIND, True)]
     assert not (base / "orders").exists()
 
 
@@ -392,7 +382,7 @@ def test_each_case_of_clause_1_of_the_validators_table_is_written_byte_for_byte_
         assert case["refusal"] is None
         assert results == []
         assert written_challenge(events) == stored
-        assert events[-2][0] == "start"
+        assert events[-1][0] == "start"
     else:
         assert case["answer"] == "refused"
         assert_refused_before_anything_else(base, events, results, CLAUSE1_REFUSALS[case["refusal"]],
@@ -516,10 +506,10 @@ def test_a_challenge_is_written_only_where_the_request_names_it_by_a_cid_its_net
     if refusal is None:
         assert case["cid"] == utils.unixfs_cid(stored)
         assert results == [] and written_challenge(events) == stored
-        assert events[-2][0] == "start"
+        assert events[-1][0] == "start"
     elif refusal.endswith("is not a CID in canonical text"):
         assert results == [(ORDER, REFUSED + refusal)]
-        assert events == [("started", ORDER)]
+        assert events == []
     else:
         assert_refused_before_anything_else(base, events, results, REFUSED + refusal, case["cid"])
 
@@ -583,7 +573,7 @@ def test_the_challenge_is_checked_where_the_eleventh_run_fetches_nothing(agent, 
         json.dumps({"order_id": ORDER, "process_order_retry_counter": 10}))
     run(node)
     assert results == [(ORDER, NOT_BASE64)]
-    assert events == [("started", ORDER)]
+    assert events == []
     assert not (base / "orders").exists()
 
 
@@ -593,7 +583,7 @@ def test_the_eleventh_run_runs_the_files_it_stored_where_each_gives_its_cid(agen
     (base / TREE / utils.IMAGE_TREE_REGISTRY).mkdir(parents=True)
     eleventh_run(node)
     run(node)
-    assert results == [] and events[-2][0] == "start"
+    assert results == [] and events[-1][0] == "start"
     assert [event for event in events if event[0] == "download_many"] == []
     assert written_challenge(events) == VALID
 
@@ -611,7 +601,7 @@ def test_the_eleventh_run_runs_a_compose_named_by_the_cidv0_its_bytes_give(agent
     (base / TREE / utils.IMAGE_TREE_REGISTRY).mkdir(parents=True)
     eleventh_run(node)
     run(node)
-    assert results == [] and events[-2][0] == "start"
+    assert results == [] and events[-1][0] == "start"
     assert compose.startswith("Qm") and [event for event in events if event[0] == "download_many"] == []
 
 
@@ -626,7 +616,7 @@ def test_the_eleventh_run_closes_an_order_whose_stored_file_does_not_give_its_ci
     eleventh_run(node)
     run(node)
     assert results == [(ORDER, "Error: cannot download files from IPFS")]
-    assert events == [("started", ORDER), ("dpreq_cache", 7)]
+    assert events == []
     assert not (base / "orders").exists()
 
 
@@ -720,7 +710,7 @@ def test_no_regular_file_at_the_challenges_name_on_the_run_that_fetches_nothing_
     eleventh_run(node)
     run(node)
     assert results == [(ORDER, "Error: cannot download files from IPFS")]
-    assert events == [("started", ORDER), ("dpreq_cache", 7)]
+    assert events == []
     assert not (base / "orders").exists()
 
 
@@ -757,8 +747,7 @@ def test_a_link_at_the_challenges_name_closes_the_order_and_its_target_is_not_op
     opened = recorded_opens(monkeypatch)
     run(node)
     assert results == [(ORDER, NOT_A_FILE if which == "first" else "Error: cannot download files from IPFS")]
-    assert events == [("started", ORDER)] + (
-        [("download_many", (CHALLENGE,), utils.FILE_KIND, True)] if which == "first" else [("dpreq_cache", 7)])
+    assert events == ([("download_many", (CHALLENGE,), utils.FILE_KIND, True)] if which == "first" else [])
     assert os.path.normpath(str(base / CHALLENGE)) not in opened and os.path.normpath(str(target)) not in opened
     assert target.read_bytes() == VALID
     assert os.path.islink(base / CHALLENGE) == (which == "first")
@@ -817,8 +806,7 @@ def test_an_orders_env_value_with_a_line_end_raises_before_the_object_store_is_a
         setattr(config, field, f"{getattr(config, field)}{refused}ETNY_MODE=x")
     with pytest.raises(ValueError):
         run(node)
-    assert [event[0] for event in events] == (["started"] + ["download_many"] * 4
-                                              + ["object store up", "environment removed"])
+    assert [event[0] for event in events] == ["download_many"] * 4 + ["object store up", "environment removed"]
     assert not (base / "orders" / str(ORDER) / f"etny-order-{ORDER}" / ".env").exists()
 
 
@@ -863,7 +851,7 @@ def test_an_order_whose_content_the_node_refuses_is_closed_with_the_refusal_and_
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode(), refused=refused)
     run(node)
     assert results == [(ORDER, f"[Warn] Order refused by the node: its {field} names content the node refuses")]
-    assert [event[0] for event in events] == ["started"] + ["download_many"] * fetches
+    assert [event[0] for event in events] == ["download_many"] * fetches
     assert not (base / "orders").exists()
     assert utils.extracted_image_trees(str(base)) == ([] if refused in (CHALLENGE, COMPOSE, TREE) else [TREE])
 
@@ -893,12 +881,11 @@ def test_a_refusal_names_the_field_whose_fetch_was_refused_where_an_earlier_fiel
     node.storage.download_many = refusing
     run(node)
     assert results == [(ORDER, f"[Warn] Order refused by the node: its {field} names content the node refuses")]
-    assert [event[0] for event in events] == ["started"] + ["download_many"] * fetches
+    assert [event[0] for event in events] == ["download_many"] * fetches
 
 
 def test_an_order_whose_fetch_fails_is_closed_as_an_order_ipfs_did_not_serve(agent, monkeypatch, tmp_path):
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode(), failed=True)
     run(node)
     assert results == [(ORDER, "Error: cannot download files from IPFS")]
-    assert events == [("started", ORDER), ("download_many", (CHALLENGE,), utils.FILE_KIND, True),
-                      ("dpreq_cache", 7)]
+    assert events == [("download_many", (CHALLENGE,), utils.FILE_KIND, True)]

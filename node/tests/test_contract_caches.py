@@ -1,13 +1,11 @@
-"""cache_config.CacheConfig.contract_caches: the request and order caches
-built against a network's protocol contract, which the agent removes when the
-contract changes (etny-node.py __reset_caches_of_another_contract), name the
-resource refusals file beside the five caches of 3.8.0."""
+"""cache_config.CacheConfig.contract_caches: the caches built against a
+network's protocol contract, which the agent removes when the contract
+changes (etny-node.py __reset_caches_of_another_contract): the order data
+of process_order."""
 from cache_config import CacheConfig
 
 
-def test_the_contract_caches_name_every_request_and_order_file(tmp_path):
+def test_the_contract_caches_name_the_order_data(tmp_path):
     config = CacheConfig(str(tmp_path))
-    assert sorted(path.name for path in config.contract_caches) == sorted([
-        "orders_cache.txt", "dpreq_cache.txt", "doreq_cache.txt", "doreq_resources.json",
-        "merged_orders_cache.json", "process_order_data.json"])
-    assert config.doreq_resources_filepath in config.contract_caches
+    assert [path.name for path in config.contract_caches] == ["process_order_data.json"]
+    assert config.process_orders_cache_filepath in config.contract_caches

@@ -4,10 +4,9 @@ module skips where no checkout holds the commit; MATCHING-SYNC-PLAN.md B01,
 B04, C01): the readings
 grammar of the etny-pb line, its accepted and refused fields; the region
 run's fixed work; the members' bench checks of every vector in benchChecks'
-order; the key sets a request carries a record under; the line a validator
-rebuilds from the seventeen pb keys; the probe's two objects admitted as the
-agent reads them, the closing checks of a reader holding both answers'
-bodies; the keys metadata4 and metadata3 carry; the store."""
+order; the line a validator rebuilds from the seventeen pb keys; the probe's
+two objects admitted as the agent reads them, the closing checks of a reader
+holding both answers' bodies; the store."""
 import json
 
 import pytest
@@ -115,22 +114,9 @@ def test_a_record_signed_for_another_node_fails_its_signature():
                                       seated, verified["readTime"], 250) == "signature"
 
 
-@pytest.mark.parametrize("key_set", BENCH["keySets"], ids=[s["name"] for s in BENCH["keySets"]])
-def test_the_key_sets_a_request_carries_its_records_under(key_set):
-    trustedzone, bench = bench_record.request_records(key_set["metadata3"], key_set["metadata4"])
-    assert {"benchRecord": bench is not None, "trustedzoneRecord": trustedzone is not None} == key_set["expected"]
-
-
-def test_a_v1_request_carries_a_trustedzone_record_without_cus():
-    legacy = RECORD["legacyV1"]
-    trustedzone, bench = bench_record.request_records(legacy["metadata3"], legacy["metadata4"])
-    assert trustedzone is not None and "cus" not in trustedzone and bench is None
-    trustedzone, _ = bench_record.request_records(RECORD["metadata3"]["value"], RECORD["metadata4"]["value"])
-    assert trustedzone["cus"] == RECORD["measurement"]["salt"]
-
-
-def test_a_validator_rebuilds_the_line_from_the_requests_keys():
-    _, keys = bench_record.request_records(BENCH["metadata3"]["value"], BENCH["metadata4"]["value"])
+def test_a_validator_rebuilds_the_line_from_the_records_pb_keys():
+    record, _ = admit()
+    keys = bench_record.record_keys(record)
     assert bench_record.rebuilt_line(keys, CHAIN_ID, POX, NODE) == BENCH["line"] == BENCH["lineFromMetadata"]["rebuilt"]
     assert capability.verify_p384(PROBE_KEY, BENCH["line"], keys["pbsig"])
 
@@ -146,14 +132,6 @@ def test_the_probes_objects_make_the_fixtures_record():
     assert record["line"] == BENCH["line"] and record["sig_der_hex"] == BENCH["signatureDerHex"]
     assert record["size"] == 2 and record["validator"] == VALIDATOR
     assert json.loads(json.dumps(record)) == record
-
-
-def test_the_records_keys_are_the_fixtures_appended_strings():
-    record, _ = admit()
-    assert bench_record.metadata4_keys(record) == ";" + BENCH["metadata4"]["appended"]
-    assert bench_record.metadata3_keys(record) == ";" + BENCH["metadata3"]["appended"]
-    assert bench_record.bench_key(record) == BENCH["signatureDerHex"]
-    assert bench_record.metadata4_keys(None) == bench_record.metadata3_keys(None) == ""
 
 
 def test_the_objects_built_from_the_test_keys_make_an_admitted_record():

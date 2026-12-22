@@ -1,7 +1,6 @@
 """The object store's preparation of an order's or an integration test's
 bucket and what it holds back (etny-node.py record_bucket_preparation,
-__store_holds_back, __approve_and_run, process_dp_request,
-build_prerequisites_v3, build_prerequisites_integration_test;
+__store_holds_back, build_prerequisites_v3, build_prerequisites_integration_test;
 SwiftStreamService.upload_file, restart_etny_swift_stream_and_reconnect,
 one_call).
 
@@ -46,9 +45,7 @@ import urllib3
 import swift_stream_service
 import utils
 from test_order_bucket import NOT_PREPARED, Client, bucket_node, s3_error, store_over
-from test_order_run import CHALLENGE_TEXT, ORDER, TRUSTEDZONE, Chain, order_node, run
-from test_request_cids import Chain as RequestChain
-from test_request_cids import intake, metadata
+from test_order_run import CHALLENGE_TEXT, ORDER, TRUSTEDZONE, order_node, run
 
 NODE = Path(__file__).resolve().parents[1]
 INTEGRATION = "etny-bucket-integration"
@@ -133,41 +130,6 @@ def test_a_bucket_held_back_is_not_cleaned_while_a_task_runs(agent, monkeypatch)
     monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: False)
     assert node._EtnyPoXNode__store_holds_back(TRUSTEDZONE) is True
     assert client.calls == []
-
-
-def test_no_order_is_placed_while_the_store_holds_back_its_trustedzone(agent, monkeypatch, tmp_path):
-    agent._buckets_unprepared[BUCKET] = ["the creation of the order's bucket", time.monotonic()]
-    node, storage_calls, placements = intake(agent, monkeypatch, tmp_path, RequestChain([metadata()]), passes=3)
-    assert placements == []
-    agent._buckets_unprepared.clear()
-    node, storage_calls, placements = intake(agent, monkeypatch, tmp_path, RequestChain([metadata()]))
-    assert placements == [0]
-
-
-def test_no_reserved_order_is_approved_while_the_store_holds_back_its_trustedzone(agent, monkeypatch, tmp_path):
-    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
-    monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "a" * 64)
-    approvals = []
-    node._EtnyPoXNode__broker_tx = lambda what, call: approvals.append(what)
-    agent._buckets_unprepared[INTEGRATION] = ["the clean-up of the integration bucket", time.monotonic()]
-    order = SimpleNamespace(do_req=3, dp_req=7)
-    assert node._EtnyPoXNode__approve_and_run(ORDER, order, True) is False
-    assert approvals == []
-
-
-class MetadataRefused(Chain):
-    def _getDORequestMetadata(self, request):
-        raise OSError("the RPC did not answer")
-
-
-def test_no_reserved_order_is_approved_where_its_requests_metadata_is_not_read(agent, monkeypatch, tmp_path):
-    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
-    monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "a" * 64)
-    node._EtnyPoXNode__etny = MetadataRefused()
-    approvals = []
-    node._EtnyPoXNode__broker_tx = lambda what, call: approvals.append(what)
-    assert node._EtnyPoXNode__approve_and_run(ORDER, SimpleNamespace(do_req=3, dp_req=7), True) is False
-    assert approvals == []
 
 
 @pytest.mark.parametrize("failing, step", [
@@ -519,8 +481,7 @@ def test_a_hold_three_tries_did_not_end_is_logged_as_an_error_at_each_further_tr
 
 # ----------------------------------------------- an environment left standing
 
-def test_no_order_is_placed_or_approved_while_an_environments_removal_does_not_read_back_clean(
-        agent, monkeypatch, tmp_path, caplog):
+def test_the_environment_holds_back_while_its_removal_does_not_read_back_clean(agent, monkeypatch, tmp_path, caplog):
     from test_environment_removal import Docker, on
     caplog.set_level(logging.INFO)
     removal = agent.remove_enclave_environment
@@ -528,15 +489,8 @@ def test_no_order_is_placed_or_approved_while_an_environments_removal_does_not_r
         on(patched, agent, Docker({"las": "a" * 12}))
         patched.setattr(agent, "run_subprocess_status", lambda args, timeout, logger, env=None: (1, "refused"))
         assert agent.remove_enclave_environment(logging.getLogger("store-preparation"), ("las",)) is not None
-    node, storage_calls, placements = intake(agent, monkeypatch, tmp_path, RequestChain([metadata()]), passes=3)
-    assert placements == []
-    (tmp_path / "reserved").mkdir()
-    node, base, events, results = order_node(agent, monkeypatch, tmp_path / "reserved", CHALLENGE_TEXT.encode())
-    monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "a" * 64)
-    approvals = []
-    node._EtnyPoXNode__broker_tx = lambda what, call: approvals.append(what)
-    assert node._EtnyPoXNode__approve_and_run(ORDER, SimpleNamespace(do_req=3, dp_req=7), True) is False
-    assert approvals == []
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
+    assert node._EtnyPoXNode__environment_holds_back() is True
     agent._environment_standing[1] -= agent.ENVIRONMENT_REMOVAL_RETRY_SECONDS
     slots = []
     monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: slots.append("taken") or True)

@@ -1,13 +1,12 @@
 """matching_rules (MATCHING-DESIGN.md section 7): the heartbeat once per
 slot at the address's offset at 43,200 and 3,600 seconds and its legs, the
-heartbeat's gas limit for the worst-case settlement, the tip kept while a
-mandate or a claim stands, the holds, the claim's statement and when a
-mandated node sends it ahead, the rule of 7.6 for a node that is not
-mandated with its two settings, the full-window test on the shared
-fixture's windows, the correction list sent at most once an hour, the
-higher gas price in full blocks, the rewards wallet and the farm step, the
-local list of images and its skip, the 10 minutes of fetching and the
-proof's hints. pox-smart-contract-litvm spec/matching-rank.json is read at
+heartbeat's gas limit for the worst-case settlement, the announce, the
+holds, the claim's statement and when a mandated node sends it ahead, the
+rule of 7.6 for a node that is not mandated with its two settings, the
+full-window test on the shared fixture's windows, the correction list sent
+at most once an hour, the higher gas price in full blocks, the rewards
+wallet and the farm step and the 10 minutes of fetching.
+pox-smart-contract-litvm spec/matching-rank.json is read at
 SPEC_COMMIT (tests/litvm_spec.py; the tests that read it skip where no
 checkout holds the commit)."""
 import pytest
@@ -70,15 +69,12 @@ def test_the_last_quarter_of_a_slot(slot_seconds, quarter):
     (dict(counts=True, beat_age_slots=1, banned=True), "banned"),
     (dict(counts=True, beat_age_slots=0), "done"),
     (dict(counts=True, beat_age_slots=1), "beat"),
-    (dict(counts=False, beat_age_slots=1, offer_expired=True), "refresh"),
-    (dict(counts=False, beat_age_slots=1, placed_unstarted=True), "wait"),
     (dict(counts=False, beat_age_slots=2, period_open=False, holding=False), "announce"),
     (dict(counts=False, beat_age_slots=2, period_open=False, holding=True), "wait"),
     (dict(counts=False, beat_age_slots=2, period_open=True), "wait"),
 ])
-def test_the_heartbeats_two_legs_and_the_refresh_and_announce_before_it(state, action):
-    full = dict(counts=False, beat_age_slots=1, banned=False, offer_expired=False, period_open=True, holding=False,
-                placed_unstarted=False)
+def test_the_heartbeats_two_legs(state, action):
+    full = dict(counts=False, beat_age_slots=1, banned=False, period_open=True, holding=False)
     full.update(state)
     assert rules.beat_action(**full) == action
 
@@ -107,68 +103,17 @@ def test_the_offer_shape_is_the_setting_or_the_hosts_total_less_the_reserve():
     assert rules.offer_shape(0, 2, 4) == 1
 
 
-@pytest.mark.parametrize("computed, period_tip, standing, tip", [
-    (105, 100, False, 100),
-    (110, 100, False, 100),
-    (111, 100, False, 111),
-    (89, 100, False, 89),
-    (300, 100, True, 100),
-    (0, 100, True, 100),
-    (120, None, False, 120),
-])
-def test_the_refresh_keeps_the_periods_tip_within_ten_percent_and_while_a_mandate_or_claim_stands(
-        computed, period_tip, standing, tip):
-    assert rules.refresh_tip(computed, period_tip, standing, 10) == tip
-
-
-def test_the_offers_gflops_argument_carries_the_enclave_memory_above_the_gflops():
-    assert rules.gflops_argument(250, 0) == 250
-    assert rules.gflops_argument(250, 64) == 250 | (64 << 16)
-    assert rules.gflops_argument(65535, 2) & 0xFFFF == 65535
-    assert rules.gflops_argument(250, 2, 16) == 250 | (2 << 16) | (16 << 24)
-    assert rules.gflops_argument(250, 2, 65535) >> 24 == 65535
-
-
-def every_period():
-    """Every period of matching-rank.json (pox-smart-contract-litvm 2f600f6)
-    stating its gflopsArg, the V2 add's argument of its offer."""
-    found = []
-
-    def walk(value):
-        if isinstance(value, dict):
-            if "gflopsArg" in value and "enclaveMemoryGB" in value:
-                found.append(value)
-            for inner in value.values():
-                walk(inner)
-        elif isinstance(value, list):
-            for inner in value:
-                walk(inner)
-    walk(spec_json("matching-rank.json"))
-    return found
-
-
-def test_the_offer_word_is_the_fixtures_gflops_argument_for_every_period():
-    """MATCHING-SYNC-PLAN.md A03; spec/matching.md section 3, item 33: GFLOPS
-    in bits 0 to 15, enclave memory in bits 16 to 23, EPC units in bits 24
-    to 39."""
-    periods = every_period()
-    assert len(periods) >= 200 and any(p["epcUnits"] > 0 for p in periods)
-    for p in periods:
-        assert rules.gflops_argument(p["gflops"], p["enclaveMemoryGB"], p["epcUnits"]) == int(p["gflopsArg"]), p
-
-
 @pytest.mark.parametrize("state, due", [
     (dict(), True),
     (dict(period_open=True), False),
     (dict(period_open=True, tip_changed=True), True),
     (dict(available=False), False),
-    (dict(expired=True), False),
     (dict(holding=True), False),
     (dict(paused_at=1000, now=1000 + 3599), False),
     (dict(paused_at=1000, now=1000 + 3600), True),
 ])
 def test_the_announce_after_an_add_a_pause_and_a_tip_change(state, due):
-    full = dict(available=True, expired=False, period_open=False, holding=False, paused_at=None, min_pause=3600,
+    full = dict(available=True, period_open=False, holding=False, paused_at=None, min_pause=3600,
                 now=5000, tip_changed=False)
     full.update(state)
     assert rules.announce_due(**full) is due
@@ -442,51 +387,7 @@ def test_each_stored_join_state_after_a_broker_replacement(join, left, route):
     assert rules.left_behind_route((ZERO, OLD_BROKER, True), NODE, '') == ('set', NODE)
 
 
-# ------------------------------------------- the local list of images
-
-def test_the_local_list_counts_the_ends_the_image_likely_caused(tmp_path):
-    assert rules.ImageFailureList.counts(59, False, False)
-    assert rules.ImageFailureList.counts(63, False, False)
-    assert rules.ImageFailureList.counts(20, True, False)
-    assert rules.ImageFailureList.counts(62, True, False)
-    assert rules.ImageFailureList.counts(33, True, True)
-    assert not rules.ImageFailureList.counts(33, True, False)
-    assert not rules.ImageFailureList.counts(20, False, False)
-    assert not rules.ImageFailureList.counts(62, False, False)
-    assert not rules.ImageFailureList.counts(44, True, False)
-
-
-def test_three_ends_in_seven_days_skip_the_image_for_seven_days(tmp_path):
-    path = tmp_path / "image_failures.json"
-    ends = rules.ImageFailureList(path)
-    day = 86400
-    t = 1_800_000_000
-    assert ends.note("img", 1, 59, False, False, t)
-    assert not ends.note("img", 2, 20, False, False, t + 1)
-    assert ends.note("img", 3, 62, True, False, t + day)
-    assert ends.skip_due("img", t + day) is None
-    assert ends.note("img", 4, 63, False, False, t + 2 * day)
-    assert ends.skip_due("img", t + 2 * day) == (t + 2 * day + 7 * day, [1, 3, 4])
-    ends.skip_sent("img", [1, 3, 4])
-    again = rules.ImageFailureList(path)
-    assert again.skip_due("img", t + 2 * day) is None
-    # The first end ages out: two are left, no skip is due.
-    assert again.skip_due("img", t + 7 * day) is None
-    assert again.note("img", 5, 59, False, False, t + 7 * day)
-    assert again.skip_due("img", t + 7 * day) == (t + 14 * day, [3, 4, 5])
-
 
 def test_an_order_whose_objects_did_not_download_is_closed_only_after_ten_minutes():
     assert not rules.fetch_closure_due(1000 + 599, 1000, 600)
     assert rules.fetch_closure_due(1000 + 600, 1000, 600)
-
-
-def test_the_proofs_hints_name_three_matching_nodes_of_the_list():
-    copy, request, rnd = band_roll(4)
-    read = matching.candidates(copy, request, rnd, 3600)
-    hints = rules.wide_hints(request, read.eligible)
-    order = matching.list_order(request, read.eligible)
-    assert hints == [rules.hint_word(e.band, e.index, e.listed_ordinal, e.listed_ordinal) for e in order[:3]]
-    assert rules.hint_word(24, 3, 1, 2) == (24 << 80) | (3 << 48) | (1 << 24) | 2
-    copy2, request2, rnd2 = band_roll(2)
-    assert rules.wide_hints(request2, matching.candidates(copy2, request2, rnd2, 3600).eligible) is None

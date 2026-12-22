@@ -10,8 +10,8 @@ Helpers of the Ethernity CLOUD node agent (EtnyPoXNode).
   result pins that have not landed yet. Version upgrades and the shared
   version cache are serialized across the network threads with module-level
   locks.
-- Cache, ListCache, MergedOrdersCache, ResourceRefusals: file-backed caches
-  with an item limit, rewritten whole on each change. ListCacheWithTimestamp,
+- Cache: a file-backed cache with an item limit, rewritten whole on each
+  change. ListCacheWithTimestamp,
   a network's pin cache: written whole at each write asked, the changes of a
   batch at its end or with an earlier write another thread asks for.
 - HardwareInfoProvider: CPU count, free memory and free storage.
@@ -30,7 +30,6 @@ import shutil
 import socket
 import stat
 import subprocess
-import uuid
 import math
 import urllib.request
 import time
@@ -56,7 +55,7 @@ import contextlib
 
 import threading
 
-from constants import CANCEL_ATTEMPTS, DP_REFRESH_MARGIN_SECONDS, ESR_LEDGER_CAP, MAX_TIP, RESULT_SEND_GRACE_SECONDS, TIP_HOURS
+from constants import ESR_LEDGER_CAP, RESULT_SEND_GRACE_SECONDS
 from cache_config import IPFS_CACHE_FILE, TESTED_LAS_PREFIX, tested_las_files
 import compose_form
 import json_bound
@@ -1916,17 +1915,6 @@ def refused_content(cids, cid, fetched):
     field = next(field for field in fetched if getattr(cids, field) == cid)
     return f"its {names[field]} names content the node refuses"
 
-
-def get_or_generate_uuid(filename):
-    if os.path.exists(filename):
-        with open(filename) as f:
-            return f.read()
-    _uuid = uuid.uuid4().hex
-    os.makedirs(os.path.dirname(filename))
-    with open(filename, "w+") as f:
-        f.write(_uuid)
-    return _uuid
-
 # The seconds between the SIGTERM a command's process group is sent at its
 # time limit and the SIGKILL that follows (run_ended_at). Measured on docker
 # 29.9.2 and docker-compose v5.6.1: a `docker pull` and a `docker-compose up`
@@ -2269,15 +2257,6 @@ def wallet_covers(balance_wei, gas_limit, gas_price_wei, transactions=WALLET_GAS
     """Whether `balance_wei` pays `transactions` transactions of `gas_limit`
     gas at `gas_price_wei`."""
     return int(balance_wei) >= int(transactions) * int(gas_limit) * int(gas_price_wei)
-
-
-def placement_block_of(logs, order_id):
-    """The block number of the _placeOrderEV log in `logs` (web3 event logs,
-    args._orderNumber) that placed `order_id`; None when none did."""
-    for log in logs:
-        if int(log['args']['_orderNumber']) == int(order_id):
-            return int(log['blockNumber'])
-    return None
 
 
 def block_ranges(from_block, to_block, chunk):
@@ -2688,117 +2667,10 @@ def order_bucket_name(image_name: str, protocol: str) -> str:
     return f'{image_name}-{protocol}'
 
 
-# The protocol version a DP request's metadata2 names.
-DP_REQUEST_PROTOCOL = 'v3'
-# The DP request add the agent sends, by signature: the V2 add of the PoX
-# whose VERSION() is "2.0" (gflops uint40, selector 0x72a6bda7).
-DP_ADD_V2_EPC = 'addDPRequestV2(uint8,uint8,uint8,uint8,uint16,uint40,uint256,string,string,string,string)'
-# The agent's bound on each of a DP request's four metadata strings, in UTF-8
-# bytes: the PoX bounds a DO request's strings at 2,048 bytes and none of a DP
-# request's, and the agent holds its own to the same figure.
-DP_METADATA_MAX_BYTES = 2048
-# GFLOPS per CU, the contracts' GFLOPS_PER_CU; a DP request with gflops 0 is
-# recorded at 100 (one CU).
+# GFLOPS per CU, the contracts' GFLOPS_PER_CU.
 GFLOPS_PER_CU = 100
-# A 2.0 DP request's terms, as dpTerms(id) answers them; gflops is the GFLOPS
-# the offer was added with (dp_request_arguments' gflops, 100 for one added
-# with 0).
-DPTerms = namedtuple('DPTerms', 'gflops tip accepts_reserved expires_at recorded')
 # The reader's settlementOf(orderId) answer.
 Settlement = namedtuple('Settlement', 'hours_billed work_wei fees_wei chain_paid_wei refund_wei outcome')
-# Why a DO request is not taken (do_request_verdict): the kind, one of
-# 'legacy', 'reserved', 'price', 'gflops' and 'legacy-price', and the text
-# logged.
-Refusal = namedtuple('Refusal', 'kind text')
-# The refusals the pre-filter caches against the DO request, which they hold
-# for: the legacy compare's, a reserved request's and a maxGflops refusal. A
-# price refusal is not cached: the quote moves every epoch.
-CACHED_REFUSALS = ('legacy', 'reserved', 'gflops')
-
-# The gas limit of a DP request __send_dp_request sends, in percent over its
-# estimate: the estimate is made at the head block and the request is mined
-# in a later one, where the call needs up to 1.5 % more (Amoy, 2026-11-13).
-DP_REQUEST_GAS_HEADROOM_PERCENT = 25
-
-
-def gas_with_headroom(estimate, percent=DP_REQUEST_GAS_HEADROOM_PERCENT):
-    """The gas limit `estimate` takes with `percent` of headroom, rounded
-    up."""
-    return (int(estimate) * (100 + int(percent)) + 99) // 100
-
-
-def resource_refusal_holds(needs, offer):
-    """Whether a DO request needing `needs` (cpu, memory, storage, bandwidth)
-    is refused by this node's `offer` of the same four: it is while any need
-    exceeds the offer."""
-    return any(int(need) > int(have) for need, have in zip(needs, offer))
-
-
-def dp_terms(raw):
-    """DPTerms from a dpTerms(id) answer (gflops, tipPerCuHourWei,
-    acceptsReservedOrders, expiresAt, recorded)."""
-    return DPTerms(int(raw[0]), int(raw[1]), bool(raw[2]), int(raw[3]), bool(raw[4]))
-
-
-def tip_per_cu_hour_wei(configured_tip, profile_gas, avg_gas_price_wei, token_per_pol, gflops, hours=TIP_HOURS):
-    """A 2.0 DP request's tip in token wei per CU-hour: the operator's
-    `configured_tip` plus the node's own gas, the sum of `profile_gas`
-    ({kind: gas} of the gas profile) at `avg_gas_price_wei` converted at
-    `token_per_pol` (token wei per 1e18 gas-token wei), spread over
-    `gflops` / GFLOPS_PER_CU CU (`gflops` the node's GFLOPS, 0: one CU) for
-    `hours` and rounded up; at most MAX_TIP."""
-    gas = sum(int(value) for value in profile_gas.values())
-    gflops = int(gflops) or GFLOPS_PER_CU
-    numerator = gas * int(avg_gas_price_wei) * int(token_per_pol) * GFLOPS_PER_CU
-    denominator = 10**18 * gflops * int(hours)
-    own = (numerator + denominator - 1) // denominator
-    return min(int(configured_tip) + own, MAX_TIP)
-
-
-def dp_request_arguments(resources, duration, gflops, tip, uuid, metadata3, metadata4):
-    """(function signature, arguments) of the node's DP request: the V2 add
-    DP_ADD_V2_EPC with `gflops` (its bits 0 to 15 the advertised record's
-    GFLOPS, 0 without one, which the contract stores as 100) and `tip`.
-    `resources` is (cpu, memory, storage, bandwidth), `uuid` the node's
-    metadata1 and DP_REQUEST_PROTOCOL its metadata2. Raises ValueError when
-    a metadata string is above DP_METADATA_MAX_BYTES, or when `gflops` does
-    not fit the add's uint40."""
-    cpu, memory, storage, bandwidth = resources
-    for index, value in ((1, uuid), (2, DP_REQUEST_PROTOCOL), (3, metadata3), (4, metadata4)):
-        size = len(str(value).encode('utf-8'))
-        if size > DP_METADATA_MAX_BYTES:
-            raise ValueError(f"the DP request's metadata{index} is {size} bytes, above {DP_METADATA_MAX_BYTES}")
-    if not 0 <= int(gflops) < 2**40:
-        raise ValueError(f"the DP request's gflops argument {gflops} does not fit uint40")
-    return DP_ADD_V2_EPC, [cpu, memory, storage, bandwidth, duration, int(gflops), int(tip), uuid,
-                           DP_REQUEST_PROTOCOL, metadata3, metadata4]
-
-
-def metadata_key(metadata, key):
-    """The value of `key` among the ;-separated key=value pairs of a DP
-    request's metadata3 / metadata4, None when absent."""
-    for part in (metadata or '').split(';'):
-        name, separator, value = part.partition('=')
-        if separator and name == key:
-            return value
-    return None
-
-
-def record_key(record):
-    """What identifies a capability record on the chain: its cusig value, the
-    DER signature hex lower-cased without 0x; None for no record."""
-    if record is None:
-        return None
-    hex_value = record['sig_der_hex']
-    if hex_value.lower().startswith('0x'):
-        hex_value = hex_value[2:]
-    return hex_value.lower()
-
-
-def refresh_due(expires_at, now):
-    """Whether a DP request expiring at `expires_at` is refreshed now: within
-    DP_REFRESH_MARGIN_SECONDS of its expiry, or past it."""
-    return expires_at - now <= DP_REFRESH_MARGIN_SECONDS
 
 
 def has_standing_dp_request(dp_request_id):
@@ -2906,142 +2778,6 @@ def enclave_compose_env():
     return env
 
 
-def resume_admits(terms, now):
-    """What the resume does with an AVAILABLE DP request of a 2.0 contract:
-    'cancel' one without terms (added through a legacy call), 'refresh' one
-    whose refresh is due, 'resume' any other."""
-    if not terms.recorded:
-        return 'cancel'
-    if refresh_due(terms.expires_at, now):
-        return 'refresh'
-    return 'resume'
-
-
-def dp_request_disposition(terms, now, request_record_key, advertised_record_key, accepts_reserved=None):
-    """What the idle tick does with the standing DP request: 'readd' (cancel
-    and send a new one) when it has no terms, carries another capability
-    record than the advertised one (record_key of each), or, with
-    `accepts_reserved` given, records the other flag; 'refresh' when its
-    refresh is due; 'keep' otherwise."""
-    if not terms.recorded:
-        return 'readd'
-    if request_record_key != advertised_record_key:
-        return 'readd'
-    if accepts_reserved is not None and terms.accepts_reserved != bool(accepts_reserved):
-        return 'readd'
-    if refresh_due(terms.expires_at, now):
-        return 'refresh'
-    return 'keep'
-
-
-def bounded_cancel(available, simulate, send, wait, attempts=CANCEL_ATTEMPTS):
-    """Drives the cancel of a DP request. `available()` reads whether it is
-    AVAILABLE: one that is not answers 'not-available' at once, since the
-    contract refuses its cancel for good. Otherwise at most `attempts`
-    attempts, each `simulate()` then, when that passes, `send()`, whose True
-    (a status-1 receipt) answers 'cancelled'; an attempt that does not land
-    re-reads the status (not AVAILABLE: 'not-available') and `wait()`s a
-    block before the next. After the last attempt 'abandoned'."""
-    if not available():
-        return 'not-available'
-    for attempt in range(1, attempts + 1):
-        if simulate() and send():
-            return 'cancelled'
-        if not available():
-            return 'not-available'
-        if attempt < attempts:
-            wait()
-    return 'abandoned'
-
-
-def admits_do_request(do_v2, legacy_price_tokens, price_per_cu_hour_wei, tip, gflops, fee_percents, publisher_fees):
-    """Why this node's 2.0 offer does not take DO request `do_v2`
-    (models.DORequestV2), a Refusal, or None when it does. A reserved request
-    (a reserved price recorded) is left to the broker, which places on the
-    offer. A recorded spot request takes the bid, the pricing's price plus
-    the node's tip, at most its maxPricePerCuHourWei and the node's `gflops`
-    at most its ceiling, maxGflops mod 65,536 (0: any; the GFLOPS it requires
-    is in bits 16 to 31, which the PoX's placement does not test:
-    Ethernity20.sol _checkPlacement). A legacy request (no terms) takes the bid
-    with the fees: bid x (100 + network + validator + trustedzone +
-    securelock percents) at most 100 x its uint8 price (`legacy_price_tokens`)
-    in token wei. `fee_percents` is (NETWORK_FEE_PERCENT,
-    VALIDATOR_FEE_PERCENT), `publisher_fees` the request's (trustedZoneFee,
-    secureLockFee)."""
-    if do_v2.reserved_price != 0:
-        return Refusal('reserved', 'reserved request, placed by the broker')
-    bid = int(price_per_cu_hour_wei) + int(tip)
-    if do_v2.max_price != 0:
-        if bid > do_v2.max_price:
-            return Refusal('price', f"bid {bid} wei per CU-hour above the request's maximum {do_v2.max_price}")
-        ceiling = do_v2.max_gflops % 65536
-        if ceiling != 0 and int(gflops) > ceiling:
-            return Refusal('gflops', f"gflops {gflops} above the request's ceiling {ceiling}")
-        return None
-    network_fee, validator_fee = fee_percents
-    trustedzone_fee, securelock_fee = publisher_fees
-    max_price_wei = int(legacy_price_tokens) * 10**18
-    percents = 100 + int(network_fee) + int(validator_fee) + int(trustedzone_fee) + int(securelock_fee)
-    if bid * percents > max_price_wei * 100:
-        return Refusal('legacy-price', f"bid {bid} wei per CU-hour with {percents - 100}% fees above the legacy "
-                                       f"request's price {max_price_wei} wei")
-    return None
-
-
-def do_request_verdict(legacy_price_tokens, node_price_tokens, quote_price_wei=None, do_v2=None, tip=0, gflops=0,
-                       fee_percents=(0, 0), publisher_fees=(0, 0)):
-    """Why the pre-filter skips a DO request whose resources fit, a Refusal,
-    or None when the request goes on to the placement. Without a quote
-    (`quote_price_wei` None: a legacy contract, or a 2.0 one without a
-    reader) the legacy compare runs: the request's uint8 price
-    (`legacy_price_tokens`) at least this node's (`node_price_tokens`); a V2
-    request priced below one token reads 0 there and is skipped, as every
-    agent before 3.8.0 skips it. With the pass's quote, admits_do_request
-    judges the request's recorded terms (`do_v2`) against the quote's price
-    plus this node's `tip` and its `gflops`."""
-    if quote_price_wei is None:
-        if int(legacy_price_tokens) < int(node_price_tokens):
-            return Refusal('legacy', f"price {legacy_price_tokens} below this node's {node_price_tokens}")
-        return None
-    return admits_do_request(do_v2, legacy_price_tokens, quote_price_wei, tip, gflops, fee_percents, publisher_fees)
-
-
-def refusal_cached(refusal):
-    """Whether the pre-filter caches `refusal` against the DO request
-    (CACHED_REFUSALS), so the request is not judged again."""
-    return refusal.kind in CACHED_REFUSALS
-
-
-def do_request_compare(has_reader, terms):
-    """How an idle pass judges the DO requests: 'terms' on a handle with a
-    reader whose standing request's terms were read (admits_do_request
-    against the pass's quote), 'skip' on one whose terms were not read (the
-    pass judges no request), 'legacy' without a reader (the uint8 price
-    compare)."""
-    if not has_reader:
-        return 'legacy'
-    return 'terms' if terms is not None else 'skip'
-
-
-# The contract's placement refusals that fault this node's own DP request, not
-# the DO request: the first two are mended by the idle tick's terms read (a
-# refresh or a new request), the last two name a request the offer cannot
-# serve.
-PLACEMENT_REFUSALS_TERMS = ('dp request has no terms', 'dp request expired')
-PLACEMENT_REFUSALS_OFFER = ('offer does not accept reserved orders', 'node above maxGflops')
-
-
-def placement_refusal_disposition(reason):
-    """'terms' or 'offer' for a placement refusal naming this node's own DP
-    request (never cached against the DO request), 'cache' for any other."""
-    text = (reason or '').strip().lower()
-    if any(text.startswith(refusal.lower()) for refusal in PLACEMENT_REFUSALS_TERMS):
-        return 'terms'
-    if any(text.startswith(refusal.lower()) for refusal in PLACEMENT_REFUSALS_OFFER):
-        return 'offer'
-    return 'cache'
-
-
 def settlement_line(order_id, raw):
     """The log line of a recorded 2.0 order's settlementOf answer (hoursBilled,
     workWei, feesWei, chainPaidWei, refundWei, outcome); None when the order
@@ -3079,14 +2815,6 @@ def remaining_order_seconds(placed_at, duration_hours, now=None):
 
 def order_placement_path(orders_dir, order_id):
     return os.path.join(orders_dir, str(order_id), 'placed_at')
-
-
-def record_order_placement(orders_dir, order_id, placed_at):
-    """Keep the timestamp of the block that placed `order_id`, for a run of
-    the order resumed after a restart to size its waits from."""
-    os.makedirs(os.path.join(orders_dir, str(order_id)), exist_ok=True)
-    with open(order_placement_path(orders_dir, order_id), 'w') as f:
-        f.write(str(int(placed_at)))
 
 
 def order_placed_at(orders_dir, order_id):
@@ -3460,100 +3188,6 @@ def result_send_decision(now, order_end, deadline, gas_wait, in_window, ceiling_
     if ceiling_exceeded:
         return 'wait' if now < deadline + RESULT_SEND_GRACE_SECONDS else 'abandon'
     return 'send'
-
-
-def pending_approval_path(orders_dir, order_id):
-    return os.path.join(orders_dir, str(order_id), 'awaiting_approval')
-
-
-def record_pending_approval(orders_dir, order_id, dp_req, do_req):
-    """Keep that `order_id`, this node's order with its DP request `dp_req` on
-    DO request `do_req`, was not approved within the approval window, so the
-    node takes it up once the approval lands."""
-    os.makedirs(os.path.join(orders_dir, str(order_id)), exist_ok=True)
-    with open(pending_approval_path(orders_dir, order_id), 'w') as f:
-        json.dump({'dp_req': int(dp_req), 'do_req': int(do_req)}, f)
-
-
-def pending_approvals(orders_dir):
-    """{order id: {'dp_req', 'do_req'}} of the orders recorded as awaiting
-    approval, the oldest order first; a record that cannot be read is left
-    out."""
-    pending = {}
-    try:
-        names = os.listdir(orders_dir)
-    except OSError:
-        return pending
-    for name in names:
-        if not name.isdigit():
-            continue
-        try:
-            with open(pending_approval_path(orders_dir, name)) as f:
-                record = json.load(f)
-            pending[int(name)] = {'dp_req': int(record['dp_req']), 'do_req': int(record['do_req'])}
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    return dict(sorted(pending.items()))
-
-
-def forget_pending_approval(orders_dir, order_id):
-    """Drop `order_id`'s awaiting-approval record; nothing when there is none."""
-    try:
-        os.remove(pending_approval_path(orders_dir, order_id))
-    except OSError:
-        pass
-
-
-# The row a node adds to its DP request (_addMetadataToDPRequest) when it
-# starts running an order: key ORDER_STARTED_KEY, value 'v1:<order>:<block>'.
-# A client reads it to know within blocks that its order is being worked on.
-# A DP request whose metadata4 carries DP_STARTED_ROW_CAPABILITY is from an
-# agent that adds the row.
-ORDER_STARTED_KEY = 'etny-st'
-ORDER_STARTED_ROW_VERSION = 'v1'
-DP_STARTED_ROW_CAPABILITY = 'startrow=v1'
-
-
-def order_started_row(order_id, block_number):
-    return f"{ORDER_STARTED_ROW_VERSION}:{int(order_id)}:{int(block_number)}"
-
-
-def holds_within(check, window_seconds, interval, sleep=time.sleep, now=time.monotonic,
-                 min_blocks=0, block=None, max_seconds=None):
-    """Whether `check()` returns True within the window, asked every `interval`
-    seconds and once more when the window ends. The window ends once
-    `window_seconds` have passed and `block()` has advanced by `min_blocks`
-    (when given), and at `max_seconds` at the latest. An exception from `check`
-    or `block` counts as False / no progress."""
-    start = now()
-    deadline = start + window_seconds
-    cap = start + max_seconds if max_seconds is not None else None
-
-    def height():
-        try:
-            return block()
-        except Exception:
-            return None
-
-    start_block = height() if block is not None else None
-    while True:
-        try:
-            if check():
-                return True
-        except Exception:
-            pass
-        t = now()
-        if cap is not None and t >= cap:
-            return False
-        if t >= deadline:
-            if start_block is None or min_blocks <= 0:
-                return False
-            h = height()
-            if h is not None and h - start_block >= min_blocks:
-                return False
-            sleep(interval if cap is None else max(0, min(interval, cap - t)))
-            continue
-        sleep(min(interval, deadline - t))
 
 
 def retry(func, *func_args, attempts, delay=1, callback=None):
@@ -6803,86 +6437,12 @@ class Cache:
         return None
     def get(self, key):
         return self.mem.get(key)
-    def get_key(self, value):
-        for key, val in self.mem.items():
-            if val == value:
-                return key
-        return None
     def wipe(self):
         self.mem = None
         self._update_file()
     @property
     def get_values(self):
         return self.mem.values()
-class ListCache(Cache):
-    def __init__(self, items_limit, filepath, store_type=set):
-        super().__init__(items_limit, filepath, store_type)
-    def add(self, value):
-        if value not in self.mem:
-            self.mem.add(value)
-            self._update_file()
-    def get(self, value):
-        return value if self.contains(value) else None
-    def rem(self, value):
-        if value in self.mem:
-            self.mem.remove(value)
-            self._update_file()
-    def contains(self, value):
-        return value in self.mem
-    @property
-    def get_values(self):
-        """
-        Return a list of cached values.
-        Converts string representations of integers to actual integers.
-        Non-convertible strings remain as strings.
-        """
-        converted_values = []
-        for item in self.mem:
-            if isinstance(item, int):
-                converted_values.append(item)
-            elif isinstance(item, str):
-                try:
-                    converted_item = int(item)
-                    converted_values.append(converted_item)
-                except ValueError:
-                    converted_values.append(item)
-            else:
-                converted_values.append(item)
-        return converted_values
-    def __iter__(self):
-        """Make the object iterable."""
-        return iter(self.mem)
-    def __len__(self):
-        """Return the number of items in the cache."""
-        return len(self.mem)
-    def __contains__(self, item):
-        """Check if an item exists in the cache."""
-        return item in self.mem
-
-
-class ResourceRefusals(Cache):
-    """The DO requests the pre-filter refused for their resources, each with
-    the four it needs ({id: [cpu, memory, storage, bandwidth]}), kept across
-    restarts. A refusal holds while this node's offer is below a need
-    (resource_refusal_holds); one the offer serves is dropped and the request
-    judged again."""
-    def __init__(self, items_limit, filepath):
-        super().__init__(items_limit, filepath, store_type=dict)
-
-    def add(self, request_id, needs):
-        with self._lock:
-            self.mem[str(request_id)] = [int(value) for value in needs]
-            self._update_file()
-
-    def held(self, offer):
-        """The ids still refused by `offer`; those it serves are dropped."""
-        with self._lock:
-            served = [key for key, needs in self.mem.items() if not resource_refusal_holds(needs, offer)]
-            for key in served:
-                del self.mem[key]
-            if served:
-                self._update_file()
-            return [int(key) for key in self.mem]
 
 
 # The one ListCacheWithTimestamp of each file in this process
@@ -7252,19 +6812,6 @@ class ListCacheWithTimestamp:
             self._changes += 1
         self._write_unless_in_batch()
 
-class MergedOrdersCache(Cache):
-    def __init__(self, items_limit, filepath, store_type=list):
-        super().__init__(items_limit, filepath, store_type)
-    def add(self, do_req_id, dp_req_id, order_id):
-        self.mem.append(dict(do=do_req_id, dp=dp_req_id, order=order_id))
-        self._update_file()
-    def rem(self, order_id):
-        initial_len = len(self.mem)
-        self.mem = [entry for entry in self.mem if entry.get("order") != order_id]
-        if len(self.mem) < initial_len:
-            self._update_file()
-            return True # Successfully removed
-        return False # Not found
 class HardwareInfoProvider:
     @staticmethod
     def get_number_of_cpus():

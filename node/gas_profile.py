@@ -1,5 +1,5 @@
-"""The node's gas profile: the gas its own transactions use, which its tip
-prices into a 2.0 DP request (utils.tip_per_cu_hour_wei).
+"""The node's gas profile: the gas its own transactions use, for the tip of
+its offer.
 
 The kinds kept are dpRequest, placement and startedRow, and on PoX 2.0
 matching claim, announce, beat, pause and askCorrection (MATCHING-DESIGN.md

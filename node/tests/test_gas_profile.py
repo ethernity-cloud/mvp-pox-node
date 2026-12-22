@@ -178,30 +178,6 @@ def agent():
     return module
 
 
-def tip_node(agent, tmp_path, claims):
-    node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("test")
-    node._EtnyPoXNode__network_config = SimpleNamespace(tip_per_cu_hour_wei=0)
-    node._EtnyPoXNode__reader = SimpleNamespace(caller=lambda: SimpleNamespace(
-        quote=lambda: (0, 10**18, 10**9, 0, 0, 0, 0, None)))
-    node._EtnyPoXNode__matching = None if claims is None else SimpleNamespace(claims_on=lambda: claims)
-    profile = gas_profile.GasProfile.load(tmp_path / "gas_profile.json", {**AMOY, "claim": 150_000, "beat": 100_000})
-    node._EtnyPoXNode__gas_profile = profile
-    return node
-
-
-@pytest.mark.parametrize("claims, kinds", [(True, gas_profile.CLAIM_KINDS), (False, gas_profile.PLACEMENT_KINDS),
-                                           (None, gas_profile.PLACEMENT_KINDS)])
-def test_the_nodes_tip_carries_the_kinds_of_its_network(agent, tmp_path, claims, kinds):
-    node = tip_node(agent, tmp_path, claims)
-    gas = sum(node._EtnyPoXNode__gas_profile.figures(kinds).values())
-    assert node._EtnyPoXNode__current_tip(100) == gas * 10**9
-    if claims is True:
-        assert gas == AMOY["dpRequest"] + AMOY["startedRow"] + 150_000 + 100_000
-    else:
-        assert gas == sum(AMOY.values())
-
-
 def test_the_matching_sends_are_recorded_by_their_kind(agent, tmp_path):
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")

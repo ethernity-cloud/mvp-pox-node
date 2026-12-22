@@ -2,9 +2,9 @@
 text (utils.request_cids, utils.canonical_cid): the image tree, the compose
 and the challenge (metadata1, exactly six fields of which the first is v3),
 the code (metadata2 field 1) and the input (metadata3 field 1, where it is
-not empty). A request that fails is not taken (process_dp_request), an order
-of one is closed with a refusal before anything is fetched (__run_order),
-and __fetch_image_tree and each fetch of Storage refuse such a string. The
+not empty). An order of a request that fails is closed with a refusal
+before anything is fetched (__run_order), and __fetch_image_tree and each
+fetch of Storage refuse such a string. The
 trustedzone (metadata1 field 2) is checked against the names the network
 runs. Driven on EtnyPoXNode and Storage objects built without __init__: no
 chain, no IPFS, no docker. Every case compares the whole temporary
@@ -14,8 +14,6 @@ import importlib.util
 import logging
 import os
 import stat
-import threading
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -23,15 +21,12 @@ import pytest
 
 import compose_form
 import utils
-from models import RequestStatus
-from utils import FILE_KIND, ListCache, ResourceRefusals, Storage
+from utils import FILE_KIND, Storage
 
 NODE = Path(__file__).resolve().parents[1]
 TRUSTEDZONE = "etny-pynithy-testnet"
 CLIENT = "0x" + "22" * 20
-NODE_ADDRESS = "0x" + "11" * 20
 UNPINNED = "0x" + "00" * 20
-DP_REQUEST = 7
 TREE = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
 KEPT = "QmbmhTNmjQbQQRwMpdUZbbVvd3Q3u1qFSRjEYEsXYAKWxN"
 COMPOSE = utils.unixfs_cid(b"compose")
@@ -48,14 +43,6 @@ NAMES = {"tree": "image tree (metadata1 field 1)", "compose": "compose (metadata
 CACHES = "caches"
 BAD = ["orders", "", f"{TREE} ", TREE.upper(), "Qm" + "0" * 44]
 BAD_IDS = ["orders", "empty", "trailing space", "upper-case base32", "46 characters"]
-
-
-class Placed(BaseException):
-    """Raised by the placement stand-in: the loop placed an order."""
-
-
-class Stuck(BaseException):
-    """Raised at the 500th sleep of the request loop."""
 
 
 @pytest.fixture(scope="module")
@@ -123,180 +110,10 @@ class Recorder:
         return lambda *args, **kwargs: self._calls.append(name)
 
 
-class Chain:
-    """A legacy PoX whose DO requests have the metadata `requests`, each
-    AVAILABLE and pinned to no node, and this node's AVAILABLE DP request;
-    each read of a request is appended to `events`, `counted` called at each
-    read of the request count."""
-
-    def __init__(self, requests):
-        self.requests = list(requests)
-        self.events = []
-        self.counted = lambda: None
-
-    def caller(self):
-        return self
-
-    def _getDPRequest(self, request):
-        return (NODE_ADDRESS, 1, 1, 1, 1, 60, 3, RequestStatus.AVAILABLE)
-
-    def getNodesCount(self):
-        return 1
-
-    def _getDORequestsCount(self):
-        self.counted()
-        return len(self.requests)
-
-    def _getDORequest(self, request):
-        self.events.append(f"_getDORequest({request})")
-        return (CLIENT, 1, 1, 1, 1, 60, 3, RequestStatus.AVAILABLE)
-
-    def _getDORequestMetadata(self, request):
-        self.events.append(f"_getDORequestMetadata({request})")
-        return self.requests[request]
-
-
-def intake(agent, monkeypatch, tmp_path, chain, passes=None, monotonic=time.monotonic, registry=True,
-           skip_tests=True, setup=None):
-    """process_dp_request of a node with its standing DP request DP_REQUEST
-    serving `chain`: its caches under tmp_path/CACHES, the integration tests
-    skipped where `skip_tests`, every idle duty done, no sleep slept,
-    time.monotonic the function `monotonic`, `setup(node)` called on the
-    node before the loop where given. With `registry` docker holds the
-    registry image (held_registry_image answers an ID); without it, the
-    caller has given the agent's docker commands a model. The loop is
-    stopped at the `passes`-th read of the request count, or ends at a
-    placement (Placed). Returns (node, storage calls, placements)."""
-    stop = threading.Event()
-    if passes is not None:
-        counts = []
-
-        def counted():
-            counts.append(None)
-            if len(counts) == passes:
-                stop.set()
-
-        chain.counted = counted
-    slept = []
-
-    def sleep(seconds):
-        slept.append(seconds)
-        if len(slept) == 500:
-            raise Stuck(f"the last events: {chain.events[-8:]}")
-
-    monkeypatch.setattr(agent, "time", SimpleNamespace(sleep=sleep, time=time.time, monotonic=monotonic))
-    monkeypatch.setattr(agent, "stop_event", stop)
-    monkeypatch.setattr(agent, "acquire_task_slot", lambda name: None)
-    monkeypatch.setattr(agent, "release_task_slot", lambda name: None)
-    monkeypatch.setattr(agent, "collect_garbage", lambda storage, logger: None)
-    monkeypatch.setattr(agent.config, "skip_integration_test", skip_tests)
-    if registry:
-        monkeypatch.setattr(agent, "held_registry_image", lambda: "sha256:" + "a" * 64)
-    caches = tmp_path / CACHES
-    caches.mkdir(exist_ok=True)
-    storage_calls, placements = [], []
-    node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("request-cids")
-    node._EtnyPoXNode__network = "bloxberg_testnet"
-    node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", block_time=5, rpc_delay=0,
-                                                        network_type="TESTNET")
-    node._EtnyPoXNode__etny = chain
-    node._EtnyPoXNode__heart_beat = chain
-    node._EtnyPoXNode__dprequest = DP_REQUEST
-    node._EtnyPoXNode__order_id = 41
-    node._EtnyPoXNode__replication_only = False
-    node._EtnyPoXNode__trustedzones = {TRUSTEDZONE: "dcap"}
-    node._EtnyPoXNode__reader = None
-    node._EtnyPoXNode__do_request_boundary = 0
-    node._EtnyPoXNode__do_requests_build_pending = False
-    for duty in ("call_heart_beat", "maybe_clear_ipfs_cache", "maybe_sync_ipfs_peers", "maybe_retry_integration_tests",
-                 "broker_tick"):
-        setattr(node, f"_EtnyPoXNode__{duty}", lambda: None)
-    for check in ("scan_dp_request_cancellations", "take_up_approved_order", "broker_placed_order",
-                  "spot_placement_held"):
-        setattr(node, f"_EtnyPoXNode__{check}", lambda: False)
-    node._EtnyPoXNode__dp_request_terms_tick = lambda: (False, None)
-    node._EtnyPoXNode__wallet_covers_transactions = lambda: True
-    node._EtnyPoXNode__do_request_age_boundary = lambda count: 0
-    node._EtnyPoXNode__can_place_order = lambda dp_request, do_request: True
-    node._getOrder = lambda: None
-    node._check_installed_drivers = lambda: False
-    node.storage = Recorder(storage_calls, connect=lambda attempts: True)
-    node.doreq_cache = ListCache(1000, caches / "doreq_cache.txt")
-    node.resource_refusals = ResourceRefusals(1000, caches / "doreq_resources.json")
-    node.merged_orders_cache = SimpleNamespace(add=lambda **record: None, rem=lambda **record: None)
-
-    def place_order(request):
-        placements.append(request)
-        raise Placed
-
-    node.place_order = place_order
-    if setup is not None:
-        setup(node)
-    if passes is None:
-        with pytest.raises(Placed):
-            node.process_dp_request()
-    else:
-        node.process_dp_request()
-    return node, storage_calls, placements
-
-
-def refused_lines(caplog):
-    return [record.getMessage() for record in caplog.records if record.getMessage().startswith("Skipping DO Request")]
-
-
-@pytest.mark.parametrize("field", FIELDS)
-@pytest.mark.parametrize("value", BAD, ids=BAD_IDS)
-def test_a_request_whose_string_is_no_canonical_cid_is_not_taken_and_nothing_is_touched(
-        agent, monkeypatch, tmp_path, caplog, field, value):
-    if field == "input" and value == "":
-        pytest.skip("an empty input is a request without one")
-    caplog.set_level(logging.INFO)
-    layout(tmp_path)
-    before = snapshot(tmp_path)
-    chain = Chain([metadata(**{field: value})])
-    node, storage_calls, placements = intake(agent, monkeypatch, tmp_path, chain, passes=3)
-    assert placements == [] and storage_calls == []
-    assert refused_lines(caplog) == [f"Skipping DO Request 0: its {NAMES[field]} is not a CID in canonical text"]
-    # Not looked at again: its metadata is read in the first pass alone.
-    assert chain.events.count("_getDORequestMetadata(0)") == 1 and 0 in node.doreq_cache.get_values
-    assert snapshot(tmp_path) == before
-
-
-@pytest.mark.parametrize("image, code, why", [
-    (f"v3:{TREE}:{TRUSTEDZONE}:{COMPOSE}:{CHALLENGE}", f"v3:{CODE}",
-     "its image metadata (metadata1) is not six fields of which the first is v3"),
-    (f"v3:{TREE}:{TRUSTEDZONE}:{COMPOSE}:{CHALLENGE}:cert:x", f"v3:{CODE}",
-     "its image metadata (metadata1) is not six fields of which the first is v3"),
-    (f"v3:{TREE}:{TRUSTEDZONE}:{COMPOSE}:{CHALLENGE}:cert", CODE, "its code metadata (metadata2) has no field 1"),
-], ids=["metadata1 of five fields", "metadata1 of seven fields", "metadata2 without a colon"])
-def test_a_request_of_another_shape_is_not_taken(agent, monkeypatch, tmp_path, caplog, image, code, why):
-    caplog.set_level(logging.INFO)
-    layout(tmp_path)
-    before = snapshot(tmp_path)
-    chain = Chain([metadata(image=image, code_metadata=code)])
-    node, storage_calls, placements = intake(agent, monkeypatch, tmp_path, chain, passes=3)
-    assert placements == [] and storage_calls == []
-    assert refused_lines(caplog) == [f"Skipping DO Request 0: {why}"]
-    assert snapshot(tmp_path) == before
-
-
-def test_a_request_of_canonical_cids_is_placed_and_one_without_input_too(agent, monkeypatch, tmp_path):
-    layout(tmp_path)
-    # The loop judges the newest request first.
-    chain = Chain([metadata(input=""), metadata(tree=f"{TREE}/docker"), metadata()])
-    node, storage_calls, placements = intake(agent, monkeypatch, tmp_path, chain)
-    assert placements == [2] and storage_calls == []
-    (tmp_path / CACHES / "doreq_cache.txt").unlink()
-    chain = Chain([metadata(input=""), metadata(tree="orders")])
-    node, storage_calls, placements = intake(agent, monkeypatch, tmp_path, chain)
-    assert placements == [0] and storage_calls == []
-
-
 def order_node(agent, monkeypatch, tmp_path, base):
     """(node, results, storage calls): an EtnyPoXNode whose base path is
-    `base`, its started row sent, whose results are appended to `results`
-    and whose storage calls to the list returned."""
+    `base`, whose results are appended to `results` and whose storage calls
+    to the list returned."""
     results, storage_calls = [], []
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("request-cids")
@@ -304,8 +121,6 @@ def order_node(agent, monkeypatch, tmp_path, base):
                                         process_orders_cache_filepath=tmp_path / CACHES / "process_order_data.json")
     node.process_order_data = {}
     node.storage = Recorder(storage_calls)
-    node._EtnyPoXNode__pox_is_20 = True
-    node._EtnyPoXNode__send_order_started = lambda order_id: None
     node.add_result_to_order = lambda order_id, result, **kwargs: results.append((order_id, result)) or True
     node._EtnyPoXNode__trustedzones = {TRUSTEDZONE: "dcap"}
     node._EtnyPoXNode__integration_images = [TRUSTEDZONE]
@@ -372,7 +187,6 @@ def test_the_files_of_an_orders_folder(agent, monkeypatch, tmp_path):
     node._EtnyPoXNode__advertised_record = lambda: None
     node.get_enclave_env_dictionary = lambda order_id, challenge, probe_first: {"ETNY_ORDER_ID": order_id}
     node._EtnyPoXNode__number_of_cpus = 8
-    node._EtnyPoXNode__pox_is_20 = False
     compose, refusal = compose_form.compose_values(
         b"services:\n  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n"
         b"networks:\n  ethernity:\n    external: true\n")
@@ -380,17 +194,14 @@ def test_the_files_of_an_orders_folder(agent, monkeypatch, tmp_path):
     order_id = 41
     node.build_prerequisites_v3(f"{TRUSTEDZONE}-v3", order_id, str(base / CODE), str(base / INPUT), compose,
                                 "challenge")
-    utils.record_order_placement(node.orders_dir(), order_id, 1_700_000_000)
-    utils.record_pending_approval(node.orders_dir(), order_id, DP_REQUEST, 3)
-    node._EtnyPoXNode__record_order_started(order_id, f"v1:{order_id}:100")
     # The order's gas ledger (gas_ledger.OrderGasLedger) persists here.
     Path(utils.order_relay_ledger_path(node.orders_dir(), order_id)).write_text("{}")
     spooled = Path(replay.spooled_input_path(node.orders_dir(), order_id, 3))
     spooled.parent.mkdir(parents=True)
     spooled.write_bytes(b"ciphertext")
     folder = base / "orders" / str(order_id)
-    assert sorted(os.listdir(folder)) == sorted(["docker-compose.yml", f"etny-order-{order_id}", "placed_at",
-                                                 "awaiting_approval", "started_row", "relay.json", "replay"])
+    assert sorted(os.listdir(folder)) == sorted(["docker-compose.yml", f"etny-order-{order_id}", "relay.json",
+                                                 "replay"])
     assert node.order_docker_compose_file == os.path.join(str(base), "orders", str(order_id), "docker-compose.yml")
     assert not (folder / ".env").exists() and (folder / f"etny-order-{order_id}" / ".env").exists()
 
@@ -520,23 +331,3 @@ def test_each_fetch_of_storage_refuses_a_string_that_is_no_canonical_cid(tmp_pat
             getattr(s, function)(*arguments)
     assert calls == []
     assert snapshot(tmp_path) == before
-
-
-@pytest.mark.parametrize("held, cached", [(False, False), (True, True), (None, True)],
-                         ids=["no registry image held", "the registry image held", "not checked yet"])
-def test_a_request_refused_for_a_test_not_passed_is_cached_unless_the_missing_registry_image_holds_the_tests_back(
-        agent, monkeypatch, tmp_path, held, cached):
-    """The request's trustedzone is one of the network's whose integration
-    test has not passed (no test is skipped): while docker holds no registry
-    image, which holds every test back, the request is judged again at the
-    next pass; otherwise it is cached as refused."""
-    monkeypatch.setattr(agent, "registry_image", {"id": None, "held": held, "pull_after": 0.0, "said": ""})
-    monkeypatch.setattr(agent, "integration_test_passed", {})
-
-    def setup(node):
-        node._EtnyPoXNode__integration_images = [TRUSTEDZONE]
-
-    node, _, placements = intake(agent, monkeypatch, tmp_path, Chain([metadata()]), passes=2, skip_tests=False,
-                                 setup=setup)
-    assert placements == []
-    assert (0 in node.doreq_cache.get_values) is cached

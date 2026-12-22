@@ -165,11 +165,6 @@ def test_a_network_without_its_pox_leaves_the_other_networks_going(agent, monkey
                 raise pox20.NotRelease("holds no code")
             self.net = net
 
-        def cache_dp_requests(self):
-            pass
-
-        resume_pending_dp_requests = resume_available_dp_requests = cache_dp_requests
-
         def resume_processing(self):
             other_ran.set()
 

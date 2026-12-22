@@ -33,7 +33,6 @@ import pytest
 
 import compose_form
 import utils
-from test_request_cids import Chain, intake, metadata
 
 NODE = Path(__file__).resolve().parents[1]
 REGISTRY = "localhost:5000/"
@@ -1507,51 +1506,6 @@ def test_a_registry_image_held_at_the_start_is_not_pulled_and_the_registry_runs_
     assert len(registry_lines(caplog)) == 1
 
 
-def test_a_node_that_holds_no_registry_image_places_no_order_until_a_pull_succeeds(
-        agent, monkeypatch, tmp_path, caplog):
-    caplog.set_level(logging.INFO)
-    docker = Docker({})
-    without_the_registry_image(docker)
-    node_on(agent, monkeypatch, tmp_path, docker, start=False)
-    clock = [5_000.0]
-    chain = Chain([metadata()])
-    node, _, placements = intake(agent, monkeypatch, tmp_path, chain, passes=3, monotonic=lambda: clock[0],
-                                 registry=False)
-    assert placements == [] and 0 not in node.doreq_cache.get_values
-    assert pulls(docker.issued) == [agent.REGISTRY_IMAGE]
-    assert [limit for command, limit in docker.limits if command[:2] == ["docker", "pull"]] == [
-        agent.REGISTRY_PULL_SECONDS]
-    assert registry_lines(caplog) == [
-        f"Docker holds no registry image {agent.REGISTRY_IMAGE} and it was not pulled (the last pull: Error response "
-        f"from daemon: manifest for {agent.REGISTRY_IMAGE} not found): no order is placed and no integration test "
-        f"started until it is; the pull is tried again every {agent.REGISTRY_PULL_INTERVAL_SECONDS} s"]
-    clock[0] += agent.REGISTRY_PULL_INTERVAL_SECONDS - 1
-    node, _, placements = intake(agent, monkeypatch, tmp_path, chain, passes=2, monotonic=lambda: clock[0],
-                                 registry=False)
-    assert placements == [] and pulls(docker.issued) == [agent.REGISTRY_IMAGE]
-    docker.hub["registry@" + STOCK_REGISTRY] = STOCK_REGISTRY
-    clock[0] += 1
-    node, _, placements = intake(agent, monkeypatch, tmp_path, chain, monotonic=lambda: clock[0], registry=False)
-    assert placements == [0] and pulls(docker.issued) == [agent.REGISTRY_IMAGE] * 2
-    assert docker.names[agent.REGISTRY_HOLDER] == STOCK_REGISTRY and agent.registry_image["id"] == STOCK_REGISTRY
-    assert len(registry_lines(caplog)) == 2
-
-
-def test_a_registry_image_gone_after_the_start_holds_back_every_order_until_docker_holds_it_again(
-        agent, monkeypatch, tmp_path):
-    docker = Docker({})
-    node_on(agent, monkeypatch, tmp_path, docker)
-    without_the_registry_image(docker)
-    chain = Chain([metadata()])
-    node, _, placements = intake(agent, monkeypatch, tmp_path, chain, passes=2, registry=False)
-    assert placements == [] and 0 not in node.doreq_cache.get_values
-    assert pulls(docker.issued) == [agent.REGISTRY_IMAGE]
-    docker.holds("registry:2", STOCK_REGISTRY)
-    node, _, placements = intake(agent, monkeypatch, tmp_path, chain, registry=False)
-    assert placements == [0] and pulls(docker.issued) == [agent.REGISTRY_IMAGE]
-    assert ["docker", "image", "inspect", STOCK_REGISTRY] in docker.issued
-
-
 def test_an_order_placed_before_the_registry_image_is_lost_fails_as_a_registry_that_does_not_start(
         agent, monkeypatch, tmp_path):
     docker = Docker({TREE_A: tree_images(TREE_A)})
@@ -1666,19 +1620,6 @@ def test_a_start_whose_test_the_missing_registry_image_holds_back_leaves_the_net
     node._EtnyPoXNode__last_registry_check_at = time.monotonic()
     node._EtnyPoXNode__maybe_retry_integration_tests()
     assert agent.tests_settled("bloxberg_testnet").is_set() and started == [NAME, OTHER_NAME]
-
-
-def test_a_reserved_order_is_not_approved_while_docker_holds_no_registry_image(agent, monkeypatch, tmp_path):
-    docker = Docker({})
-    without_the_registry_image(docker)
-    node = node_on(agent, monkeypatch, tmp_path, docker, start=False)
-    sent = []
-    node._EtnyPoXNode__broker_tx = lambda what, call: sent.append(what)
-    node._EtnyPoXNode__etny = SimpleNamespace(functions=SimpleNamespace(_approveOrder=lambda order_id: order_id))
-    order = SimpleNamespace(do_req=3, dp_req=7)
-    assert node._EtnyPoXNode__approve_and_run(41, order, True) is False
-    assert sent == []
-    assert pulls(docker.issued) == [agent.REGISTRY_IMAGE]
 
 
 def test_a_dropped_entry_of_an_earlier_agent_loses_no_name_outside_localhost_5000(agent, monkeypatch, tmp_path):

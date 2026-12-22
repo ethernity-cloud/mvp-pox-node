@@ -3,14 +3,9 @@ spec/capability-record.json at SPEC_COMMIT 2f600f6c (tests/litvm_spec.py; the
 module skips where no checkout holds the commit) parsed and admitted (PHASE-E-PLAN.md E3, E8, E40; MATCHING-SYNC-PLAN.md C01, B01), the
 refusals, the expiry and the re-measure bounds. The record is v2 (the
 closing statement over n1, the salt in field 8): its closing checks run in
-closingChecks' order and its GFLOPS within the rate bound of rateBound on
-every network; the v1 record of legacyV1 is admitted as at 52e36e0 on a
-network whose pricing names no PoxMatching and refused on one that does
-(admission)."""
-import importlib.util
+closingChecks' order and its GFLOPS within the rate bound of rateBound; the
+v1 record of legacyV1 is refused."""
 import json
-import logging
-from pathlib import Path
 
 import pytest
 
@@ -42,19 +37,16 @@ def seated(address):
 
 
 def admit(capability_etny=CAPABILITY, capability_time_etny=CAPABILITY_TIME, node=NODE, requirement="dcap",
-          has_validator_set=True, now=NOW, chain_id=CHAIN_ID, pox=POX, registry=REGISTRY, is_seated=seated,
-          matching_network=False):
+          has_validator_set=True, now=NOW, chain_id=CHAIN_ID, pox=POX, registry=REGISTRY, is_seated=seated):
     return capability.capability_record_from(capability_etny, capability_time_etny, node, requirement,
-                                             has_validator_set, now, chain_id, pox, registry, is_seated,
-                                             matching_network)
+                                             has_validator_set, now, chain_id, pox, registry, is_seated)
 
 
-def admit_built(matching_network=False, now=None, **figures):
+def admit_built(now=None, **figures):
     """admit() on the objects of timed_record.trustedzone_objects(**figures)."""
     capability_etny, capability_time_etny = timed_record.trustedzone_objects(**figures)
     t1 = figures.get("t1", T1)
-    return admit(capability_etny, capability_time_etny, now=t1 + 60 if now is None else now,
-                 matching_network=matching_network)
+    return admit(capability_etny, capability_time_etny, now=t1 + 60 if now is None else now)
 
 
 def with_field(index, value, text=CAPABILITY):
@@ -79,10 +71,11 @@ def test_capability_etny_parses_into_the_line_the_signature_and_the_platform_lin
     assert parsed["platform_line"] == FIXTURE["capabilityEtny"]["platformLine"]
 
 
-def test_the_legacy_line_parses_as_v1_with_thirteen_fields():
-    parsed = capability.parse_capability_etny(LEGACY_CAPABILITY)
-    assert parsed["version"] == "v1" and len(parsed["fields"]) == 13
-    assert "salt" not in parsed["named"] and parsed["named"]["t0"] == str(LEGACY["measurement"]["t0"])
+def test_the_legacy_v1_record_is_refused():
+    with pytest.raises(ValueError, match="not tagged etny-cu\\|v2"):
+        capability.parse_capability_etny(LEGACY_CAPABILITY)
+    record, reason = admit(LEGACY_CAPABILITY, LEGACY_TIME, now=LEGACY["measurement"]["t1"] + 60)
+    assert record is None and "not tagged etny-cu|v2" in reason
 
 
 def test_capability_time_etny_parses_into_the_two_statements():
@@ -151,34 +144,17 @@ def test_the_fixture_record_is_admitted_with_its_values():
     assert record["capability_time_etny"] == CAPABILITY_TIME
 
 
-@pytest.mark.parametrize("matching_network", [True, False])
-def test_the_v2_record_is_admitted_on_every_network(matching_network):
-    assert admit(matching_network=matching_network)[1] is None
-
-
-def test_the_v1_record_is_admitted_where_no_poxmatching_judges_and_refused_where_one_does():
-    record, reason = admit(LEGACY_CAPABILITY, LEGACY_TIME, now=LEGACY["measurement"]["t1"] + 60)
-    assert reason is None and record["version"] == "v1" and record["salt"] is None
-    assert (record["block0"], record["block1"]) == (LEGACY["measurement"]["block0"], LEGACY["measurement"]["block1"])
-    record, reason = admit(LEGACY_CAPABILITY, LEGACY_TIME, now=LEGACY["measurement"]["t1"] + 60,
-                           matching_network=True)
-    assert record is None and reason.startswith("admission:")
-    assert FIXTURE["admission"]["forms"][0]["matchingNetwork"].startswith("refused with reason 1")
-
-
 @pytest.mark.parametrize("case", FIXTURE["closingChecks"]["cases"], ids=[c["name"] for c in FIXTURE["closingChecks"]["cases"]])
-@pytest.mark.parametrize("matching_network", [True, False])
-def test_the_closing_checks_of_every_vector(case, matching_network):
+def test_the_closing_checks_of_every_vector(case):
     """Each closingChecks vector as the agent reads it: the line of the
-    case's figures and its two answers' bodies, on both kinds of network."""
+    case's figures and its two answers' bodies."""
     m = FIXTURE["measurement"]
     line = "|".join(["etny-cu", "v2", FIXTURE["network"]["networkField"], NODE, str(case["gflops"]), str(m["cuv"]),
                      VALIDATOR, m["runNonce"], case["salt"], str(case["t0"]), str(case["t1"]), case["sig0"],
                      case["sig1"], f"heap={m['heap']};workers={m['workers']}"])
     capability_etny = f"{line}\n{FIXTURE['signatureDerHex']}\n{FIXTURE['capabilityEtny']['platformLine']}\n"
     capability_time_etny = f"{case['openAnswer']}\n{case['closeAnswer']}\n"
-    record, reason = admit(capability_etny, capability_time_etny, now=case["t1"] + 60,
-                           matching_network=matching_network)
+    record, reason = admit(capability_etny, capability_time_etny, now=case["t1"] + 60)
     if case["expected"]["admitted"]:
         assert reason is None and record["gflops"] == case["gflops"]
     else:
@@ -211,11 +187,6 @@ def test_the_rate_bound_refuses_a_record_above_it_and_admits_one_at_it():
     record, reason = admit_built(t1=T0 + 12, block1=FIXTURE["measurement"]["block0"] + 6, gflops=231)
     assert record is None and reason.startswith("rateBound:")
     assert admit_built(t1=T0 + 12, block1=FIXTURE["measurement"]["block0"] + 6, gflops=230)[1] is None
-
-
-def test_the_rate_bound_is_not_applied_to_a_v1_record():
-    record, reason = admit_built(version="v1", t1=T0 + 12, gflops=6400)
-    assert reason is None and record["version"] == "v1"
 
 
 def test_the_record_round_trips_through_json():
@@ -295,11 +266,6 @@ def test_a_run_longer_than_the_benchmark_bound_is_refused():
     assert admit_built(t1=T0 + BENCHMARK_MAX_SECONDS, block1=block0 + 200, gflops=1)[1] is None
     record, reason = admit_built(t1=T0 - 1)
     assert record is None and reason.startswith("times:")
-    legacy_t0 = LEGACY["measurement"]["t0"]
-    record, reason = admit(with_field(9, str(legacy_t0 + BENCHMARK_MAX_SECONDS + 1), LEGACY_CAPABILITY), LEGACY_TIME)
-    assert record is None and "run too long" in reason
-    record, reason = admit(with_field(9, str(legacy_t0 - 1), LEGACY_CAPABILITY), LEGACY_TIME)
-    assert record is None and "run too long" in reason
     assert BENCHMARK_MAX_SECONDS == 300
     assert T1 - T0 <= BENCHMARK_MAX_SECONDS
 
@@ -373,15 +339,7 @@ def test_a_trustedzone_line_whose_last_field_is_not_heap_and_workers_is_refused(
 def test_a_bench_line_is_no_trustedzone_record():
     bench = spec_json("bench-record.json")
     record, reason = admit(capability_etny=bench["probeEtny"]["content"])
-    assert record is None and "not tagged etny-cu|v1, etny-cu|v2" in reason
-
-
-def test_a_stored_v1_record_is_not_admitted_where_a_poxmatching_judges():
-    assert capability.record_admitted_on({"version": "v2"}, True)
-    assert not capability.record_admitted_on({"version": "v1"}, True)
-    assert not capability.record_admitted_on({"gflops": 250}, True)
-    assert capability.record_admitted_on({"gflops": 250}, False)
-    assert capability.record_version({"gflops": 250}) == "v1"
+    assert record is None and "not tagged etny-cu|v2" in reason
 
 
 def test_the_expiry_is_at_t1_plus_the_ttl():
@@ -395,42 +353,3 @@ def test_the_re_measure_is_due_a_margin_before_the_ttl():
     assert not capability.remeasure_due(passed_at, due_at - 1)
     assert capability.remeasure_due(passed_at, due_at)
     assert due_at == passed_at + CU_TTL_SECONDS - 86400
-
-
-def test_the_reason_table_names_the_validators_codes():
-    assert [capability.cancel_reason_name(code) for code in range(1, 14)] == [
-        "RecordSignatureInvalid", "RecordNodeMismatch", "TimestampNotSeated", "RunTooLong",
-        "RecordExpired", "GflopsAboveMax", "DeliveredBelowAttested", "CuVersionBelowMinimum", "RecordMissing",
-        "EnclaveMemoryAboveRecord", "StorageAboveRecord", "EpcAboveRecord", "GflopsAboveRecord"]
-    assert capability.cancel_reason_name(14) == "Unknown(14)"
-
-
-@pytest.fixture(scope="module")
-def agent():
-    spec = importlib.util.spec_from_file_location("etny_node", Path(__file__).resolve().parents[1] / "etny-node.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_a_stored_v1_record_is_dropped_at_load(agent, monkeypatch, tmp_path):
-    dropped = True
-    record, _ = admit(LEGACY_CAPABILITY, LEGACY_TIME, now=LEGACY["measurement"]["t1"] + 60)
-    store = capability.RecordStore(tmp_path / "capability.json")
-    store.put("a-tz", "QmA", LEGACY["measurement"]["t1"], record)
-    node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("test")
-    node._EtnyPoXNode__integration_images = ["a-tz"]
-    node._EtnyPoXNode__trustedzones = {"a-tz": "dcap"}
-    node._EtnyPoXNode__record_store = store
-    node._EtnyPoXNode__record_missing_hold = capability.RecordMissingHold(tmp_path / "broker_cursor.json")
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__mark_stale_integration_tests", lambda self, images: set())
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__tested_las_kept", lambda self, image, tree: True)
-    monkeypatch.setattr(agent.time, "time", lambda: LEGACY["measurement"]["t1"] + 60)
-    agent.integration_test_remeasure.discard("a-tz")
-    node._EtnyPoXNode__load_passed_integration_tests()
-    assert (store.get("a-tz")["record"] is None) is dropped
-    assert ("a-tz" in agent.integration_test_remeasure) is dropped
-    assert agent.integration_test_passed["a-tz"] == "QmA"
-    agent.integration_test_remeasure.discard("a-tz")
-    agent.integration_test_passed.pop("a-tz", None)

@@ -14,10 +14,6 @@ def test_the_phase_e_values():
     assert constants.CU_REMEASURE_MARGIN_SECONDS == 86400
     assert constants.CU_MAX_GFLOPS == 6400
     assert constants.CU_VERSION_MIN == 4
-    assert constants.DP_REFRESH_MARGIN_SECONDS == 3600
-    assert constants.CANCEL_ATTEMPTS == 5
-    assert constants.TIP_HOURS == 1
-    assert constants.MAX_TIP == 2**128 - 1
     assert constants.GAS_PROFILE_ALPHA == Fraction(1, 4)
     assert constants.RELAY_BATCH_MIN == 2
     assert constants.ESR_LEDGER_CAP == 256

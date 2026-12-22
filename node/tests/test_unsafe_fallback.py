@@ -381,7 +381,7 @@ def test_on_an_unsafe_only_platform_a_network_without_its_twin_stops_and_logs_it
     alone = bare(agent, selected["polygon_amoy_pox20"])
     for _ in range(3):
         assert alone._EtnyPoXNode__stopped_on_unsafe_only_platform()
-    line = ("The platform runs the -unsafe trustedzones alone and this network has none: no heartbeat, DP request "
+    line = ("The platform runs the -unsafe trustedzones alone and this network has none: no heartbeat, broker work "
             "or integration test on it until the agent's next start or scheduler restart")
     assert caplog.messages.count(line) == len(stopped) + 1
     assert not bare(agent, selected["polygon_amoy_pox20"],
@@ -398,18 +398,16 @@ def test_no_handle_stops_until_the_platform_is_unsafe_only(agent, monkeypatch, p
 
 
 def resume(agent, monkeypatch, node):
-    """resume_processing of `node` under a StopOnWait stop_event; its duties
-    past the stop raise Proceeded. The stop_event."""
+    """resume_processing of `node` under a StopOnWait stop_event; its first
+    duty past the stop, the IPFS cleanup, raises Proceeded. The
+    stop_event."""
     stop = StopOnWait()
     monkeypatch.setattr(agent, "stop_event", stop)
 
     def proceeded(*args, **kwargs):
         raise Proceeded
 
-    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(get_balance=proceeded))
-    node._EtnyPoXNode__scan_dp_request_cancellations = proceeded
-    node._EtnyPoXNode__maybe_retry_integration_tests = proceeded
-    node.add_dp_request = proceeded
+    node._EtnyPoXNode__maybe_clear_ipfs_cache = proceeded
     node.resume_processing()
     return stop
 
@@ -418,7 +416,7 @@ def test_a_stopped_handle_idles_until_the_restart_and_comes_back_after_a_cas_pas
     selected = handles(monkeypatch, MIXED)
     unsafe_only(agent, monkeypatch, platform, selected)
     alone = bare(agent, selected["polygon_amoy_pox20"])
-    # Stopped: no balance read, no cancellation scan, no test, no DP request.
+    # Stopped: no duty runs.
     stop = resume(agent, monkeypatch, alone)
     assert stop.waits == 1
     # The restart makes the decision again: with a CAS test passed since, the

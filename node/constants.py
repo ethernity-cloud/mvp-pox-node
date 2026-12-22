@@ -8,10 +8,8 @@ from fractions import Fraction
 INTEGRATION_TEST_SECONDS = 900
 # The seconds an order has to start its enclaves (etny-node.py __run_order),
 # the start time-out a PoX 2.0 order carries where no parameter set is in
-# force. It counts from the order's approval on chain less the started row's
-# margin (etny-node.py __order_begun; from the run's begin where the
-# approval's time is not read) and bounds every step up to the enclaves'
-# start, the fetches of the order's files among them. An integration test
+# force. It counts from the run's begin and bounds every step up to the
+# enclaves' start, the fetches of the order's files among them. An integration test
 # and the memory probe count it from the end of their fetches. A chosen
 # value; measured on docker 29.9.2, an order whose images docker held
 # started its enclaves 94.0 s after it was secured, of which 65.6 s the task
@@ -72,17 +70,6 @@ BENCHMARK_OPS_PER_ROUND = 8388608
 RATE_ALLOWANCE_SECONDS = 4
 RATE_TOLERANCE_PERCENT = 10
 
-# A 2.0 DP request is refreshed when its expiry is this close.
-DP_REFRESH_MARGIN_SECONDS = 3600
-# How often the enclave wait reads the standing DP request's terms for the
-# refresh (the idle tick reads them every pass).
-DP_TERMS_POLL_SECONDS = 60
-# How many sends, a block apart, a cancel of an AVAILABLE request is given.
-CANCEL_ATTEMPTS = 5
-# The order length the node's own gas is priced into its tip over.
-TIP_HOURS = 1
-# The contract's bound on a tip (uint128).
-MAX_TIP = 2**128 - 1
 # The weight of a status-1 receipt in the gas profile's moving average.
 GAS_PROFILE_ALPHA = Fraction(1, 4)
 

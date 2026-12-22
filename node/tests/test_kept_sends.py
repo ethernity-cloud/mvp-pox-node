@@ -999,16 +999,11 @@ HALT = 0.6
 
 
 def result_node(agent, monkeypatch, chain, tmp_path, **kwargs):
-    """node_on with what add_result_to_order reads: the order's ledger, no
-    started row pending or held, a DP request cache, the order's folder under
-    `tmp_path`; RESULT_NONCE_WAIT_SECONDS NONCE_WAIT and
-    RESULT_SEND_RETRY_SECONDS 1 ms."""
+    """node_on with what add_result_to_order reads: the order's ledger, the
+    order's folder under `tmp_path`; RESULT_NONCE_WAIT_SECONDS NONCE_WAIT
+    and RESULT_SEND_RETRY_SECONDS 1 ms."""
     node, ledger = node_on(agent, monkeypatch, chain, **kwargs)
     node._order_ledger = ledger
-    node._EtnyPoXNode__started_row_pending = None
-    node._EtnyPoXNode__started_row_held = None
-    node._EtnyPoXNode__dprequest = DP_REQ
-    node.dpreq_cache = SimpleNamespace(add=lambda request: None)
     node.order_path = lambda order_id, name: str(tmp_path / str(order_id) / name)
     node._EtnyPoXNode__record_gas = lambda *args: None
     node._EtnyPoXNode__order_handover = None
@@ -1016,15 +1011,6 @@ def result_node(agent, monkeypatch, chain, tmp_path, **kwargs):
     monkeypatch.setattr(agent, "RESULT_NONCE_WAIT_SECONDS", NONCE_WAIT)
     monkeypatch.setattr(agent, "RESULT_SEND_RETRY_SECONDS", 0.001)
     return node, ledger
-
-
-def on_eip1559(node, chain):
-    """The node on an EIP-1559 chain of base fee 30 gwei, its fee 1.1 x the
-    base fee and a tip of 32 gwei, at most 500 gwei (the fee
-    get_transaction_build and __esr_fee give)."""
-    chain.base_fee = Web3.to_wei(30, "gwei")
-    config = node._EtnyPoXNode__network_config
-    config.eip1559, config.max_priority_fee_per_gas, config.max_fee_per_gas = True, 32, 500
 
 
 def test_the_result_waits_while_a_kept_row_holds_its_nonce_and_is_sent_once_blocks_come(agent, monkeypatch, tmp_path,
@@ -1050,31 +1036,6 @@ def test_the_result_waits_while_a_kept_row_holds_its_nonce_and_is_sent_once_bloc
     assert {t["nonce"] for t in chain.handed if "result" in t} == {0, 1}
     lines = [r.levelname for r in caplog.records if "holds its nonce, an earlier send" in r.getMessage()]
     assert lines[0] == "WARNING" and set(lines[1:]) <= {"INFO"} and len(lines) <= 1 + HALT / 0.2 + 1
-
-
-def test_the_started_row_that_holds_the_results_nonce_is_settled_and_the_result_sent_once(agent, monkeypatch,
-                                                                                          tmp_path):
-    """A plain order: its started row is handed during a halt and not
-    confirmed within its wait, the three sends of it again find the pool
-    holding it, and it holds the result's nonce. Once blocks come, the
-    result's wait reads its receipt and records the row
-    (orders/<id>/started_row), and the result is sent once with the next
-    nonce."""
-    chain = Chain()
-    chain.request_rows = []
-    node, ledger = result_node(agent, monkeypatch, chain, tmp_path, objects={})
-    node._EtnyPoXNode__pox_is_20 = False
-    chain.halted = True
-    node._EtnyPoXNode__send_order_started(ORDER)
-    chain.resume_at = time.monotonic() + HALT
-    assert node.add_result_to_order(ORDER, "the result", until=time.time() + 60) is True
-    started = [value for key, value in chain.request_rows if key == "etny-st"]
-    assert len(started) == 1 and (tmp_path / str(ORDER) / "started_row").read_text() == started[0]
-    assert chain.results == [(ORDER, "the result")]
-    assert {t["nonce"] for t in chain.handed if "rows" in t} == {0}
-    assert {t["nonce"] for t in chain.handed if "result" in t} == {0, 1} and chain.answers.count(SAME_NONCE) > \
-        agent.RESULT_SEND_ATTEMPTS
-    assert node._EtnyPoXNode__started_row_held is None
 
 
 def test_a_refusal_for_a_held_nonce_past_the_grace_counts_as_a_failed_send(agent, monkeypatch, tmp_path):
@@ -1113,58 +1074,6 @@ def test_a_held_nonce_is_waited_for_at_most_result_nonce_held_seconds_from_its_f
     assert 0.3 <= time.monotonic() - begun < 2 and chain.results == []
 
 
-def test_a_holder_whose_fee_cap_falls_below_the_base_fee_is_waited_for_at_most_result_nonce_held_seconds(
-        agent, monkeypatch, tmp_path, caplog):
-    """EIP-1559: the started row is handed at a base fee of 30 gwei (its cap
-    65 gwei); the base fee rises to 90 gwei and the row is not mined. The
-    result is refused ("another transaction with same nonce") and waited
-    for RESULT_NONCE_HELD_SECONDS (0.3 s), then the refusals count and the
-    last is raised; the deadline would have let the wait go on for 3 s. The
-    wait is said at WARNING once; each refused send at INFO."""
-    chain = Chain()
-    chain.request_rows = []
-    node, ledger = result_node(agent, monkeypatch, chain, tmp_path, objects={})
-    node._EtnyPoXNode__pox_is_20 = False
-    on_eip1559(node, chain)
-    monkeypatch.setattr(agent, "RESULT_NONCE_HELD_SECONDS", 0.3, raising=False)
-    chain.halted = True
-    node._EtnyPoXNode__send_order_started(ORDER)
-    chain.base_fee = Web3.to_wei(90, "gwei")
-    chain.resume()
-    begun = time.monotonic()
-    with pytest.raises(Web3RPCError, match="same nonce"):
-        node.add_result_to_order(ORDER, "the result", until=time.time() - 3600 + 3)
-    assert 0.3 <= time.monotonic() - begun < 2
-    assert chain.results == [] and chain.request_rows == [] and 0 in chain.pool
-    waits = [r.levelname for r in caplog.records if "holds its nonce, an earlier send" in r.getMessage()]
-    assert waits[:1] == ["WARNING"] and "WARNING" not in waits[1:]
-    assert not [r for r in caplog.records if r.levelname == "ERROR" and "Error sending Transaction" in r.getMessage()]
-
-
-def test_a_started_row_the_pool_drops_during_the_wait_leaves_the_nonce_to_the_result(agent, monkeypatch, tmp_path):
-    """As above, the deadline 2 s away: 0.2 s into the wait the pool drops
-    the started row. It is not handed again; the result takes the nonce at
-    the next build and lands once."""
-    chain = Chain()
-    chain.request_rows = []
-    node, ledger = result_node(agent, monkeypatch, chain, tmp_path, objects={})
-    node._EtnyPoXNode__pox_is_20 = False
-    on_eip1559(node, chain)
-    chain.halted = True
-    node._EtnyPoXNode__send_order_started(ORDER)
-    chain.base_fee = Web3.to_wei(90, "gwei")
-    chain.resume()
-    rows_handed = []
-
-    def drop():
-        chain.pool.pop(0, None)
-        rows_handed.append(len([t for t in chain.handed if "rows" in t]))
-    chain.events = [(time.monotonic() + 0.2, drop)]
-    assert node.add_result_to_order(ORDER, "the result", until=time.time() - 3600 + 2) is True
-    assert chain.results == [(ORDER, "the result")] and chain.request_rows == []
-    assert rows_handed == [len([t for t in chain.handed if "rows" in t])]
-
-
 def test_an_error_while_the_wait_settles_is_said_and_the_result_is_sent(agent, monkeypatch, tmp_path, caplog):
     """The task wallet's row is kept through a halt and lands during the
     result's wait, and the settlement raises once it has settled it (a
@@ -1188,62 +1097,6 @@ def test_an_error_while_the_wait_settles_is_said_and_the_result_is_sent(agent, m
     assert chain.results == [(ORDER, "the result")]
     assert [r.levelname for r in caplog.records if "was not settled during the result's wait" in r.getMessage()] \
         == ["WARNING"]
-
-
-def held_by_a_kept_row(agent, monkeypatch, tmp_path):
-    """(chain, node, ledger): the task wallet's row kept through a halt that
-    ends 0.2 s later, holding nonce 0."""
-    chain = Chain()
-    node, ledger = result_node(agent, monkeypatch, chain, tmp_path)
-    chain.halted = True
-    tick(node)
-    chain.resume_at = time.monotonic() + 0.2
-    return chain, node, ledger
-
-
-@pytest.mark.parametrize("held, status", [("another order's", 1), ("this order's", 0)])
-def test_a_started_row_of_another_order_or_one_that_reverted_is_not_recorded(agent, monkeypatch, tmp_path, held,
-                                                                             status):
-    """The started row held is another order's (mined with status 1) or this
-    order's (mined with status 0): the wait records no started row for
-    this order; a reverted one is forgotten, another order's stays held."""
-    chain, node, ledger = held_by_a_kept_row(agent, monkeypatch, tmp_path)
-    owner = ORDER + 1 if held == "another order's" else ORDER
-    raw = json.dumps({"nonce": 99, "rows": [["etny-st", f"v1:{owner}:5000"]]}).encode()
-    chain.mined[Web3.to_hex(Web3.keccak(raw))] = AttributeDict(
-        {"status": status, "blockNumber": 90, "gasUsed": GAS, "effectiveGasPrice": PRICE})
-    node._EtnyPoXNode__started_row_held = (owner, raw, f"v1:{owner}:5000")
-    assert node.add_result_to_order(ORDER, "the result", until=time.time() + 60) is True
-    assert not (tmp_path / str(ORDER) / "started_row").exists()
-    assert node._EtnyPoXNode__started_row_held == (None if owner == ORDER else (owner, raw, f"v1:{owner}:5000"))
-
-
-def test_a_started_row_sent_by_its_second_road_is_held_and_recorded_once_it_lands(agent, monkeypatch, tmp_path):
-    """The first send of the started row fails before its bytes leave
-    (__send_order_started); __broadcast_order_started sends it during a
-    halt and its receipt does not come. It holds the result's nonce; once
-    the halt ends the wait reads its receipt and records the row, and the
-    result lands with the next nonce."""
-    chain = Chain()
-    chain.request_rows = []
-    node, ledger = result_node(agent, monkeypatch, chain, tmp_path, objects={})
-    node._EtnyPoXNode__pox_is_20 = False
-    real = node._EtnyPoXNode__started_row_transaction
-    calls = []
-
-    def first_fails(order_id):
-        calls.append(order_id)
-        if len(calls) == 1:
-            raise ContractLogicError("execution reverted")
-        return real(order_id)
-    node._EtnyPoXNode__started_row_transaction = first_fails
-    chain.halted = True
-    node._EtnyPoXNode__send_order_started(ORDER)
-    chain.resume_at = time.monotonic() + 0.3
-    assert node.add_result_to_order(ORDER, "the result", until=time.time() + 60) is True
-    started = [value for key, value in chain.request_rows if key == "etny-st"]
-    assert len(started) == 1 and (tmp_path / str(ORDER) / "started_row").read_text() == started[0]
-    assert chain.results == [(ORDER, "the result")]
 
 
 def test_a_kept_commit_that_holds_the_results_nonce_is_settled_in_the_wait(agent, monkeypatch, tmp_path):
