@@ -8,9 +8,9 @@ refusal at its estimate stands; the order's status, orderTerminatedAt and
 sessionOf are read every 60 s; the store's port closed and the RPC away for
 two minutes at each step end nothing; a start mined 1,500 s after the
 approval is a start; an order CLOSED on the chain (a LIVE verdict) ends the
-run within 60 s, nothing sent; transaction.call ends it, and at the end of
-the wait the node closes the order. The queue, the chain and the store are
-stand-ins."""
+run within 60 s, nothing sent; the enclave's stored result taken ends it,
+and at the end of the wait the node closes the order. The queue, the chain
+and the store are stand-ins."""
 import json
 import logging
 from pathlib import Path
@@ -22,6 +22,7 @@ from web3 import Web3
 import order_run
 import pox_client
 import sends
+import utils
 from litvm_spec import spec_json
 from test_order_run import agent
 
@@ -34,6 +35,15 @@ LOGGER = logging.getLogger("order-run-tick")
 
 def vector():
     return spec_json("agent-objects.json")["vectors"]["start"]
+
+
+def finished(store):
+    """The enclave's end in the bucket: transaction.txt and transaction.call
+    of agent-objects.json vectors.result.plain (no result.txt)."""
+    plain = spec_json("agent-objects.json")["vectors"]["result"]["plain"]
+    store.objects[order_run.TRANSACTION_OBJECT] = plain["transactionTxt"].encode()
+    store.objects[order_run.CALL_OBJECT] = plain["call"].encode()
+    return plain
 
 
 # The chain's time of the run's clock 0, and the pricing's epochSeconds.
@@ -92,8 +102,12 @@ class Chain:
     def start_call(self, wallet, attestation):
         return ("start", ORDER, wallet, attestation)
 
-    def close_call(self, text, cover):
+    def result_call(self, text, cover):
         return ("close", text, cover)
+
+    def transaction(self, text):
+        vectors = spec_json("agent-objects.json")["vectors"]
+        return utils.result_transaction(text, ORDER, vectors["pox"], vectors["chainId"])
 
 
 class Sender:
@@ -115,20 +129,28 @@ class Sender:
 
 
 class Store:
-    """The order's bucket: its objects by name; `down` while its port is
-    closed."""
+    """The order's bucket: its objects by name, each read recorded in
+    `reads`; `down` while its port is closed. An object read into a file
+    `path` is written there and its count answered."""
 
     def __init__(self):
         self.objects = {}
         self.down = False
+        self.reads = []
 
-    def __call__(self, name, max_bytes):
+    def __call__(self, name, max_bytes, path=None):
+        self.reads.append(name)
         if self.down:
             raise ConnectionError("the object store's port is closed")
         data = self.objects.get(name)
-        if data is None or len(data) > max_bytes:
+        if data is None:
             return False, "is not in the bucket"
-        return True, data
+        if max_bytes is not None and len(data) > max_bytes:
+            return False, f"holds {len(data)} bytes, more than {max_bytes}"
+        if path is None:
+            return True, data
+        Path(path).write_bytes(data)
+        return True, len(data)
 
 
 class Containers:
@@ -148,17 +170,18 @@ class Containers:
         return True
 
 
-def run_on(order_end=20_000, beats=None, deadline=900):
+def run_on(order_end=20_000, beats=None, deadline=900, result_path=None, file_max_bytes=104_857_600):
     """(run, chain, store, sender, clock): a Run of ORDER whose start window
     ends at `deadline`, whose order ends `order_end` seconds after the
-    chain's time of the clock's 0, and whose clock is a list the test moves;
-    its containers are run.containers."""
+    chain's time of the clock's 0, whose result.txt is read into
+    `result_path` within `file_max_bytes`, and whose clock is a list the test
+    moves; its containers are run.containers."""
     clock = [0.0]
     chain, store, sender = Chain(clock), Store(), Sender()
     run = order_run.Run(ORDER, "etny-pynithy-testnet-v3", deadline, TIME0 + order_end, chain, store, Containers(),
-                        sender,
-                        lambda t: SimpleNamespace(fullBlockPercent=95), LOGGER,
-                        heartbeat=None if beats is None else (lambda: beats.append(clock[0])), clock=lambda: clock[0])
+                        sender, lambda t: SimpleNamespace(fullBlockPercent=95), LOGGER,
+                        heartbeat=None if beats is None else (lambda: beats.append(clock[0])), clock=lambda: clock[0],
+                        result_path=None if result_path is None else str(result_path), file_max_bytes=file_max_bytes)
     return run, chain, store, sender, clock
 
 
@@ -275,8 +298,9 @@ def test_a_start_mined_1500_s_after_the_approval_is_a_start_and_the_run_goes_on(
     clock[0] = 1500
     chain.session = SimpleNamespace(taskWallet=Web3.to_checksum_address(WALLET), startedAt=1500)
     assert ticks(run, clock, 600) is None
-    store.objects[order_run.CALL_OBJECT] = b"v3:7:0:0"
-    assert run.tick() == order_run.End(order_run.CALL, "Order 7: the enclave wrote its transaction.call")
+    finished(store)
+    assert run.tick() == order_run.End(order_run.CALL, "Order 7: the enclave finished the execution; its stored "
+                                                       "result is taken")
     assert len(sender.wanted) == 1
 
 
@@ -301,7 +325,7 @@ def test_an_outage_of_two_minutes_at_each_step_ends_nothing(step, outage):
     store.objects[order_run.START_OBJECT] = vector()["object"].encode()
     assert ticks(run, clock, 60) is None
     assert [key for key, *rest in sender.wanted] == ["start:7"]
-    store.objects[order_run.CALL_OBJECT] = b"v3:7:0:0"
+    finished(store)
     assert run.tick().kind == order_run.CALL
 
 

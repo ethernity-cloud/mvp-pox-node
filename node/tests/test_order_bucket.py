@@ -16,6 +16,7 @@ is the agent's SwiftStreamService over a stand-in of the MinIO client, whose
 restarts of the store answer False (the store past the restarts' cap), and
 whose enclave environment's start writes what the enclaves would write. What
 these tests show is the same on Windows and on POSIX."""
+import hashlib
 import importlib.util
 import logging
 from pathlib import Path
@@ -30,6 +31,7 @@ from web3 import Web3
 import order_run
 import swift_stream_service
 import utils
+from models import OrderStatus
 from test_order_run import CHALLENGE_TEXT, ORDER, TRUSTEDZONE, order_node, run
 
 NODE = Path(__file__).resolve().parents[1]
@@ -49,6 +51,11 @@ NOT_PREPARED = (f"Order {ORDER}: Task execution failed, the object store did not
 
 def failed(why):
     return f"Order {ORDER}: Task execution failed, {why}"
+
+
+def missing(why):
+    """The line of a run whose object was not taken by the end of its wait."""
+    return failed(f"{why} by the end of the wait for it, 300 s before the order's result deadline")
 
 
 @pytest.fixture(scope="module")
@@ -217,25 +224,48 @@ def signed_transaction(order_id, to=POX, function="_addResultToOrder", args=None
     return Web3.to_hex(signed.raw_transaction)
 
 
-def written_by_the_enclave(order_id=ORDER, transaction=None):
+def written_by_the_enclave(order_id=ORDER, transaction=None, result=None):
     """What the enclaves write into the order's bucket at the end of a run:
-    result.txt, transaction.txt and, last, transaction.call, this order's
-    by default."""
-    return {"result.txt": f"the result of order {order_id}".encode(),
+    result.txt (`result`, a text of this order by default), transaction.txt
+    and, last, transaction.call of the grammar, whose pointer is result.txt's
+    (kind 2, its SHA-256), this order's by default."""
+    result = f"the result of order {order_id}".encode() if result is None else result
+    zero = "0x" + "00" * 32
+    return {"result.txt": result,
             "transaction.txt": (transaction if transaction is not None else signed_transaction(order_id)).encode(),
-            "transaction.call": f"v3:{order_id}:0:0".encode()}
+            "transaction.call": f"v3:{order_id}:0:0:{zero}:{zero}:2:{hashlib.sha256(result).hexdigest()}".encode()}
 
 
-def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None):
+def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None, wait_over=False):
     """(node, events, results): test_order_run's order_node whose object
     store is store_over(`client`) and whose environment's start writes the
     objects `enclave` ({name: bytes}) into the order's bucket, as the
     enclaves would, and returns, and whose look at the trustedzone's
     container answers that it runs; the waits and the reads of the
-    enclave's objects then run as the agent runs them."""
+    enclave's objects then run as the agent runs them, the ticks and the
+    reads of the chain with no pause between. Where `wait_over`, the order
+    was placed two hours before (its hours one), so that the wait for the
+    enclave's objects is over at the run's first tick, which reads each once.
+    A closing the run asks of the queue makes the chain hold the order
+    CLOSED."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     node.swift_stream_service = store_over(client)
     node._EtnyPoXNode__trustedzone_look = lambda: order_run.Trustedzone(True, False)
+    monkeypatch.setattr(order_run, "TICK_SECONDS", 0)
+    monkeypatch.setattr(order_run, "READ_SECONDS", 0)
+    chain = node._EtnyPoXNode__etny
+    if wait_over:
+        chain.placed_ago = 7200
+    sender = node._EtnyPoXNode__sender
+    want = sender.want
+
+    def closing(key, call, kind, test, **kwargs):
+        status = want(key, call, kind, test, **kwargs)
+        if key.startswith("close:"):
+            chain.status = OrderStatus.CLOSED
+        return status
+
+    sender.want = closing
 
     def start(tree, compose, deadline, trustedzones=()):
         events.append(("start", tree))
@@ -357,7 +387,7 @@ NOT_OWN = [
     (lambda: signed_transaction(ORDER, function="_getOrder", args=[ORDER]),
      "its transaction.txt does not call _addResultToOrder in the strict form of its calldata"),
     (lambda: "not a transaction",
-     "its transaction.txt is not the lower-case hex of a transaction, with or without 0x and with nothing around it"),
+     "its transaction.txt is not 0x and the lower-case hex of a transaction, with nothing around it"),
 ]
 
 
@@ -377,19 +407,19 @@ def test_a_transaction_txt_the_rule_refuses_closes_the_order(
 def test_a_transaction_txt_of_bytes_that_are_no_text_closes_the_order(agent, monkeypatch, tmp_path):
     client = Client()
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client,
-                                        enclave={"result.txt": b"r", "transaction.txt": b"\xff\xfe",
-                                                 "transaction.call": b"v3:41:0:0"})
+                                        enclave={**written_by_the_enclave(), "transaction.txt": b"\xff\xfe"})
     run(node)
-    assert results == [(ORDER, failed("its transaction.txt is not the lower-case hex of a transaction, with or "
-                                      "without 0x and with nothing around it"))]
+    assert results == [(ORDER, failed("its transaction.txt is not 0x and the lower-case hex of a transaction, with "
+                                      "nothing around it"))]
 
 
-def test_a_transaction_txt_the_store_does_not_answer_closes_the_order(agent, monkeypatch, tmp_path):
+def test_a_transaction_txt_the_store_does_not_answer_by_the_end_of_the_wait_closes_the_order(
+        agent, monkeypatch, tmp_path):
     client = Client()
     client.failing[("get_object", "transaction.txt")] = RuntimeError("the store's connection ended")
-    node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
+    node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, wait_over=True)
     run(node)
-    assert results == [(ORDER, failed("its transaction.txt was not read"))]
+    assert results == [(ORDER, missing("its transaction.txt was not read"))]
 
 
 def test_the_buckets_removal_removes_every_object_listed_recursively_and_reads_the_bucket_back():

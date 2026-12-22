@@ -2785,17 +2785,13 @@ CAPABILITY_TIME_OBJECT_MAX_BYTES = 1024
 
 # An order's transaction.txt, read by the strict rule of result_transaction:
 # the transaction of a stored result `v3:0x<hex>:<cid>` is at most 4096
-# bytes, a chosen value.
+# bytes (result-fields.json storedGrammar.maxTransactionBytes).
 RESULT_TRANSACTION_MAX_BYTES = 4096
 # The most bytes of transaction.txt the agent reads: the transaction's bytes
-# as hex, with 0x.
+# as hex, with 0x (agent-objects.json result.transaction.agentBound).
 TRANSACTION_TEXT_MAX_BYTES = 2 + 2 * RESULT_TRANSACTION_MAX_BYTES
-# The digits of the two texts the released trustedzones write into
-# transaction.txt, with no line end and nothing around them: lower-case hex
-# with 0x (etny-pynithy master trustedzone.py.tmpl, `b'0x' + hexlify(raw)`;
-# etny-nodenithy main and tag pox-1.0-mainnet trustedzone.js.tmpl, ethers'
-# signTransaction) and lower-case hex alone (etny-pynithy tag
-# pox-1.0-mainnet, `hexlify(raw)`).
+# The digits of transaction.txt after its 0x: lower-case hex, with no line
+# end and nothing around them (agent-objects.json result.transaction).
 TRANSACTION_DIGITS = re.compile(rb'[0-9a-f]*')
 # The selector of _addResultToOrder(uint256,string), the call the
 # trustedzones sign an order's result with.
@@ -2807,7 +2803,7 @@ SECP256K1_HALF_ORDER = SECP256K1_ORDER // 2
 # result_transaction applies them; each text follows "its transaction.txt"
 # and holds no ':'.
 RESULT_TRANSACTION_REFUSALS = {
-    'text': "is not the lower-case hex of a transaction, with or without 0x and with nothing around it",
+    'text': "is not 0x and the lower-case hex of a transaction, with nothing around it",
     'length': f"holds a transaction of more than {RESULT_TRANSACTION_MAX_BYTES} bytes",
     'rlp': "is not one canonical RLP list of nine items",
     'width': "holds a to, v, r or s out of its width",
@@ -2895,7 +2891,7 @@ def _result_call(data):
 
 def result_transaction(text, order_id, pox_address, chain_id):
     """(ResultTransaction, None) where the bytes `text` of an order's
-    transaction.txt are taken for order `order_id`: one of the two texts of
+    transaction.txt are taken for order `order_id`: 0x and the digits of
     TRANSACTION_DIGITS, of at
     most RESULT_TRANSACTION_MAX_BYTES bytes of transaction; one canonical
     RLP list of nine items that are no lists; `to` empty or of 20 bytes, v
@@ -2911,7 +2907,9 @@ def result_transaction(text, order_id, pox_address, chain_id):
     from eth_keys import keys
     from eth_utils import keccak
 
-    digits = text[2:] if text.startswith(b'0x') else text
+    if not text.startswith(b'0x'):
+        return None, 'text'
+    digits = text[2:]
     if not digits or len(digits) % 2:
         return None, 'text'
     if len(digits) // 2 > RESULT_TRANSACTION_MAX_BYTES:

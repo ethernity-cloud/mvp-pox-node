@@ -8,10 +8,11 @@ reader prints nothing. read_object reads an object's size before its body,
 asks for no body past its bound, reads the body in pieces of at most
 OBJECT_READ_BYTES and ends at the first piece past the bound, and removes
 what it wrote of a read that did not end whole. An order's run takes the
-checked transaction, ends as one whose enclave delivered no result where
-transaction.txt or result.txt is longer than its bound or not read, reads
-transaction.txt once and copies result.txt as bytes, whatever its result's
-task code. Driven on EtnyPoXNode objects built without __init__ (the
+checked transaction, closes the order where the strict reading refuses
+transaction.txt (read once), takes transaction.txt or result.txt longer
+than its bound or not read as one not there, which closes the order at the
+end of the wait, and copies result.txt as bytes, whatever its result's task
+code. Driven on EtnyPoXNode objects built without __init__ (the
 harnesses of test_order_run and test_order_bucket); the same on Windows and
 on POSIX."""
 import importlib.util
@@ -24,7 +25,8 @@ import pytest
 
 import swift_stream_service
 import utils
-from test_order_bucket import (BUCKET, Client, bucket_node, failed, signed_transaction, store_over, taken,
+from litvm_spec import spec_json
+from test_order_bucket import (BUCKET, Client, bucket_node, failed, missing, signed_transaction, store_over, taken,
                                written_by_the_enclave)
 from test_order_run import ORDER, run
 
@@ -76,10 +78,13 @@ def test_every_rule_refuses_a_case_and_no_text_holds_a_colon():
 
 
 def test_a_case_stands_at_the_bound_and_one_past_it():
-    assert utils.RESULT_TRANSACTION_MAX_BYTES == 4096
-    assert utils.TRANSACTION_TEXT_MAX_BYTES == 8194
+    assert utils.RESULT_TRANSACTION_MAX_BYTES == 4096 == spec_json("result-fields.json")["storedGrammar"][
+        "maxTransactionBytes"]
+    assert utils.TRANSACTION_TEXT_MAX_BYTES == 8194 == spec_json("agent-objects.json")["result"]["transaction"][
+        "agentBound"]
     assert len(transaction_hex("at-the-bound")) == 2 * 4096
-    assert {c["rule"] for c in TABLE["cases"] if "{at-the-bound}00" in c["text"]} == {"length"}
+    assert {c["rule"] for c in TABLE["cases"] if c["text"] == "0x{at-the-bound}00"} == {"length"}
+    assert {c["rule"] for c in TABLE["cases"] if not c["text"].startswith("0x")} == {"text"}
 
 
 def test_the_chain_of_a_signature_is_0_or_the_networks():
@@ -158,33 +163,33 @@ def test_an_object_not_there_is_not_read():
     assert store_over(Client({BUCKET: {}})).read_object(BUCKET, "o", 10) == (False, "is not in the bucket")
 
 
-def test_the_pynithy_text_without_0x_is_taken_and_transaction_txt_is_read_once(agent, monkeypatch, tmp_path):
+def test_a_text_without_0x_closes_the_order_and_transaction_txt_is_read_once(agent, monkeypatch, tmp_path):
     text = signed_transaction(ORDER)
     client = Client()
     enclave = written_by_the_enclave(transaction=text[2:])
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, enclave=enclave)
     run(node)
-    assert taken(node, results, enclave)
+    assert results == [(ORDER, failed("its transaction.txt " + utils.RESULT_TRANSACTION_REFUSALS["text"]))]
     assert [c for c in client.calls if c[2] == "transaction.txt" and c[0] == "get_object"] == [
         ("get_object", BUCKET, "transaction.txt")]
 
 
-def test_a_transaction_txt_past_its_bound_is_not_asked_for_and_closes_the_order(agent, monkeypatch, tmp_path):
+def test_a_transaction_txt_past_its_bound_is_not_asked_for_and_is_one_not_there(agent, monkeypatch, tmp_path):
     client = Client()
     enclave = written_by_the_enclave(transaction="0x" + "00" * 4097)
-    node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, enclave=enclave)
+    node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, enclave=enclave, wait_over=True)
     run(node)
-    assert results == [(ORDER, failed("its transaction.txt holds 8196 bytes, more than 8194"))]
+    assert results == [(ORDER, missing("its transaction.txt was not taken (holds 8196 bytes, more than 8194)"))]
     assert ("get_object", BUCKET, "transaction.txt") not in client.calls
 
 
-def test_a_result_txt_past_its_bound_closes_the_order_and_leaves_no_file(agent, monkeypatch, tmp_path):
+def test_a_result_txt_past_file_max_bytes_is_one_not_there_and_leaves_no_file(agent, monkeypatch, tmp_path):
     monkeypatch.setattr(agent, "ORDER_DATA_MAX_BYTES", 8)
     client = Client()
-    node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
+    node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, wait_over=True)
     run(node)
-    assert results == [(ORDER, failed(f"its result.txt holds {len(written_by_the_enclave()['result.txt'])} bytes, "
-                                      f"more than 8"))]
+    assert results == [(ORDER, missing(f"its result.txt was not taken (holds "
+                                       f"{len(written_by_the_enclave()['result.txt'])} bytes, more than 8)"))]
     assert not (Path(node.order_folder) / "result.txt").exists()
 
 
@@ -199,7 +204,7 @@ def test_the_intakes_setting_bounds_no_result_txt(agent, monkeypatch, tmp_path):
 
 
 def test_a_result_txt_of_any_bytes_is_copied_as_its_bytes(agent, monkeypatch, tmp_path):
-    enclave = {**written_by_the_enclave(), "result.txt": b"\xff\xfe not UTF-8"}
+    enclave = written_by_the_enclave(result=b"\xff\xfe not UTF-8")
     client = Client()
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, enclave=enclave)
     run(node)
@@ -209,9 +214,16 @@ def test_a_result_txt_of_any_bytes_is_copied_as_its_bytes(agent, monkeypatch, tm
 @pytest.mark.parametrize("code", ["x", "", "-1", "9" * 3000, "+3", "٣"],
                          ids=["a letter", "empty", "a sign", "3000 digits", "a plus", "an Arabic-Indic digit"])
 def test_a_task_code_that_is_no_output_rows_code_raises_nothing(agent, monkeypatch, tmp_path, code):
+    """Whatever field 1 holds the result is taken; one whose stored result
+    passes the PoX's 2,768 bytes (3,000 digits) closes the order."""
     text = signed_transaction(ORDER, args=[ORDER, f"v4:{code}:{ORDER}:challenge"])
     client = Client()
     enclave = written_by_the_enclave(transaction=text)
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, enclave=enclave)
     run(node)
-    assert taken(node, results, enclave)
+    stored = f"v3:{text}:{utils.unixfs_cid(enclave['result.txt'])}"
+    if len(stored) <= 2768:
+        assert taken(node, results, enclave)
+    else:
+        assert results == [(ORDER, failed(f"its stored result holds {len(stored)} bytes, more than the 2768 the PoX "
+                                          f"takes"))]

@@ -117,7 +117,8 @@ class Chain:
     strings are those of METADATA (places 1 to 4) and duration one hour, as
     the handle reads it (__etny) and as its PoxClient does (__pox_client):
     the strings at the newest block, 1000; the order approved APPROVED_AGO
-    seconds before the newest block's time, its start time-out
+    seconds before the newest block's time and placed `placed_ago` seconds
+    before it, its start time-out
     START_TIMEOUT, no start recorded, no gas price cap, a plain task; its
     calls bound under the PoX's ABI (functions) and its newest block with no
     base fee (w3)."""
@@ -125,14 +126,18 @@ class Chain:
     functions = Web3().eth.contract(abi=json.loads((NODE / "docker" / "pox.abi").read_text())).functions
     w3 = SimpleNamespace(eth=SimpleNamespace(get_block=lambda tag: {}), to_checksum_address=Web3.to_checksum_address)
     status = OrderStatus.PROCESSING
+    # The seconds before the clock's time the order was placed.
+    placed_ago = APPROVED_AGO
 
     def caller(self, **kwargs):
         return self
 
     def view(self, name, *args, block):
         assert args in ((ORDER,), (DO_REQUEST,)) and block == 1000
-        if name in ("orderApprovedAt", "orderPlacedAt"):
+        if name == "orderApprovedAt":
             return int(time.time()) - APPROVED_AGO
+        if name == "orderPlacedAt":
+            return int(time.time()) - self.placed_ago
         if name == "orderDeclared":
             return SimpleNamespace(commits=0, newKeys=0, startTimeoutSeconds=START_TIMEOUT)
         return {"_getOrder": SimpleNamespace(status=self.status, doRequest=DO_REQUEST), "orderTerminatedAt": 0,

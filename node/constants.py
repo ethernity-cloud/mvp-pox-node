@@ -27,11 +27,10 @@ ORDER_FETCH_SECONDS = 3600
 # fetched) are held to it, and an order or a test whose tree passes it is
 # refused. 2 GiB, a chosen value. No setting changes it.
 ORDER_TREE_MAX_BYTES = 2_147_483_648
-# The most bytes of each of a PoX 2.0 order's result.txt and its
-# predecessor's inputs (etny-node.py __object_bound), and of each of its
-# code and its input where no parameter set is in force at its approval
-# (etny-node.py __file_max_bytes). 100 MiB, a chosen value. No setting
-# changes it.
+# The most bytes of each of a PoX 2.0 order's predecessor's inputs
+# (etny-node.py __object_bound), and of each of its code, its input and its
+# result.txt where no parameter set is in force at its approval (etny-node.py
+# __file_max_bytes). 100 MiB, a chosen value. No setting changes it.
 ORDER_DATA_MAX_BYTES = 104_857_600
 # The longest benchmark run (t1 - t0) a capability record may carry: the
 # validators cancel a request above it (ethernity-cas capability.rs

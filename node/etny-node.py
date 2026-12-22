@@ -23,7 +23,7 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, wallet_covers, block_ranges, retry, pinned_within, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
+from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, wallet_covers, block_ranges, retry, pinned_within, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside, file_gives_cid
 from utils import container_look, trustedzone_refused, CollectionHold
 import scone_image
@@ -2725,32 +2725,21 @@ class EtnyPoXNode:
         run = order_run.Run(order_id, bucket_name, start_deadline, order_end,
                             order_run.OrderChain(self.__pox_client, self.__etny, self.__pricing, self.__network_config,
                                                  order_id, order.do_req),
-                            lambda name, bound: self.swift_stream_service.read_object(bucket_name, name, bound),
+                            lambda name, bound, path=None: self.swift_stream_service.read_object(bucket_name, name,
+                                                                                                 bound, path),
                             containers, self.__sender, self.__params_in_force(), logger,
                             heartbeat=None if self.__matching is None else lambda: self.__matching_tick(in_order=True),
-                            peers=self.__dial_validators)
+                            peers=self.__dial_validators, result_path=os.path.join(self.order_folder, 'result.txt'),
+                            file_max_bytes=self.__file_max_bytes(approved_at))
         end = run.tick()
         while end is None:
             time.sleep(order_run.TICK_SECONDS)
             end = run.tick()
 
-        # At transaction.call, transaction.txt is read up to
-        # TRANSACTION_TEXT_MAX_BYTES, its size before its body, and taken by
-        # utils.result_transaction for this order, this network's PoX and
-        # chain; result.txt is copied into the order's folder in pieces of
-        # the store's reads, at most __object_bound() bytes. One not taken or
-        # not read ends the run as one whose enclave delivered no result, its
-        # text naming the rule, at ERROR; a run whose objects are read ends at
-        # INFO, an order the chain holds CLOSED or CANCELED at WARNING.
+        # A run whose stored result is taken ends at INFO, an order the
+        # chain holds CLOSED or CANCELED at WARNING.
         if end.kind == order_run.CALL:
-            _, refusal = self.__order_transaction(bucket_name, order_id)
-            if refusal is None:
-                refusal = self.__order_result_copy(bucket_name, os.path.join(self.order_folder, 'result.txt'))
-            if refusal is None:
-                logger.info(f"Order {order_id}: the enclave finished the execution; its transaction.txt and "
-                            f"result.txt are read")
-            else:
-                logger.error(f"Order {order_id}: Task execution failed, {refusal}")
+            logger.info(end.text)
         else:
             logger.warning(end.text)
         self.__enclave_environment_down()
@@ -2938,9 +2927,7 @@ class EtnyPoXNode:
         return ORDER_DATA_MAX_BYTES if params is None else int(params.fileMaxBytes)
 
     def __object_bound(self):
-        """The bound in bytes of each of an order's objects that is no
-        challenge, compose or image tree (its result.txt and a predecessor's
-        input): ORDER_DATA_MAX_BYTES."""
+        """The bound in bytes of a predecessor's input: ORDER_DATA_MAX_BYTES."""
         return ORDER_DATA_MAX_BYTES
 
     @staticmethod
@@ -3747,37 +3734,6 @@ class EtnyPoXNode:
         except Exception as e:
             self.logger.debug(f"{name} of {bucket_name} was not read ({e})")
             return False, "was not read"
-
-    def __order_transaction(self, bucket_name, order_id):
-        """(utils.ResultTransaction, None) of the order's transaction.txt in
-        `bucket_name`, read up to TRANSACTION_TEXT_MAX_BYTES
-        (__bucket_object) and taken by utils.result_transaction for this
-        order, this network's PoX and chain; (None, why) otherwise, a text
-        with no ':' that quotes nothing of the object."""
-        read, text = self.__bucket_object(bucket_name, 'transaction.txt', TRANSACTION_TEXT_MAX_BYTES)
-        if not read:
-            return None, f"its transaction.txt {text}"
-        transaction, rule = result_transaction(text, order_id, self.__network_config.contract_address,
-                                               self.__network_config.chain_id)
-        if transaction is None:
-            return None, f"its transaction.txt {RESULT_TRANSACTION_REFUSALS[rule]}"
-        return transaction, None
-
-    def __order_result_copy(self, bucket_name, result_path):
-        """None once the order's result.txt in `bucket_name` is copied to
-        `result_path` (SwiftStreamService.read_object, in pieces, at most
-        __object_bound() bytes: ORDER_DATA_MAX_BYTES on a PoX 2.0 network);
-        otherwise why, a text with no ':', and nothing left at
-        `result_path`."""
-        try:
-            read, why = self.swift_stream_service.read_object(bucket_name, 'result.txt', self.__object_bound(),
-                                                              result_path)
-        except Exception as e:
-            self.logger.debug(f"result.txt not read ({e})")
-            if os.path.exists(result_path):
-                os.remove(result_path)
-            read, why = False, "was not read"
-        return None if read else f"its result.txt {why}"
 
     def __await_funding(self, order_id, transaction, until):
         """Waits, RESULT_FUNDING_RETRY_SECONDS at a time, until this node's

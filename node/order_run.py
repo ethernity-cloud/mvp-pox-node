@@ -1,8 +1,8 @@
 """The run of one order once its enclaves are up: Run, its state as data,
 its step one tick every TICK_SECONDS; and the node's own closing of an
 order before its start (close_order, Run.close). pox-smart-contract-litvm
-spec/agent-objects.json `start`, `bounds` and `result.notPosted`,
-spec/handover.json `start`.
+spec/agent-objects.json `start`, `bounds`, `result` and
+`result.notPosted`, spec/handover.json `start`.
 
 A tick looks at what each step needs, each read with its own try: a read
 that gives no answer is no answer, and the step is looked at again at the
@@ -15,10 +15,20 @@ sessionOf every READ_SECONDS; the heartbeat every BEAT_SECONDS; the
 validators' IPFS nodes every PEERS_SECONDS. The wait for transaction.call
 is one: it ends WAIT_BEFORE_DEADLINE_SECONDS before the order's result
 deadline (result_deadline), counted by the newest header's time at each read
-of the chain, so that a termination read meanwhile moves it. These ends
-alone leave the run: transaction.call in the bucket, the end of the wait for
-it, after which the node closes the order, and the order CLOSED or CANCELED
-on the chain. Until transaction.call is read, the trustedzone's container is
+of the chain, so that a termination read meanwhile moves it.
+transaction.call is read within CALL_BOUND bytes by its grammar and its
+order (call_object); after it transaction.txt within TRANSACTION_BOUND
+bytes by the strict reading (utils.result_transaction) and, where the call
+names a pointer, result.txt into a file within the order's fileMaxBytes,
+whose bytes give that pointer (pointer_cid), each read again at every tick
+until the wait ends where it is not there or its bytes do not give the
+pointer; the stored result is v3: and the transaction, with a colon and the
+pointer's CID where there is one (stored_result), at most STORED_MAX_BYTES.
+These ends alone leave the run: the stored result taken, the end of the wait
+for the objects, after which the node closes the order, and the order CLOSED
+or CANCELED on the chain. A call outside its grammar or of another order, and
+a transaction.txt the strict reading refuses, close the order at once.
+Until transaction.call is read, the trustedzone's container is
 looked at every CONTAINER_SECONDS: a trustedzone the CAS refused is started
 again for the registry's next member while the start window lasts and no
 start object is read; a trustedzone that does not run once the window has
@@ -31,6 +41,8 @@ _addResultToOrderV2 with the cover sessionOf answers, zeros with no start
 (cover_of), asked of the queue under close:<order> while the order is
 PROCESSING; a run that closes ends once the chain holds the order CLOSED or
 CANCELED."""
+import base64
+import os
 import re
 import time
 from collections import namedtuple
@@ -38,6 +50,7 @@ from collections import namedtuple
 import sends
 from gas_ledger import capped_fee_fields, gas_wait_active
 from pox_client import ReadEnd
+from utils import RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, result_transaction, unixfs_file_cid
 
 TICK_SECONDS = 5
 CONTAINER_SECONDS = 10
@@ -46,15 +59,33 @@ BEAT_SECONDS = 60
 PEERS_SECONDS = 60
 # The objects the run reads and the most bytes it reads of each
 # (agent-objects.json bounds: session.wallet.proof 1,024, transaction.call
-# 256): an object above its bound is one not there.
+# 256, transaction.txt 8,194; result.txt the order's fileMaxBytes): an object
+# above its bound is one not there.
 START_OBJECT = 'session.wallet.proof'
 START_BOUND = 1024
 CALL_OBJECT = 'transaction.call'
 CALL_BOUND = 256
+TRANSACTION_OBJECT = 'transaction.txt'
+TRANSACTION_BOUND = TRANSACTION_TEXT_MAX_BYTES
+RESULT_OBJECT = 'result.txt'
 # The start object's grammar (agent-objects.json start.grammar): "v1:", the
 # order as a plain decimal of at most 20 digits, the task wallet as 0x and 40
 # lower-case hex digits, and 1 to 256 bytes of attestation in lower-case hex.
 START_GRAMMAR = re.compile(rb'v1:(0|[1-9][0-9]{0,19}):(0x[0-9a-f]{40}):((?:[0-9a-f]{2}){1,256})')
+# transaction.call's grammar (agent-objects.json result.call.grammar): "v3:",
+# the order, the outputs and the inputs as plain decimals, the output and the
+# input heads as 0x and 64 lower-case hex digits, the kind 0, 2 or 3 and the
+# digest as 64 lower-case hex digits; outputs and inputs at most COUNT_MAX,
+# and the kind 0 with a digest of zeros alone (no result.txt stored).
+CALL_GRAMMAR = re.compile(rb'v3:(0|[1-9][0-9]{0,19}):(0|[1-9][0-9]{0,9}):(0|[1-9][0-9]{0,9}):0x([0-9a-f]{64})'
+                          rb':0x([0-9a-f]{64}):([023]):([0-9a-f]{64})')
+COUNT_MAX = 4294967295
+# The codecs of a pointer's kinds (session-rows.json pointerKinds: 2 a CIDv1
+# of codec raw, 3 a CIDv1 of codec dag-pb, each of a sha2-256 digest).
+POINTER_CODECS = {2: 0x55, 3: 0x70}
+# Field 1 of a result string, the task code, where it is a run of 1 to 20
+# digits (result-fields.json storedGrammar.statuses.decoded), for the log.
+TASK_CODE = re.compile(r'[^:]*:([0-9]{1,20}):')
 # The most bytes of a stored result the PoX takes (result-fields.json
 # storedGrammar.pox.maxStoredBytes), which bound the node's own text.
 STORED_MAX_BYTES = 2768
@@ -73,12 +104,16 @@ CLOSED = 2
 CANCELED = 3
 STATUS_NAMES = {0: 'OPEN', PROCESSING: 'PROCESSING', CLOSED: 'CLOSED', CANCELED: 'CANCELED'}
 
-# How a run ended: `kind` one of CALL (transaction.call in the bucket),
-# CLOSED_BY_CHAIN (the order CLOSED or CANCELED on the chain); `text` its
-# line.
+# How a run ended: `kind` one of CALL (the stored result taken from the
+# enclave's objects), CLOSED_BY_CHAIN (the order CLOSED or CANCELED on the
+# chain); `text` its line.
 End = namedtuple('End', 'kind text')
 CALL = 'call'
 CLOSED_BY_CHAIN = 'closed'
+# transaction.call as read: the cover (outputs, inputs, outputHead,
+# inputHead, the heads as bytes) and the pointer of result.txt (kind, digest
+# as bytes; 0 and zeros for none).
+Call = namedtuple('Call', 'outputs inputs outputHead inputHead kind digest')
 # What a look at the trustedzone's container answers: whether it runs, and
 # whether the CAS refused it (utils.trustedzone_refused).
 Trustedzone = namedtuple('Trustedzone', 'running refused')
@@ -96,6 +131,42 @@ def start_object(data, order_id):
     if int(found.group(1)) != int(order_id):
         return None, None, 'order'
     return found.group(2).decode(), '0x' + found.group(3).decode(), None
+
+
+def call_object(data, order_id):
+    """(Call, None) of transaction.call `data` (bytes) of the order
+    `order_id`; (None, why) otherwise, `why` 'grammar' for bytes outside the
+    grammar (CALL_GRAMMAR, COUNT_MAX, a kind and a digest that do not go
+    together) and 'order' for an object of another order (agent-objects.json
+    vectors.result.calls and refused)."""
+    found = CALL_GRAMMAR.fullmatch(data)
+    if found is None:
+        return None, 'grammar'
+    outputs, inputs, kind = int(found.group(2)), int(found.group(3)), int(found.group(6))
+    digest = bytes.fromhex(found.group(7).decode())
+    if outputs > COUNT_MAX or inputs > COUNT_MAX or (kind == 0) != (digest == ZERO_HEAD):
+        return None, 'grammar'
+    if int(found.group(1)) != int(order_id):
+        return None, 'order'
+    return Call(outputs, inputs, bytes.fromhex(found.group(4).decode()), bytes.fromhex(found.group(5).decode()),
+                kind, digest), None
+
+
+def pointer_cid(kind, digest):
+    """The CID of the pointer `kind` (2 or 3) and `digest` (32 bytes) in its
+    canonical spelling: b and the lower-case base32 of the CIDv1 of the
+    kind's codec (POINTER_CODECS) and sha2-256, with no padding
+    (output-seal.json pointer, session-rows.json pointerKinds)."""
+    raw = bytes([0x01, POINTER_CODECS[kind], 0x12, 0x20]) + bytes(digest)
+    return 'b' + base64.b32encode(raw).decode('ascii').lower().rstrip('=')
+
+
+def stored_result(transaction_text, cid):
+    """The stored result of the transaction's text `transaction_text` (0x
+    and its hex) and the CID `cid` of result.txt (None for none): v3:, the
+    text, and a colon and the CID where there is one (agent-objects.json
+    result.stored)."""
+    return f"v3:{transaction_text}" + (f":{cid}" if cid else '')
 
 
 def close_text(text):
@@ -186,8 +257,14 @@ class OrderChain:
         return self.pox.functions.start(self.order_id, self.client.w3.to_checksum_address(wallet),
                                         bytes.fromhex(attestation[2:]))
 
-    def close_call(self, text, cover):
+    def result_call(self, text, cover):
         return self.pox.functions._addResultToOrderV2(self.order_id, text, cover)
+
+    def transaction(self, text):
+        """(utils.ResultTransaction, rule) of transaction.txt `text` (bytes)
+        by the strict reading for the order, the network's PoX and chain
+        (utils.result_transaction)."""
+        return result_transaction(text, self.order_id, self.network.contract_address, self.network.chain_id)
 
 
 class Run:
@@ -196,9 +273,12 @@ class Run:
     `order_end` is the order's end by the chain's time (orderPlacedAt plus
     the hours), from which the wait for transaction.call ends (wait_end, the
     clock's value, set at each read of the chain; None until the first).
-    `chain` its OrderChain, `store(name, max_bytes)` a read of the bucket's
-    object, (True, bytes) or (False, why), raising where the store gives no
-    answer; `containers` with trustedzone() (a Trustedzone, raising where
+    `chain` its OrderChain, `store(name, max_bytes, path=None)` a read of the
+    bucket's object, (True, bytes) or, written to the file `path`, (True, its
+    count of bytes), or (False, why), raising where the store gives no
+    answer; `result_path` the file result.txt is read into, within
+    `file_max_bytes` (fileMaxBytes of the parameter set in force at the
+    order's approval); `containers` with trustedzone() (a Trustedzone, raising where
     docker gives no answer), restart() (the trustedzone started again for
     the registry's next member, whether it was) and names_cas (whether the
     order's compose names a CAS); `sender` the wallet's queue
@@ -206,13 +286,19 @@ class Run:
     `heartbeat()` the heartbeat's tick; `peers()` the look at the
     validators' IPFS nodes; `clock` time.monotonic in the agent.
     `state` is the run's data: the order, its bucket, the start object read,
-    the restarts for the next member, the node's own closing asked (its
-    result) and the end."""
+    the restarts for the next member, transaction.call read (its cover as
+    [outputs, inputs, outputHead, inputHead], the heads as 0x and hex, and
+    its pointer's kind and digest), the stored result taken (its text, the
+    CID of result.txt or None, and the task code its result string names, or
+    None), the node's own closing asked (its result) and the end."""
 
     def __init__(self, order_id, bucket, deadline, order_end, chain, store, containers, sender, params, logger,
-                 heartbeat=None, peers=None, clock=time.monotonic, state=None):
+                 heartbeat=None, peers=None, clock=time.monotonic, state=None, result_path=None,
+                 file_max_bytes=None):
         self.chain = chain
         self.store = store
+        self.result_path = result_path
+        self.file_max_bytes = file_max_bytes
         self.containers = containers
         self.sender = sender
         self.params = params
@@ -225,7 +311,8 @@ class Run:
         self.order_end = order_end
         self.wait_end = None
         self.state = state if state is not None else {
-            'order': int(order_id), 'bucket': bucket, 'start': None, 'restarts': 0, 'closing': None, 'end': None}
+            'order': int(order_id), 'bucket': bucket, 'start': None, 'restarts': 0, 'call': None, 'result': None,
+            'closing': None, 'end': None}
         self.order_id = self.state['order']
         self.facts = None
         self.pricing = None
@@ -236,11 +323,22 @@ class Run:
         self.looked_at = None
         self.beat_at = clock()
         self.said = {}
+        self.missing = None
 
     @property
     def end(self):
         found = self.state['end']
         return None if found is None else End(*found)
+
+    @property
+    def call_cover(self):
+        """The cover transaction.call states, (outputs, inputs, outputHead,
+        inputHead) with the heads as bytes; None before it is read."""
+        call = self.state['call']
+        if call is None:
+            return None
+        outputs, inputs, output_head, input_head = call['cover']
+        return int(outputs), int(inputs), bytes.fromhex(output_head[2:]), bytes.fromhex(input_head[2:])
 
     @property
     def start_key(self):
@@ -256,11 +354,13 @@ class Run:
         closing = self.state['closing'] is not None
         if self.end is None:
             self._read_chain(now)
-        if self.end is None and not closing:
+        if self.end is None and not closing and self.state['call'] is None:
             self._look_store()
-        if self.end is None and not closing and self.state['start'] is not None:
+        if self.end is None and self.state['closing'] is None and self.state['call'] is not None:
+            self._take_objects()
+        if self.end is None and self.state['closing'] is None and self.state['start'] is not None:
             self._want_start()
-        if self.end is None and not closing:
+        if self.end is None and self.state['closing'] is None and self.state['call'] is None:
             self._look_trustedzone(now)
         if self.end is None and closing:
             self._want_closing()
@@ -271,10 +371,11 @@ class Run:
                                                              or now - self.peers_at >= PEERS_SECONDS):
             self.peers_at = now
             self.peers()
-        if (self.end is None and self.state['closing'] is None and self.wait_end is not None
-                and now >= self.wait_end):
-            self.close(f"Order {self.order_id}: Task execution failed, no {CALL_OBJECT} was read by the end of the "
-                       f"wait for it, {WAIT_BEFORE_DEADLINE_SECONDS} s before the order's result deadline")
+        if (self.end is None and self.state['closing'] is None and self.state['result'] is None
+                and self.wait_end is not None and now >= self.wait_end):
+            missing = self.missing or f"no {CALL_OBJECT} was read"
+            self.close(f"Order {self.order_id}: Task execution failed, {missing} by the end of the wait for it, "
+                       f"{WAIT_BEFORE_DEADLINE_SECONDS} s before the order's result deadline")
         return self.end
 
     def close(self, text):
@@ -324,13 +425,21 @@ class Run:
     # ----------------------------------------------------------- the store
 
     def _look_store(self):
-        """transaction.call, which ends the run, and, while none was read, the
-        start object, kept once read by its grammar."""
+        """transaction.call, kept once read by its grammar and its order (one
+        outside them closes the order), and, while none was read, the start
+        object, kept once read by its grammar."""
         try:
             found, data = self.store(CALL_OBJECT, CALL_BOUND)
             if found:
-                self._ended(CALL, f"Order {self.order_id}: the enclave wrote its {CALL_OBJECT}")
-                return
+                call, why = call_object(bytes(data), self.order_id)
+                if why is not None:
+                    self.close(f"Order {self.order_id}: Task execution failed, its {CALL_OBJECT} "
+                               f"{'names another order' if why == 'order' else 'is outside its grammar'}")
+                    return
+                self.state['call'] = {'cover': [call.outputs, call.inputs, '0x' + call.outputHead.hex(),
+                                                '0x' + call.inputHead.hex()],
+                                      'kind': call.kind, 'digest': '0x' + call.digest.hex()}
+                self.logger.info(f"Order {self.order_id}: the enclave wrote its {CALL_OBJECT}")
             if self.state['start'] is not None:
                 return
             found, data = self.store(START_OBJECT, START_BOUND)
@@ -347,6 +456,62 @@ class Run:
             return
         self.state['start'] = {'wallet': wallet, 'attestation': attestation}
         self.logger.info(f"Order {self.order_id}: its start object names the task wallet {wallet}")
+
+    def _take_objects(self):
+        """Once transaction.call is read and until the stored result is
+        taken: transaction.txt within TRANSACTION_BOUND by the strict reading
+        (one it refuses closes the order) and, where the call names a
+        pointer, result.txt into result_path within file_max_bytes, whose
+        bytes give the pointer's CID; an object not there, not read or whose
+        bytes give another CID is read again at the next tick until the wait
+        ends (`missing` the reason). The stored result (stored_result) above
+        STORED_MAX_BYTES closes the order; one within it is kept in the
+        state, which ends the run."""
+        call = self.state['call']
+        try:
+            found, data = self.store(TRANSACTION_OBJECT, TRANSACTION_BOUND)
+        except Exception as e:
+            return self._missing(f"its {TRANSACTION_OBJECT} was not read", e)
+        if not found:
+            return self._missing(f"its {TRANSACTION_OBJECT} was not taken ({data})")
+        transaction, rule = self.chain.transaction(bytes(data))
+        if transaction is None:
+            self.close(f"Order {self.order_id}: Task execution failed, its {TRANSACTION_OBJECT} "
+                       f"{RESULT_TRANSACTION_REFUSALS[rule]}")
+            return
+        cid = None
+        if call['kind']:
+            cid = pointer_cid(call['kind'], bytes.fromhex(call['digest'][2:]))
+            try:
+                found, why = self.store(RESULT_OBJECT, self.file_max_bytes, self.result_path)
+            except Exception as e:
+                return self._missing(f"its {RESULT_OBJECT} was not read", e)
+            if not found:
+                return self._missing(f"its {RESULT_OBJECT} was not taken ({why})")
+            if unixfs_file_cid(self.result_path) != cid:
+                os.remove(self.result_path)
+                return self._missing(f"the bytes of its {RESULT_OBJECT} do not give the pointer its {CALL_OBJECT} "
+                                     f"names ({cid})")
+        stored = stored_result(transaction.text, cid)
+        if len(stored.encode()) > STORED_MAX_BYTES:
+            self.close(f"Order {self.order_id}: Task execution failed, its stored result holds "
+                       f"{len(stored.encode())} bytes, more than the {STORED_MAX_BYTES} the PoX takes")
+            return
+        code = TASK_CODE.match(transaction.result)
+        self.state['result'] = {'stored': stored, 'cid': cid, 'code': None if code is None else int(code.group(1))}
+        self.said.pop('objects', None)
+        self.logger.info(f"Order {self.order_id}: the enclave's result is taken (task code "
+                         f"{self.state['result']['code']}, {len(stored.encode())} bytes stored"
+                         f"{f', result.txt {cid}' if cid else ''})")
+        self._ended(CALL, f"Order {self.order_id}: the enclave finished the execution; its stored result is taken")
+
+    def _missing(self, why, detail=None):
+        """`why` an object of the result is read again for, said once while
+        it stands, with `detail` where given, and named at the end of the
+        wait."""
+        self.missing = why
+        self._say('objects', f"Order {self.order_id}: {why}{f' ({detail})' if detail else ''}; it is read again "
+                             f"until the end of the wait")
 
     # ----------------------------------------------------------- the sends
 
@@ -484,7 +649,7 @@ class Run:
                 return int(self.chain.view('orderResultAt', block).at) != 0
             except ReadEnd:
                 return None
-        return self._want(self.close_key, self.chain.close_call(self.state['closing'], cover_of(session)), 'result',
+        return self._want(self.close_key, self.chain.result_call(self.state['closing'], cover_of(session)), 'result',
                           closed)
 
     # ----------------------------------------------------------- inside

@@ -11,9 +11,7 @@ import re
 import order_run
 import sends
 from litvm_spec import spec_json
-from test_order_run_tick import EPOCH, TIME0, ticks, run_on, vector
-
-CALL = b"v3:7:0:0"
+from test_order_run_tick import EPOCH, TIME0, finished, ticks, run_on, vector
 
 
 def started(run, store, sender):
@@ -37,7 +35,7 @@ def test_an_object_written_2900_s_after_the_orders_end_is_read():
     run, chain, store, sender, clock = run_on(order_end=1000)
     started(run, store, sender)
     assert ticks(run, clock, 1000 + 2900) is None and run.state["closing"] is None
-    store.objects[order_run.CALL_OBJECT] = CALL
+    finished(store)
     end = run.tick()
     assert end.kind == order_run.CALL and clock[0] == 3900
     assert [key for key, *rest in sender.wanted if key.startswith("close")] == []
@@ -66,5 +64,5 @@ def test_a_trustedzone_that_exited_ends_nothing_and_the_object_is_read_at_the_ne
         assert ticks(run, clock, 600) is None
     lines = [r.getMessage() for r in caplog.records if "its trustedzone does not run" in r.getMessage()]
     assert len(lines) == 1 and run.state["closing"] is None
-    store.objects[order_run.CALL_OBJECT] = CALL
+    finished(store)
     assert run.tick().kind == order_run.CALL
