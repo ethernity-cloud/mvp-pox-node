@@ -2,7 +2,8 @@
 pox-smart-contract-litvm abi/ at SPEC_COMMIT (tests/litvm_spec.py), and the
 calls and events of the agent are the release's: every function and event
 the sources call or scan, named in CALLS and EVENTS with the file they are
-bound under, is in that file at the signature the agent uses and carries its
+bound under (each view of pox_client.VIEWS among them), is in that file at
+the signature the agent uses and carries its
 selector (an event its topic0) in spec/abi-selectors.json at that commit;
 a scan of the sources finds no call or event that the tables do not name;
 the functions, events and errors of each copied file that abi-selectors.json
@@ -27,6 +28,7 @@ from web3 import Web3
 import cas_resolver
 import config
 import pox20
+import pox_client
 from litvm_spec import SPEC_COMMIT, litvm_checkout, not_held, spec_json
 from utils import ADD_RESULT_SELECTOR, result_transaction
 
@@ -66,6 +68,31 @@ CALLS = {
         "farmApprovalOf(address,address)",
         "payoutAddressOf(address)",
         "setPayoutAddress(address)",
+        # pox_client.VIEWS of the PoX.
+        "recordOf(address)",
+        "offerOf(uint256)",
+        "orderOfDPRequest(uint256)",
+        "ordersOfNode(address)",
+        "orderLinkOf(uint256)",
+        "bondOf(address)",
+        "endTerms()",
+        "balanceOfLedger(address)",
+        "getDORequestStamp(uint256)",
+        "getDORequestBid(uint256)",
+        "doStamp(uint256)",
+        "doFees(uint256)",
+        "getDORequestImages(uint256)",
+        "imageOf(uint256)",
+        "getOrderStatus(uint256)",
+        "sessionOf(uint256)",
+        "orderTerms(uint256)",
+        "orderDeclared(uint256)",
+        "orderReport(uint256)",
+        "orderTerminatedAt(uint256)",
+        "orderResultAt(uint256)",
+        "settlementOutcome(uint256)",
+        "gasTableCount()",
+        "gasTableOf(uint256)",
     ],
     config.image_registry_abi_filepath: [
         "getLatestTrustedZoneImageCertPublicKey(string,string)",
@@ -186,6 +213,13 @@ def test_each_call_and_event_is_in_its_file_and_carries_its_spec_selector(path, 
     value = keccak(text=sig)[:width]
     assert value in selectors(Path(path), kind), f"{Path(path).name} lacks {sig}"
     assert spec_values(kind).get(sig) == "0x" + value.hex(), f"abi-selectors.json lacks {sig}"
+
+
+def test_every_view_of_the_client_is_a_call_of_its_contracts_file():
+    files = {"pox": config.abi_filepath, "matching": config.matching_abi_filepath,
+             "broker": config.broker_abi_filepath}
+    for name, contract in pox_client.VIEWS.items():
+        assert any(sig.partition("(")[0] == name for sig in CALLS[files[contract]]), name
 
 
 def test_a_scan_of_the_sources_finds_no_call_the_tables_do_not_name():
