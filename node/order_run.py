@@ -117,6 +117,16 @@ PIN_RETRY_SECONDS = 30
 # The seconds before a session's end from which no gas wait holds its
 # result (session-rows.json times.hardDeadline).
 HARD_DEADLINE_SECONDS = 120
+# The members' window of an order's files (verdict-word.json
+# memberRecords.servedFiles.window): each file is done SEND_SECONDS for each
+# FILE_CHUNK_BYTES or part of them its root states, times the registry's
+# validatorCount() and one, after the later of the count so far and the time
+# of its block; its window ends limitSeconds after.
+FILE_CHUNK_BYTES = 262144
+SEND_SECONDS = 0.5
+# limitSeconds where no parameter set is in force at the order's approval:
+# the most of result-fields.json v6.limits.networks.
+LIMIT_SECONDS_UNSET = 600
 ZERO_WALLET = '0x' + '00' * 20
 ZERO_HEAD = bytes(32)
 # The statuses of an order (_getOrder's status).
@@ -206,6 +216,21 @@ def result_deadline(order_end, terminated_at, epoch_seconds):
     (the pricing's params().epochSeconds)."""
     end = int(order_end) if not terminated_at else min(int(order_end), int(terminated_at))
     return end + int(epoch_seconds)
+
+
+def files_window(files, validators, limit_seconds):
+    """The end, by the chain's time, of the members' window of the last of
+    `files`, [(the time of its block, the bytes its root states)] in their
+    order (an order's rows' objects, then its result's), the latest of
+    their windows: a running count, each file done SEND_SECONDS for each
+    FILE_CHUNK_BYTES or part of them times `validators` and one after the
+    later of the count so far and its block's time, its window ending
+    `limit_seconds` after; None for no file."""
+    done = None
+    for at, size in files:
+        begin = int(at) if done is None else max(done, int(at))
+        done = begin + SEND_SECONDS * -(-int(size) // FILE_CHUNK_BYTES) * (int(validators) + 1)
+    return None if done is None else done + int(limit_seconds)
 
 
 def cover_of(session):

@@ -1,0 +1,174 @@
+"""After the result (etny-node.py __open_file_window, __file_windows_upkeep,
+__maybe_sync_ipfs_peers; order_run.files_window): the members' window of
+the result's file (verdict-word.json memberRecords.servedFiles.window, its
+cases replayed): a running count over the files, each done half a second
+for each 262,144 bytes or part of them times the validators and one after
+the later of the count and its block's time, its window ending limitSeconds
+after. Once the result is posted the enclaves are removed and the task slot
+is free; Kubo's collection stays held, the pin is tried on and the
+validators' IPFS nodes are looked at every 60 s until the window is over;
+one line from half of it on where no validator is connected. The window of
+100 MB and of nothing; the next order begins inside a window. Driven on
+test_order_bucket's agent."""
+import logging
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import order_run
+import utils
+from litvm_spec import spec_json
+from test_order_bucket import Client, bucket_node, taken, written_by_the_enclave
+from test_order_run import ORDER, agent, run
+
+VALIDATOR = "/ip4/192.0.2.1/tcp/4001/p2p/12D3KooW" + "A" * 44
+
+
+def limits():
+    """{network: limitSeconds} of result-fields.json v6.limits.networks."""
+    return {row["network"]: row["limitSeconds"] for row in spec_json("result-fields.json")["v6"]["limits"]["networks"]}
+
+
+def test_the_figures_of_the_window_are_the_specifications():
+    window = spec_json("verdict-word.json")["memberRecords"]["servedFiles"]["window"]
+    assert "half a second for each 262,144 bytes or part of them" in window
+    assert "validatorCount() at the judged block and one" in window and "limitSeconds" in window
+    assert order_run.SEND_SECONDS == 0.5 and order_run.FILE_CHUNK_BYTES == utils.BLOCK_SIZE == spec_json(
+        "output-seal.json")["pointer"]["blockBytes"]
+    assert order_run.LIMIT_SECONDS_UNSET == max(limits().values())
+
+
+def test_the_window_of_each_case_of_the_specification_ends_where_its_file_stops_being_served():
+    cases = [c for c in spec_json("verdict-word.json")["memberRecords"]["servedFiles"]["cases"]
+             if c["held"] is not None and not c["waived"] and c["kind"] is not None
+             and c["bytes"] <= c["fileMaxBytes"] and c["expected"]["reading"] in ("served", "unserved")]
+    assert len(cases) >= 6
+    for case in cases:
+        files = [tuple(before) for before in case["before"]] + [(case["at"], case["bytes"])]
+        end = order_run.files_window(files, case["seats"], limits()[case["network"]])
+        assert (case["held"] <= end) is (case["expected"]["reading"] == "served"), case["name"]
+
+
+def test_the_window_of_100_mb_and_of_nothing():
+    t = 1_800_000_000
+    assert order_run.files_window([(t, 104_857_600)], 9, 600) == t + 0.5 * 400 * 10 + 600
+    assert order_run.files_window([(t, 104_857_601)], 9, 600) == t + 0.5 * 401 * 10 + 600
+    assert order_run.files_window([(t, 0)], 9, 600) == t + 600
+    assert order_run.files_window([], 9, 600) is None
+    assert order_run.files_window([(t, 262_144), (t + 1, 1)], 3, 360) == t + 0.5 * 4 + 0.5 * 4 + 360
+
+
+def posted_node(agent, monkeypatch, tmp_path, enclave=None):
+    node, events, results = bucket_node(agent, monkeypatch, tmp_path, Client(), enclave=enclave)
+    run(node)
+    return node, results
+
+
+def test_a_posted_results_window_holds_the_collection_and_frees_the_slot(agent, monkeypatch, tmp_path):
+    node, results = posted_node(agent, monkeypatch, tmp_path)
+    assert taken(node, results, written_by_the_enclave())
+    window, = node._EtnyPoXNode__file_windows
+    size = len(written_by_the_enclave()["result.txt"])
+    assert (window.order, window.size, window.limit) == (ORDER, size, order_run.LIMIT_SECONDS_UNSET)
+    assert window.end == window.at + 0.5 * 1 * (0 + 1) + order_run.LIMIT_SECONDS_UNSET
+    assert window.cid == utils.unixfs_cid(written_by_the_enclave()["result.txt"])
+    hold, = node.holds
+    assert hold.held
+    assert agent.get_task_running_on() is None and agent.try_acquire_task_slot("bloxberg_testnet")
+    agent.release_task_slot("bloxberg_testnet")
+
+
+def test_a_result_that_names_no_file_holds_nothing(agent, monkeypatch, tmp_path):
+    zero = "0x" + "00" * 32
+    enclave = {**written_by_the_enclave(), "transaction.call": f"v3:{ORDER}:0:0:{zero}:{zero}:0:{'00' * 32}".encode()}
+    node, results = posted_node(agent, monkeypatch, tmp_path, enclave=enclave)
+    posted = [text for key, text, *rest in node._EtnyPoXNode__sender.wanted if key == f"result:{ORDER}"]
+    assert posted == [f"v3:{enclave['transaction.txt'].decode()}"]
+    assert results == [] and node._EtnyPoXNode__file_windows == [] and node.holds == []
+
+
+def window_at(node, at, end, said=False):
+    """An open window of the node's from `at` to `end` (seconds since the
+    epoch), its hold taken and its pin a stand-in."""
+    asks = []
+    hold = utils.CollectionHold()
+    hold.take()
+    window = SimpleNamespace(order=ORDER, at=at, size=1, limit=600, end=end, half=at + (end - at) / 2, hold=hold,
+                             pin=SimpleNamespace(ask=lambda path, cid, now: asks.append(now)), path="r", cid="c",
+                             code=0, said=said)
+    node._EtnyPoXNode__file_windows.append(window)
+    return window, asks
+
+
+@pytest.fixture
+def upkept(agent, monkeypatch, tmp_path):
+    node, results = posted_node(agent, monkeypatch, tmp_path)
+    for window in node._EtnyPoXNode__file_windows:
+        window.hold.give()
+    node._EtnyPoXNode__file_windows.clear()
+    node.storage.connected = lambda peers: set()
+    yield node
+    for window in node._EtnyPoXNode__file_windows:
+        window.hold.give()
+
+
+def test_a_window_holds_the_collection_until_its_end_and_tries_the_pin_on(upkept):
+    now = time.time()
+    window, asks = window_at(upkept, now - 100, now + 1000)
+    upkept._EtnyPoXNode__file_windows_upkeep([VALIDATOR])
+    assert utils.collection_held() and len(asks) == 1 and upkept._EtnyPoXNode__file_windows == [window]
+    window.end = now - 1
+    upkept._EtnyPoXNode__file_windows_upkeep([VALIDATOR])
+    assert upkept._EtnyPoXNode__file_windows == [] and not window.hold.held
+
+
+def test_one_line_from_half_the_window_where_no_validator_is_connected(upkept, caplog):
+    now = time.time()
+    early, _ = window_at(upkept, now - 10, now + 1000)
+    late, _ = window_at(upkept, now - 1000, now + 100)
+    with caplog.at_level(logging.WARNING):
+        upkept._EtnyPoXNode__file_windows_upkeep([VALIDATOR])
+        upkept._EtnyPoXNode__file_windows_upkeep([VALIDATOR])
+    lines = [r.getMessage() for r in caplog.records if "no validator's IPFS node is connected" in r.getMessage()]
+    assert lines == [f"Order {ORDER}: half of the members' window of its result's file has passed and no "
+                     f"validator's IPFS node is connected (1 named)"]
+    assert late.said and not early.said
+    upkept.storage.connected = lambda peers: set(peers)
+    again, _ = window_at(upkept, now - 1000, now + 100)
+    upkept._EtnyPoXNode__file_windows_upkeep([VALIDATOR])
+    assert not again.said
+
+
+def test_the_validators_nodes_are_looked_at_every_60_s_while_a_window_is_open(agent, upkept, monkeypatch):
+    looks = []
+    upkept.storage.reprovide_recent = lambda: looks.append(time.time())
+    upkept.storage.sync_chain_peers = lambda addrs: None
+    monkeypatch.setattr(agent.config, "ipfs_peer_sync_seconds", 300)
+    upkept._EtnyPoXNode__last_ipfs_peer_sync_at = time.time() - 61
+    upkept._EtnyPoXNode__maybe_sync_ipfs_peers()
+    assert looks == []
+    now = time.time()
+    window, asks = window_at(upkept, now - 100, now + 1000)
+    upkept._EtnyPoXNode__maybe_sync_ipfs_peers()
+    assert len(looks) == 1 and len(asks) == 1
+
+
+def test_the_next_order_begins_inside_the_window(agent, monkeypatch, tmp_path):
+    """The first order's window holds Kubo's collection of the process (the
+    agent's own CollectionHold); the task slot is free and the next order
+    is run and posted while it stands."""
+    (tmp_path / "first").mkdir()
+    (tmp_path / "next").mkdir()
+    node, results = posted_node(agent, monkeypatch, tmp_path / "first")
+    monkeypatch.setattr(agent, "CollectionHold", utils.CollectionHold)
+    try:
+        window, = node._EtnyPoXNode__file_windows
+        window.hold = utils.CollectionHold()
+        window.hold.take()
+        assert utils.collection_held() and agent.get_task_running_on() is None
+        second, second_results = posted_node(agent, monkeypatch, tmp_path / "next")
+        assert taken(second, second_results, written_by_the_enclave()) and utils.collection_held()
+        assert len(second._EtnyPoXNode__file_windows) == 1 and node._EtnyPoXNode__file_windows == [window]
+    finally:
+        window.hold.give()

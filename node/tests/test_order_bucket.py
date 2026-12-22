@@ -283,8 +283,9 @@ def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None, wait_over=Fa
     was placed two hours before (its hours one), so that the wait for the
     enclave's objects is over at the run's first tick, which reads each once.
     Where `start`, the chain holds a start of the order recorded. The queue
-    is Mined; the pin of result.txt is recorded at once
-    (node.storage.pinned, its files node.storage.pins)."""
+    is Mined; the pin of result.txt is recorded at once (its files
+    node.storage.pins); a hold of Kubo's collection is a stand-in of its own
+    (Hold, each in node.holds), which holds no collection of the process."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     node.swift_stream_service = store_over(client)
     node._EtnyPoXNode__trustedzone_look = lambda: order_run.Trustedzone(True, False)
@@ -299,6 +300,20 @@ def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None, wait_over=Fa
     node.storage.pins = []
     node.storage.pin_file_deferred = lambda path, name, attempts, delay: node.storage.pins.append(path)
     node.storage.cache = SimpleNamespace(contains=lambda cid: bool(node.storage.pins))
+    node.holds = []
+
+    class Hold:
+        def __init__(self):
+            self.held = False
+            node.holds.append(self)
+
+        def take(self):
+            self.held = True
+
+        def give(self):
+            self.held = False
+
+    monkeypatch.setattr(agent, "CollectionHold", Hold)
 
     def start(tree, compose, deadline, trustedzones=()):
         events.append(("start", tree))

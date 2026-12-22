@@ -5463,6 +5463,11 @@ class Storage:
         /p2p/<relay>/p2p-circuit."""
         return not any(t in addr for t in ('/p2p-circuit', '/webrtc-direct', '/webtransport'))
 
+    def connected(self, peer_ids):
+        """The peers of `peer_ids` Kubo holds an open connection to
+        (swarm/peers); raises where Kubo gives no answer."""
+        return set(self._peer_conns(set(peer_ids)))
+
     def _peer_conns(self, peer_ids):
         """{peer id: [Addr, ...]} of the open connections to the given peers,
         one entry per connection as swarm/peers lists them; Addr is the remote

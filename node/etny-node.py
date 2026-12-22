@@ -762,6 +762,9 @@ class EtnyPoXNode:
             self.__sender.queue.attach(self.__w3, self.__acct, network, self.__record_send_gas)
         # Whether an order's enclave compose is up (__start_enclave_environment).
         self.__enclave_up = False
+        # The members' windows of the files of the orders whose results were
+        # posted, each until it is over (__open_file_window).
+        self.__file_windows = []
         # The CAS selected for this network's tasks and when (__resolve_cas_for_task).
         self.__cas_selection = None
         self.__order_id = 0
@@ -1887,7 +1890,9 @@ class EtnyPoXNode:
         the blocks pinned in the last hour, at most once per
         IPFS_PEER_SYNC_SECONDS, and at most once per order_run.PEERS_SECONDS
         while the placement holds the task slot (a placement or an order of
-        this network). The validators' multiaddrs come from the
+        this network) or the members' window of a posted result's file is
+        open, whose upkeep follows each look (__file_windows_upkeep). The
+        validators' multiaddrs come from the
         ValidatorIpfsEndpoints contract of this network; a network without one
         peers with the configured IPFS_SWARM peers only. A chain read that
         fails leaves the previous peer set in place.
@@ -1900,7 +1905,8 @@ class EtnyPoXNode:
             if interval <= 0:
                 return
             held = getattr(self, '_EtnyPoXNode__placement', None)
-            if held is not None and held.slot_taken:
+            windows = getattr(self, '_EtnyPoXNode__file_windows', None)
+            if (held is not None and held.slot_taken) or windows:
                 interval = min(interval, order_run.PEERS_SECONDS)
             last = getattr(self, '_EtnyPoXNode__last_ipfs_peer_sync_at', 0) or 0
             if (time.time() - last) < interval:
@@ -1912,12 +1918,17 @@ class EtnyPoXNode:
             net = (self.__network_config.name or "").upper()
             registry = (config.validator_registry_addresses.get(net) or "").strip()
             endpoints = (config.ipfs_endpoints_addresses.get(net) or "").strip()
-            addrs = []
-            if registry and endpoints:
-                import cas_resolver
-                addrs = cas_resolver.validator_ipfs_multiaddrs(
-                    self.__w3, registry, endpoints, self.logger)
-            self.storage.sync_chain_peers(addrs)
+            addrs = None
+            try:
+                addrs = []
+                if registry and endpoints:
+                    import cas_resolver
+                    addrs = cas_resolver.validator_ipfs_multiaddrs(
+                        self.__w3, registry, endpoints, self.logger)
+                self.storage.sync_chain_peers(addrs)
+            finally:
+                if windows:
+                    self.__file_windows_upkeep(addrs)
         except Exception as e:
             self.logger.warning(f"IPFS peer sync skipped: {e}")
 
@@ -2733,13 +2744,105 @@ class EtnyPoXNode:
             time.sleep(order_run.TICK_SECONDS)
             end = run.tick()
 
-        # A run whose result is posted ends at INFO, any other end of an
-        # order the chain holds CLOSED or CANCELED at WARNING.
+        # A run whose result is posted ends at INFO, and the members' window
+        # of its result's file is opened (__open_file_window); any other end
+        # of an order the chain holds CLOSED or CANCELED at WARNING. The
+        # enclaves are removed, and the slot is free once the run returns.
         if end.kind == order_run.POSTED:
             logger.info(end.text)
+            self.__open_file_window(order_id, run, approved_at)
         else:
             logger.warning(end.text)
         self.__enclave_environment_down()
+
+    def __open_file_window(self, order_id, run, approved_at):
+        """The members' window of the result's file of order `order_id`,
+        whose result `run` posted: result.txt at the time the PoX records the
+        result (order_run.files_window, the registry's validatorCount() and
+        limitSeconds of the parameter set in force at `approved_at`,
+        LIMIT_SECONDS_UNSET where none is). Kubo's collection is held off
+        (utils.CollectionHold), the pin tried on and the validators' IPFS
+        nodes looked at every order_run.PEERS_SECONDS until it is over
+        (__file_windows_upkeep); nothing is held for a result that names no
+        file."""
+        result = run.state['result']
+        if result['cid'] is None:
+            self.logger.info(f"Order {order_id}: its result (task code {result['code']}) names no file; nothing is "
+                             f"held for it")
+            return
+        params = self.__matching.params(approved_at) if self.__matching is not None else None
+        hold = CollectionHold()
+        hold.take()
+        window = SimpleNamespace(
+            order=order_id, at=int(run.state['posted_at']), size=os.path.getsize(run.result_path),
+            limit=order_run.LIMIT_SECONDS_UNSET if params is None else int(params.limitSeconds), end=None,
+            half=None, hold=hold, pin=run.pin, path=run.result_path, cid=result['cid'], code=result['code'],
+            said=False)
+        self.__file_windows.append(window)
+        self.__file_window_end(window)
+        self.__last_ipfs_peer_sync_at = 0
+
+    def __file_window_end(self, window):
+        """The end of `window` once the registry's validatorCount() is read
+        (0 where the network names no registry), and half of it; logged once
+        with the result's task code."""
+        if window.end is not None:
+            return
+        count = self.__validator_count()
+        if count is None:
+            return
+        window.end = order_run.files_window([(window.at, window.size)], count, window.limit)
+        window.half = window.at + (window.end - window.at) / 2
+        until = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(window.end))
+        self.logger.info(f"Order {window.order}: its result (task code {window.code}) is posted; the members may "
+                         f"refund the order for its file ({window.size} bytes, {window.cid}) until {until}, and Kubo's "
+                         f"collection is held and the validators' IPFS nodes looked at every "
+                         f"{order_run.PEERS_SECONDS} s until then")
+
+    def __validator_count(self):
+        """validatorCount() of the network's ValidatorRegistry, 0 where it
+        names none; None where the read gives no answer."""
+        net = (self.__network_config.name or "").upper()
+        registry = (config.validator_registry_addresses.get(net) or "").strip()
+        if not registry:
+            return 0
+        import cas_resolver
+        try:
+            contract = self.__w3.eth.contract(address=self.__w3.to_checksum_address(registry),
+                                              abi=cas_resolver.VALIDATOR_REGISTRY_ABI)
+            return int(contract.functions.validatorCount().call())
+        except Exception as e:
+            self.logger.warning(f"The validators' count was not read ({e}); it is read again at the next look")
+            return None
+
+    def __file_windows_upkeep(self, validators):
+        """Each open window of a result's file (__open_file_window): its end
+        read where it is not yet; past its end its collection hold given back
+        and the window closed; before it, the pin of the file tried on
+        (order_run.ResultPin), and one line from half of it on where no
+        validator's IPFS node of `validators` (their multiaddrs, None where
+        not read) is connected."""
+        for window in list(self.__file_windows):
+            self.__file_window_end(window)
+            if window.end is not None and time.time() >= window.end:
+                window.hold.give()
+                self.__file_windows.remove(window)
+                self.logger.info(f"Order {window.order}: the members' window of its result's file is over")
+                continue
+            if window.pin is not None:
+                window.pin.ask(window.path, window.cid, time.monotonic())
+            if window.said or window.half is None or time.time() < window.half or validators is None:
+                continue
+            peers = {found.group(1) for found in map(PEER_MULTIADDR.fullmatch, validators) if found}
+            try:
+                connected = self.storage.connected(peers)
+            except Exception as e:
+                self.logger.debug(f"Order {window.order}: the connected peers were not read ({e})")
+                continue
+            if not connected:
+                window.said = True
+                self.logger.warning(f"Order {window.order}: half of the members' window of its result's file has "
+                                    f"passed and no validator's IPFS node is connected ({len(peers)} named)")
 
     def __result_pin(self, order_id):
         """The pin of order `order_id`'s result.txt (order_run.ResultPin):

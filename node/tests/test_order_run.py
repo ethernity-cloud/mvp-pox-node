@@ -318,6 +318,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
                                                         chain_id=8995, contract_address="0x" + "aa" * 20,
                                                         rpc_url="https://rpc.example")
     node._EtnyPoXNode__address = NODE_ADDRESS
+    node._EtnyPoXNode__file_windows = []
     node._EtnyPoXNode__number_of_cpus = 8
     node._EtnyPoXNode__trustedzones = {TRUSTEDZONE: "dcap"}
     node._EtnyPoXNode__integration_images = [TRUSTEDZONE]
