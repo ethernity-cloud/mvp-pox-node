@@ -96,11 +96,11 @@ class Chain:
         return address
 
 
-def network(contract_address=POX, name="bloxberg_testnet"):
-    return SimpleNamespace(name=name, task_execution_price=1, rpc_url="http://rpc.invalid", middleware=None,
+def network(contract_address=POX, name="bloxberg_testnet_pox20"):
+    return SimpleNamespace(name=name, rpc_url="http://rpc.invalid", middleware=None,
                            contract_address=contract_address, minimum_gas_at_start=0,
-                           image_registry_contract_address=ADDRESS, heartbeat_contract_address=ADDRESS,
-                           chain_id=8995, token_name="tETNY", trustedzone_images="t", integration_test_images="t")
+                           image_registry_contract_address=ADDRESS, chain_id=8995, token_name="tETNY",
+                           trustedzone_images="t", integration_test_images="t")
 
 
 def built(agent, monkeypatch, chain, net):
@@ -192,12 +192,12 @@ def selected(monkeypatch, words, caplog):
     parser = config.parse_arguments(families)
     arguments, _ = parser.parse_known_args(["-k", "none", "-n", *words])
     caplog.set_level(logging.WARNING)
-    return [n.name for n in config.parse_networks(arguments, parser, families)]
+    return [n.name for n in config.parse_networks(arguments, families)]
 
 
 def test_a_word_that_names_no_network_is_passed_over_with_one_line_and_the_others_go_on(monkeypatch, caplog):
-    names = selected(monkeypatch, ["bloxberg_testnet", "bloxberg_pox30"], caplog)
-    assert names == ["bloxberg_testnet"]
+    names = selected(monkeypatch, ["bloxberg_testnet_pox20", "bloxberg_pox30"], caplog)
+    assert names == ["bloxberg_testnet_pox20"]
     lines = [m for m in caplog.messages if "bloxberg_pox30" in m]
     assert lines == [config.not_held_line("bloxberg_pox30")]
     assert lines[0].startswith("bloxberg_pox30 is no network of this agent, which runs the PoX 2.0 networks (")

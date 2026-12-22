@@ -224,7 +224,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     node._EtnyPoXNode__confirm_order_started = lambda: events.append(("confirmed",))
     node._EtnyPoXNode__start_enclave_environment = start
     node.add_result_to_order = lambda order_id, result, **kwargs: results.append((order_id, result)) or True
-    node.calculate_reward = lambda: None
+    node.calculate_reward = lambda order_id: None
     node.dpreq_cache = SimpleNamespace(add=lambda request: events.append(("dpreq_cache", request)))
     node.storage = SimpleNamespace(download_many=download_many, fetch_bounds=fetch_bounds)
     node.swift_stream_service = Store(events)

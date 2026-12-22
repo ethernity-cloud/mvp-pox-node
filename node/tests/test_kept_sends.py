@@ -5,7 +5,7 @@ RELAY_RECEIPT_SECONDS (or whose call fails after its bytes left, or whose
 answer is that its nonce is too low) is kept in the order's ledger
 (gas_ledger.KeptSend) and settled at the next ticks before anything it holds
 back is sent (EtnyPoXNode.__settle_kept): its receipt with status 1 lands
-it, charged once; status 0 forgets it, its rows or commits sent again as
+it once; status 0 forgets it, its rows or commits sent again as
 after a revert. Without a receipt it is judged at one block, the head the
 RPC gives: a wallet's count there not above its nonce hands the same bytes
 again at most once in KEPT_SEND_SECONDS; a count there above its nonce reads
@@ -86,7 +86,6 @@ RECEIPT_WAIT = 0.05
 HAND_AGAIN = 0.02
 GAS = 50000
 PRICE = 10**9
-ROW_COST = GAS * PRICE
 COMMIT_GAS = 60000
 LAG = 8
 
@@ -453,10 +452,9 @@ def node_on(agent, monkeypatch, chain, objects=None, outputs=None, log_seconds=6
                                                         gas_limit=GAS + 30000, block_time=0.01)
     node._EtnyPoXNode__etny = chain.pox()
     node._EtnyPoXNode__esr = chain.esr()
-    node._EtnyPoXNode__pox_is_20 = True
     node.swift_stream_service = Store({"session.wallet.proof": WALLET_PROOF.encode()} if objects is None
                                       else objects)
-    ledger = gas_ledger.OrderGasLedger(ORDER, None, None, 10**20)
+    ledger = gas_ledger.OrderGasLedger(ORDER, None, None)
     node._EtnyPoXNode__order_ledger = lambda order_id: ledger
     staged = outputs if outputs is not None else []
     node._EtnyPoXNode__session_staged_outputs = lambda bucket, order_id, st: [
@@ -500,7 +498,7 @@ def halted_on_row_1(agent, monkeypatch, **kwargs):
 def test_a_row_whose_receipt_does_not_come_is_handed_again_as_the_same_bytes_and_lands_once(agent, monkeypatch):
     """A halt of the chain: row 1's receipt does not come for many ticks,
     the pool answers "already imported", then it lands: one row on the
-    request, one nonce used, charged once."""
+    request, one nonce used."""
     chain, node, ledger, outputs, nonce = halted_on_row_1(agent, monkeypatch)
     first = len(chain.handed) - 1
     labels = [kept.label for kept in ledger.kept]
@@ -514,7 +512,6 @@ def test_a_row_whose_receipt_does_not_come_is_handed_again_as_the_same_bytes_and
     assert chain.request_rows.count(row(1)) == 1
     assert nonces_of(chain, row(1)) == [nonce]
     assert ledger.rows_landed == [0, 1] and node._session_state["proof_next"] == 2
-    assert ledger.spent == 3 * ROW_COST
     tick(node, 3)
     assert chain.request_rows.count(row(1)) == 1 and len(set(t["nonce"] for t in chain.handed)) == 3
     assert labels == ["output row 1 (ok)"] and ledger.kept == []
@@ -538,7 +535,7 @@ def test_a_send_whose_answer_is_lost_after_its_bytes_were_mined_is_kept_and_land
     tick(node, 3)
     assert chain.request_rows == [STARTED, WALLET_ROW, row(0), row(1)]
     assert nonces_of(chain, row(1)) == [2]
-    assert ledger.kept == [] and ledger.rows_landed == [0, 1] and ledger.spent == 3 * ROW_COST
+    assert ledger.kept == [] and ledger.rows_landed == [0, 1]
 
 
 def two_replicas_on_row_1(agent, monkeypatch, lag):
@@ -588,7 +585,6 @@ def test_a_replica_behind_the_chain_decides_nothing_and_the_row_lands_once(agent
     assert ledger.kept == [] and ledger.rows_landed == [0, 1] and node._session_state["proof_next"] == 2
     tick(node, 3)
     assert chain.request_rows.count(row(1)) == 1 and nonces_of(chain, row(1)) == [nonce]
-    assert ledger.spent == 3 * ROW_COST
 
 
 @pytest.mark.parametrize("lag", [12, 54])
@@ -630,7 +626,6 @@ def test_a_nonce_another_send_took_sends_the_row_again_with_a_new_nonce_at_the_n
     assert nonces_of(chain, row(1)) == [nonce, nonce + 1]
     assert chain.request_rows.count(row(1)) == 1
     assert ledger.kept == [] and ledger.rows_landed == [0, 1]
-    assert ledger.spent == 3 * ROW_COST
 
 
 def test_an_rpc_that_refuses_every_read_at_a_block_keeps_the_row_and_judges_nothing(agent, monkeypatch, caplog):
@@ -677,7 +672,6 @@ def test_a_reverted_row_is_sent_again_with_a_new_nonce(agent, monkeypatch):
     tick(node)
     assert ledger.kept == [] and chain.request_rows.count(row(1)) == 1
     assert nonces_of(chain, row(1)) == [3, 4]
-    assert ledger.spent == 3 * ROW_COST
 
 
 def test_a_row_refused_for_want_of_funds_is_held_and_not_kept(agent, monkeypatch, caplog):
@@ -723,7 +717,6 @@ def test_a_batch_whose_receipt_does_not_come_is_kept_whole_and_never_sent_as_sin
     tick(node, 3)
     assert chain.request_rows == [STARTED, WALLET_ROW, row(0), row(1), row(2)]
     assert ledger.rows_landed == [0, 1, 2] and ledger.kept == []
-    assert ledger.spent == 3 * ROW_COST
 
 
 def test_the_task_wallet_row_is_kept_and_lands_once_and_holds_the_session_meanwhile(agent, monkeypatch):
@@ -797,8 +790,8 @@ def commit(key, relay_nonce, version):
 def test_a_commit_whose_receipt_does_not_come_is_kept_its_key_waits_and_another_key_goes_on(agent, monkeypatch):
     """A commit of key K is kept through a halt: K's later commit is
     neither skipped nor sent while it is kept, key L's goes on with the next
-    nonce, no commit is sent twice, and once they land the ledger's charge
-    is each receipt's, once."""
+    nonce, no commit is sent twice, and once they land each is marked
+    relayed once."""
     chain = Chain()
     objects = {}
     node, ledger = node_on(agent, monkeypatch, chain, objects=objects)
@@ -825,13 +818,12 @@ def test_a_commit_whose_receipt_does_not_come_is_kept_its_key_waits_and_another_
     assert sorted({(key, relay_nonce) for key, relay_nonce, _ in sent}) == sorted(
         [(KEY_K.hex(), 0), (KEY_K.hex(), 1), (KEY_L.hex(), 0)])
     assert len({nonce for _, _, nonce in sent}) == 3
-    assert ledger.spent == 3 * (COMMIT_GAS - 1000) * PRICE and ledger.estimates == {}
 
 
 def test_a_kept_commit_whose_count_moved_lands_by_the_registrys_state_at_the_block(agent, monkeypatch):
     """An RPC that gives no receipt: the registry's state at the head shows
-    the commit's version and CID, and the commit lands with no log read;
-    its estimate stands in the counter, charged once."""
+    the commit's version and CID, and the commit lands with no log read,
+    marked relayed once."""
     chain = Chain()
     name, body = commit(KEY_K, 0, 0)
     node, ledger = node_on(agent, monkeypatch, chain, objects={name: body})
@@ -841,7 +833,6 @@ def test_a_kept_commit_whose_count_moved_lands_by_the_registrys_state_at_the_blo
     chain.resume()
     node._EtnyPoXNode__relay_esr_commits("bucket", ORDER)
     assert ledger.relayed == [name] and ledger.kept == [] and chain.log_reads == 0
-    assert ledger.spent == COMMIT_GAS * PRICE and ledger.estimates == {name: COMMIT_GAS * PRICE}
     assert len({t["nonce"] for t in chain.handed}) == 1
 
 
@@ -1176,16 +1167,22 @@ def test_a_started_row_the_pool_drops_during_the_wait_leaves_the_nonce_to_the_re
 
 def test_an_error_while_the_wait_settles_is_said_and_the_result_is_sent(agent, monkeypatch, tmp_path, caplog):
     """The task wallet's row is kept through a halt and lands during the
-    result's wait, and the ledger's file cannot be written: the error is
-    said at WARNING, and the result is built again and lands."""
+    result's wait, and the settlement raises once it has settled it (a
+    disk with no space left): the error is said at WARNING, and the result
+    is built again and lands."""
     chain = Chain()
     node, ledger = result_node(agent, monkeypatch, chain, tmp_path)
     chain.halted = True
     tick(node)
+    settle = node._EtnyPoXNode__settle_order_kept
+    raised = []
 
-    def full():
-        raise OSError(28, "No space left on device")
-    monkeypatch.setattr(ledger, "_write", full)
+    def settle_then_full(order_id, held):
+        settle(order_id, held)
+        if not raised and not held.kept:
+            raised.append(True)
+            raise OSError(28, "No space left on device")
+    monkeypatch.setattr(node, "_EtnyPoXNode__settle_order_kept", settle_then_full, raising=False)
     chain.resume_at = time.monotonic() + 0.2
     assert node.add_result_to_order(ORDER, "the result", until=time.time() + 60) is True
     assert chain.results == [(ORDER, "the result")]
@@ -1251,7 +1248,7 @@ def test_a_started_row_sent_by_its_second_road_is_held_and_recorded_once_it_land
 
 def test_a_kept_commit_that_holds_the_results_nonce_is_settled_in_the_wait(agent, monkeypatch, tmp_path):
     """A commit kept through a halt holds nonce 0; once the halt ends the
-    wait settles it (marked relayed, charged once) and the result lands
+    wait settles it (marked relayed once) and the result lands
     with the next nonce."""
     chain = Chain()
     name, body = commit(KEY_K, 0, 0)

@@ -99,9 +99,7 @@ def ledger_node(agent, tmp_path, etny=None, pricing=None, broker=None):
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("deadline-steps")
     node.cache_config = SimpleNamespace(base_path=tmp_path)
-    node._EtnyPoXNode__pox_is_20 = True
-    node._EtnyPoXNode__network = "bloxberg_testnet"
-    node._EtnyPoXNode__network_config = SimpleNamespace(esr_relay_gas_budget_wei=10 ** 15)
+    node._EtnyPoXNode__network = "bloxberg_testnet_pox20"
     node._EtnyPoXNode__etny = etny
     node._EtnyPoXNode__pricing = pricing
     node._EtnyPoXNode__broker = broker
@@ -126,13 +124,12 @@ def test_the_order_terms_read_ends_by_the_deadline_and_the_relay_budget_applies(
         record.getMessage() for record in caplog.records]
 
 
-def test_the_pricing_params_read_ends_by_the_deadline_and_the_relay_budget_applies(
-        agent, monkeypatch, tmp_path, caplog, unanswered):
+def test_the_pricing_params_read_ends_by_the_deadline(agent, monkeypatch, tmp_path, caplog, unanswered):
     call, _ = unanswered
     terms = object()
     monkeypatch.setattr(agent.gas_ledger, "order_terms", lambda answer: terms)
-    monkeypatch.setattr(agent.gas_ledger, "OrderGasLedger", lambda order_id, terms, params, budget, path, order_end:
-                        SimpleNamespace(terms=terms, params=params, budget_line=lambda: "the budget"))
+    monkeypatch.setattr(agent.gas_ledger, "OrderGasLedger", lambda order_id, terms, params, path, order_end:
+                        SimpleNamespace(terms=terms, params=params))
     node = ledger_node(agent, tmp_path, etny=contract(orderTerms=lambda order_id: "answered"),
                        pricing=contract(params=call))
     begun = time.monotonic()

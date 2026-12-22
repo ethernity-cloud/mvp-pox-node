@@ -306,7 +306,7 @@ def relay_node(agent, objects, plan):
     node._EtnyPoXNode__order_ledger = lambda order_id: ledger
     node._EtnyPoXNode__gas_wait_holds = lambda ledger, label: False
     node._EtnyPoXNode__relay_fee = lambda ledger: (1, {})
-    node._EtnyPoXNode__send_commits = lambda order_id, ledger, enclave, names, records, price, fees: (
+    node._EtnyPoXNode__send_commits = lambda order_id, ledger, enclave, names, records, fees: (
         sends.append(names) or "sent")
     return node, client, sends
 

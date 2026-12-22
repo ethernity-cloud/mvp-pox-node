@@ -1,7 +1,6 @@
 """The agent's fixed values of PHASE-E-PLAN.md section 10, shared by
 etny-node.py and the modules beside it. The order grace (utils.ORDER_GRACE_SECONDS)
-and the relay budget default (config.esr_relay_gas_budget_wei_default) keep
-their places."""
+keeps its place."""
 from fractions import Fraction
 
 # The trustedzone's integration test: the wait for its result object, which

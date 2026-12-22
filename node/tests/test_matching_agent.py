@@ -47,7 +47,7 @@ NODE = Path(__file__).resolve().parents[1]
 ADDRESS = Web3.to_checksum_address("0x" + "11" * 20)
 MATCHING = "0x" + "5a" * 20
 READER = "0x" + "5b" * 20
-NETWORK = "polygon_amoy"
+NETWORK = "polygon_amoy_pox20"
 
 
 def network_config(monkeypatch):
@@ -58,7 +58,7 @@ def network_config(monkeypatch):
     parser = argparse.ArgumentParser()
     parser.add_argument("--network", nargs="+")
     config.add_network_override_arguments(parser, [family])
-    (network,) = config.parse_networks(parser.parse_args(["--network", NETWORK]), parser, [family])
+    (network,) = config.parse_networks(parser.parse_args(["--network", NETWORK]), [family])
     return network
 
 

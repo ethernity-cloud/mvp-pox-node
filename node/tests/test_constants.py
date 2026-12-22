@@ -32,8 +32,6 @@ def test_the_phase_e_values():
 
 def test_the_existing_values_keep_their_places():
     assert ORDER_GRACE_SECONDS == 120
-    import config
-    assert config.esr_relay_gas_budget_wei_default == 10**17
 
 
 def test_the_re_measure_margin_is_inside_the_ttl():

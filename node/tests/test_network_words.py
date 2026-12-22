@@ -1,90 +1,56 @@
-"""The generation words of --network (config.GENERATION_WORDS;
-pox-smart-contract-litvm MAINNET-UPGRADE.md, decision O18): a word that ends
-in the generation of its network's PoX, _pox10 or _pox20, selects the network
-its name selects. bloxberg_pox10 and polygon_pox10 are the mainnets,
-bloxberg_testnet_pox20, polygon_amoy_pox20 and the two *_unsafe_pox20 the
-PoX 2.0 testnets; the testnet copies of PoX 1.0 are named by their generation
-words; iotex_testnet, ethereum_sepolia, litvm_liteforge, the -unsafe twins
-of the latter two and those of the copies have none. A network keeps one
-name whatever word selects it: the NetworkConfig, the prefix of its
-variables and arguments and the directory of the --handover command are the
-name's. In a list of network names a word adds no network the list names
-otherwise, by its name or by an earlier word; a name is selected at each
-place it is given; beside "all", "auto" or "openbeta" a word changes
-nothing of their selection. Every selection of 3.8.26 selects what it
-selected (test_pox10_testnets.py SELECTIONS). networks.ini ends the name of
-each network that has a generation word with that word, and the installer
-writes the shortnames, the networks' names, as the NETWORK value."""
+"""The names of the networks (config.NETWORKS, config.LINE_ENDING): every
+network of this agent is a network of PoX 2.0, named with the ending _pox20,
+an -unsafe twin with _unsafe before it. A name is the network's
+NetworkConfig name, the prefix of its variables and arguments, its directory
+under node/ (CacheConfig) and the directory of the --handover command, and
+its key in gas_profile_seed.json; the runners name the network without the
+ending, and the payload intake takes its requests under those names. A list
+of names selects each name at each place it is given; a word of
+config.SELECT_ALL_WORDS selects every network; a word that names no network
+of the table is passed over with one line. The trustedzones of a network
+carry -pox20, an -unsafe twin's -pox20-unsafe. networks.ini ends each menu
+name with the network's name, and the installer writes the shortnames, the
+networks' names, as the NETWORK value."""
 import configparser
 import importlib.util
+import json
+import logging
 import os
-from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import config
-from test_pox10_testnets import NODE, REPOSITORY, SERVED_DEFAULT, load, load_all, selected
 
-WORDS = {
-    "polygon_pox10": "polygon_mainnet",
-    "polygon_amoy_pox20": "polygon_amoy",
-    "polygon_amoy_unsafe_pox20": "polygon_amoy_unsafe",
-    "bloxberg_pox10": "bloxberg_mainnet",
-    "bloxberg_testnet_pox20": "bloxberg_testnet",
-    "bloxberg_testnet_unsafe_pox20": "bloxberg_testnet_unsafe",
-}
-# The networks without a generation word.
-WORDLESS = ["iotex_testnet", "ethereum_sepolia", "ethereum_sepolia_unsafe", "litvm_liteforge",
-            "litvm_liteforge_unsafe", "bloxberg_testnet_pox10_unsafe", "polygon_amoy_pox10_unsafe"]
-# (--network words, the networks selected).
-SELECTIONS = [([word], [name]) for word, name in WORDS.items()] + [
-    ([word.upper()], [name]) for word, name in WORDS.items()] + [
-    (["bloxberg_pox10", "bloxberg_testnet_pox20", "bloxberg_testnet_pox10"],
-     ["bloxberg_mainnet", "bloxberg_testnet", "bloxberg_testnet_pox10"]),
-    (["polygon_amoy_pox20", "polygon_pox10", "polygon_amoy_pox10"],
-     ["polygon_amoy", "polygon_mainnet", "polygon_amoy_pox10"]),
-    (["bloxberg_testnet_pox20", "polygon_amoy"], ["bloxberg_testnet", "polygon_amoy"]),
-    # A word adds nothing when the selection also gives its network's name,
-    # before or after it, or an earlier word added that network.
-    (["bloxberg_testnet", "bloxberg_testnet_pox20"], ["bloxberg_testnet"]),
-    (["bloxberg_pox10", "bloxberg_mainnet"], ["bloxberg_mainnet"]),
-    (["bloxberg_testnet_pox20", "polygon_amoy", "bloxberg_testnet"], ["polygon_amoy", "bloxberg_testnet"]),
-    (["polygon_pox10", "polygon_pox10"], ["polygon_mainnet"]),
-    (["POLYGON_POX10", "polygon_amoy_pox20", "polygon_pox10"], ["polygon_mainnet", "polygon_amoy"]),
-    # A name is selected at each place it is given, as 3.8.19 selects it.
-    (["bloxberg_mainnet", "bloxberg_mainnet"], ["bloxberg_mainnet", "bloxberg_mainnet"]),
-    (["bloxberg_mainnet", "bloxberg_pox10", "BLOXBERG_MAINNET"], ["bloxberg_mainnet", "bloxberg_mainnet"]),
-    (["polygon_amoy_pox10", "POLYGON_AMOY_POX10"], ["polygon_amoy_pox10", "polygon_amoy_pox10"]),
-    # An -unsafe network selected by its word joins the network it is named
-    # after, selected by either word; alone it runs under its own name.
-    (["bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20"], ["bloxberg_testnet"]),
-    (["bloxberg_testnet", "bloxberg_testnet_unsafe_pox20"], ["bloxberg_testnet"]),
-    (["polygon_amoy_unsafe_pox20", "polygon_amoy_pox20"], ["polygon_amoy"]),
-    (["polygon_amoy_unsafe_pox20", "polygon_amoy_pox10"], ["polygon_amoy_unsafe", "polygon_amoy_pox10"]),
-    # "all", "auto" and "openbeta" beside a generation word select what they
-    # select alone: no --network, "all" and "auto" the mainnets and the
-    # testnet copies of PoX 1.0, each copy joined with its -unsafe twin.
-    (None, SERVED_DEFAULT),
-    (["all"], SERVED_DEFAULT),
-    (["auto"], SERVED_DEFAULT),
-    (["all", "bloxberg_testnet_unsafe_pox20"], SERVED_DEFAULT),
-    (["auto", "bloxberg_pox10"], SERVED_DEFAULT),
-    (["auto", "polygon_amoy_pox20", "bloxberg_testnet_pox20"], SERVED_DEFAULT),
-    (["openbeta", "polygon_amoy_pox20"], ["polygon_mainnet", "bloxberg_mainnet"]),
-    # A network's own name that ends in _pox10 selects that network, joined
-    # with its -unsafe twin where the list names the twin too.
-    (["bloxberg_testnet_pox10"], ["bloxberg_testnet_pox10"]),
-    (["bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe"], ["bloxberg_testnet_pox10"]),
-    (["polygon_amoy_pox10", "polygon_amoy_pox10_unsafe"], ["polygon_amoy_pox10"]),
+NODE = Path(__file__).resolve().parents[1]
+REPOSITORY = NODE.parent
+NAMES = ["polygon_amoy_pox20", "polygon_amoy_unsafe_pox20", "bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20",
+         "litvm_liteforge_pox20", "litvm_liteforge_unsafe_pox20"]
+# The handles every network selected gives.
+ALL = ["polygon_amoy_pox20", "bloxberg_testnet_pox20", "litvm_liteforge_pox20"]
+# (--network words, the handles selected): None for no --network.
+SELECTIONS = [([name], [name]) for name in NAMES] + [([name.upper()], [name]) for name in NAMES] + [
+    (None, ALL), (["pox20"], ALL), (["POX20"], ALL), (["all"], ALL), (["auto"], ALL), (["testnet"], ALL),
+    (["all", "bloxberg_testnet_unsafe_pox20"], ALL), (["polygon_amoy_pox20", "pox20"], ALL),
+    (["bloxberg_testnet_pox20", "polygon_amoy_pox20"], ["bloxberg_testnet_pox20", "polygon_amoy_pox20"]),
+    # A name is selected at each place it is given.
+    (["bloxberg_testnet_pox20", "BLOXBERG_TESTNET_POX20"], ["bloxberg_testnet_pox20", "bloxberg_testnet_pox20"]),
+    # An -unsafe network named with the network it is named after joins it;
+    # alone it runs under its own name.
+    (["bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20"], ["bloxberg_testnet_pox20"]),
+    (["polygon_amoy_unsafe_pox20", "polygon_amoy_pox20"], ["polygon_amoy_pox20"]),
+    (["polygon_amoy_unsafe_pox20", "litvm_liteforge_pox20"], ["polygon_amoy_unsafe_pox20", "litvm_liteforge_pox20"]),
+    # A word that names no network of the table is passed over.
+    (["bloxberg_testnet", "polygon_amoy_pox20"], ["polygon_amoy_pox20"]),
+    (["polygon_mainnet"], []),
 ]
-# Words that name no network, and a legacy name beside a generation word.
-REFUSED = [["bloxberg_pox20"], ["polygon_pox20"], ["bloxberg_mainnet_pox10"], ["polygon_mainnet_pox10"],
-           ["bloxberg_testnet_pox10_pox10"], ["bloxberg_testnet_pox20_unsafe"], ["iotex_testnet_pox10"],
-           ["ethereum_sepolia_pox20"], ["ethereum_sepolia_unsafe_pox20"], ["litvm_liteforge_pox20"],
-           ["litvm_liteforge_unsafe_pox20"], ["pox20"], ["bloxberg", "bloxberg_pox10"],
-           ["testnet", "bloxberg_testnet_pox20"]]
+# Words that name no network of this agent: the names and selection words of
+# the PoX 1.0 networks and of networks the table does not hold.
+NOT_HELD = ["polygon_mainnet", "bloxberg_mainnet", "polygon_pox10", "bloxberg_pox10", "openbeta", "bloxberg",
+            "polygon", "bloxberg_testnet", "polygon_amoy", "litvm_liteforge", "bloxberg_testnet_unsafe",
+            "bloxberg_testnet_pox10", "polygon_amoy_pox10_unsafe", "iotex_testnet", "ethereum_sepolia",
+            "ethereum_sepolia_unsafe_pox20", "bloxberg_testnet_pox20_unsafe", "bloxberg_pox20"]
 
 
 @pytest.fixture(scope="module")
@@ -97,99 +63,91 @@ def agent():
     return module
 
 
-def test_the_generation_words_and_the_networks_they_select():
-    assert config.GENERATION_WORDS == WORDS
-    names = config.available_networks()
-    for word, name in WORDS.items():
-        assert word.endswith(("_pox10", "_pox20")), word
-        assert name in names, word
-        assert word not in names, word
-    assert len(set(WORDS.values())) == len(WORDS)
-    # An -unsafe network's word is that of the network it is named after,
-    # with _unsafe before the generation.
-    for word, name in WORDS.items():
+def loaded(monkeypatch, words, environment=None, arguments=()):
+    """The NetworkConfigs config.parse_networks gives for the agent's
+    arguments -k, -n `words` unless `words` is None, and `arguments`, from
+    config.network_table and an environment holding `environment`."""
+    monkeypatch.setattr(os, "environ", dict(environment or {}))
+    families = list(config.NETWORKS.keys())
+    parser = config.parse_arguments(families)
+    parsed = parser.parse_args(["-k", "none"] + ([] if words is None else ["-n", *words]) + list(arguments))
+    return config.parse_networks(parsed, families)
+
+
+def test_every_network_is_named_with_the_line_ending():
+    assert config.available_networks() == NAMES
+    assert config.LINE_ENDING == "_pox20" and config.UNSAFE_ENDING == "_unsafe_pox20"
+    for name in NAMES:
+        assert name.endswith(config.LINE_ENDING), name
+        twin = config.unsafe_twin(name)
         if config.is_unsafe_network(name):
-            generation = word[-len("_pox20"):]
-            assert WORDS[word.replace(f"_unsafe{generation}", generation)] == name[:-len("_unsafe")]
-
-
-def test_every_network_has_a_word_that_ends_in_its_generation_but_the_wordless():
-    worded = set(WORDS.values()) | set(config.POX10_TESTNETS)
-    assert all(name.endswith("_pox10") for name in config.POX10_TESTNETS)
-    assert sorted(set(config.available_networks()) - worded) == sorted(WORDLESS)
-    assert not worded & set(WORDLESS)
-
-
-def test_a_word_gives_the_name_of_its_network():
-    for word, name in WORDS.items():
-        for given in (word, word.upper(), word.title()):
-            assert config.network_name(given) == name
-    # A name, a selection word and a word that names no network are given
-    # back in lower case.
-    for word in config.available_networks() + ["all", "auto", "openbeta", "bloxberg", "testnet", "polygon",
-                                               "bloxberg_pox20", "x"]:
-        assert config.network_name(word) == word
-        assert config.network_name(word.upper()) == word
+            assert twin is None
+            assert config.network_of_twin(name) in NAMES
+            assert config.unsafe_twin(config.network_of_twin(name)) == name
+        else:
+            assert twin == name[:-len("_pox20")] + "_unsafe_pox20"
+    assert [config.runner_name(name) for name in NAMES] == [
+        "polygon_amoy", "polygon_amoy_unsafe", "bloxberg_testnet", "bloxberg_testnet_unsafe", "litvm_liteforge",
+        "litvm_liteforge_unsafe"]
 
 
 @pytest.mark.parametrize("words, networks", SELECTIONS, ids=lambda value: " ".join(value) if value else "none")
 def test_a_selection_selects(monkeypatch, words, networks):
-    assert selected(monkeypatch, words) == networks
+    assert [network.name for network in loaded(monkeypatch, words)] == networks
 
 
-@pytest.mark.parametrize("words", [["bloxberg_testnet_pox10", "bloxberg_testnet_pox10_unsafe"], ["testnet"],
-                                   ["auto"], ["auto", "bloxberg_testnet_pox20"]])
-def test_the_copy_of_pox10_runs_with_its_twin_where_the_selection_takes_the_twin(monkeypatch, words):
-    """The handle of bloxberg_testnet_pox10 runs its twin's trustedzones
-    beside its own (config.join_unsafe_twins)."""
-    monkeypatch.setattr(os, "environ", {})
-    families = list(config.NETWORKS)
-    parser = config.parse_arguments(families)
-    arguments, _ = parser.parse_known_args(["-k", "none", "-n", *words])
-    handles = {network.name: network for network in config.parse_networks(arguments, parser, families)}
-    trustedzones = config.trustedzone_requirements(handles["bloxberg_testnet_pox10"].trustedzone_images)
-    assert "etny-pynithy-testnet-pox10-unsafe" in trustedzones and "etny-pynithy-testnet-pox10" in trustedzones
-
-
-def test_the_generation_word_of_bloxberg_testnet_selects_bloxberg_testnet_and_not_its_copy(monkeypatch):
-    assert selected(monkeypatch, ["bloxberg_testnet_pox20"]) == ["bloxberg_testnet"]
-    assert config.network_name("bloxberg_testnet_pox10") == "bloxberg_testnet_pox10"
-    assert "bloxberg_testnet_pox10" in config.available_networks()
-    assert "bloxberg_testnet_pox20" not in config.available_networks()
-
-
-@pytest.mark.parametrize("word, name", WORDS.items())
-def test_a_network_selected_by_its_word_is_the_network_of_its_name(monkeypatch, word, name):
-    by_word = load_all(monkeypatch, [word])
-    assert list(by_word) == [name]
-    assert asdict(by_word[name]) == asdict(load(monkeypatch, name))
+@pytest.mark.parametrize("word", NOT_HELD)
+def test_a_word_that_names_no_network_of_this_agent_is_passed_over_with_one_line(monkeypatch, caplog, word):
+    caplog.set_level(logging.WARNING)
+    assert [network.name for network in loaded(monkeypatch, [word, "litvm_liteforge_pox20"])] == [
+        "litvm_liteforge_pox20"]
+    assert caplog.messages == [config.not_held_line(word)]
+    assert caplog.messages[0].startswith(f"{word} is no network of this agent, which runs the PoX 2.0 networks (")
 
 
 def test_the_variables_and_arguments_of_a_network_are_those_of_its_name(monkeypatch):
-    """Selected by its word, a network reads <NAME>_<FIELD> and
-    --<name>_<field>; the word is no prefix: a variable under it sets
-    nothing and the parser holds no argument under it."""
-    word, name = "bloxberg_testnet_pox20", "bloxberg_testnet"
-    plain = load_all(monkeypatch, [word])[name]
-    assert load_all(monkeypatch, [word], {"BLOXBERG_TESTNET_RPC_DELAY": "70"})[name].rpc_delay == 70
-    assert load_all(monkeypatch, [word], arguments=("--bloxberg_testnet_rpc_delay", "50"))[name].rpc_delay == 50
-    assert load_all(monkeypatch, [word], {"BLOXBERG_TESTNET_POX20_RPC_DELAY": "70"})[name] == plain
-    with pytest.raises(SystemExit):
-        load_all(monkeypatch, [word], arguments=("--bloxberg_testnet_pox20_rpc_delay", "50"))
+    """A network reads <NAME>_<FIELD> and --<name>_<field>; the name without
+    its ending is no prefix: a variable under it sets nothing and the parser
+    holds no argument under it."""
+    name = "bloxberg_testnet_pox20"
+    (plain,) = loaded(monkeypatch, [name])
+    assert loaded(monkeypatch, [name], {"BLOXBERG_TESTNET_POX20_RPC_DELAY": "70"})[0].rpc_delay == 70
+    assert loaded(monkeypatch, [name], arguments=("--bloxberg_testnet_pox20_rpc_delay", "50"))[0].rpc_delay == 50
+    assert loaded(monkeypatch, [name], {"BLOXBERG_TESTNET_RPC_DELAY": "70"})[0] == plain
     options = [option for action in config.parse_arguments(list(config.NETWORKS))._actions
                for option in action.option_strings]
-    assert "--bloxberg_testnet_rpc_delay" in options
-    assert not [option for option in options if "pox20" in option]
-    assert sorted({option.split("_pox10_")[0] for option in options if "pox10" in option}) == [
-        "--bloxberg_testnet", "--polygon_amoy"]
+    assert "--bloxberg_testnet_pox20_rpc_delay" in options
+    assert not [option for option in options if option.startswith("--bloxberg_testnet_rpc")]
+    for option in options:
+        if option.startswith(("--polygon", "--bloxberg", "--litvm")):
+            assert any(option.startswith(f"--{name}_") for name in NAMES), option
 
 
-def test_the_help_of_network_names_each_generation_word_with_its_network():
+def test_the_help_of_network_names_every_network_and_the_words_that_select_all():
     (action,) = [action for action in config.parse_arguments(list(config.NETWORKS))._actions
                  if action.dest == "network"]
-    for word, name in WORDS.items():
-        assert f"{word} ({name})" in action.help
+    for name in NAMES:
+        assert name in action.help
+    for word in config.SELECT_ALL_WORDS:
+        assert f"'{word}'" in action.help
     assert action.default == ["all"]
+
+
+def test_the_gas_seed_is_kept_by_the_networks_names():
+    seed = json.loads(Path(config.gas_profile_seed_filepath).read_text(encoding="utf-8"))
+    assert set(seed) <= set(NAMES)
+
+
+def test_the_intake_takes_a_networks_requests_under_the_runners_names(agent):
+    assert agent.intake_names("bloxberg_testnet_pox20") == ["bloxberg_testnet", "bloxberg_testnet_unsafe"]
+    assert agent.intake_names("bloxberg_testnet_unsafe_pox20") == ["bloxberg_testnet_unsafe"]
+    assert agent.intake_names("litvm_liteforge_pox20") == ["litvm_liteforge", "litvm_liteforge_unsafe"]
+
+
+def test_the_trustedzones_of_a_network_carry_the_line(monkeypatch):
+    for network in loaded(monkeypatch, NAMES[:1] + NAMES[2:3] + NAMES[4:5]) + loaded(monkeypatch, NAMES[1:2]):
+        for image in config.trustedzone_requirements(network.trustedzone_images):
+            assert image.endswith(("-pox20", "-pox20-unsafe")), (network.name, image)
 
 
 def handover(agent, monkeypatch, tmp_path, network, answer):
@@ -206,31 +164,25 @@ def handover(agent, monkeypatch, tmp_path, network, answer):
     return agent.handover_command(["--handover", "--network", network]), asked
 
 
-@pytest.mark.parametrize("network", ["bloxberg_testnet_pox20", "BLOXBERG_TESTNET_POX20", "bloxberg_testnet",
-                                     "BLOXBERG_TESTNET"])
+@pytest.mark.parametrize("network", ["bloxberg_testnet_pox20", "BLOXBERG_TESTNET_POX20"])
 def test_the_handover_command_writes_into_the_directory_of_the_networks_name(agent, monkeypatch, tmp_path, capsys,
                                                                              network):
     answer = {"announced": True, "fromBlock": 10, "toBlock": 20, "slot": 3, "tx": "0xab"}
-    assert handover(agent, monkeypatch, tmp_path, network, answer) == (0, ["bloxberg_testnet"])
+    assert handover(agent, monkeypatch, tmp_path, network, answer) == (0, ["bloxberg_testnet_pox20"])
     assert Path(agent.broker.handover_request_path(tmp_path)).exists()
-    assert "handover requested for the order running on bloxberg_testnet;" in capsys.readouterr().out
+    assert "handover requested for the order running on bloxberg_testnet_pox20;" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("network", ["bloxberg_pox20", "ethereum_sepolia_pox20", "testnet"])
+@pytest.mark.parametrize("network", ["bloxberg_testnet", "bloxberg_pox10", "testnet"])
 def test_the_handover_command_refuses_a_word_that_names_no_network(agent, monkeypatch, tmp_path, capsys, network):
     assert handover(agent, monkeypatch, tmp_path, network, None) == (2, [])
     message = capsys.readouterr().out
-    assert f"unknown network {network!r}; one of: {', '.join(sorted(config.available_networks()))}; " in message
-    assert "generation words: polygon_pox10 (polygon_mainnet), " in message
-    assert "bloxberg_testnet_unsafe_pox20 (bloxberg_testnet_unsafe)" in message
+    assert message == f"unknown network {network!r}; one of: {', '.join(sorted(config.available_networks()))}\n"
 
 
-def test_the_installers_list_ends_a_networks_name_with_its_generation_word():
+def test_the_installers_list_ends_a_networks_name_with_its_name():
     listed = configparser.ConfigParser(interpolation=None)
     listed.read(REPOSITORY / "networks.ini", encoding="utf-8")
-    word_of = {name: word for word, name in WORDS.items()}
-    word_of.update({name: name for name in config.POX10_TESTNETS})
-    generations = {"_pox10": "PoX 1.0", "_pox20": "PoX 2.0"}
     for section in listed.sections():
         entry = listed[section]
         # A section outside the installer's menu holds no name.
@@ -241,12 +193,8 @@ def test_the_installers_list_ends_a_networks_name_with_its_generation_word():
         # installer writes into the node's config, and its NETWORK word.
         name = entry["shortname"].lower()
         assert name in config.available_networks(), section
-        if name in WORDLESS:
-            assert not entry["name"].lower().endswith(("_pox10", "_pox20")), section
-            continue
-        word = word_of[name]
-        assert entry["name"].endswith(f", {word}"), section
-        assert generations[word[-len("_pox10"):]] in entry["name"], section
+        assert entry["name"].endswith(f", {name}"), section
+        assert "PoX 2.0" in entry["name"], section
         # The installer cuts a line at ';' or '#' and passes it through
         # xargs, which refuses an apostrophe.
         assert not set(entry["name"]) & set(";#'\""), section

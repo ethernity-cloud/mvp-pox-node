@@ -66,7 +66,6 @@ def test_every_handle_of_a_network_holds_the_one_pin_cache_of_its_file_and_its_s
 
     def config_of(name):
         made = folder(str(tmp_path / "node" / name))
-        made.network_cache_filepath = tmp_path / "node" / "network_cache.txt"
         made.ipfs_version_filepath = tmp_path / "node" / "ipfs_version.txt"
         return made
 
@@ -84,11 +83,10 @@ def test_every_handle_of_a_network_holds_the_one_pin_cache_of_its_file_and_its_s
     monkeypatch.setattr(agent, "CacheConfig", config_of)
     monkeypatch.setattr(agent, "get_or_generate_uuid", lambda path: "uuid")
     monkeypatch.setattr(agent, "Storage", Storage)
-    network = SimpleNamespace(name="bloxberg_testnet", task_execution_price=1, rpc_url="http://rpc.invalid",
+    network = SimpleNamespace(name="bloxberg_testnet", rpc_url="http://rpc.invalid",
                               middleware=None, contract_address=ADDRESS, minimum_gas_at_start=0,
-                              image_registry_contract_address=ADDRESS, heartbeat_contract_address=ADDRESS,
-                              chain_id=8995, token_name="tETNY", trustedzone_images="etny-pynithy-testnet",
-                              integration_test_images="etny-pynithy-testnet")
+                              image_registry_contract_address=ADDRESS, chain_id=8995, token_name="tETNY",
+                              trustedzone_images="etny-pynithy-testnet", integration_test_images="etny-pynithy-testnet")
     first = agent.EtnyPoXNode(network, replication_only=True)
     second = agent.EtnyPoXNode(network, replication_only=True)
     path = tmp_path / "node" / "bloxberg_testnet" / "ipfs_cache.txt"

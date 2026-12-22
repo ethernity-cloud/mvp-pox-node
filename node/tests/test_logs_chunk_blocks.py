@@ -1,10 +1,10 @@
 """config.NetworkConfig.logs_chunk_blocks: the widest eth_getLogs block
 range one scan of the agent requests from a network's RPC. 9000 without
 <NETWORK>_LOGS_CHUNK_BLOCKS, which sets it (the --<network>_logs_chunk_blocks
-argument too); litvm_liteforge and litvm_liteforge_unsafe take their
-LOGS_CHUNK_BLOCKS in networks.ini, 3000, without the variable (the LiteForge
-RPC, rpc.testnet.liteforge.zeeve.net, refuses a range of more than 3000
-blocks); a value below 1 block or no integer is refused."""
+argument too); litvm_liteforge_pox20 and litvm_liteforge_unsafe_pox20 take
+their LOGS_CHUNK_BLOCKS in networks.ini, 3000, without the variable (the
+LiteForge RPC, rpc.testnet.liteforge.zeeve.net, refuses a range of more than
+3000 blocks); a value below 1 block or no integer is refused."""
 import argparse
 from dataclasses import MISSING, fields
 
@@ -20,9 +20,9 @@ def required_values(network):
     trustedzone carries the -unsafe suffix and the sgx requirement."""
     prefix = network.upper()
     if config.is_unsafe_network(network):
-        trustedzone = "ecld-pynithy-litvm-testnet-unsafe:sgx"
+        trustedzone = "ecld-pynithy-litvm-testnet-pox20-unsafe:sgx"
     else:
-        trustedzone = "etny-pynithy-testnet:dcap"
+        trustedzone = "etny-pynithy-testnet-pox20:dcap"
     values = {}
     for f in fields(config.NetworkConfig):
         if f.default is not MISSING or f.name == "name":
@@ -58,7 +58,7 @@ def load(monkeypatch, network, extra=None, arguments=()):
     parser.add_argument("--network", nargs="+")
     config.add_network_override_arguments(parser, [family])
     parsed = parser.parse_args(["--network", network, *arguments])
-    (loaded,) = config.parse_networks(parsed, parser, [family])
+    (loaded,) = config.parse_networks(parsed, [family])
     return loaded
 
 
@@ -69,15 +69,15 @@ def test_the_field_from_the_required_values_alone_is_9000():
 
 
 def test_a_network_without_the_variable_takes_9000(monkeypatch):
-    assert load(monkeypatch, "bloxberg_testnet").logs_chunk_blocks == 9000
+    assert load(monkeypatch, "bloxberg_testnet_pox20").logs_chunk_blocks == 9000
 
 
 def test_the_variable_sets_the_field(monkeypatch):
-    network = load(monkeypatch, "bloxberg_testnet", {"BLOXBERG_TESTNET_LOGS_CHUNK_BLOCKS": "2000"})
+    network = load(monkeypatch, "bloxberg_testnet_pox20", {"BLOXBERG_TESTNET_POX20_LOGS_CHUNK_BLOCKS": "2000"})
     assert network.logs_chunk_blocks == 2000
 
 
-@pytest.mark.parametrize("network", ["litvm_liteforge", "litvm_liteforge_unsafe"])
+@pytest.mark.parametrize("network", ["litvm_liteforge_pox20", "litvm_liteforge_unsafe_pox20"])
 def test_the_litvm_pair_takes_3000_without_the_variable(monkeypatch, network):
     assert load(monkeypatch, network).logs_chunk_blocks == 3000
     assert config.network_table[network.upper()].fields["logs_chunk_blocks"] == 3000
@@ -85,20 +85,21 @@ def test_the_litvm_pair_takes_3000_without_the_variable(monkeypatch, network):
 
 
 def test_the_litvm_variable_overrides_the_pairs_default(monkeypatch):
-    network = load(monkeypatch, "litvm_liteforge", {"LITVM_LITEFORGE_LOGS_CHUNK_BLOCKS": "1500"})
+    network = load(monkeypatch, "litvm_liteforge_pox20", {"LITVM_LITEFORGE_POX20_LOGS_CHUNK_BLOCKS": "1500"})
     assert network.logs_chunk_blocks == 1500
 
 
 def test_the_command_line_argument_sets_the_field(monkeypatch):
-    network = load(monkeypatch, "litvm_liteforge", arguments=["--litvm_liteforge_logs_chunk_blocks", "1200"])
+    network = load(monkeypatch, "litvm_liteforge_pox20",
+                   arguments=["--litvm_liteforge_pox20_logs_chunk_blocks", "1200"])
     assert network.logs_chunk_blocks == 1200
 
 
 def test_a_value_below_one_block_is_refused(monkeypatch):
     with pytest.raises(EnvironmentError):
-        load(monkeypatch, "bloxberg_testnet", {"BLOXBERG_TESTNET_LOGS_CHUNK_BLOCKS": "0"})
+        load(monkeypatch, "bloxberg_testnet_pox20", {"BLOXBERG_TESTNET_POX20_LOGS_CHUNK_BLOCKS": "0"})
 
 
 def test_a_text_that_is_no_integer_is_refused(monkeypatch):
     with pytest.raises(EnvironmentError):
-        load(monkeypatch, "bloxberg_testnet", {"BLOXBERG_TESTNET_LOGS_CHUNK_BLOCKS": "many"})
+        load(monkeypatch, "bloxberg_testnet_pox20", {"BLOXBERG_TESTNET_POX20_LOGS_CHUNK_BLOCKS": "many"})

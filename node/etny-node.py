@@ -656,7 +656,6 @@ class EtnyPoXNode:
         self.__ipfs_timeout = None
         self.__kubo_url = None
         self.__kubo_version = None
-        self.__price = None
         self.__orders = defaultdict(lambda: None)
         self.__do_requests_build_pending = True
 
@@ -674,7 +673,6 @@ class EtnyPoXNode:
 
         logger.info(f"Configured network is: {self.__network}")
         self.__network_config = network
-        self.__price = int(network.task_execution_price);
 
         try:
             with open(config.abi_filepath) as f:
@@ -750,15 +748,9 @@ class EtnyPoXNode:
         with open(config.image_registry_abi_filepath) as f:
             self.__image_registry_abi = f.read()
 
-        with open(config.heart_beat_abi_filepath) as f:
-            self.__heart_beat_abi = f.read()
-
         self.__image_registry = self.__w3.eth.contract(
             address=self.__w3.to_checksum_address(self.__network_config.image_registry_contract_address),
             abi=self.__image_registry_abi)
-        self.__heart_beat = self.__w3.eth.contract(
-            address=self.__w3.to_checksum_address(self.__network_config.heartbeat_contract_address),
-            abi=self.__heart_beat_abi)
 
         # Enclave State Registry: wired when this network has a deployment;
         # without one, state replication is skipped.
@@ -882,8 +874,6 @@ class EtnyPoXNode:
         self.__handover_exit = False
         self.__placement_held_logged = False
         self.__order_id = 0
-        self.__total_nodes_count = 0
-        self.__is_first_cycle = defaultdict(lambda: True)
         # The contract and layout the DO requests' createdAt is read from
         # (__do_request_age_boundary), None until established; the lowest id
         # of a DO request created within the network's
@@ -903,9 +893,7 @@ class EtnyPoXNode:
         logger.info(f"RPC URL: {self.__network_config.rpc_url}");
         logger.info(f"ChainID: {self.__network_config.chain_id}");
         logger.info(f"Protocol Contract Address: %s", self.__network_config.contract_address);
-        logger.info(f"Heartbeat Contract Address: %s", self.__network_config.heartbeat_contract_address);
         logger.info(f"Image Registry Address: %s", self.__network_config.image_registry_contract_address);
-        logger.info(f"Minimum reward for order processing: %d %s / hour", self.__price, self.__network_config.token_name);
         logger.info(f"IPFS Connect URL: %s", self.__ipfs_connect_url);
         logger.info(f"IPFS Gateway URL: %s", self.__ipfs_gateway_url);
         logger.info(f"Node number of cpus: %s", self.__number_of_cpus);
@@ -957,20 +945,7 @@ class EtnyPoXNode:
         self.__gas_profile = gas_profile.GasProfile.load(
             self.cache_config.gas_profile_filepath,
             gas_profile.load_seed(config.gas_profile_seed_filepath, network.name))
-        self.network_cache = Cache(self.cache_config.network_cache_limit, self.cache_config.network_cache_filepath)
         self.ipfs_version_cache = Cache(self.cache_config.ipfs_version_cache_limit, self.cache_config.ipfs_version_filepath)
-
-        if self.network_cache.get("NETWORK") == "BLOXBERG" and self.__network == "bloxberg_mainnet":
-           self.__migrate_cache()
-           self.network_cache.add("NETWORK","MIGRATED_FROM_BLOXBERG")
-
-        if self.network_cache.get("NETWORK") == "TESTNET" and self.__network == "bloxberg_testnet":
-           self.__migrate_cache()
-           self.network_cache.add("NETWORK","MIGRATED_FROM_TESTNET")
-
-        if self.network_cache.get("NETWORK") == "POLYGON" and self.__network == "polygon_mainnet":
-           self.__migrate_cache()
-           self.network_cache.add("NETWORK","MIGRATED_FROM_POLYGON")
 
         # task_running_on is the process-wide mutex of the task-executing
         # instance; a replication-only handle executes no task and does not
@@ -1054,46 +1029,6 @@ class EtnyPoXNode:
             # IPFS download during startup.
             self.__clear_ipfs_cache()
             release_task_slot(self.__network)
-
-          
-    def __migrate_cache(self):
-        logger = self.logger
-
-        logger.info(f"Migrating cache from legacy cache {self.network_cache.get('NETWORK')} to network dir {self.__network}")
-        self.cache_config_legacy = CacheConfig('./')
-        self.ipfs_cache_legacy = ListCache(self.cache_config_legacy.ipfs_cache_limit, self.cache_config_legacy.ipfs_cache_filepath)
-
-        self.storage_legacy = Storage(self.__ipfs_swarm, self.__ipfs_timeout, self.__ipfs_connect_url, self.__ipfs_gateway_url,
-                               self.ipfs_cache_legacy, self.ipfs_version_cache, logger, self.cache_config_legacy.base_path,
-                               self.__kubo_url, self.__kubo_version, self.__network)
-
-        for hash in list(self.ipfs_cache_legacy.get_values):
-            self.storage_legacy.mig(hash, self.cache_config.base_path)
-
-        for attr in dir(self.cache_config_legacy):
-            if attr.startswith('_'):
-                continue
-
-            if attr == 'base_path':
-                continue
-
-            if attr == 'network_cache_filepath':
-                continue
-
-            legacy_path = getattr(self.cache_config_legacy, attr, None)
-
-            if isinstance(legacy_path, Path) and legacy_path.is_absolute():
-                src = getattr(self.cache_config_legacy, attr)
-                dest = getattr(self.cache_config, attr)
-
-            try:
-                shutil.copy2(src, dest)
-                logger.debug(f"Copied '{src}' to '{dest}'")
-            except FileNotFoundError:
-                logger.warning(f"Source file '{src}' does not exist and was skipped.")
-            except Exception as e:
-                logger.error(f"Failed to copy '{src}' to '{dest}': {e}")
-
 
     def orders_dir(self):
         """The folder of this network's orders, ORDERS_DIR under its base
@@ -3079,15 +3014,13 @@ class EtnyPoXNode:
     def __dp_request_params(self):
         """(function name, arguments) of this node's DP request
         (utils.dp_request_arguments): its hardware resources, read now,
-        bandwidth, duration, then the legacy price or the advertised record's
-        gflops (0 without one) and the tip (__current_tip), uuid, protocol
+        bandwidth, duration, then the advertised record's gflops (0 without
+        one) and the tip (__current_tip), uuid, protocol
         version, geography with the trustedzone record's time statements
         (capability.metadata3) and capabilities (__dp_metadata4), each
         followed by the bench record's pb keys when the request carries one
         (__advertised_bench, bench_record.metadata3_keys and
         metadata4_keys)."""
-        if self.__price is None:
-            self.__price = 1
         self.__number_of_cpus = int(HardwareInfoProvider.get_number_of_cpus())
         self.__free_memory = int(HardwareInfoProvider.get_free_memory())
         self.__free_storage = int(HardwareInfoProvider.get_free_storage())
@@ -3138,11 +3071,9 @@ class EtnyPoXNode:
             self.__offer_epc_sent = capability.offer_epc_units(units, self.__network_config.epc_mib,
                                                                self.__offer_epc.refused(key))
             argument = matching_rules.gflops_argument(gflops, self.__offer_enclave_memory_sent, self.__offer_epc_sent)
-        return dp_request_arguments(False, resources, self.__duration, self.__price, argument, tip,
-                                    self.__uuid,
+        return dp_request_arguments(resources, self.__duration, argument, tip, self.__uuid,
                                     capability.metadata3(self.__node_geo, record) + bench_record.metadata3_keys(bench),
-                                    self.__dp_metadata4(advertised) + bench_record.metadata4_keys(bench),
-                                    epc_forms=True)
+                                    self.__dp_metadata4(advertised) + bench_record.metadata4_keys(bench))
 
     def __offer_figures(self, bench):
         """The memory and storage of the offer on a network with matching
@@ -4248,53 +4179,26 @@ class EtnyPoXNode:
         return self.add_result_to_order(order_id, result)
 
 
-    def calculate_reward(self):
-        """Logs the node's payout for the order just closed: on a recorded 2.0
-        order the settlement's work plus the chain gas repaid (the reader's
+    def calculate_reward(self, order_id):
+        """Logs the node's payout for the order `order_id` just closed: the
+        settlement's work plus the chain gas repaid (the reader's
         settlementOf, what validate transfers to the node), with the
-        settlement line; on a legacy order the DO request's price less the
-        network and enclave fees of the network's reward type."""
+        settlement line: the hours billed, the work, the fees, the chain gas
+        repaid and the client's refund. A settlement not read, or of an
+        order the PoX did not record (every field zero), logs no payout."""
         logger = self.logger
-
-        [order_id, order] = self._getOrder()
-
-        settlement = None
-        line = None
-        if self.__reader is not None:
-            try:
-                settlement = self.__reader.caller().settlementOf(int(order_id))
-            except Exception as e:
-                logger.info(f"Order {order_id}: its settlement was not read ({e})")
-            else:
-                line = settlement_line(order_id, settlement)
-        reward_wei = settlement_reward_wei(settlement) if settlement is not None else None
-        if reward_wei is not None:
-            reward = f"{reward_wei / 10 ** 18:.4f}"
-        else:
-            do_req = DORequest(self.__etny.caller()._getDORequest(order.do_req))
-            if self.__network_config.reward_type == 1:
-                total_amount = do_req.price * do_req.duration
-                network_fee = total_amount * self.__network_config.network_fee / 100
-                enclave_fee = total_amount * self.__network_config.enclave_fee / 100
-                operator_fee = total_amount - network_fee - enclave_fee
-                reward = round(operator_fee, 2)
-            elif self.__network_config.reward_type == 2:
-                total_amount = do_req.price * do_req.duration
-                base_amount = (total_amount * 100) / ( 100 + self.__network_config.network_fee + self.__network_config.enclave_fee )
-                network_fee = base_amount * self.__network_config.network_fee / 100
-                enclave_fee = base_amount * self.__network_config.enclave_fee / 100
-                operator_fee = total_amount - network_fee - enclave_fee
-                reward = round(operator_fee, 2)
-
+        try:
+            settlement = self.__reader.caller().settlementOf(int(order_id))
+        except Exception as e:
+            logger.info(f"Order {order_id}: its settlement was not read ({e})")
+            return
+        reward_wei = settlement_reward_wei(settlement)
+        if reward_wei is None:
+            return
         logger.info("***")
-        logger.info(f"Reward: {reward} {self.__network_config.token_name}. You’ve earned it. ")
+        logger.info(f"Reward: {reward_wei / 10 ** 18:.4f} {self.__network_config.token_name}. You’ve earned it. ")
         logger.info("***")
-
-        # A recorded 2.0 order's settlement (the reader's settlementOf): the
-        # hours billed, the work, the fees, the chain gas repaid and the
-        # client's refund.
-        if line is not None:
-            logger.info(line)
+        logger.info(settlement_line(order_id, settlement))
 
         if self.__network_config.network_type == "MAINNET":
             logger.info(f"HODL your {self.__network_config.token_name} for long-term growth. Payout after validation.")
@@ -4637,9 +4541,8 @@ class EtnyPoXNode:
         order_end, order_deadline = order_window(placed_at, do_req.duration, time.time())
         window = order_deadline - time.time()
 
-        # The order's gas ledger: its terms and the pricing's per-relay
-        # gas on a recorded 2.0 order, the network budget otherwise; and
-        # its handover state (reserved or not, the window polled at the
+        # The order's gas ledger: its terms and the pricing's params, which
+        # its gas wait reads; and its handover state (reserved or not, the window polled at the
         # enclave wait's idle points). Their reads take what is left of the
         # start's deadline; a read it ends is taken as one that failed, and
         # the start that follows closes the order as one whose environment
@@ -4856,7 +4759,7 @@ class EtnyPoXNode:
                                             order_end=order_end, attested=attested)
             if sent:
                 logger.info("ZK proof added. Task integrity submitted for validation.")
-                self.calculate_reward()
+                self.calculate_reward(order_id)
                 self.__matching_note_end(order_id, order.do_req, task_code, transaction.result)
 
             if sent and task_code == ResultStatus.EXECVE:
@@ -5498,12 +5401,12 @@ class EtnyPoXNode:
     def __open_order_ledger(self, order_id, order_end, deadline=None):
         """Opens the gas ledger of `order_id` (gas_ledger.OrderGasLedger,
         persisted in orders/<id>/relay.json and reloaded by a resumed order):
-        the order's terms and the pricing's params() on a recorded 2.0 order,
-        the network's relay budget otherwise; `order_end` bounds its gas
-        waits. The budget is logged once. Each of the two reads takes what is
-        left before `deadline` (time.monotonic(), None for none;
-        utils.read_within), and one the deadline ends is taken as one that
-        failed."""
+        the order's terms and the pricing's params(), which its gas wait and
+        its capped fees read; `order_end` bounds its gas waits. Each of the
+        two reads takes what is left before `deadline` (time.monotonic(),
+        None for none; utils.read_within), and one the deadline ends is
+        taken as one that failed: an order whose terms or params were not
+        read waits for no gas and is sent at today's fees."""
         params = None
         terms = self.__read_order_terms(order_id, deadline)
         if terms is not None and self.__pricing is not None:
@@ -5511,11 +5414,10 @@ class EtnyPoXNode:
                 params = gas_ledger.pricing_params(read_within(lambda: self.__pricing.caller().params(), deadline,
                                                                "the read of the pricing's params"))
             except (Exception, DeadlinePassed) as e:
-                self.logger.warning(f"Order {order_id}: pricing params not read ({e}); the relay budget applies")
-        ledger = gas_ledger.OrderGasLedger(order_id, terms, params, self.__network_config.esr_relay_gas_budget_wei,
+                self.logger.warning(f"Order {order_id}: pricing params not read ({e}); no gas wait holds its relays")
+        ledger = gas_ledger.OrderGasLedger(order_id, terms, params,
                                            path=order_relay_ledger_path(self.orders_dir(), order_id), order_end=order_end)
         self._order_ledger = ledger
-        self.logger.info(ledger.budget_line())
         return ledger
 
     def __order_ledger(self, order_id):
@@ -7405,75 +7307,6 @@ class EtnyPoXNode:
             return [order_id, order]
         return None
 
-    def __can_place_order(self, dp_req_id: int, do_req_id: int) -> bool:
-        """Whether this node places an order for DO request `do_req_id` with
-        its DP request `dp_req_id` at the current block: the nodes take turns
-        over a cycle of dispersion_factor blocks, and a request that missed
-        its block in its first cycle waits for the next cycle."""
-        logger = self.logger
-
-        current_block_number = self.__w3.eth.block_number
-
-        # Decide how many nodes can place orders per block
-        # max(1, ...) keeps the count above zero for fewer than 25 nodes. A
-        # testnet (NETWORK_TYPE=TESTNET) is not dispersed: its heartbeat counts
-        # every node ever registered, which would hold each request back for a
-        # cycle of that many nodes.
-        if self.__network_config.network_type == 'TESTNET':
-            dispersion_factor = 1
-        else:
-            dispersion_factor = max(1, self.__total_nodes_count // 25)
-            logger.debug(
-                f"Dispersion factor set to {dispersion_factor} for "
-                f"{self.__total_nodes_count} registered nodes"
-            )
-
-        # Compute an integer offset from current block + dp_req_id
-        offset = current_block_number + dp_req_id
-
-        # Compare offset's position in the cycle to do_req_id's position
-        offset_mod = offset % dispersion_factor
-        do_req_id_mod = do_req_id % dispersion_factor
-
-        # The distance from offset_mod to do_req_id_mod in the cycle: 0 at
-        # this node's block, > 0 before it, < 0 after it.
-        difference_raw = do_req_id_mod - offset_mod
-
-        if difference_raw == 0:
-            return True
-
-        # Before this node's block: wait for it.
-        if difference_raw > 0:
-            next_block = current_block_number + difference_raw
-            logger.debug(
-                f"Offset={offset_mod}, required={do_req_id_mod}; "
-                f"waiting {difference_raw} more block(s). Next block: {next_block}."
-            )
-            logger.info(f"DO Request {do_req_id} will be processed after block #{next_block}, current block is #{current_block_number}")
-            self.__is_first_cycle[do_req_id] = False
-            return False
-
-        # After this node's block in the current cycle: in the request's first
-        # cycle, wait for the block in the next cycle; afterwards, place now.
-        if self.__is_first_cycle[do_req_id]:
-            difference_next_cycle = difference_raw % dispersion_factor
-            next_block = current_block_number + difference_next_cycle
-            logger.debug(
-                f"Offset={offset_mod}, required={do_req_id_mod}; "
-                f"we missed our slot in the FIRST cycle (diff={difference_raw}). "
-                f"Next block: {next_block}."
-            )
-            logger.info(f"Request will be processed after block #{next_block}, current block is #{current_block_number}")
-            return False
-        else:
-            logger.debug(
-                f"Offset={offset_mod}, required={do_req_id_mod}; "
-                f"we missed our slot (diff={difference_raw}), "
-                f"but it's NOT the first cycle, so place the order now."
-            )
-            self.__is_first_cycle[do_req_id] = False
-            return True
-
     def __do_request_age_boundary(self, count):
         """The lowest id of the network's `count` DO requests whose createdAt
         is at or after the latest block's timestamp less the network's
@@ -7631,8 +7464,6 @@ class EtnyPoXNode:
             return
 
         seconds = 0
-
-        self.__total_nodes_count = self.__heart_beat.caller().getNodesCount()
 
         _doreq = {}
         doreq = {}
@@ -7876,11 +7707,6 @@ class EtnyPoXNode:
                     logger.debug(f'Skipping DO Request: {i}. Request is delegated to a different Node.')
                     self.doreq_cache.add(i)
                     continue
-
-                if unpinned:
-                    status = self.__can_place_order(self.__dprequest, i)
-                    if not status:
-                        continue
 
                 while True:
                     try:
@@ -8792,9 +8618,8 @@ class EtnyPoXNode:
         """(effective_price_per_gas, tx_fee_fields) for a relayed commit.
 
         Uses the network's own eip1559 flag (the same one the node uses for its
-        result tx) so Bloxberg gets a legacy gasPrice and LitVM/mainnets get
-        type-2 fields. The effective price is what the budget is measured in, so
-        it matches the trustedzone's independent valuation.
+        result tx) so Bloxberg gets a legacy gasPrice and LitVM gets type-2
+        fields.
         """
         if getattr(self.__network_config, 'eip1559', False):
             base = self.__w3.eth.get_block('latest')['baseFeePerGas']
@@ -8907,7 +8732,7 @@ class EtnyPoXNode:
         its nonce, reads the DP request's rows at that block
         (__session_request_rows): every row it carries there is a landing,
         one missing from the rows read to their count there a loss.
-        Landed, its rows are charged once and recorded: the task wallet's row
+        Landed, its rows are recorded: the task wallet's row
         sent, each output row landed with its commit names
         (OrderGasLedger.row_landed) and proof_next past it. Reverted, it is
         forgotten and its rows are staged again; a batch's then go one by one
@@ -8928,7 +8753,6 @@ class EtnyPoXNode:
         if outcome is None:
             return False
         if outcome == 'landed':
-            ledger.charge(sum(kept.costs))
             if any(key == SESSION_WALLET_KEY for key, _ in kept.rows):
                 st['wallet_sent'] = True
             for seq, names in kept.seqs:
@@ -9028,25 +8852,20 @@ class EtnyPoXNode:
             st['delivered'].add(seq)
             logger.info(f"[session] order {order_id}: delivered input {seq}")
 
-    def __session_broadcast_rows(self, order_id, st, rows, ledger, label, held_by_reserve=True, seqs=()):
+    def __session_broadcast_rows(self, order_id, st, rows, ledger, label, seqs=()):
         """Broadcasts the DP-request metadata rows `rows` ([(key, value)]) of
         the order from this node's wallet in one transaction
         (_addMetadataToDPRequest for one row, _addMetadataToDPRequestBatch
-        for several on 2.0), outside the order's gas wait and within its gas
-        ledger: the rows' cost (gas_ledger.OrderGasLedger.rows_cost) must
-        leave the counter, with the result's reserve and the kept
-        transactions' costs, within the budget unless `held_by_reserve` is
-        False (the etny-sw row, held by the gas wait alone); a refusal
-        re-reads the order's terms for a raise. The nonce is __relay_nonce's.
-        'sent' once the receipt is in with status 1, which charges the rows;
+        for several on 2.0), outside the order's gas wait. The nonce is
+        __relay_nonce's. 'sent' once the receipt is in with status 1;
         'kept' where the transaction was handed to the RPC and its outcome is
         not known (__hand_over): it is kept in the order's ledger
         (gas_ledger.KeptSend, with `seqs`, [(seq, commit names)] of the
         output rows it carries) and settled before any row is sent again
-        (__session_settle_kept); 'held' while the gas wait, the budget or the
-        wallet's balance holds the rows (tried again next tick, the same for
-        one row as for the batch); 'failed' on an estimate failure, a
-        failure before the transaction is handed over, a send the RPC refused
+        (__session_settle_kept); 'held' while the gas wait or the wallet's
+        balance holds the rows (tried again next tick, the same for one row
+        as for the batch); 'failed' on an estimate failure, a failure before
+        the transaction is handed over, a send the RPC refused
         (utils.transaction_refused) other than for the wallet's balance, and
         a reverted transaction (a batch's rows then go one by one)."""
         if len(rows) == 1:
@@ -9056,24 +8875,12 @@ class EtnyPoXNode:
                 st['dp_req'], [key for key, _ in rows], [value for _, value in rows])
         if self.__gas_wait_holds(ledger, label):
             return 'held'
-        gas_price, fee_fields = self.__relay_fee(ledger)
+        _, fee_fields = self.__relay_fee(ledger)
         try:
             gas_units = fn.estimate_gas({'from': self.__address})
         except Exception as e:
             logger.error(f"[session] order {order_id}: {label}: estimate_gas failed ({e}); retrying next tick")
             return 'failed'
-        cost = ledger.rows_cost(len(rows), gas_units, gas_price)
-        if held_by_reserve and not ledger.admits(cost):
-            self.__ledger_refresh_terms(ledger)
-        if held_by_reserve and not ledger.admits(cost):
-            # Said once per row; the row is tried again every tick, at the
-            # gas price of that tick.
-            if st.get('budget_refused') != label:
-                st['budget_refused'] = label
-                logger.error(f"[session] order {order_id}: {label} would take the order's relayed gas to "
-                             f"{ledger.total(cost + ledger.kept_cost())} with the result's reserve, over its budget "
-                             f"of {ledger.budget_wei()} wei; not broadcast while it does")
-            return 'held'
         try:
             nonce = self.__relay_nonce(ledger)
             opts = {
@@ -9092,16 +8899,14 @@ class EtnyPoXNode:
             return self.__rows_not_taken(order_id, st, label, answer)
         if handed == 'kept':
             self.__keep(order_id, ledger, '[session]', answer, gas_ledger.KeptSend(
-                raw, self.__w3.to_hex(self.__w3.keccak(raw)), nonce, label, [cost], time.monotonic(), rows=rows,
+                raw, self.__w3.to_hex(self.__w3.keccak(raw)), nonce, label, time.monotonic(), rows=rows,
                 seqs=seqs))
             return 'kept'
         receipt = answer
         if int(receipt.status) != 1:
             logger.error(f"[session] order {order_id}: the transaction of {label} reverted; sending it again next tick")
             return 'failed'
-        ledger.charge(cost)
-        logger.info(f"[session] order {order_id}: broadcast {label} (gas {gas_units}, relayed gas "
-                    f"{ledger.total()} of {ledger.budget_wei()} wei with the result's reserve)")
+        logger.info(f"[session] order {order_id}: broadcast {label} (gas {gas_units})")
         return 'sent'
 
     def __rows_not_taken(self, order_id, st, label, error):
@@ -9244,9 +9049,8 @@ class EtnyPoXNode:
 
     def __session_relay_wallet(self, bucket_name, order_id, st, ledger):
         """Broadcast the enclave's task wallet attestation (session.wallet.proof,
-        the 'etny-sw' row) once, on every order, before any output row;
-        charged to the ledger and held by the gas wait alone, never by the
-        result's reserve. True when it is on chain, was malformed, or the
+        the 'etny-sw' row) once, on every order, before any output row; held
+        by the gas wait alone. True when it is on chain, was malformed, or the
         enclave staged none (a trustedzone from before the attestation);
         False to try again next tick, and while its transaction is kept
         (__session_settle_kept records it sent once it lands). The object is
@@ -9269,8 +9073,7 @@ class EtnyPoXNode:
         if row in st['on_request']:
             logger.info(f"[session] order {order_id}: the task wallet attestation stands on DP request "
                         f"{st['dp_req']}; not sent again")
-        elif self.__session_broadcast_rows(order_id, st, [row], ledger, 'the task wallet attestation',
-                                           held_by_reserve=False) != 'sent':
+        elif self.__session_broadcast_rows(order_id, st, [row], ledger, 'the task wallet attestation') != 'sent':
             return False
         st['wallet_sent'] = True
         return True
@@ -9344,7 +9147,7 @@ class EtnyPoXNode:
         etny-so rows from this node's wallet, strictly in proof order: two or
         more pending rows go as one _addMetadataToDPRequestBatch on 2.0, a
         batch that fails falls back to single rows in the same tick (a batch
-        the gas wait or the budget holds waits as a whole), and a row that
+        the gas wait holds waits as a whole), and a row that
         does not land stops the relay until the next tick. A landed row is
         recorded in the ledger with the session.commit names it unlocks for
         the commit relay. A row whose transaction is kept (__hand_over) stops
@@ -9397,7 +9200,7 @@ class EtnyPoXNode:
         never pays gas: this node submits them from its wallet, the commits
         of one enclave as one commitForBatch when RELAY_BATCH_MIN or more are
         due at a tick (gas_ledger.batch_plan), outside the order's gas wait
-        and within its ledger (__send_commits). A batch that reverts falls
+        (__send_commits). A batch that reverts falls
         back to single commits, the entry it names and that key's later files
         skipped (gas_ledger.batch_fallback); a single commit that reverts
         skips its key's later files: relay nonces are per (enclave, key), so
@@ -9445,16 +9248,14 @@ class EtnyPoXNode:
                      and self.__commit_key(records[name]) not in blocked]
         if not relayable:
             return
-        gas_price, fee_fields = self.__relay_fee(ledger)
+        _, fee_fields = self.__relay_fee(ledger)
         for enclave, group, batched in gas_ledger.batch_plan(relayable, lambda name: records[name][0]):
             if batched and alone.intersection(group):
                 logger.info(f"[esr-relay] order {order_id}: relaying {len(group)} commit(s) of {enclave} one by one: "
                             f"a batch of them reverted")
                 batched = False
             if batched:
-                outcome = self.__send_commits(order_id, ledger, enclave, group, records, gas_price, fee_fields)
-                if outcome == 'refused':
-                    return
+                outcome = self.__send_commits(order_id, ledger, enclave, group, records, fee_fields)
                 if outcome in ('sent', 'kept'):
                     continue
                 group, skipped = gas_ledger.batch_fallback(group, outcome[1], key_of)
@@ -9467,9 +9268,7 @@ class EtnyPoXNode:
             for name in group:
                 if name in ledger.relayed or self.__commit_key(records[name]) in blocked:
                     continue
-                outcome = self.__send_commits(order_id, ledger, enclave, [name], records, gas_price, fee_fields)
-                if outcome == 'refused':
-                    return
+                outcome = self.__send_commits(order_id, ledger, enclave, [name], records, fee_fields)
                 if outcome == 'kept':
                     blocked.add(self.__commit_key(records[name]))
                     continue
@@ -9495,23 +9294,18 @@ class EtnyPoXNode:
         judges at is above its nonce, reads the registry's state at that
         block and, where that does not show its commit, the registry's
         StateCommitted logs (__commits_stand). Landed, its commits are
-        charged once and marked relayed (OrderGasLedger.charge_commits), and
-        its receipt's gasUsed x
-        effectiveGasPrice replaces their estimates where the receipt was read
-        (OrderGasLedger.settle). Reverted, a single commit is skipped with
+        marked relayed (OrderGasLedger.mark_relayed). Reverted, a single
+        commit is skipped with
         its key's later commits among `relayable` (names in relay order with
         their `records`), as after a revert at its send; a batch's commits
         are returned, to be sent one by one at this tick. Lost, it is
         forgotten and its commits are relayed again with a new nonce."""
         alone = set()
         for kept in [held for held in ledger.kept if held.names]:
-            outcome, receipt = self.__settle_kept(order_id, ledger, kept, '[esr-relay]',
-                                                  lambda block, kept=kept: self.__commits_stand(kept, block))
+            outcome, _receipt = self.__settle_kept(order_id, ledger, kept, '[esr-relay]',
+                                                   lambda block, kept=kept: self.__commits_stand(kept, block))
             if outcome == 'landed':
-                ledger.charge_commits(kept.names, kept.costs)
-                if receipt is not None:
-                    ledger.settle(kept.names,
-                                  int(receipt['gasUsed']) * int(receipt.get('effectiveGasPrice') or kept.price))
+                ledger.mark_relayed(kept.names)
             elif outcome == 'reverted' and len(kept.names) > 1:
                 alone.update(kept.names)
             elif outcome == 'reverted':
@@ -9565,42 +9359,26 @@ class EtnyPoXNode:
             return 'landed'
         return 'lost' if int(block) >= kept.used_head + RPC_REPLICA_LAG_BLOCKS else None
 
-    def __send_commits(self, order_id, ledger, enclave, names, records, gas_price, fee_fields):
+    def __send_commits(self, order_id, ledger, enclave, names, records, fee_fields):
         """Sends the commits `names` of `enclave` (gas_ledger.parse_authorization
         records) in one transaction: commitFor for one, commitForBatch for
-        several. Each is priced in the ledger at its own estimated gas
-        (gas_ledger.COMMIT_GAS_FALLBACK when the estimate fails, as for a
-        later relay nonce of a key whose earlier commit has not landed) and
-        the capped live price; the transaction's receipt replaces the
-        estimates with gasUsed x effectiveGasPrice. 'refused' when the ledger
-        does not admit the cost after the terms are re-read (the relay waits
-        for a raise), 'retry' when a single commit's estimate fails (an RPC
+        several. 'retry' when a single commit's estimate fails (an RPC
         replica behind the key's last landing; tried again next tick), 'sent'
-        once the receipt is in with status 1, 'kept' where the transaction
-        was handed to the RPC and its outcome is not known (__hand_over): it
-        is kept in the order's ledger (gas_ledger.KeptSend, with the records
-        of its names and the head read before it was handed) and settled at
-        the later ticks (__settle_kept_commits), its estimates standing for
-        it in the budget meanwhile (OrderGasLedger.admits). A single commit
-        whose transaction was not built, or that the RPC refused
-        (utils.transaction_refused), is 'retry' too; a batch's is ('failed',
-        index), and so is a transaction whose receipt has status 0, the
-        index the one a reverted batch names (None for none). A transaction
-        whose receipt has status 0 charges nothing and marks nothing
-        relayed: its names are the caller's to send alone or skip, and the
-        gas it burnt is the node's, as the trustedzone counts no receipt that
-        landed no commit. The nonce is __relay_nonce's."""
+        once the receipt is in with status 1, which marks the commits
+        relayed, 'kept' where the transaction was handed to the RPC and its
+        outcome is not known (__hand_over): it is kept in the order's ledger
+        (gas_ledger.KeptSend, with the records of its names and the head read
+        before it was handed) and settled at the later ticks
+        (__settle_kept_commits). A single commit whose transaction was not
+        built, or that the RPC refused (utils.transaction_refused), is
+        'retry' too; a batch's is ('failed', index), and so is a transaction
+        whose receipt has status 0, the index the one a reverted batch names
+        (None for none). A transaction whose receipt has status 0 marks
+        nothing relayed: its names are the caller's to send alone or skip.
+        The nonce is __relay_nonce's."""
         checksum = self.__w3.to_checksum_address(enclave)
-        calls = [self.__esr.functions.commitFor(checksum, *records[name][1:]) for name in names]
-        costs = []
-        for call in calls:
-            try:
-                units = int(call.estimate_gas({'from': self.__address}))
-            except Exception:
-                units = gas_ledger.COMMIT_GAS_FALLBACK
-            costs.append(ledger.commit_cost(units, gas_price))
         if len(names) == 1:
-            fn = calls[0]
+            fn = self.__esr.functions.commitFor(checksum, *records[names[0]][1:])
         else:
             fn = self.__esr.functions.commitForBatch(checksum, [records[name][1:] for name in names])
         try:
@@ -9610,15 +9388,6 @@ class EtnyPoXNode:
             if len(names) == 1:
                 return 'retry'
             return ('failed', gas_ledger.batch_failure_index(e))
-        cost = sum(costs)
-        if not ledger.admits(cost):
-            self.__ledger_refresh_terms(ledger)
-        if not ledger.admits(cost):
-            logger.error(f"[esr-relay] order {order_id}: relaying {', '.join(names)} would take the order's relayed gas "
-                         f"to {ledger.total(cost + ledger.kept_cost())} with the result's reserve, over its budget of "
-                         f"{ledger.budget_wei()} wei; held until the fee is raised. The trustedzone judges the same sum "
-                         f"(ESR_GAS_LIMIT_EXCEEDED).")
-            return 'refused'
         try:
             head = int(self.__w3.eth.block_number)
             nonce = self.__relay_nonce(ledger)
@@ -9641,19 +9410,16 @@ class EtnyPoXNode:
             return 'retry' if len(names) == 1 else ('failed', None)
         if handed == 'kept':
             self.__keep(order_id, ledger, '[esr-relay]', answer, gas_ledger.KeptSend(
-                raw, self.__w3.to_hex(self.__w3.keccak(raw)), nonce, ', '.join(names), costs, time.monotonic(),
-                names=names, records={name: records[name] for name in names}, head=head, price=gas_price))
+                raw, self.__w3.to_hex(self.__w3.keccak(raw)), nonce, ', '.join(names), time.monotonic(),
+                names=names, records={name: records[name] for name in names}, head=head))
             return 'kept'
         receipt = answer
         if int(receipt.status) != 1:
             logger.error(f"[esr-relay] order {order_id}: the transaction of {', '.join(names)} reverted")
             return ('failed', None)
-        ledger.charge_commits(names, costs)
-        actual = int(receipt['gasUsed']) * int(receipt.get('effectiveGasPrice') or gas_price)
-        ledger.settle(names, actual)
+        ledger.mark_relayed(names)
         logger.info(f"[esr-relay] order {order_id}: relayed {len(names)} ESR commit(s) {', '.join(names)} "
-                    f"(gas {receipt['gasUsed']}, {actual} wei; relayed gas {ledger.total()} of "
-                    f"{ledger.budget_wei()} wei with the result's reserve)")
+                    f"(gas {receipt['gasUsed']})")
         return 'sent'
 
     def send_transaction(self, unicorn_txn):
@@ -10692,99 +10458,12 @@ class EtnyPoXNode:
         image, record = advertised if advertised else (None, None)
         return capability.metadata4(self.__runnable_trustedzones(), image, peer_id, record)
 
-    def __can_run_auto_update(self, file_path, interval):
-        current_timestamp = int(time.time())
-        if os.path.exists(file_path):
-            with open(file_path, 'r') as file:
-                value = file.read().strip()
-                if not value.isdigit():
-                    saved_timestamp = 0
-                else:
-                    saved_timestamp = int(value)
-
-            if current_timestamp - saved_timestamp >= interval:
-                return True
-            else:
-                return False
-        else:
-            return True
-
-
-    def __write_auto_update_cache(self, file_path, interval):
-        current_timestamp = int(time.time())
-        if os.path.exists(file_path):
-            with open(file_path, 'r') as file:
-                value = file.read().strip()
-                if not value.isdigit():
-                    saved_timestamp = 0
-                else:
-                    saved_timestamp = int(value)
-
-            if current_timestamp - saved_timestamp >= interval:
-                with open(file_path, 'w') as file:
-                    file.write(str(current_timestamp))
-                return True
-            else:
-                return False
-        else:
-            with open(file_path, 'w') as file:
-                file.write(str(current_timestamp))
-
-            return True
-
-
     def __call_heart_beat(self):
-        logger = self.logger
-
-        # A network with matching sends its one heartbeat to PoxMatching, once
-        # per slot of its slotSeconds at the node's offset, and none to
-        # ECHeartBeat (MATCHING-DESIGN.md 7.2, D20).
+        """The heartbeat of a network with matching: PoxMatching's, once per
+        slot of its slotSeconds at the node's offset (MATCHING-DESIGN.md
+        7.2, D20, __matching_tick)."""
         if self.__matching is not None:
             self.__matching_tick()
-            return
-
-        if self.__network == 'TESTNET':
-            heartbeat_frequency = 1 * 60 * 60 - 60;
-        elif self.__network == 'POLYGON':
-            heartbeat_frequency = 12 * 60 * 60 - 60;
-        else:
-            heartbeat_frequency = 12 * 60 * 60 - 60;
-
-        if self.__can_run_auto_update(self.cache_config.heart_beat_log_file_path, heartbeat_frequency):
-
-            if not self.__runnable_trustedzones():
-                self.__write_auto_update_cache(self.cache_config.heart_beat_log_file_path, heartbeat_frequency);
-                logger.info('Skipping hearbeat on inactive network...');
-                return
-
-            logger.info("Calling hearbeat...")
-            params = [
-                "v" + config.version
-            ]
-
-            max_retries = 20
-            retries = 0
-
-
-            while True:
-              try:
-                time.sleep(self.__network_config.rpc_delay/1000)
-                unicorn_txn = self.__heart_beat.functions.logCall(*params).build_transaction(self.get_transaction_build())
-                _hash = self.send_transaction(unicorn_txn)
-                logger.info(f"{_hash} pending... ")
-                receipt = self.__w3.eth.wait_for_transaction_receipt(_hash, timeout=RECEIPT_TIMEOUT_SECONDS)
-                if receipt.status == 1:
-                    logger.info(f"{_hash} confirmed!")
-                    logger.info('Heart beat successfully called...')
-                    self.__write_auto_update_cache(self.cache_config.heart_beat_log_file_path, heartbeat_frequency);
-                    break
-              except Exception as e:
-                retries += 1
-                logger.warning(f"Warning while sending heartbeat. Retry {retries}/{max_retries}. Message: {e}")
-                if retries == max_retries:
-                    logger.error("Maximum retries reached. Aborting.")
-                    raise
-                time.sleep(5)
 
 # The SGX provisioning script, ubuntu/etny-node-provision-sgx.sh of the
 # agent's checkout (the directory above node/, where this file is): the file
@@ -11301,10 +10980,11 @@ _payload_intake = None
 
 def intake_names(name):
     """The names the payload intake takes the requests of network `name`
-    under: the name, and the name of its -unsafe twin where NETWORKS defines
-    one (config.unsafe_twin), whose requests are on the contract of the
-    network it is named after."""
-    return [twin for twin in (name, config.unsafe_twin(name)) if twin]
+    under, the runners' names of the network (config.runner_name): that of
+    the network and that of its -unsafe twin where NETWORKS defines one
+    (config.unsafe_twin), whose requests are on the contract of the network
+    it is named after."""
+    return [config.runner_name(twin) for twin in (name, config.unsafe_twin(name)) if twin]
 
 
 def start_esr_replication_for_network(network):
@@ -11460,13 +11140,12 @@ def handover_command(argv):
     the request into node/<network>/handover.json, which the agent running
     that network reads at the next idle point of its order, and prints the
     answer it writes back within HANDOVER_REQUEST_TIMEOUT_SECONDS. <name>
-    is the network's name or its generation word (config.network_name).
-    Exits 0 on an announcement, 1 on a refusal, 2 without an answer."""
+    is the network's name, in any letter case. Exits 0 on an announcement,
+    1 on a refusal, 2 without an answer."""
     arguments = broker.handover_command_arguments(argv)
-    network = config.network_name(arguments.network)
+    network = arguments.network.lower()
     if network not in config.available_networks():
-        print(f"unknown network {arguments.network!r}; one of: {', '.join(sorted(config.available_networks()))}; "
-              f"generation words: {config.generation_words_text(config.available_networks())}")
+        print(f"unknown network {arguments.network!r}; one of: {', '.join(sorted(config.available_networks()))}")
         return 2
     path = broker.handover_request_path(CacheConfig(network).base_path)
     broker.write_handover_request(path, arguments.appoint, time.time())
@@ -11519,7 +11198,7 @@ if __name__ == '__main__':
         # The networks the command line names that the table holds; a word
         # that names none is passed over with one line (config.parse_networks)
         # and, with no network left, the process ends.
-        network_configs = config.parse_networks(args, parser, network_names)
+        network_configs = config.parse_networks(args, network_names)
         if not network_configs:
             logger.warning("No network of this agent is named; the agent ends")
             sys.exit(0)

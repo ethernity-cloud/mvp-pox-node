@@ -5,5 +5,5 @@
     "default": {"hardfork": "Hardhat 2.29.1 default (osaka): the rules of Polygon and Amoy", "twoRecords": 1798880, "oneRecord": 1229304},
     "istanbul": {"hardfork": "FORK_HARDFORK=istanbul: the rules of bloxberg", "twoRecords": 1657180, "oneRecord": 1140104}
   },
-  "seeds": {"polygon_amoy": "default", "bloxberg_testnet": "istanbul"}
+  "seeds": {"polygon_amoy_pox20": "default", "bloxberg_testnet_pox20": "istanbul"}
 }

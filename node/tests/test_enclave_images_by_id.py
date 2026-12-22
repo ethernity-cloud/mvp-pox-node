@@ -1733,8 +1733,9 @@ def test_a_dropped_trees_reference_that_names_the_tested_las_is_not_removed(agen
 
 def network_folders(tmp_path):
     """(this network's base path, another network's folder): the folders
-    node/bloxberg_testnet and node/polygon_amoy under `tmp_path`."""
-    return tmp_path / "node" / "bloxberg_testnet", tmp_path / "node" / "polygon_amoy"
+    node/bloxberg_testnet_pox20 and node/polygon_amoy_pox20 under
+    `tmp_path`."""
+    return tmp_path / "node" / "bloxberg_testnet_pox20", tmp_path / "node" / "polygon_amoy_pox20"
 
 
 @pytest.mark.parametrize("same_tree", [True, False], ids=["the same tree", "the image under another tree"])
@@ -1786,7 +1787,7 @@ def test_a_network_folder_that_cannot_be_read_keeps_the_leaving_trees_for_the_ne
     warnings = [record.getMessage() for record in caplog.records if record.name == "test"]
     assert [warning.split(" (")[0] for warning in warnings] == [
         f"Enclave images of {TREE_A} left the record; none is removed in this drop: a network folder cannot be read"]
-    assert "polygon_amoy" in warnings[0]
+    assert "polygon_amoy_pox20" in warnings[0]
     assert [tree for tree, _ in utils.enclave_image_record(str(base), utils.ENCLAVE_IMAGES_LEAVING)] == [TREE_A]
     # The folder is read again: the next start removes what tree A left.
     if unreadable == "folder":

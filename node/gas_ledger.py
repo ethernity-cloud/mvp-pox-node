@@ -1,21 +1,12 @@
 """An order's gas ledger, the gas wait and the relay batches (PHASE-E-PLAN.md
 E19, E21, E22).
 
-The ledger is one counter of gas-token wei over the order's etny-sw and
-etny-so rows, its ESR commits and its result, judged as the trustedzones
-judge it (nodenithy chain_fee.js chainCost, pynithy __esr_cost_within_terms):
-on a recorded 2.0 order against the chainFeeWei of orderTerms(orderId), the
-sum converted at the order's tokenPerPol, with a row at the pricing's
-gasPerRow and the cap, a commit at its estimated gas and the live price
-capped at gasPriceCapWei (the receipt's gasUsed x effectiveGasPrice once it
-is in) and the result reserved at gasPerResult and the cap; on an order
-without terms (a legacy PoX, a 1.1-placed order) against the network's relay
-budget, rows and commits at their estimated gas and the live price, no
-reserve. Under a cap of 0 every recorded cost is 0 (capped_price). The
-etny-st row is never counted. The ledger is persisted in
-orders/<id>/relay.json with the names relayed, the rows landed and the
-session.commit names each landed row unlocks, and reloaded by a resumed
-order.
+The ledger holds what an order's relays need: the order's terms and the
+pricing's params, which its gas wait and its capped fees read, the names
+relayed, the rows landed and the session.commit names each landed row
+unlocks, persisted in orders/<id>/relay.json and reloaded by a resumed
+order, and the transactions handed to the RPC whose outcome is not known
+(KeptSend). It counts no gas.
 
 Every amount is an int of wei."""
 import json
@@ -28,10 +19,6 @@ from eth_utils import keccak
 import json_bound
 from constants import ESR_LEDGER_CAP, RELAY_BATCH_MIN
 
-WEI_PER_TOKEN = 10**18
-# The gas a commit is priced at when its estimate fails (a later relay nonce
-# of a key whose earlier commit has not landed), the trustedzones' figure.
-COMMIT_GAS_FALLBACK = 120000
 # The error selectors of a reverted commitForBatch, each naming the index of
 # the entry that failed.
 BATCH_ERROR_SELECTORS = {
@@ -68,7 +55,7 @@ def order_terms(raw):
 def cap_refuses_start(terms):
     """Whether an order with `terms` (order_terms, None for an order the PoX
     did not record) is not started: a recorded order whose gasPriceCapWei is
-    0, under which no relayed transaction is reimbursed (capped_price)."""
+    0."""
     return terms is not None and int(terms.gas_price_cap_wei) == 0
 
 
@@ -76,15 +63,6 @@ def pricing_params(raw):
     """PricingParams from IPoxPricing.params() (the struct as a sequence, or
     a mapping by name)."""
     return PricingParams(*(int(_field(raw, name, index)) for name, index in PARAMS_FIELDS))
-
-
-def capped_price(live_price_wei, cap_wei):
-    """The price a relay is accrued at: the live price, at most the cap
-    (chain_fee.js cappedGasPrice). Under a cap of 0 (a 2.0 order on a chain
-    without a base fee) it is 0, as the PoX accrues the rows at
-    min(tx.gasprice, cap): the counter stays at the reserve alone and no
-    budget refuses a relay there."""
-    return min(int(live_price_wei), int(cap_wei))
 
 
 def gas_wait_active(base_fee_wei, priority_fee_wei, cap_wei, now, order_end, in_window=False):
@@ -242,17 +220,15 @@ def batch_failure_index(error):
 
 
 class OrderGasLedger:
-    """The one counter of an order (the module docstring). `terms` is the
-    order's OrderTerms or None, `params` the PricingParams or None, and
-    `legacy_budget_wei` the network's relay budget for an order without
-    terms; `path` the persisted file, None for none; `order_end` the order's
-    end in unix seconds (None for unknown), which bounds its gas waits."""
+    """An order's ledger (the module docstring). `terms` is the order's
+    OrderTerms or None and `params` the PricingParams or None; `path` the
+    persisted file, None for none; `order_end` the order's end in unix
+    seconds (None for unknown), which bounds its gas waits."""
 
-    def __init__(self, order_id, terms, params, legacy_budget_wei, path=None, order_end=None):
+    def __init__(self, order_id, terms, params, path=None, order_end=None):
         self.order_id = int(order_id)
         self.terms = terms
         self.params = params
-        self.legacy_budget_wei = int(legacy_budget_wei)
         self.path = path
         self.order_end = order_end
         # Whether the current gas wait has been logged.
@@ -264,13 +240,9 @@ class OrderGasLedger:
         # whether that was logged for this order.
         self.beyond_cap = 0
         self.cap_logged = False
-        self.spent = 0
         self.relayed = []
         self.rows_landed = []
         self.commits_by_row = {}
-        # The commits whose estimate stands in the counter until their
-        # receipt replaces it: {name: estimated cost}.
-        self.estimates = {}
         # The order's row and commit transactions handed to the RPC whose
         # outcome is not known (KeptSend), in the order they were handed;
         # held in memory, not in the file.
@@ -284,11 +256,9 @@ class OrderGasLedger:
                 held = json.load(f)
         except (OSError, ValueError):
             return
-        self.spent = int(held.get('spent') or 0)
         self.relayed = [str(n) for n in held.get('relayed') or []]
         self.rows_landed = [int(s) for s in held.get('rows_landed') or []]
         self.commits_by_row = {int(k): [str(n) for n in v] for k, v in (held.get('commits_by_row') or {}).items()}
-        self.estimates = {str(k): int(v) for k, v in (held.get('estimates') or {}).items()}
 
     def _write(self):
         if self.path is None:
@@ -296,14 +266,13 @@ class OrderGasLedger:
         os.makedirs(os.path.dirname(os.path.abspath(self.path)), exist_ok=True)
         temporary = f"{self.path}.tmp"
         with open(temporary, 'w') as f:
-            json.dump({'spent': self.spent, 'relayed': self.relayed, 'rows_landed': self.rows_landed,
-                       'commits_by_row': {str(k): v for k, v in self.commits_by_row.items()},
-                       'estimates': self.estimates}, f)
+            json.dump({'relayed': self.relayed, 'rows_landed': self.rows_landed,
+                       'commits_by_row': {str(k): v for k, v in self.commits_by_row.items()}}, f)
         os.replace(temporary, self.path)
 
     @property
     def recorded(self):
-        """Whether the order is judged against its own terms."""
+        """Whether the order's terms and the pricing's params were read."""
         return self.terms is not None and self.params is not None
 
     @property
@@ -322,71 +291,11 @@ class OrderGasLedger:
         orderTerms at its idle points."""
         return int(now) - self.terms_read_at >= int(period)
 
-    def rows_cost(self, rows, gas_units, live_price_wei):
-        """What `rows` rows sent in one transaction of `gas_units` cost the
-        counter: rows x gasPerRow x the cap on a recorded order, the
-        transaction's gas at the live price otherwise."""
-        if self.recorded:
-            return rows * self.params.gas_per_row * self.cap_wei
-        return gas_units * live_price_wei
-
-    def commit_cost(self, gas_units, live_price_wei):
-        """What one commit of `gas_units` costs the counter: its gas at the
-        live price capped on a recorded order, at the live price otherwise."""
-        if self.recorded:
-            return gas_units * capped_price(live_price_wei, self.cap_wei)
-        return gas_units * live_price_wei
-
-    def reserve(self):
-        """The result's reserve: gasPerResult x the cap on a recorded order."""
-        return self.params.gas_per_result * self.cap_wei if self.recorded else 0
-
-    def token_wei(self, gas_token_wei):
-        """`gas_token_wei` in the order's token at its tokenPerPol."""
-        return gas_token_wei * self.terms.token_per_pol // WEI_PER_TOKEN
-
-    def budget_wei(self):
-        """The bound the counter is judged against: chainFeeWei (token wei)
-        on a recorded order, the network budget (gas-token wei) otherwise."""
-        return self.terms.chain_fee_wei if self.recorded else self.legacy_budget_wei
-
-    def total(self, cost=0):
-        """The counter with `cost` and the reserve added, in the budget's
-        unit."""
-        gas_token_wei = self.spent + cost + self.reserve()
-        return self.token_wei(gas_token_wei) if self.recorded else gas_token_wei
-
-    def admits(self, cost):
-        """Whether a relay costing `cost` keeps the counter, with the result's
-        reserve and what the kept transactions are charged once they land
-        (kept_cost), within the budget."""
-        return self.total(cost + self.kept_cost()) <= self.budget_wei()
-
-    def kept_cost(self):
-        """What the kept transactions (KeptSend) are charged once they
-        land."""
-        return sum(sum(kept.costs) for kept in self.kept)
-
-    def charge(self, cost):
-        """Adds a row transaction's cost."""
-        self.spent += int(cost)
-        self._write()
-
-    def charge_commits(self, names, costs):
-        """Adds the commits' estimated costs and marks them relayed; their
-        receipt settles them (settle)."""
-        for name, cost in zip(names, costs):
-            self.estimates[name] = int(cost)
-            self.spent += int(cost)
+    def mark_relayed(self, names):
+        """Marks the commits `names`, which landed, relayed."""
+        for name in names:
             if name not in self.relayed:
                 self.relayed.append(name)
-        self._write()
-
-    def settle(self, names, actual_cost):
-        """Replaces the estimates of `names` (one transaction's commits) with
-        the receipt's cost, gasUsed x effectiveGasPrice."""
-        estimated = sum(self.estimates.pop(name, 0) for name in names)
-        self.spent += int(actual_cost) - estimated
         self._write()
 
     def skip(self, names):
@@ -417,14 +326,6 @@ class OrderGasLedger:
         self.beyond_cap = len(candidates) - len(plan)
         return plan
 
-    def budget_line(self):
-        """The log line of the order's budget."""
-        if self.recorded:
-            return (f"order {self.order_id}: chain fee {self.terms.chain_fee_wei} wei at cap "
-                    f"{self.terms.gas_price_cap_wei} wei/gas (rows {self.params.gas_per_row}, result "
-                    f"{self.params.gas_per_result} gas, priority {self.params.priority_fee_wei} wei)")
-        return f"order {self.order_id}: legacy relay budget {self.legacy_budget_wei} wei of gas"
-
 
 class KeptSend:
     """A transaction of an order's DP-request rows or ESR commits that was
@@ -436,32 +337,26 @@ class KeptSend:
     (EtnyPoXNode.__settle_kept).
 
     `raw` is the signed transaction, `tx_hash` its hash in hex, `nonce` its
-    nonce and `label` the text the log names it by. `costs` is what the
-    counter is charged once it lands: one sum for rows, one estimate a
-    commit. A rows transaction carries `rows`, its (key, value) pairs, and
-    `seqs`, (seq, commit names) of each output row among them; a commits
-    transaction carries `names`, its commit files, `records`, their
-    parse_authorization records by name, `head`, the chain's head read
-    before it was handed, and `price`, the price per gas it was built at,
-    which stands for its receipt's effectiveGasPrice where the receipt names
-    none. `now` (time.monotonic()) is when it was handed.
+    nonce and `label` the text the log names it by. A rows transaction
+    carries `rows`, its (key, value) pairs, and `seqs`, (seq, commit names)
+    of each output row among them; a commits transaction carries `names`,
+    its commit files, `records`, their parse_authorization records by name,
+    and `head`, the chain's head read before it was handed. `now`
+    (time.monotonic()) is when it was handed.
     The settlement keeps `handed_at`, when its bytes were last handed;
     `logged_at`, when it was last logged; and `used_head`, the first block
     at which the wallet's count was read past its nonce (None until then)."""
 
-    def __init__(self, raw, tx_hash, nonce, label, costs, now, rows=(), seqs=(), names=(), records=None, head=None,
-                 price=0):
+    def __init__(self, raw, tx_hash, nonce, label, now, rows=(), seqs=(), names=(), records=None, head=None):
         self.raw = raw
         self.tx_hash = tx_hash
         self.nonce = int(nonce)
         self.label = label
-        self.costs = [int(cost) for cost in costs]
         self.rows = list(rows)
         self.seqs = list(seqs)
         self.names = list(names)
         self.records = dict(records or {})
         self.head = head
-        self.price = int(price)
         self.kept_at = now
         self.handed_at = now
         self.logged_at = now

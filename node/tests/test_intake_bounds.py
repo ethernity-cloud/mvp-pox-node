@@ -224,14 +224,14 @@ def agent():
     return module
 
 
-@pytest.mark.parametrize("network, names", [("bloxberg_testnet", ["bloxberg_testnet", "bloxberg_testnet_unsafe"]),
-                                            ("bloxberg_mainnet", ["bloxberg_mainnet"]),
-                                            ("polygon_amoy_unsafe", ["polygon_amoy_unsafe"])],
-                         ids=["a network with an -unsafe twin", "a network without one", "an -unsafe network"])
+@pytest.mark.parametrize("network, names", [("bloxberg_testnet_pox20", ["bloxberg_testnet", "bloxberg_testnet_unsafe"]),
+                                            ("polygon_amoy_unsafe_pox20", ["polygon_amoy_unsafe"])],
+                         ids=["a network with an -unsafe twin", "an -unsafe network"])
 def test_the_names_a_networks_handle_registers_at_the_intake(agent, network, names):
     """etny-node.intake_names, which gives the intake both the names of
     the process's networks at its making and the names each network's
-    handle registers under."""
+    handle registers under: the runners' names of the network and of its
+    -unsafe twin."""
     assert agent.intake_names(network) == names
 
 

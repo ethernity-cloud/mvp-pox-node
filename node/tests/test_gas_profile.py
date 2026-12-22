@@ -111,13 +111,13 @@ def test_the_seed_file_carries_the_measured_dp_add_of_two_records():
     for network, rule_set in MEASURED["seeds"].items():
         assert gas_profile.load_seed(config.gas_profile_seed_filepath, network)["dpRequest"] == \
             rules[rule_set]["twoRecords"]
-    assert gas_profile.load_seed(config.gas_profile_seed_filepath, "polygon_amoy") == empty_but(
+    assert gas_profile.load_seed(config.gas_profile_seed_filepath, "polygon_amoy_pox20") == empty_but(
         dpRequest=1798880, placement=681380, startedRow=110101)
-    assert gas_profile.load_seed(config.gas_profile_seed_filepath, "bloxberg_testnet") == empty_but(dpRequest=1657180)
-    assert gas_profile.load_seed(config.gas_profile_seed_filepath, "polygon_amoy_unsafe") == empty_but(**AMOY)
-    assert gas_profile.load_seed(config.gas_profile_seed_filepath, "bloxberg_mainnet") == empty_but()
-    assert gas_profile.load_seed(config.gas_profile_seed_filepath, "litvm_liteforge") == empty_but()
-    assert gas_profile.load_seed("/nowhere/seed.json", "polygon_amoy") == {}
+    assert gas_profile.load_seed(config.gas_profile_seed_filepath, "bloxberg_testnet_pox20") == empty_but(
+        dpRequest=1657180)
+    assert gas_profile.load_seed(config.gas_profile_seed_filepath, "polygon_amoy_unsafe_pox20") == empty_but(**AMOY)
+    assert gas_profile.load_seed(config.gas_profile_seed_filepath, "litvm_liteforge_pox20") == empty_but()
+    assert gas_profile.load_seed("/nowhere/seed.json", "polygon_amoy_pox20") == {}
 
 
 def test_the_measured_strings_are_the_fixtures_two_and_one_records():

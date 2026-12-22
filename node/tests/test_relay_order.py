@@ -16,7 +16,7 @@ def planned(listing, commits_by_row, rows_landed, relayed):
     """OrderGasLedger.plan of `listing` by a ledger whose landed rows are
     `rows_landed`, named by `commits_by_row`, and whose relayed names are
     `relayed`."""
-    ledger = OrderGasLedger(9, None, None, 10**17)
+    ledger = OrderGasLedger(9, None, None)
     ledger.commits_by_row, ledger.rows_landed, ledger.relayed = dict(commits_by_row), list(rows_landed), list(relayed)
     return ledger.plan(listing)
 

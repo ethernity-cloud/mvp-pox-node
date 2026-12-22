@@ -69,25 +69,13 @@ skip_integration_test = strtobool(os.environ.get('SKIP_INTEGRATION_TEST', "False
 kubo_url_default = os.environ.get(
     'KUBO_URL', "https://github.com/ipfs/kubo/releases/download/v0.37.0/kubo_v0.37.0_linux-amd64.tar.gz")
 kubo_version_default = os.environ.get('KUBO_VERSION', "0.36.0")
-# ESR relay: the enclave signs each state commit (commitFor) and the NODE
-# submits it and pays gas, so no enclave wallet needs funding. To stop a
-# malicious payload from draining the operator, the node caps the CUMULATIVE
-# gas it spends relaying commits and session rows for ONE order, in wei of the
-# native gas token; a transaction that would push the order's total over the
-# cap is refused (an ESR refusal is surfaced to the trustedzone as evidence,
-# which terminates the order). <NETWORK>_ESR_RELAY_GAS_BUDGET_WEI sets a
-# network's cap, else the network's ESR_RELAY_GAS_BUDGET_WEI in networks.ini;
-# ESR_RELAY_GAS_BUDGET_WEI (0.1 of the native token) is the cap of the
-# networks without one. At Amoy's gas price a metadata row costs about
-# 0.012 POL, so networks.ini gives polygon_amoy and polygon_amoy_unsafe 1 POL.
-esr_relay_gas_budget_wei_default = int(os.environ.get('ESR_RELAY_GAS_BUDGET_WEI', 10**17))
 # eth_getLogs: the widest block range one scan of the agent requests from a
 # network's RPC (utils.block_ranges, an inclusive range of at most this many
 # blocks). <NETWORK>_LOGS_CHUNK_BLOCKS sets a network's; without it a network
 # takes its LOGS_CHUNK_BLOCKS in networks.ini, else 9000. The LiteForge RPC
 # (rpc.testnet.liteforge.zeeve.net) refuses a range of more than 3000 blocks
 # ("eth_getLogs range exceeds 3000 blocks; split the range"), so networks.ini
-# gives the LitVM pair 3000.
+# gives the LitVM LiteForge pair 3000.
 logs_chunk_blocks_default = 9000
 # A DO request created more than this many seconds before the timestamp of
 # the chain's latest block takes no order from the agent (etny-node.py
@@ -108,13 +96,13 @@ class NetworkConfig:
     rpc_delay: int
     chain_id: int
     block_time: int
+    # The PoX of the network, empty where none is deployed (EtnyPoXNode
+    # binds none and sends nothing there).
     contract_address: str
-    heartbeat_contract_address: str
     image_registry_contract_address: str
     token_name: str
     gas_price_measure: str
     minimum_gas_at_start: int
-    task_execution_price: int
     # The trustedzones the node tests (comma-separated names from
     # trustedzone_images); a tested trustedzone runs once its own test passed.
     integration_test_images: str
@@ -128,11 +116,6 @@ class NetworkConfig:
     gas_limit: int
     max_priority_fee_per_gas: int
     max_fee_per_gas: int
-    reward_type: int
-    network_fee: int
-    enclave_fee: int
-    # The relay gas budget of one order (<NETWORK>_ESR_RELAY_GAS_BUDGET_WEI).
-    esr_relay_gas_budget_wei: int = esr_relay_gas_budget_wei_default
     # The widest eth_getLogs block range of one scan on this network
     # (<NETWORK>_LOGS_CHUNK_BLOCKS).
     logs_chunk_blocks: int = logs_chunk_blocks_default
@@ -153,8 +136,8 @@ class NetworkConfig:
     # (<NETWORK>_FARM_ACCEPT).
     farm_accept: bool = True
     # PoX 2.0 matching (MATCHING-DESIGN.md section 7), on a network whose
-    # pricing names a matching contract whose reader() names its
-    # PoxMatchReader: the settings below. Those of MATCHING_SETTINGS are
+    # PoX names a matching contract whose reader() names its PoxMatchReader:
+    # the settings below. Those of MATCHING_SETTINGS are
     # the operator's (matching_setting); beat_gas_allowance,
     # matching_page_entries and probe_image are of RELEASE_FIELDS.
     # The wallet the node's earnings are paid to, named once while none is
@@ -247,26 +230,33 @@ def integration_test_images(network_config) -> list:
 
 
 NETWORKS = {
-    "POLYGON": ["MAINNET", "AMOY", "AMOY_UNSAFE", "AMOY_POX10", "AMOY_POX10_UNSAFE"],
-    "BLOXBERG": ["MAINNET", "TESTNET", "TESTNET_UNSAFE", "TESTNET_POX10", "TESTNET_POX10_UNSAFE"],
-    "IOTEX": ["TESTNET"],
-    "ETHEREUM": ["SEPOLIA", "SEPOLIA_UNSAFE"],
-    "LITVM": ["LITEFORGE", "LITEFORGE_UNSAFE"],
+    "POLYGON": ["AMOY_POX20", "AMOY_UNSAFE_POX20"],
+    "BLOXBERG": ["TESTNET_POX20", "TESTNET_UNSAFE_POX20"],
+    "LITVM": ["LITEFORGE_POX20", "LITEFORGE_UNSAFE_POX20"],
 }
 
-# An -unsafe network has the chain, contracts, heartbeat and wallet of the
-# network it is named after and runs only that network's -unsafe
-# trustedzones: the ones that run without a CAS, for hardware SGX platforms
-# the CAS cannot attest. "all", "auto", no --network and the legacy name
-# "testnet" select each selected network's -unsafe twin with it, but one
-# whose chain or contracts differ (with_unsafe_twins), and join_unsafe_twins
-# joins the two; a list of network names selects one only when it names it.
-# The trustedzones' suffix, UNSAFE_TRUSTEDZONE_SUFFIX, is defined in utils.
+# Every network of the agent is a network of PoX 2.0 named with LINE_ENDING:
+# its name, the prefix of its variables and arguments, its directory under
+# node/ and its key in gas_profile_seed.json carry it. The runners name the
+# network without it (runner_name), and the payload intake takes its uploads
+# under that name.
+LINE_ENDING = "_pox20"
+# An -unsafe network is named with UNSAFE_ENDING: the name of the network it
+# is named after with UNSAFE_NETWORK_SUFFIX before LINE_ENDING. It has the
+# chain, contracts and wallet of that network and runs only that network's
+# -unsafe trustedzones: the ones that run without a CAS, for hardware SGX
+# platforms the CAS cannot attest. join_unsafe_twins joins the two when both
+# are selected; selected alone, it runs under its own name. The trustedzones'
+# suffix, UNSAFE_TRUSTEDZONE_SUFFIX, is defined in utils.
 UNSAFE_NETWORK_SUFFIX = "_unsafe"
+UNSAFE_ENDING = UNSAFE_NETWORK_SUFFIX + LINE_ENDING
 # The NetworkConfig fields in which an -unsafe twin holds its network's value
 # (twin_mismatch), each with what it names.
-TWIN_SHARED_FIELDS = (("chain_id", "chain"), ("contract_address", "protocol contract"),
-                      ("heartbeat_contract_address", "heartbeat contract"))
+TWIN_SHARED_FIELDS = (("chain_id", "chain"), ("contract_address", "protocol contract"))
+# The --network words that select every network of NETWORKS, as an agent
+# started without --network does: pox20, which names them all, and auto,
+# all and testnet.
+SELECT_ALL_WORDS = ("pox20", "auto", "all", "testnet")
 
 
 def available_networks() -> list:
@@ -276,13 +266,27 @@ def available_networks() -> list:
 
 
 def is_unsafe_network(name: str) -> bool:
-    return name.lower().endswith(UNSAFE_NETWORK_SUFFIX)
+    return name.lower().endswith(UNSAFE_ENDING)
 
 
 def unsafe_twin(name: str):
     """The -unsafe network named after `name`, if NETWORKS defines one."""
-    twin = f"{name.lower()}{UNSAFE_NETWORK_SUFFIX}"
+    name = name.lower()
+    if is_unsafe_network(name) or not name.endswith(LINE_ENDING):
+        return None
+    twin = f"{name[:-len(LINE_ENDING)]}{UNSAFE_ENDING}"
     return twin if twin in available_networks() else None
+
+
+def network_of_twin(name: str) -> str:
+    """The name of the network the -unsafe network `name` is named after."""
+    return f"{name.lower()[:-len(UNSAFE_ENDING)]}{LINE_ENDING}"
+
+
+def runner_name(name: str) -> str:
+    """The name the runners give the network `name`: its name without
+    LINE_ENDING."""
+    return name[:-len(LINE_ENDING)] if name.endswith(LINE_ENDING) else name
 
 
 def twin_mismatch(network, twin):
@@ -293,81 +297,6 @@ def twin_mismatch(network, twin):
         if str(getattr(twin, field)).lower() != str(getattr(network, field)).lower():
             return field, what
     return None
-
-
-def with_unsafe_twins(networks: list, load) -> list:
-    """`networks` (NetworkConfigs) with, after each one that has an -unsafe
-    twin (unsafe_twin) not among them, the twin's NetworkConfig as
-    load(name) gives it. A twin whose chain, protocol contract or heartbeat
-    contract is not its network's (twin_mismatch) is left out, and a
-    warning names the field."""
-    names = {network.name for network in networks}
-    selected = []
-    for network in networks:
-        selected.append(network)
-        name = unsafe_twin(network.name)
-        if name is None or name in names:
-            continue
-        twin = load(name)
-        mismatch = twin_mismatch(network, twin)
-        if mismatch is not None:
-            field, what = mismatch
-            logger.warning(f"{name} does not run with {network.name}: its {what} ({name.upper()}_{field.upper()} "
-                           f"{getattr(twin, field)}) is not {network.name}'s ({getattr(network, field)})")
-            continue
-        selected.append(twin)
-    return selected
-
-
-# The testnet copies of the mainnets' PoX 1.0: bloxberg mainnet's 1.0
-# contracts on chain 8995 beside bloxberg_testnet, Polygon mainnet's on Amoy
-# beside polygon_amoy. Each has a PoX, an image registry and a heartbeat of
-# its own and trustedzones signed --production and provisioned by Scontain's
-# CAS, as its mainnet's; its -unsafe twin (bloxberg_testnet_pox10_unsafe,
-# polygon_amoy_pox10_unsafe) runs the copy's -unsafe trustedzones on the
-# copy's contracts.
-POX10_TESTNETS = ("bloxberg_testnet_pox10", "polygon_amoy_pox10")
-# The networks "all", "auto" (the installer's AUTO) and an agent started
-# without --network select, each with its -unsafe twin (with_unsafe_twins):
-# the mainnets, which run PoX 1.0, and the testnet copies of their PoX 1.0.
-# The PoX 2.0 testnets (bloxberg_testnet, polygon_amoy, ethereum_sepolia,
-# litvm_liteforge), their -unsafe twins and iotex_testnet run when named.
-DEFAULT_NETWORKS = ("polygon_mainnet", "bloxberg_mainnet") + POX10_TESTNETS
-
-
-# The --network words that end in the generation of their network's PoX,
-# _pox10 or _pox20 (pox-smart-contract-litvm MAINNET-UPGRADE.md, decision
-# O18), each beside the name of the network it selects. The name selects the
-# network too, and the network's records are kept under it: the prefix of its
-# variables and arguments, its directory under node/, its key in the tables
-# of this file and in gas_profile_seed.json, its intake route. The testnet
-# copies of PoX 1.0 are named by their generation words (POX10_TESTNETS).
-# ethereum_sepolia and litvm_liteforge, which that decision gives a _pox20
-# word at their cut to PoX 2.0, their -unsafe twins and iotex_testnet have no
-# generation word.
-GENERATION_WORDS = {
-    "polygon_pox10": "polygon_mainnet",
-    "polygon_amoy_pox20": "polygon_amoy",
-    "polygon_amoy_unsafe_pox20": "polygon_amoy_unsafe",
-    "bloxberg_pox10": "bloxberg_mainnet",
-    "bloxberg_testnet_pox20": "bloxberg_testnet",
-    "bloxberg_testnet_unsafe_pox20": "bloxberg_testnet_unsafe",
-}
-
-
-def network_name(word: str) -> str:
-    """The name of the network a --network word selects: the name a
-    generation word stands beside in GENERATION_WORDS, any other word in
-    lower case."""
-    word = word.lower()
-    return GENERATION_WORDS.get(word, word)
-
-
-def generation_words_text(names: list) -> str:
-    """The generation words of the networks `names`, each with its network's
-    name, "word (name), ...", as the --network help and its refusal list
-    them; "none" when no network of `names` has one."""
-    return ', '.join(f"{word} ({name})" for word, name in GENERATION_WORDS.items() if name in names) or "none"
 
 
 def not_held_line(word: str) -> str:
@@ -390,23 +319,22 @@ def check_trustedzone_names(network_config) -> None:
                 + (f"does not end in {UNSAFE_TRUSTEDZONE_SUFFIX}; an -unsafe network runs "
                    f"only -unsafe trustedzones" if unsafe else
                    f"runs without a CAS; it belongs to "
-                   f"{network_config.name}{UNSAFE_NETWORK_SUFFIX}"))
+                   f"{runner_name(network_config.name)}{UNSAFE_ENDING}"))
 
 
 def join_unsafe_twins(networks: list) -> list:
     """One configuration per protocol contract. An -unsafe network selected
     together with the network it is named after joins that network: one agent
     handle on their shared contract, running both networks' trustedzones and
-    integration tests and sending its heartbeat to that network's heartbeat
-    contract. Selected alone, it runs under its own name. A twin whose chain,
-    protocol contract or heartbeat contract is not its network's raises
+    integration tests. Selected alone, it runs under its own name. A twin
+    whose chain or protocol contract is not its network's raises
     EnvironmentError."""
     by_name = {n.name: n for n in networks}
     joined = []
     for n in networks:
-        if is_unsafe_network(n.name) and n.name[:-len(UNSAFE_NETWORK_SUFFIX)] in by_name:
+        if is_unsafe_network(n.name) and network_of_twin(n.name) in by_name:
             continue
-        twin = by_name.get(f"{n.name}{UNSAFE_NETWORK_SUFFIX}")
+        twin = by_name.get(unsafe_twin(n.name))
         if twin is not None:
             mismatch = twin_mismatch(n, twin)
             if mismatch is not None:
@@ -438,9 +366,9 @@ NETWORKS_TABLE = Path(__file__).resolve().parents[1] / "networks.ini"
 # for them. One with a default in code (beat_gas_allowance,
 # matching_page_entries, probe_image) takes it on a network whose section
 # states none.
-RELEASE_FIELDS = ("network_type", "chain_id", "block_time", "contract_address", "heartbeat_contract_address",
+RELEASE_FIELDS = ("network_type", "chain_id", "block_time", "contract_address",
                   "image_registry_contract_address", "token_name", "gas_price_measure", "eip1559", "middleware",
-                  "reward_type", "network_fee", "enclave_fee", "integration_test_images", "trustedzone_images",
+                  "integration_test_images", "trustedzone_images",
                   "beat_gas_allowance", "matching_page_entries", "probe_image")
 # The NetworkConfig fields of PoX 2.0 matching the operator sets: their
 # argument takes any text, and a text that is no value of the field's type
@@ -449,7 +377,8 @@ MATCHING_SETTINGS = ("payout_address", "claim_ahead_blocks", "claim_spread_nodes
                      "claim_hold_back", "claim_marked_images", "tip_keep_percent", "fee_ceiling_pause_percent",
                      "minimum_score_hold", "matching_lag_blocks", "enclave_memory_gib", "epc_mib")
 # The keys of the addresses the table holds for a network beside its
-# NetworkConfig fields; a network without such an address has no key.
+# NetworkConfig fields; a network without such an address has no key or an
+# empty one.
 ADDRESS_KEYS = ("ESR_CONTRACT_ADDRESS", "CAS_SESSION_REGISTRY_ADDRESS", "VALIDATOR_REGISTRY_ADDRESS",
                 "IPFS_ENDPOINTS_ADDRESS")
 # The keys of the installer's menu: they name no setting.
@@ -597,9 +526,7 @@ RELEASE_VARIABLES = frozenset(
     + list(ADDRESS_KEYS))
 
 
-task_price_default = 3
 network = None
-heart_beat_address = None
 gas_price_measure = None
 image_registry_address = None
 
@@ -614,9 +541,8 @@ base_path = Path(__file__).parent
 # abi/IEthernityCloudV2.json at 52e36e0 (utils.dp_request_arguments).
 abi_filepath = base_path / 'docker/pox.abi'
 image_registry_abi_filepath = base_path / 'image_registry.abi'
-heart_beat_abi_filepath = base_path / 'heart_beat.abi'
-# The contracts a 2.0 PoX names (readerAddress, pricingAddress,
-# reservationBrokerAddress), the broker's token and the resolver interface a
+# The contracts the PoX names (readerAddress, pricingAddress,
+# reservationBrokerAddress, erc20Address) and the resolver interface a
 # reserved request's owner answers; copied from pox-smart-contract-litvm abi/
 # (IPoxReader, IPoxPricing, IReservationBroker, IReservationResolver,
 # IEthernityCloudERC20).
@@ -646,9 +572,6 @@ esr_abi_filepath = base_path / 'esr.abi'
 # enumeration API (entryCount/getEntriesFrom) and a public per-(enclave, key)
 # nonce that advances by exactly 1 on every commit: a wire nonce of 0 is
 # assigned by the registry, any other value must be the stored nonce + 1.
-# bloxberg_testnet_pox10's trustedzones and its twin's bake bloxberg
-# testnet's registry; polygon_amoy_pox10's and its twin's bake none, as
-# polygon_mainnet's.
 esr_contract_addresses = table_addresses("ESR_CONTRACT_ADDRESS")
 # ethernity-cas SessionRegistry (CAS sessions, distinct from the ESR
 # interactive-session rows replicated above) of each network whose section of
@@ -916,7 +839,7 @@ def add_network_override_arguments(parser: argparse.ArgumentParser, network_name
                     required=False,
                 )
 
-def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParser, network_names: list) -> List[NetworkConfig]:
+def parse_networks(arguments: argparse.Namespace, network_names: list) -> List[NetworkConfig]:
     """
     The configurations of the networks the command line selects, each built
     from network_table and the operator's settings (NetworkConfig). The
@@ -925,8 +848,8 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
 
     Args:
         arguments (argparse.Namespace): Parsed command-line arguments.
-        parser (argparse.ArgumentParser): The argument parser instance.
-        network_names (list): List of available network names.
+        network_names (list): The families of NETWORKS whose networks are
+            taken.
 
     Returns:
         List[NetworkConfig]: A list of network configurations, an -unsafe
@@ -940,48 +863,17 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
     AVAILABLE_NETWORKS = [n for n in available_networks()
                           if n.split('_')[0].upper() in network_names]
 
-    DEFAULT_WORDS = ["all", "auto"]
-    CURRENT_NETWORKS = ["openbeta"]
-    LEGACY_NETWORKS = ["bloxberg", "testnet", "polygon"]
-
-    # Each word as the name of the network it selects: a generation word
-    # (GENERATION_WORDS) as its network's name.
+    # A word of SELECT_ALL_WORDS selects every network; otherwise each name
+    # is loaded at each place it is given. A word that is neither is passed
+    # over with one line (not_held_line).
     given = [n.lower() for n in arguments.network]
-    lower_networks = [network_name(n) for n in given]
-    # Determine which networks to load; adds_twins: whether each selected
-    # network's -unsafe twin is selected with it (with_unsafe_twins).
-    adds_twins = False
-    if any(n in DEFAULT_WORDS for n in lower_networks):
-        # DEFAULT_NETWORKS, each testnet copy of PoX 1.0 with its -unsafe twin.
-        selected_networks = [n for n in AVAILABLE_NETWORKS if n in DEFAULT_NETWORKS]
-        adds_twins = True
-    elif any(n in CURRENT_NETWORKS for n in lower_networks):
-        # "openbeta" selects the mainnets
-        selected_networks = [ "polygon_mainnet", "bloxberg_mainnet" ]
-    elif len(lower_networks) == 1 and lower_networks[0] in LEGACY_NETWORKS:
-        # A single legacy name selects the network it stands for, "testnet"
-        # bloxberg testnet's copy of PoX 1.0 with its -unsafe twin.
-        single_network = lower_networks[0]
-        if single_network == "bloxberg":
-            selected_networks = ["bloxberg_mainnet"]
-        elif single_network == "testnet":
-            selected_networks = ["bloxberg_testnet_pox10"]
-            adds_twins = True
-        elif single_network == "polygon":
-            selected_networks = ["polygon_mainnet"]
+    for word in given:
+        if word not in SELECT_ALL_WORDS and word not in AVAILABLE_NETWORKS:
+            logger.warning(not_held_line(word))
+    if any(word in SELECT_ALL_WORDS for word in given):
+        selected_networks = list(AVAILABLE_NETWORKS)
     else:
-        # Otherwise, load only the specified networks. A name is loaded at
-        # each place it is given. A generation word loads its network unless
-        # the selection also gives that network's name or an earlier word
-        # loaded it.
-        selected_networks = []
-        for word, name in zip(given, lower_networks):
-            if word != name and (name in given or name in selected_networks):
-                continue
-            if name not in AVAILABLE_NETWORKS:
-                logger.warning(not_held_line(word))
-                continue
-            selected_networks.append(name)
+        selected_networks = [word for word in given if word in AVAILABLE_NETWORKS]
 
     def load(network_suffix):
         """The NetworkConfig of `network_suffix`: a field of RELEASE_FIELDS
@@ -1037,10 +929,7 @@ def parse_networks(arguments: argparse.Namespace, parser: argparse.ArgumentParse
         logger.info(f"Loaded configuration for network: {network_suffix}")
         return network_config
 
-    networks = [load(network_suffix) for network_suffix in selected_networks]
-    if adds_twins:
-        networks = with_unsafe_twins(networks, load)
-    return join_unsafe_twins(networks)
+    return join_unsafe_twins([load(network_suffix) for network_suffix in selected_networks])
 
 def parse_arguments(network_names: list) -> argparse.ArgumentParser:
     """The agent's parser of its command line: an option is taken by its
@@ -1117,18 +1006,13 @@ def parse_arguments(network_names: list) -> argparse.ArgumentParser:
         required=False
     )
     parser.add_argument(
-        "-v",
-        "--price",
-        help="Task price(per hour).",
-        type=float,
-        default=str(task_price_default),
-        required=False
-    )
-    parser.add_argument(
         "-n",
         "--network",
-        help="Networks the node runs on. Specify multiple networks separated by space (e.g., polygon_mainnet bloxberg_mainnet bloxberg_testnet_pox10 polygon_amoy_pox10). If not specified, or with 'all' or 'auto', the mainnets (polygon_mainnet, bloxberg_mainnet) and the testnet copies of their PoX 1.0 (bloxberg_testnet_pox10, polygon_amoy_pox10) are loaded, each copy with its -unsafe twin (bloxberg_testnet_pox10_unsafe, polygon_amoy_pox10_unsafe), which runs trustedzones without a CAS, joined to it; 'testnet' loads bloxberg_testnet_pox10 with bloxberg_testnet_pox10_unsafe. The PoX 2.0 testnets (bloxberg_testnet, polygon_amoy, ethereum_sepolia, litvm_liteforge), their -unsafe twins and iotex_testnet are loaded only when named. A list of network names loads exactly the networks it names, an -unsafe network joined to the network it is named after when it names both. A network is also named by the word that ends in the generation of its PoX: "
-             + generation_words_text(available_networks()) + ".",
+        help="Networks the node runs on, separated by space: the PoX 2.0 networks, each named with the ending "
+             "_pox20 (" + ", ".join(available_networks()) + "). If not specified, or with 'pox20', 'all', 'auto' "
+             "or 'testnet', every one of them is loaded; an -unsafe network, which runs trustedzones without a "
+             "CAS, runs joined to the network it is named after when both are loaded. A word that names no "
+             "network of this agent is passed over; the 3.8 line of the agent runs the PoX 1.0 networks.",
         nargs='+',
         default=["all"],
         required=False
@@ -1224,5 +1108,4 @@ arguments = {
        'privatekey', 'endpoint', 'access_key', 'secret_key', 'network',  'ipfs_connect_url', 'ipfs_gateway_url', 'ipfs_swarm', 'kubo_url', 'kubo_version'
     ],
     int: ['cpu', 'memory', 'storage', 'bandwidth', 'duration', 'ipfs_timeout'],
-    float: ['price']
 }

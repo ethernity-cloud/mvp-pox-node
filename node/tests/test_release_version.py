@@ -37,8 +37,7 @@ def test_the_changelog_opens_with_the_release():
 def test_the_400_entry_names_the_settings_their_defaults_the_words_the_log_and_the_probe():
     text = " ".join(dict(entries())["4.0.0"].split())
     assert len(dict(entries())["4.0.0"].splitlines()) <= 24
-    for item in ('"pox=2.0 version=<its VERSION()>"', '"pox=legacy"', "polygon_pox10 (polygon_mainnet)",
-                 "bloxberg_pox10 (bloxberg_mainnet)", "polygon_amoy_pox20", "polygon_amoy_unsafe_pox20",
+    for item in ('"pox=2.0 version=<its VERSION()>"', "polygon_amoy_pox20", "polygon_amoy_unsafe_pox20",
                  "bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20", "PAYOUT_ADDRESS (none)",
                  "CLAIM_AHEAD_BLOCKS (networks.ini 2 on the bloxberg testnet pair, else 0)", "CLAIM_SPREAD_NODES (8)",
                  "CLAIM_STAND_LIMIT (2)", "CLAIM_HOLD_BACK (false)", "CLAIM_MARKED_IMAGES (false)",
@@ -53,9 +52,6 @@ def test_the_400_entry_names_the_settings_their_defaults_the_words_the_log_and_t
                                              "claim_stand_limit", "claim_hold_back", "claim_marked_images",
                                              "tip_keep_percent", "fee_ceiling_pause_percent", "minimum_score_hold",
                                              "matching_lag_blocks", "enclave_memory_gib", "epc_mib"}
-    assert set(config.GENERATION_WORDS) == {"polygon_pox10", "bloxberg_pox10", "polygon_amoy_pox20",
-                                            "polygon_amoy_unsafe_pox20", "bloxberg_testnet_pox20",
-                                            "bloxberg_testnet_unsafe_pox20"}
 
 
 def test_the_3826_entry_names_its_rules_their_limits_and_texts_and_the_new_state_files():

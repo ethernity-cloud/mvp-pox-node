@@ -1,15 +1,16 @@
 """The delay between an agent's chain calls (config.NetworkConfig rpc_delay,
 <NETWORK>_RPC_DELAY in milliseconds): etny-node.py sleeps rpc_delay / 1000
 seconds in its loops, before most of their chain calls. networks.ini, the
-release's table, gives polygon_mainnet 200 ms, the delay of every network
-but the bloxberg testnet pair (0). A variable the process's environment
-carries stands before the table's value, and the --<network>_rpc_delay
-argument before both (config.parse_networks); a variable or an argument
-that is no integer is refused.
+release's table, gives polygon_amoy_pox20 200 ms, the delay of every
+network but the bloxberg testnet pair (0). A variable the process's
+environment carries stands before the table's value, and the
+--<network>_rpc_delay argument before both (config.parse_networks); a
+variable or an argument that is no integer is refused.
 
 The loops run on an EtnyPoXNode built without __init__ whose chain records
-each read and whose sleeps are recorded, not slept. On polygon_mainnet, a legacy PoX without an Enclave State Registry, a
-CAS session registry or a broker, a round of run_esr_replication_loop reads
+each read and whose sleeps are recorded, not slept. On polygon_amoy_pox20,
+whose table names no Enclave State Registry, CAS session registry or
+validator registry, a PoX without a broker, a round of run_esr_replication_loop reads
 the newest 200 orders for their results, the newest 200 DO requests and 200
 orders for their inputs, and 200 orders, each with its DO request's metadata,
 for their session rows, sleeping the delay before each order or request, then
@@ -48,28 +49,20 @@ NODE = Path(__file__).resolve().parents[1]
 # (utils.request_cids), no input.
 REQUEST_METADATA = (f"v3:{unixfs_cid(b'tree')}:ecld-pynithy:{unixfs_cid(b'compose')}:{unixfs_cid(b'challenge')}:"
                     f"certificate", f"v3:{unixfs_cid(b'code')}", "v3:")
-VARIABLE = "POLYGON_MAINNET_RPC_DELAY"
-ARGUMENT = "--polygon_mainnet_rpc_delay"
+NETWORK = "polygon_amoy_pox20"
+VARIABLE = "POLYGON_AMOY_POX20_RPC_DELAY"
+ARGUMENT = "--polygon_amoy_pox20_rpc_delay"
 ADDRESS = "0x" + "11" * 20
-# The storage ethStorageAddress() of the recorded PoX names.
+# The storage a storage read of the posts' measure reads.
 STORAGE_CHECKSUM = Web3.to_checksum_address("0x" + "44" * 20)
 # RPC_DELAY of each network in networks.ini, in milliseconds.
 DELAYS = {
-    "polygon_mainnet": 200,
-    "polygon_amoy": 200,
-    "polygon_amoy_unsafe": 200,
-    "polygon_amoy_pox10": 200,
-    "polygon_amoy_pox10_unsafe": 200,
-    "bloxberg_mainnet": 200,
-    "bloxberg_testnet": 0,
-    "bloxberg_testnet_unsafe": 0,
-    "bloxberg_testnet_pox10": 200,
-    "bloxberg_testnet_pox10_unsafe": 200,
-    "iotex_testnet": 200,
-    "ethereum_sepolia": 200,
-    "ethereum_sepolia_unsafe": 200,
-    "litvm_liteforge": 200,
-    "litvm_liteforge_unsafe": 200,
+    "polygon_amoy_pox20": 200,
+    "polygon_amoy_unsafe_pox20": 200,
+    "bloxberg_testnet_pox20": 0,
+    "bloxberg_testnet_unsafe_pox20": 0,
+    "litvm_liteforge_pox20": 200,
+    "litvm_liteforge_unsafe_pox20": 200,
 }
 # The DO requests of the recorded PoX and, unless a test gives another count,
 # its orders: more than the 200 a scan of the replication reads
@@ -97,7 +90,7 @@ import config
 network_names = list(config.NETWORKS.keys())
 parser = config.parse_arguments(network_names)
 args, unknown_args = parser.parse_known_args()
-(network,) = config.parse_networks(args, parser, network_names)
+(network,) = config.parse_networks(args, network_names)
 print(network.rpc_delay)
 """
 
@@ -172,19 +165,20 @@ def load(monkeypatch, network, environment=None, arguments=()):
     parser.add_argument("--network", nargs="+")
     config.add_network_override_arguments(parser, [family])
     parsed = parser.parse_args(["--network", network, *arguments])
-    (loaded,) = config.parse_networks(parsed, parser, [family])
+    (loaded,) = config.parse_networks(parsed, [family])
     return loaded
 
 
 def started(variable=None):
-    """polygon_mainnet's delay in a process started in node/: the process
+    """polygon_amoy_pox20's delay in a process started in node/: the process
     runs START with the agent's arguments -k (required; the text given is no
-    key) and -n, in this process's environment with POLYGON_MAINNET_RPC_DELAY
-    at `variable`, without the variable for None."""
+    key) and -n, in this process's environment with
+    POLYGON_AMOY_POX20_RPC_DELAY at `variable`, without the variable for
+    None."""
     environment = {name: value for name, value in os.environ.items() if name != VARIABLE}
     if variable is not None:
         environment[VARIABLE] = variable
-    done = subprocess.run([sys.executable, "-c", START, "-k", "none", "-n", "polygon_mainnet"], cwd=NODE,
+    done = subprocess.run([sys.executable, "-c", START, "-k", "none", "-n", NETWORK], cwd=NODE,
                           env=environment, capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
     return int(done.stdout)
@@ -195,7 +189,7 @@ class Chain:
     BOOKED but those in `available`, unpinned, naming the trustedzone
     ecld-pynithy and created at CREATED_AT; `orders` CLOSED orders (order i
     of DO request i), none of them this node's; this node's AVAILABLE DP
-    request; the heartbeat contract; the node's wallet; the head block HEAD
+    request; the node's wallet; the head block HEAD
     at HEAD_TIMESTAMP and no logs; the storage ethStorageAddress() names,
     whose doRequestsList length slot (3) holds `requests` and whose every
     other word CREATED_AT. It stands for the PoX contract and for web3's eth
@@ -265,9 +259,6 @@ class Chain:
         return SimpleNamespace(call=lambda transaction: self.read(f"{name} simulated", None),
                                build_transaction=lambda fields: self.read(f"{name} built", {}))
 
-    def getNodesCount(self):
-        return self.read("getNodesCount", 1)
-
 
 def node_on(agent, monkeypatch, network, chain, sleep=None):
     """An EtnyPoXNode of `network` (a NetworkConfig) built without __init__
@@ -307,7 +298,7 @@ def replication_round(agent, monkeypatch, directory, network, orders=ITEMS):
     node._EtnyPoXNode__cas_session_registry = None
     node._EtnyPoXNode__broker = None
     node._EtnyPoXNode__image_registry_v2 = Web3().eth.contract(
-        address=Web3.to_checksum_address(network.image_registry_contract_address), abi=agent.IMAGE_REGISTRY_V2_ABI)
+        address=Web3.to_checksum_address("0x" + "1" * 40), abi=agent.IMAGE_REGISTRY_V2_ABI)
     node._EtnyPoXNode__image_registry_last_block = SCANNED_TO
     node._EtnyPoXNode__image_pin_thread = None
     node._EtnyPoXNode__peerings_checked = False
@@ -347,51 +338,52 @@ def test_the_releases_file_gives_each_network_its_delay(monkeypatch):
     assert delays == DELAYS
 
 
-def test_polygon_mainnet_takes_200_ms_on_a_block_time_of_2_s_as_polygon_amoy(monkeypatch):
-    mainnet = load(monkeypatch, "polygon_mainnet")
-    amoy = load(monkeypatch, "polygon_amoy")
-    assert (mainnet.rpc_delay, mainnet.block_time) == (200, 2)
+def test_polygon_amoy_takes_200_ms_on_a_block_time_of_2_s_as_litvm_liteforge(monkeypatch):
+    amoy = load(monkeypatch, NETWORK)
+    litvm = load(monkeypatch, "litvm_liteforge_pox20")
     assert (amoy.rpc_delay, amoy.block_time) == (200, 2)
+    assert (litvm.rpc_delay, litvm.block_time) == (200, 2)
 
 
 def test_a_variable_of_the_environment_stands_before_the_files(monkeypatch):
-    delays = [load(monkeypatch, "polygon_mainnet", environment).rpc_delay
+    delays = [load(monkeypatch, NETWORK, environment).rpc_delay
               for environment in ({}, {VARIABLE: "50"}, {VARIABLE: "0"})]
     assert delays == [200, 50, 0]
     # A variable that is no integer is refused: the table's 200 does not stand
     # in for it.
     for text in ("abc", "", "0.2"):
-        with pytest.raises(EnvironmentError, match="Invalid integer value for POLYGON_MAINNET_RPC_DELAY"):
-            load(monkeypatch, "polygon_mainnet", {VARIABLE: text})
+        with pytest.raises(EnvironmentError, match=f"Invalid integer value for {VARIABLE}"):
+            load(monkeypatch, NETWORK, {VARIABLE: text})
 
 
 def test_the_argument_stands_before_the_environment_and_the_file(monkeypatch):
-    delays = [load(monkeypatch, "polygon_mainnet", environment, arguments).rpc_delay
+    delays = [load(monkeypatch, NETWORK, environment, arguments).rpc_delay
               for environment, arguments in (({}, ()), ({}, (ARGUMENT, "350")), ({VARIABLE: "50"}, (ARGUMENT, "350")),
                                              ({VARIABLE: "50"}, (ARGUMENT, "0")))]
     assert delays == [200, 350, 350, 0]
     # An argument that is no integer ends the parse: neither the
     # environment's 50 nor the table's 200 stands in for it.
     with pytest.raises(SystemExit):
-        load(monkeypatch, "polygon_mainnet", {VARIABLE: "50"}, (ARGUMENT, "abc"))
+        load(monkeypatch, NETWORK, {VARIABLE: "50"}, (ARGUMENT, "abc"))
 
 
 def test_a_process_started_in_node_loads_the_files_delay_and_the_environments_before_it():
     assert [started(), started("50")] == [200, 50]
 
 
-def test_a_replication_round_on_polygon_mainnet_posts_3014_requests_after_800_sleeps_of_the_delay(
+def test_a_replication_round_on_polygon_amoy_posts_3014_requests_after_800_sleeps_of_the_delay(
         agent, monkeypatch, tmp_path, posts):
-    # polygon_mainnet's configuration names no Enclave State Registry, CAS
-    # session registry or validator registry: the round reads none of them,
-    # and its peer sync reads no validator's IPFS endpoint from the chain.
+    # polygon_amoy_pox20's configuration names no Enclave State Registry,
+    # CAS session registry or validator registry: the round reads none of
+    # them, and its peer sync reads no validator's IPFS endpoint from the
+    # chain.
     for addresses in (config.esr_contract_addresses, config.cas_session_registry_addresses,
                       config.validator_registry_addresses):
-        assert "POLYGON_MAINNET" not in addresses
+        assert not addresses.get("POLYGON_AMOY_POX20")
     assert posts == {"read": ["eth_chainId", "eth_call", "eth_chainId"], "eth_getBalance": ["eth_getBalance"],
                      "eth_blockNumber": ["eth_blockNumber"], "eth_getLogs": ["eth_getLogs"],
                      "eth_getStorageAt": ["eth_getStorageAt"], "eth_getBlockByNumber": ["eth_getBlockByNumber"]}
-    events = replication_round(agent, monkeypatch, tmp_path, load(monkeypatch, "polygon_mainnet"))
+    events = replication_round(agent, monkeypatch, tmp_path, load(monkeypatch, NETWORK))
     results = ["_getOrdersCount"] + scan(0.2, "_getOrder")
     inputs = ["_getDORequestsCount"] + scan(0.2, "_getDORequest") + ["_getOrdersCount"] + scan(0.2, "_getOrder")
     sessions = ["_getOrdersCount"] + scan(0.2, "_getOrder", "_getDORequestMetadata")
@@ -402,7 +394,7 @@ def test_a_replication_round_on_polygon_mainnet_posts_3014_requests_after_800_sl
     assert (sum(posted(read, posts) for read in reads(work)), len(sleeps(work))) == (3014, 800)
     assert sum(sleeps(work)) == pytest.approx(160)
     # The same round at 10 ms, given through the environment.
-    work = replication_round(agent, monkeypatch, tmp_path, load(monkeypatch, "polygon_mainnet", {VARIABLE: "10"}))[:-1]
+    work = replication_round(agent, monkeypatch, tmp_path, load(monkeypatch, NETWORK, {VARIABLE: "10"}))[:-1]
     assert len(sleeps(work)) == 800
     assert sum(sleeps(work)) == pytest.approx(8)
 
@@ -412,7 +404,7 @@ def test_a_round_sleeps_200_times_for_the_do_requests_and_3_times_for_each_order
     # Beside the newest 200 of the 241 DO requests, the round reads the newest
     # 200 orders, or all of fewer, in three scans: 204 + 4 min(n, 200)
     # contract reads after 200 + 3 min(n, 200) sleeps of the delay.
-    network = load(monkeypatch, "polygon_mainnet")
+    network = load(monkeypatch, NETWORK)
     for orders in (0, 1, 150, 199, 200, ITEMS):
         work = replication_round(agent, monkeypatch, tmp_path, network, orders)[:-1]
         counted = min(orders, SCANNED)
@@ -420,7 +412,7 @@ def test_a_round_sleeps_200_times_for_the_do_requests_and_3_times_for_each_order
             204 + 4 * counted, 200 + 3 * counted), orders
     # 150 orders: 650 sleeps, 130 s at 200 ms where 10 ms gives 6.5 s.
     assert sum(sleeps(replication_round(agent, monkeypatch, tmp_path, network, 150)[:-1])) == pytest.approx(130)
-    network = load(monkeypatch, "polygon_mainnet", {VARIABLE: "10"})
+    network = load(monkeypatch, NETWORK, {VARIABLE: "10"})
     assert sum(sleeps(replication_round(agent, monkeypatch, tmp_path, network, 150)[:-1])) == pytest.approx(6.5)
 
 

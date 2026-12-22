@@ -15,7 +15,7 @@ def test_the_room_is_the_cap_less_the_names_relayed():
 
 
 def test_the_plan_is_cut_at_the_room_and_the_rest_counted():
-    ledger = OrderGasLedger(9, None, None, 10**17)
+    ledger = OrderGasLedger(9, None, None)
     plan = ledger.plan(NAMES)
     assert plan == NAMES[:ESR_LEDGER_CAP]
     assert ledger.beyond_cap == 5
@@ -24,13 +24,13 @@ def test_the_plan_is_cut_at_the_room_and_the_rest_counted():
 
 
 def test_a_plan_within_the_room_leaves_nothing_beyond():
-    ledger = OrderGasLedger(9, None, None, 10**17)
+    ledger = OrderGasLedger(9, None, None)
     assert ledger.plan(NAMES[:3]) == NAMES[:3]
     assert ledger.beyond_cap == 0
 
 
 def test_the_relayed_names_take_room_and_the_count_follows():
-    ledger = OrderGasLedger(9, None, None, 10**17)
+    ledger = OrderGasLedger(9, None, None)
     ledger.skip(NAMES[:ESR_LEDGER_CAP - 1])
     assert ledger.plan(NAMES) == [NAMES[ESR_LEDGER_CAP - 1]]
     assert ledger.beyond_cap == 5
