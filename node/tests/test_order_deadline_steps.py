@@ -10,9 +10,9 @@ __admit_capability_record):
   raised, no compose is written and the .env is not uploaded;
 - the reads that open the order's gas ledger (orderTerms, the pricing's
   params) and its handover state (orderReservation) end by the start's
-  deadline: one it ends is taken as one that failed (the relay budget
-  applies; the order is a spot order) and the start that follows closes the
-  order;
+  deadline: one it ends is taken as one that failed (no gas wait holds the
+  order's relays; the order is a spot order) and the start that follows
+  closes the order;
 - the backstop's re-run of an integration test ends by the order's fetch
   deadline: the registry's read, the registry image's pull, the fetches, the
   start, the enclave wait and the reads of the test's objects take what is
@@ -111,7 +111,7 @@ def contract(**functions):
     return SimpleNamespace(caller=lambda: SimpleNamespace(**functions))
 
 
-def test_the_order_terms_read_ends_by_the_deadline_and_the_relay_budget_applies(
+def test_the_order_terms_read_ends_by_the_deadline_and_no_gas_wait_holds(
         agent, tmp_path, caplog, unanswered):
     call, _ = unanswered
     node = ledger_node(agent, tmp_path, etny=contract(orderTerms=call), pricing=contract(params=call))

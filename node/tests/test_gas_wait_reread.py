@@ -3,10 +3,13 @@ E19, E21): the agent re-reads orderTerms while the wait holds whenever the
 ledger's terms are HANDOVER_POLL_SECONDS old (OrderGasLedger.terms_stale,
 the trustedzone's re-read cadence), and gas_wait_active over the raised cap
 ends the wait the moment the block fits under it."""
-from gas_ledger import OrderGasLedger, OrderTerms, PricingParams, gas_wait_active
+from types import SimpleNamespace
+
+from gas_ledger import OrderGasLedger, OrderTerms, gas_wait_active
 
 GWEI = 10**9
-PARAMS = PricingParams(343834, 267445, 971708, 30 * GWEI)
+# The pricing's params() as the pricing contract answers it, read by name.
+PARAMS = SimpleNamespace(priorityFeeWei=30 * GWEI)
 NOW = 1_800_000_000
 POLL = 15
 
@@ -16,7 +19,7 @@ def terms(cap):
 
 
 def wait(ledger, base_fee):
-    return gas_wait_active(base_fee, ledger.params.priority_fee_wei, ledger.cap_wei, NOW, None)
+    return gas_wait_active(base_fee, ledger.params, ledger.cap_wei, NOW, None)
 
 
 def test_a_raised_cap_ends_the_wait():

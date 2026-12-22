@@ -55,7 +55,7 @@ class W3:
                 w3.calls.append(("get_code", address))
                 return w3.code
 
-            def contract(self, address, abi):
+            def contract(self, address, abi, decode_tuples=False):
                 w3.bound.append((address, abi))
                 names = {"matchingAddress", "approvalsAddress"}
                 if abi is pox20.NAMES_ABI:

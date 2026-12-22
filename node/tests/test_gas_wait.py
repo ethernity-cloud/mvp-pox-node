@@ -4,43 +4,48 @@ result waits while the base fee plus the pricing's priority fee is above the
 order's cap, never without a base fee, under a cap of 0, inside the own
 handover window or past the order's end; the fee fields of a relay outside
 the wait are the cap bounded by the operator's ceiling (E22); utils.order_window
-gives the end the wait is bounded by."""
+gives the end the wait is bounded by. The pricing's params() is read by
+its field's name, priorityFeeWei."""
+from types import SimpleNamespace
+
 from gas_ledger import capped_fee_fields, gas_wait_active
 from utils import ORDER_GRACE_SECONDS, order_window
 
 GWEI = 10**9
 CAP = 100 * GWEI
 PRIORITY = 30 * GWEI
+# The pricing's params() as the pricing contract answers it.
+PARAMS = SimpleNamespace(priorityFeeWei=PRIORITY)
 NOW = 1_700_000_000
 END = NOW + 3600
 
 
 def test_above_the_cap_waits_and_under_it_sends():
-    assert gas_wait_active(71 * GWEI, PRIORITY, CAP, NOW, END)
-    assert not gas_wait_active(70 * GWEI, PRIORITY, CAP, NOW, END)
-    assert not gas_wait_active(60 * GWEI, PRIORITY, CAP, NOW, END)
+    assert gas_wait_active(71 * GWEI, PARAMS, CAP,NOW, END)
+    assert not gas_wait_active(70 * GWEI, PARAMS, CAP,NOW, END)
+    assert not gas_wait_active(60 * GWEI, PARAMS, CAP,NOW, END)
 
 
 def test_no_base_fee_never_waits():
-    assert not gas_wait_active(None, PRIORITY, CAP, NOW, END)
+    assert not gas_wait_active(None, PARAMS, CAP,NOW, END)
 
 
 def test_cap_zero_never_waits():
-    assert not gas_wait_active(500 * GWEI, PRIORITY, 0, NOW, END)
+    assert not gas_wait_active(500 * GWEI, PARAMS, 0, NOW, END)
 
 
 def test_the_own_handover_window_never_waits():
-    assert not gas_wait_active(500 * GWEI, PRIORITY, CAP, NOW, END, in_window=True)
+    assert not gas_wait_active(500 * GWEI, PARAMS, CAP,NOW, END, in_window=True)
 
 
 def test_past_the_orders_end_never_waits():
-    assert not gas_wait_active(500 * GWEI, PRIORITY, CAP, END, END)
-    assert not gas_wait_active(500 * GWEI, PRIORITY, CAP, END + 1, END)
-    assert gas_wait_active(500 * GWEI, PRIORITY, CAP, END - 1, END)
+    assert not gas_wait_active(500 * GWEI, PARAMS, CAP,END, END)
+    assert not gas_wait_active(500 * GWEI, PARAMS, CAP,END + 1, END)
+    assert gas_wait_active(500 * GWEI, PARAMS, CAP,END - 1, END)
 
 
 def test_an_unknown_end_does_not_bound_the_wait():
-    assert gas_wait_active(500 * GWEI, PRIORITY, CAP, NOW, None)
+    assert gas_wait_active(500 * GWEI, PARAMS, CAP,NOW, None)
 
 
 def test_the_relay_fee_is_the_cap_bounded_by_the_ceiling():

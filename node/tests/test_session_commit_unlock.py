@@ -8,8 +8,9 @@ pox-smart-contract-litvm spec/session-commits.json at SPEC_COMMIT
 commit)."""
 import json
 import os
+from types import SimpleNamespace
 
-from gas_ledger import OrderGasLedger, OrderTerms, PricingParams
+from gas_ledger import OrderGasLedger, OrderTerms
 from litvm_spec import module_specs
 
 SPEC = module_specs("session-commits.json")
@@ -18,7 +19,8 @@ LISTING = SPEC["relay"]["afterReceipt"]["listing"]
 FENCE = SPEC["fence"]["name"]
 NAMES = json.loads(SPEC["steps"]["withCommits"]["commitsObject"]["content"])
 TERMS = OrderTerms(10**15, 100, 3 * 10**17, 100 * 10**9, 0, 10**18)
-PARAMS = PricingParams(343834, 267445, 971708, 30 * 10**9)
+# The pricing's params() as the pricing contract answers it, read by name.
+PARAMS = SimpleNamespace(priorityFeeWei=30 * 10**9)
 
 
 def ledger(path=None):

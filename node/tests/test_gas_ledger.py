@@ -2,11 +2,14 @@
 terms and the pricing's params, the names relayed and the rows landed with
 the commit names each unlocks, persisted and reloaded; it counts no gas.
 orderTerms all zero is an order the PoX did not record."""
-from gas_ledger import OrderGasLedger, OrderTerms, PricingParams, order_terms, pricing_params
+from types import SimpleNamespace
+
+from gas_ledger import OrderGasLedger, OrderTerms, order_terms
 
 GWEI = 10**9
 CAP = 100 * GWEI
-PARAMS = PricingParams(343834, 267445, 971708, 30 * GWEI)
+# The pricing's params() as the pricing contract answers it, read by name.
+PARAMS = SimpleNamespace(priorityFeeWei=30 * GWEI)
 
 
 def terms_with(chain_fee_wei):
@@ -50,13 +53,8 @@ def test_a_raise_is_read_into_the_ledger():
     assert not ledger.terms_stale(1_800_000_014, 15) and ledger.terms_stale(1_800_000_015, 15)
 
 
-def test_terms_and_params_parse_from_the_contract_shapes():
+def test_terms_parse_from_the_contract_shapes():
     terms = order_terms({'pricePerCuHourWei': 1, 'gflops': 2, 'chainFeeWei': 3, 'gasPriceCapWei': 4,
                          'gasAllocated': 5, 'tokenPerPol': 6})
     assert terms == OrderTerms(1, 2, 3, 4, 5, 6)
     assert order_terms([1, 2, 3, 4, 5, 6]) == terms
-    struct = [0] * 22
-    struct[13], struct[14], struct[15], struct[17] = 343834, 267445, 971708, 30 * GWEI
-    assert pricing_params(struct) == PARAMS
-    assert pricing_params({'gasPerRow': 343834, 'gasPerCommit': 267445, 'gasPerResult': 971708,
-                           'priorityFeeWei': 30 * GWEI}) == PARAMS

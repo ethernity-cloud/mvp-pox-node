@@ -78,8 +78,10 @@ def release_addresses(w3, pox):
     return addresses
 
 
-def bind(w3, address, abi):
-    """The contract at `address` under `abi`, or None at the zero address."""
+def bind(w3, address, abi, decode_tuples=False):
+    """The contract at `address` under `abi`, or None at the zero address.
+    With `decode_tuples` a struct a call answers is a named tuple whose
+    fields carry the names `abi` gives them."""
     if address.lower() == ZERO_ADDRESS:
         return None
-    return w3.eth.contract(address=w3.to_checksum_address(address), abi=abi)
+    return w3.eth.contract(address=w3.to_checksum_address(address), abi=abi, decode_tuples=decode_tuples)

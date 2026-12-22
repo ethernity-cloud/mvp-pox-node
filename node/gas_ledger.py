@@ -27,11 +27,8 @@ BATCH_ERROR_SELECTORS = {
 }
 
 OrderTerms = namedtuple('OrderTerms', 'price_per_cu_hour_wei gflops chain_fee_wei gas_price_cap_wei gas_allocated token_per_pol')
-PricingParams = namedtuple('PricingParams', 'gas_per_row gas_per_commit gas_per_result priority_fee_wei')
 
 TERMS_FIELDS = ('pricePerCuHourWei', 'gflops', 'chainFeeWei', 'gasPriceCapWei', 'gasAllocated', 'tokenPerPol')
-# The positions of the four fields in IPoxPricing.params()' struct.
-PARAMS_FIELDS = (('gasPerRow', 13), ('gasPerCommit', 14), ('gasPerResult', 15), ('priorityFeeWei', 17))
 
 
 def _field(raw, name, index):
@@ -52,31 +49,20 @@ def order_terms(raw):
     return OrderTerms(*values)
 
 
-def cap_refuses_start(terms):
-    """Whether an order with `terms` (order_terms, None for an order the PoX
-    did not record) is not started: a recorded order whose gasPriceCapWei is
-    0."""
-    return terms is not None and int(terms.gas_price_cap_wei) == 0
-
-
-def pricing_params(raw):
-    """PricingParams from IPoxPricing.params() (the struct as a sequence, or
-    a mapping by name)."""
-    return PricingParams(*(int(_field(raw, name, index)) for name, index in PARAMS_FIELDS))
-
-
-def gas_wait_active(base_fee_wei, priority_fee_wei, cap_wei, now, order_end, in_window=False):
+def gas_wait_active(base_fee_wei, params, cap_wei, now, order_end, in_window=False):
     """The trustedzones' gas wait (chain_fee.gasWaitActive bounded as
     trustedzone.js.tmpl gasWaitActive bounds it): True while the chain's
     base fee plus the pricing's priority fee is above the order's cap, so no
-    row, commit or result is sent. False without a base fee (bloxberg), under
-    a cap of 0, inside the own handover window, and once the order's end
+    row, commit or result is sent. `params` is the pricing's params() as
+    the pricing contract answers it, read by its field's name
+    (priorityFeeWei). False without a base fee (bloxberg), under a cap of
+    0, inside the own handover window, and once the order's end
     (`order_end`, None for unknown) has passed."""
     if base_fee_wei is None or not cap_wei or in_window:
         return False
     if order_end is not None and now >= order_end:
         return False
-    return int(base_fee_wei) + int(priority_fee_wei) > int(cap_wei)
+    return int(base_fee_wei) + int(params.priorityFeeWei) > int(cap_wei)
 
 
 def capped_fee_fields(cap_wei, priority_fee_wei, ceiling_wei):
@@ -221,7 +207,8 @@ def batch_failure_index(error):
 
 class OrderGasLedger:
     """An order's ledger (the module docstring). `terms` is the order's
-    OrderTerms or None and `params` the PricingParams or None; `path` the
+    OrderTerms or None and `params` the pricing's params() as the pricing
+    contract answers it, its fields by name, or None; `path` the
     persisted file, None for none; `order_end` the order's end in unix
     seconds (None for unknown), which bounds its gas waits."""
 

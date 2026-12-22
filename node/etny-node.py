@@ -3272,14 +3272,6 @@ class EtnyPoXNode:
                     "[WARN]", f"Task execution failed, {fetch_passed}"))
                 return
 
-        # A recorded order whose gas price cap is 0 reimburses none of its
-        # relayed transactions (gas_ledger.cap_refuses_start): it is logged
-        # and not started. The terms' read takes what is left of the
-        # fetches' deadline.
-        if gas_ledger.cap_refuses_start(self.__read_order_terms(order_id, fetch_deadline)):
-            logger.error(f"Order {order_id}: its recorded gasPriceCapWei is 0; the order is not started")
-            return
-
         # The five strings the order fetches, the image tree, the compose,
         # the challenge, the code and the input, are CIDs in canonical text
         # (utils.request_cids). The trustedzone (metadata1 field 2) is
@@ -4349,8 +4341,9 @@ class EtnyPoXNode:
     def __open_order_ledger(self, order_id, order_end, deadline=None):
         """Opens the gas ledger of `order_id` (gas_ledger.OrderGasLedger,
         persisted in orders/<id>/relay.json and reloaded by a resumed order):
-        the order's terms and the pricing's params(), which its gas wait and
-        its capped fees read; `order_end` bounds its gas waits. Each of the
+        the order's terms and the pricing's params() (its fields by name),
+        which its gas wait and its capped fees read; `order_end` bounds its
+        gas waits. Each of the
         two reads takes what is left before `deadline` (time.monotonic(),
         None for none; utils.read_within), and one the deadline ends is
         taken as one that failed: an order whose terms or params were not
@@ -4359,8 +4352,8 @@ class EtnyPoXNode:
         terms = self.__read_order_terms(order_id, deadline)
         if terms is not None and self.__pricing is not None:
             try:
-                params = gas_ledger.pricing_params(read_within(lambda: self.__pricing.caller().params(), deadline,
-                                                               "the read of the pricing's params"))
+                params = read_within(lambda: self.__pricing.caller().params(), deadline,
+                                     "the read of the pricing's params")
             except (Exception, DeadlinePassed) as e:
                 self.logger.warning(f"Order {order_id}: pricing params not read ({e}); no gas wait holds its relays")
         ledger = gas_ledger.OrderGasLedger(order_id, terms, params,
@@ -4399,11 +4392,11 @@ class EtnyPoXNode:
             self.logger.debug(f"order {ledger.order_id}: the latest block was not read for the gas wait ({e})")
             return False
         now = time.time()
-        active = gas_ledger.gas_wait_active(base_fee, ledger.params.priority_fee_wei, ledger.cap_wei,
+        active = gas_ledger.gas_wait_active(base_fee, ledger.params, ledger.cap_wei,
                                             now, ledger.order_end, in_window=self.__in_own_window())
         if active and ledger.terms_stale(now, HANDOVER_POLL_SECONDS):
             self.__ledger_refresh_terms(ledger)
-            active = gas_ledger.gas_wait_active(base_fee, ledger.params.priority_fee_wei, ledger.cap_wei,
+            active = gas_ledger.gas_wait_active(base_fee, ledger.params, ledger.cap_wei,
                                                 now, ledger.order_end, in_window=self.__in_own_window())
         return active
 
@@ -4431,7 +4424,7 @@ class EtnyPoXNode:
                 and not self.__in_own_window()
                 and (ledger.order_end is None or time.time() < ledger.order_end)):
             return gas_ledger.capped_fee_fields(
-                ledger.cap_wei, ledger.params.priority_fee_wei,
+                ledger.cap_wei, ledger.params.priorityFeeWei,
                 self.__w3.to_wei(self.__network_config.max_fee_per_gas, self.__network_config.gas_price_measure))
         return self.__esr_fee()
 
@@ -6229,7 +6222,8 @@ class EtnyPoXNode:
             with open(path) as f:
                 abis[name] = f.read()
         self.__reader = pox20.bind(self.__w3, named['reader'], abis['reader'])
-        self.__pricing = pox20.bind(self.__w3, named['pricing'], abis['pricing'])
+        # The pricing's params() is read by its fields' names.
+        self.__pricing = pox20.bind(self.__w3, named['pricing'], abis['pricing'], decode_tuples=True)
         self.__broker = pox20.bind(self.__w3, named['broker'], abis['broker'])
         self.__token = pox20.bind(self.__w3, named['token'], abis['token'])
         self.__approvals_address = named['approvals']
@@ -6342,7 +6336,7 @@ class EtnyPoXNode:
         (3.16, the window of a correction of kind 3)."""
         order = Order(self.__etny.caller()._getOrder(int(order_id)))
         hours = DORequest(self.__etny.caller()._getDORequest(order.do_req)).duration
-        epoch = int(self.__pricing.caller().params()[10])
+        epoch = int(self.__pricing.caller().params().epochSeconds)
         return (terminated_at if terminated_at else placed_at + int(hours) * 3600) + epoch
 
     def __matching_hold_reasons(self):
