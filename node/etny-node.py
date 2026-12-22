@@ -23,7 +23,7 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, wallet_covers, block_ranges, retry, pinned_within, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
+from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, pinned_within, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside, file_gives_cid
 from utils import container_look, trustedzone_refused, CollectionHold
 import scone_image
@@ -241,12 +241,6 @@ REGISTRY_ID_FILE = os.path.join(str(config.base_path), 'registry-image.id')
 # The most characters of a request's text the agent quotes into a result or
 # a log line.
 REQUEST_TEXT_QUOTED_MAX = 64
-# How often, at most, a wallet that cannot pay a transaction is logged
-# (__await_funding).
-WALLET_GAS_LOG_SECONDS = 600
-# How often the wallet's balance is read while a transaction waits for the
-# wallet to be funded (__await_funding).
-RESULT_FUNDING_RETRY_SECONDS = 30
 # How long the farm's join looks at its send (__broker_tx) before it gives
 # up, and the pause between two looks, in seconds; the send stays the
 # queue's (sends.Sends) and goes on.
@@ -2730,19 +2724,29 @@ class EtnyPoXNode:
                             containers, self.__sender, self.__params_in_force(), logger,
                             heartbeat=None if self.__matching is None else lambda: self.__matching_tick(in_order=True),
                             peers=self.__dial_validators, result_path=os.path.join(self.order_folder, 'result.txt'),
-                            file_max_bytes=self.__file_max_bytes(approved_at))
+                            file_max_bytes=self.__file_max_bytes(approved_at), pin=self.__result_pin(order_id))
         end = run.tick()
         while end is None:
             time.sleep(order_run.TICK_SECONDS)
             end = run.tick()
 
-        # A run whose stored result is taken ends at INFO, an order the
-        # chain holds CLOSED or CANCELED at WARNING.
-        if end.kind == order_run.CALL:
+        # A run whose result is posted ends at INFO, any other end of an
+        # order the chain holds CLOSED or CANCELED at WARNING.
+        if end.kind == order_run.POSTED:
             logger.info(end.text)
         else:
             logger.warning(end.text)
         self.__enclave_environment_down()
+
+    def __result_pin(self, order_id):
+        """The pin of order `order_id`'s result.txt (order_run.ResultPin):
+        Storage.pin_file_deferred, which pins in the background and announces
+        the CID once pinned, and the pin cache's record of the CID."""
+        return order_run.ResultPin(
+            lambda path: self.storage.pin_file_deferred(path, name=f"the result of order {order_id}",
+                                                        attempts=order_run.PIN_ATTEMPTS,
+                                                        delay=order_run.PIN_RETRY_SECONDS),
+            self.storage.cache.contains)
 
     # --------------------------------------------- the predecessor's inputs
 
@@ -3734,36 +3738,6 @@ class EtnyPoXNode:
         except Exception as e:
             self.logger.debug(f"{name} of {bucket_name} was not read ({e})")
             return False, "was not read"
-
-    def __await_funding(self, order_id, transaction, until):
-        """Waits, RESULT_FUNDING_RETRY_SECONDS at a time, until this node's
-        wallet covers `transaction` of order `order_id` (its gas limit at its
-        gas price, or its maximum fee on an EIP-1559 network;
-        utils.wallet_covers) or `until` (seconds since the epoch) passes;
-        True when it covers it. The shortfall is logged at ERROR at most
-        every WALLET_GAS_LOG_SECONDS. A balance that cannot be read counts as
-        covering after one wait, so an RPC failure costs a send, not the
-        order."""
-        gas_limit = int(transaction.get('gas') or 0)
-        price = int(transaction.get('gasPrice') or transaction.get('maxFeePerGas') or 0)
-        logged_at = 0
-        while time.time() < until:
-            try:
-                balance = self.__w3.eth.get_balance(self.__address)
-            except Exception as e:
-                self.logger.debug(f"wallet balance not read ({e}); sending the result of order {order_id} again")
-                time.sleep(RESULT_FUNDING_RETRY_SECONDS)
-                return True
-            if wallet_covers(balance, gas_limit, price, transactions=1):
-                return True
-            if time.time() - logged_at >= WALLET_GAS_LOG_SECONDS:
-                logged_at = time.time()
-                self.logger.error(f"The result of order {order_id} is not sent: wallet {self.__address} holds {balance} wei, "
-                                  f"below the {gas_limit * price} wei its transaction needs at gas limit {gas_limit} and "
-                                  f"price {price} wei; it is sent once the wallet is funded, within the "
-                                  f"{int(until - time.time())} s left of the order's window")
-            time.sleep(RESULT_FUNDING_RETRY_SECONDS)
-        return False
 
     def create_folder_v1(self, order_directory):
         if not os.path.exists(order_directory):

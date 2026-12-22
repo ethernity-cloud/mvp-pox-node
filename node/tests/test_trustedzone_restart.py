@@ -14,6 +14,7 @@ import pytest
 
 import cas_resolver
 import order_run
+import sends
 import utils
 from test_order_run import CHALLENGE_TEXT, ORDER, agent, order_node
 from test_order_run_tick import EPOCH, vector, run_on, ticks
@@ -75,6 +76,7 @@ def test_all_members_refuse_restarts_until_the_window_ends_and_the_node_closes_t
     assert ticks(run, clock, 5) is None
     assert [(key, call, kind) for key, call, kind, gas, percent in sender.wanted] == [
         ("close:7", ("close", "v3:" + UNSTARTED, (0, 0, bytes(32), bytes(32))), "result")]
+    sender.statuses["close:7"] = sends.Status(sends.MINED, 4, "0xab", 1000, None, None)
     chain.status = order_run.CLOSED
     assert ticks(run, clock, 60).kind == order_run.CLOSED_BY_CHAIN
     assert len(sender.wanted) == 1

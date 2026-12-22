@@ -24,10 +24,23 @@ whose bytes give that pointer (pointer_cid), each read again at every tick
 until the wait ends where it is not there or its bytes do not give the
 pointer; the stored result is v3: and the transaction, with a colon and the
 pointer's CID where there is one (stored_result), at most STORED_MAX_BYTES.
-These ends alone leave the run: the stored result taken, the end of the wait
-for the objects, after which the node closes the order, and the order CLOSED
-or CANCELED on the chain. A call outside its grammar or of another order, and
-a transaction.txt the strict reading refuses, close the order at once.
+A call outside its grammar or of another order, and a transaction.txt the
+strict reading refuses, close the order at once; at the end of the wait with
+no stored result taken the node closes the order.
+
+The stored result is posted (_post): the pin of result.txt and its
+announcement asked first (ResultPin) and waited for at most PIN_WAIT_SECONDS;
+a start not recorded sent before it; then _addResultToOrderV2(orderId,
+stored, the call's cover) asked of the queue under result:<order>, held by
+the gas wait alone (none from the order's end on, from a session's hard
+deadline on for a session), asked again at every tick, with no count and
+late too, until the PoX holds another status. A refusal at its estimate
+(or a revert) ends nothing until sessionOf, read at a block at least
+RPC_REPLICA_LAG_BLOCKS past the last receipt of the order's own sends,
+contradicts the call: a start of another task wallet, or another cover with
+no send of the order still out; the node then closes the order. The run ends
+once the chain holds the order CLOSED or CANCELED: POSTED where its result
+was mined.
 Until transaction.call is read, the trustedzone's container is
 looked at every CONTAINER_SECONDS: a trustedzone the CAS refused is started
 again for the registry's next member while the start window lasts and no
@@ -48,6 +61,7 @@ import time
 from collections import namedtuple
 
 import sends
+from constants import RPC_REPLICA_LAG_BLOCKS
 from gas_ledger import capped_fee_fields, gas_wait_active
 from pox_client import ReadEnd
 from utils import RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, result_transaction, unixfs_file_cid
@@ -96,6 +110,17 @@ CLOSE_TRY_SECONDS = 3
 # The seconds before the order's result deadline at which the wait for
 # transaction.call ends (agent-objects.json result.agent.wait: no sooner).
 WAIT_BEFORE_DEADLINE_SECONDS = 300
+# The most seconds the result's send waits for the pin of result.txt
+# (session-rows.json times.pinWaitSeconds).
+PIN_WAIT_SECONDS = 30
+# The attempts of one ask of that pin and the seconds between them
+# (utils.Storage.pin_file_deferred), chosen values; a pin not recorded is
+# asked again once they are over.
+PIN_ATTEMPTS = 10
+PIN_RETRY_SECONDS = 30
+# The seconds before a session's end from which no gas wait holds its
+# result (session-rows.json times.hardDeadline).
+HARD_DEADLINE_SECONDS = 120
 ZERO_WALLET = '0x' + '00' * 20
 ZERO_HEAD = bytes(32)
 # The statuses of an order (_getOrder's status).
@@ -104,11 +129,11 @@ CLOSED = 2
 CANCELED = 3
 STATUS_NAMES = {0: 'OPEN', PROCESSING: 'PROCESSING', CLOSED: 'CLOSED', CANCELED: 'CANCELED'}
 
-# How a run ended: `kind` one of CALL (the stored result taken from the
-# enclave's objects), CLOSED_BY_CHAIN (the order CLOSED or CANCELED on the
-# chain); `text` its line.
+# How a run ended, once the chain holds the order CLOSED or CANCELED: `kind`
+# one of POSTED (the enclave's result mined), CLOSED_BY_CHAIN (otherwise);
+# `text` its line.
 End = namedtuple('End', 'kind text')
-CALL = 'call'
+POSTED = 'posted'
 CLOSED_BY_CHAIN = 'closed'
 # transaction.call as read: the cover (outputs, inputs, outputHead,
 # inputHead, the heads as bytes) and the pointer of result.txt (kind, digest
@@ -192,6 +217,29 @@ def cover_of(session):
     if str(session.taskWallet).lower() == ZERO_WALLET or not int(session.startedAt):
         return 0, 0, ZERO_HEAD, ZERO_HEAD
     return int(session.outputs), int(session.inputs), bytes(session.outputHead), bytes(session.inputHead)
+
+
+class ResultPin:
+    """The pin of an order's result.txt and its announcement:
+    `pin_file(path)` asks them (utils.Storage.pin_file_deferred, which pins
+    in the background, PIN_ATTEMPTS times PIN_RETRY_SECONDS apart, and
+    announces the CID once pinned), `pinned(cid)` answers whether the pin
+    cache records the CID. A pin not recorded is asked again (ask) once the
+    attempts of the last ask are over."""
+
+    def __init__(self, pin_file, pinned):
+        self.pin_file = pin_file
+        self.pinned = pinned
+        self.asked_at = None
+
+    def ask(self, path, cid, now):
+        """Asks the pin of the file `path` (its CID `cid`) at `now` (the
+        run's clock) where it is not recorded and no ask's attempts run."""
+        if self.pinned(cid):
+            return
+        if self.asked_at is None or now - self.asked_at >= PIN_ATTEMPTS * PIN_RETRY_SECONDS:
+            self.asked_at = now
+            self.pin_file(path)
 
 
 class OrderChain:
@@ -284,21 +332,28 @@ class Run:
     order's compose names a CAS); `sender` the wallet's queue
     (sends.Sender); `params(t)` the parameter set in force at time `t`;
     `heartbeat()` the heartbeat's tick; `peers()` the look at the
-    validators' IPFS nodes; `clock` time.monotonic in the agent.
+    validators' IPFS nodes; `pin` the ResultPin of result.txt (None: no
+    pin is asked); `clock` time.monotonic in the agent.
     `state` is the run's data: the order, its bucket, the start object read,
     the restarts for the next member, transaction.call read (its cover as
     [outputs, inputs, outputHead, inputHead], the heads as 0x and hex, and
     its pointer's kind and digest), the stored result taken (its text, the
     CID of result.txt or None, and the task code its result string names, or
-    None), the node's own closing asked (its result) and the end."""
+    None), the highest block of a receipt of the order's own sends, the
+    block its result was mined in and the time the PoX records it at
+    (orderResultAt), the node's own closing asked (its result) and the end."""
 
     def __init__(self, order_id, bucket, deadline, order_end, chain, store, containers, sender, params, logger,
                  heartbeat=None, peers=None, clock=time.monotonic, state=None, result_path=None,
-                 file_max_bytes=None):
+                 file_max_bytes=None, pin=None):
         self.chain = chain
         self.store = store
         self.result_path = result_path
         self.file_max_bytes = file_max_bytes
+        self.pin = pin
+        self.pin_from = None
+        self.pin_waited = False
+        self.head_at = None
         self.containers = containers
         self.sender = sender
         self.params = params
@@ -312,7 +367,7 @@ class Run:
         self.wait_end = None
         self.state = state if state is not None else {
             'order': int(order_id), 'bucket': bucket, 'start': None, 'restarts': 0, 'call': None, 'result': None,
-            'closing': None, 'end': None}
+            'receipt': None, 'posted': None, 'posted_at': None, 'closing': None, 'end': None}
         self.order_id = self.state['order']
         self.facts = None
         self.pricing = None
@@ -348,17 +403,25 @@ class Run:
     def close_key(self):
         return f"close:{self.order_id}"
 
+    @property
+    def result_key(self):
+        return f"result:{self.order_id}"
+
     def tick(self):
         """One step of the run; its end, None while it goes on."""
         now = self.clock()
         closing = self.state['closing'] is not None
+        self._note_receipts()
         if self.end is None:
             self._read_chain(now)
         if self.end is None and not closing and self.state['call'] is None:
             self._look_store()
-        if self.end is None and self.state['closing'] is None and self.state['call'] is not None:
+        if (self.end is None and self.state['closing'] is None and self.state['call'] is not None
+                and self.state['result'] is None):
             self._take_objects()
-        if self.end is None and self.state['closing'] is None and self.state['start'] is not None:
+        if self.end is None and self.state['closing'] is None and self.state['result'] is not None:
+            self._post(now)
+        elif self.end is None and self.state['closing'] is None and self.state['start'] is not None:
             self._want_start()
         if self.end is None and self.state['closing'] is None and self.state['call'] is None:
             self._look_trustedzone(now)
@@ -408,19 +471,32 @@ class Run:
             self._say('chain', f"Order {self.order_id}: the order was not read ({e}); next tick")
             return
         self.read_at = now
+        self.head_at = (now, int(head.timestamp))
         self.said.pop('chain', None)
         self.status = status
         if self.order_end is not None:
             deadline = result_deadline(self.order_end, self.terminated_at, self.pricing.epochSeconds)
             self.wait_end = now + deadline - WAIT_BEFORE_DEADLINE_SECONDS - int(head.timestamp)
-        if status in (CLOSED, CANCELED):
+        if status not in (CLOSED, CANCELED):
+            return
+        if any(self._state_of(key) in (sends.WAITING, sends.OUT) for key in (self.result_key, self.close_key)):
+            self.read_at = None
+            return
+        try:
+            outcome = int(self.chain.view('settlementOutcome', head.number))
+        except ReadEnd:
+            outcome = None
+        outcome = 'not read' if outcome is None else outcome
+        if self.state['posted'] is not None:
             try:
-                outcome = int(self.chain.view('settlementOutcome', head.number))
+                self.state['posted_at'] = int(self.chain.view('orderResultAt', head.number).at)
             except ReadEnd:
-                outcome = None
-            self._ended(CLOSED_BY_CHAIN, f"Order {self.order_id}: the order is {STATUS_NAMES[status]} on the chain "
-                                         f"(outcome {'not read' if outcome is None else outcome}); its run ends and "
-                                         f"nothing is sent")
+                self.state['posted_at'] = int(head.timestamp)
+            self._ended(POSTED, f"Order {self.order_id}: its result is posted in block {self.state['posted']}; the "
+                                f"order is {STATUS_NAMES[status]} on the chain (outcome {outcome})")
+            return
+        self._ended(CLOSED_BY_CHAIN, f"Order {self.order_id}: the order is {STATUS_NAMES[status]} on the chain "
+                                     f"(outcome {outcome}); its run ends and nothing is sent")
 
     # ----------------------------------------------------------- the store
 
@@ -466,7 +542,7 @@ class Run:
         bytes give another CID is read again at the next tick until the wait
         ends (`missing` the reason). The stored result (stored_result) above
         STORED_MAX_BYTES closes the order; one within it is kept in the
-        state, which ends the run."""
+        state, and posted from the same tick on (_post)."""
         call = self.state['call']
         try:
             found, data = self.store(TRANSACTION_OBJECT, TRANSACTION_BOUND)
@@ -500,10 +576,9 @@ class Run:
         code = TASK_CODE.match(transaction.result)
         self.state['result'] = {'stored': stored, 'cid': cid, 'code': None if code is None else int(code.group(1))}
         self.said.pop('objects', None)
-        self.logger.info(f"Order {self.order_id}: the enclave's result is taken (task code "
+        self.logger.info(f"Order {self.order_id}: the enclave finished the execution; its result is taken (task code "
                          f"{self.state['result']['code']}, {len(stored.encode())} bytes stored"
                          f"{f', result.txt {cid}' if cid else ''})")
-        self._ended(CALL, f"Order {self.order_id}: the enclave finished the execution; its stored result is taken")
 
     def _missing(self, why, detail=None):
         """`why` an object of the result is read again for, said once while
@@ -529,26 +604,34 @@ class Run:
                 return None
         return self.facts
 
-    def _held(self, cap, pricing):
-        """Whether the order's gas wait holds its sends now
-        (gas_ledger.gas_wait_active, no order end before the start); True
-        where the base fee is not read."""
+    def _held(self, cap, pricing, now, until):
+        """Whether the order's gas wait holds its sends at `now`
+        (gas_ledger.gas_wait_active), none from `until` on (the chain's time;
+        None: no end); True where the base fee is not read."""
         try:
             base_fee = self.chain.base_fee()
         except ReadEnd as e:
             self._say('gas wait', f"Order {self.order_id}: the gas wait was not read ({e}); next tick")
             return True
-        held = gas_wait_active(base_fee, pricing, cap, time.time(), None)
+        held = gas_wait_active(base_fee, pricing, cap, now, until)
         if held:
             self._say('gas wait', f"Order {self.order_id}: its sends wait: the base fee and the priority fee pass "
                                   f"its gas price cap of {cap} wei")
         return held
 
-    def _want(self, key, call, kind, test):
+    def _chain_time(self, now):
+        """The chain's time at the run's clock `now`, carried on from the
+        newest header read; time.time() before the first read."""
+        if self.head_at is None:
+            return time.time()
+        return self.head_at[1] + (now - self.head_at[0])
+
+    def _want(self, key, call, kind, test, gas_end=None):
         """Asks the queue for the send `key` of `kind`, its gas limit the
         newest gas table's figure for a plain task or a session request
-        (sends.Table) and its fees the order's, where no gas wait holds it;
-        its Status, None where it waits."""
+        (sends.Table) and its fees the order's, where no gas wait holds it
+        (none from `gas_end` on, by the chain's time; None: no end); its
+        Status, None where it waits."""
         facts = self._order_facts()
         if facts is None:
             return None
@@ -556,7 +639,9 @@ class Run:
         status = self.sender.status(key)
         if status is not None and status.state in sends.HELD:
             return status
-        if self._held(cap, pricing):
+        if gas_end is not None and session:
+            gas_end -= HARD_DEADLINE_SECONDS
+        if self._held(cap, pricing, self._chain_time(self.clock()), gas_end):
             return None
         params = self.params(time.time())
         return self.sender.want(key, call, kind, test, fees=self.chain.fees(cap, int(pricing.priorityFeeWei)),
@@ -576,7 +661,7 @@ class Run:
                                    f"({session.taskWallet}) is recorded; its own is not sent")
             return
         status = self.sender.status(self.start_key)
-        if status is not None and status.state == sends.MINED:
+        if start.get('block') is not None or (status is not None and status.state == sends.MINED):
             return
         if status is not None and status.state in sends.ENDS:
             self._say('start send', f"Order {self.order_id}: its start ended {status.state}"
@@ -589,6 +674,107 @@ class Run:
                 return None
             return str(found.taskWallet).lower() == wallet and int(found.startedAt) != 0
         self._want(self.start_key, self.chain.start_call(wallet, start['attestation']), 'start', recorded)
+
+    def _start_recorded(self):
+        """Whether a start is recorded: sessionOf as last read holds one, of
+        any task wallet, or the run's own start was mined."""
+        if self.session is not None and int(self.session.startedAt):
+            return True
+        return self.state['start'] is not None and self.state['start'].get('block') is not None
+
+    def _post(self, now):
+        """The enclave's result posted: the pin of result.txt asked first and
+        waited for at most PIN_WAIT_SECONDS (the pin asked again while the
+        run lasts where it is not recorded); a start not recorded sent first,
+        where the start object is read; then _addResultToOrderV2(orderId,
+        stored, the call's cover) asked under result_key, the gas wait
+        ending at the order's end, asked again at every tick where it ended,
+        with no count, until the PoX holds a result (orderResultAt). A
+        refusal at its estimate or a revert ends nothing until sessionOf,
+        read as _refuted reads it, contradicts the call; the node then
+        closes the order."""
+        result = self.state['result']
+        if result['cid'] is not None and self.pin is not None:
+            self.pin.ask(self.result_path, result['cid'], now)
+            if self.pin_from is None:
+                self.pin_from = now
+            if not self.pin_waited and not self.pin.pinned(result['cid']) and now - self.pin_from < PIN_WAIT_SECONDS:
+                return
+        self.pin_waited = True
+        if not self._start_recorded():
+            if self.state['start'] is not None:
+                self._want_start()
+            return
+        status = self.sender.status(self.result_key)
+        if status is not None and status.state == sends.MINED:
+            if self.state['posted'] is None:
+                self.state['posted'] = status.block
+                self.read_at = None
+                self.logger.info(f"Order {self.order_id}: its result is mined in block {status.block}")
+            return
+        if status is not None and status.state in sends.HELD:
+            return
+        if status is not None and status.state in (sends.REFUSED, sends.REVERTED):
+            refuted = self._refuted()
+            if refuted is not None:
+                self.close(f"Order {self.order_id}: Task execution failed, its result was {status.state}"
+                           f"{f' ({status.reason})' if status.reason else ''} and {refuted}")
+                return
+            self._say('result send', f"Order {self.order_id}: its result was {status.state}"
+                                     f"{f' ({status.reason})' if status.reason else ''}; it is sent again at every "
+                                     f"tick until sessionOf, read {RPC_REPLICA_LAG_BLOCKS} blocks past the order's "
+                                     f"last receipt, contradicts its call")
+        elif status is not None:
+            self._say('result send', f"Order {self.order_id}: its result ended {status.state}; it is sent again")
+
+        def posted(block):
+            try:
+                return int(self.chain.view('orderResultAt', block).at) != 0
+            except ReadEnd:
+                return None
+        self._want(self.result_key, self.chain.result_call(result['stored'], self.call_cover), 'result', posted,
+                   gas_end=self.order_end)
+
+    def _refuted(self):
+        """What contradicts the call, read at the newest header once it is
+        at least RPC_REPLICA_LAG_BLOCKS past the last receipt of the order's
+        own sends (or the session's start block): a start of another task
+        wallet recorded, or a session whose cover is not the call's with no
+        send of the order still out; None where nothing does or the read is
+        not made yet."""
+        last = max(int(self.state['receipt'] or 0), int(getattr(self.session, 'startBlock', 0) or 0))
+        try:
+            head = self.chain.head()
+            if int(head.number) < last + RPC_REPLICA_LAG_BLOCKS:
+                return None
+            session = self.chain.view('sessionOf', head.number)
+        except ReadEnd as e:
+            self._say('refusal', f"Order {self.order_id}: sessionOf was not read ({e}); next tick")
+            return None
+        start = self.state['start']
+        if int(session.startedAt) and start is not None and str(session.taskWallet).lower() != start['wallet']:
+            return f"a start of another task wallet ({session.taskWallet}) is recorded"
+        out = self._state_of(self.start_key) in (sends.WAITING, sends.OUT)
+        cover = cover_of(session)
+        if not out and cover != self.call_cover:
+            return (f"the session holds {cover[0]} outputs and {cover[1]} inputs to the heads 0x{cover[2].hex()} and "
+                    f"0x{cover[3].hex()}, not the cover of its {CALL_OBJECT}")
+        return None
+
+    def _note_receipts(self):
+        """The highest block of a receipt of the order's own sends (mined or
+        reverted) kept in the state, and the block of the run's own start
+        mined in its start object's state."""
+        for key in (self.start_key, self.result_key, self.close_key):
+            status = self.sender.status(key)
+            if status is not None and status.block is not None and status.state in (sends.MINED, sends.REVERTED):
+                self.state['receipt'] = max(int(self.state['receipt'] or 0), int(status.block))
+                if key == self.start_key and status.state == sends.MINED and self.state['start'] is not None:
+                    self.state['start']['block'] = int(status.block)
+
+    def _state_of(self, key):
+        status = self.sender.status(key)
+        return None if status is None else status.state
 
     # ----------------------------------------------------------- the containers
 

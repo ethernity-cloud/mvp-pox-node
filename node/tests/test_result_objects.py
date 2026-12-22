@@ -55,8 +55,7 @@ def written(store, transaction, call, result=None):
 
 
 def taken(run):
-    return run.end == order_run.End(order_run.CALL, "Order 7: the enclave finished the execution; its stored "
-                                                    "result is taken")
+    return run.state["result"] is not None and run.state["closing"] is None
 
 
 # ------------------------------------------------------------ the call
@@ -214,7 +213,8 @@ def test_a_transaction_txt_written_twice_after_the_result_is_taken_changes_nothi
     written(store, session["transactionTxt"], session["call"], result_txt())
     run.tick()
     store.objects["transaction.txt"] = vectors()["result"]["plain"]["transactionTxt"].encode()
-    assert run.tick() == run.end and run.state["result"]["stored"] == session["stored"]
+    ticks(run, clock, 30)
+    assert run.state["result"]["stored"] == session["stored"] and store.reads.count("transaction.txt") == 1
 
 
 def test_a_result_of_two_blocks_with_one_byte_changed_is_read_again_until_its_bytes_give_the_pointer(tmp_path):

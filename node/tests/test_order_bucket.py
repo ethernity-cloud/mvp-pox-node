@@ -29,6 +29,7 @@ from minio.error import S3Error
 from web3 import Web3
 
 import order_run
+import sends
 import swift_stream_service
 import utils
 from models import OrderStatus
@@ -236,7 +237,42 @@ def written_by_the_enclave(order_id=ORDER, transaction=None, result=None):
             "transaction.call": f"v3:{order_id}:0:0:{zero}:{zero}:2:{hashlib.sha256(result).hexdigest()}".encode()}
 
 
-def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None, wait_over=False):
+class Mined:
+    """The wallet's queue as the PoX takes each send at once: each want
+    recorded in `wanted` as test_order_run's Closings records it (key, the
+    call's second and third arguments, kind, gas figure); a start mined
+    records the start of its task wallet in the chain's session, a result or
+    a closing mined makes the chain hold the order CLOSED. `on_want(key)` is
+    called at each want."""
+
+    def __init__(self, chain, on_want=None):
+        self.chain = chain
+        self.on_want = on_want
+        self.wanted = []
+        self.statuses = {}
+
+    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0):
+        self.wanted.append((key, call.args[1], call.args[2], kind, gas.figure))
+        if self.on_want is not None:
+            self.on_want(key)
+        if kind == "start":
+            self.chain.session = started(call.args[1])
+        else:
+            self.chain.status = OrderStatus.CLOSED
+        self.statuses[key] = sends.Status(sends.MINED, len(self.wanted), "0x01", 1000, None, None)
+        return self.statuses[key]
+
+    def status(self, key):
+        return self.statuses.get(key)
+
+
+def started(wallet):
+    """A session of a start of `wallet` and no row, its heads zero."""
+    return SimpleNamespace(taskWallet=wallet, startedAt=1, startBlock=990, outputs=0, inputs=0, outputHead=bytes(32),
+                           inputHead=bytes(32))
+
+
+def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None, wait_over=False, start=True):
     """(node, events, results): test_order_run's order_node whose object
     store is store_over(`client`) and whose environment's start writes the
     objects `enclave` ({name: bytes}) into the order's bucket, as the
@@ -246,8 +282,9 @@ def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None, wait_over=Fa
     reads of the chain with no pause between. Where `wait_over`, the order
     was placed two hours before (its hours one), so that the wait for the
     enclave's objects is over at the run's first tick, which reads each once.
-    A closing the run asks of the queue makes the chain hold the order
-    CLOSED."""
+    Where `start`, the chain holds a start of the order recorded. The queue
+    is Mined; the pin of result.txt is recorded at once
+    (node.storage.pinned, its files node.storage.pins)."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     node.swift_stream_service = store_over(client)
     node._EtnyPoXNode__trustedzone_look = lambda: order_run.Trustedzone(True, False)
@@ -256,16 +293,12 @@ def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None, wait_over=Fa
     chain = node._EtnyPoXNode__etny
     if wait_over:
         chain.placed_ago = 7200
-    sender = node._EtnyPoXNode__sender
-    want = sender.want
-
-    def closing(key, call, kind, test, **kwargs):
-        status = want(key, call, kind, test, **kwargs)
-        if key.startswith("close:"):
-            chain.status = OrderStatus.CLOSED
-        return status
-
-    sender.want = closing
+    if start:
+        chain.session = started("0x" + "56" * 20)
+    node._EtnyPoXNode__sender = Mined(chain)
+    node.storage.pins = []
+    node.storage.pin_file_deferred = lambda path, name, attempts, delay: node.storage.pins.append(path)
+    node.storage.cache = SimpleNamespace(contains=lambda cid: bool(node.storage.pins))
 
     def start(tree, compose, deadline, trustedzones=()):
         events.append(("start", tree))
@@ -278,10 +311,14 @@ def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None, wait_over=Fa
 
 
 def taken(node, results, objects):
-    """Whether the run took the enclave's objects `objects`: it ended with no
-    line at ERROR, and result.txt stands in the order's folder with its
-    bytes."""
-    return results == [] and (Path(node.order_folder) / "result.txt").read_bytes() == objects["result.txt"]
+    """Whether the run took the enclave's objects `objects` and posted its
+    result: it ended with no line at ERROR, result.txt stands in the order's
+    folder with its bytes, and the queue was asked for the result once, the
+    stored result v3:, transaction.txt, a colon and result.txt's CID."""
+    stored = f"v3:{objects['transaction.txt'].decode()}:{utils.unixfs_cid(objects['result.txt'])}"
+    return (results == [] and (Path(node.order_folder) / "result.txt").read_bytes() == objects["result.txt"]
+            and [(key, text) for key, text, *rest in node._EtnyPoXNode__sender.wanted
+                 if key.startswith("result:")] == [(f"result:{ORDER}", stored)])
 
 
 def test_this_orders_transaction_from_a_bucket_made_for_it_is_taken(agent, monkeypatch, tmp_path):

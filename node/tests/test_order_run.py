@@ -128,6 +128,9 @@ class Chain:
     status = OrderStatus.PROCESSING
     # The seconds before the clock's time the order was placed.
     placed_ago = APPROVED_AGO
+    # Its session as sessionOf answers it: no start.
+    session = SimpleNamespace(taskWallet="0x" + "00" * 20, startedAt=0, outputs=0, inputs=0, outputHead=bytes(32),
+                              inputHead=bytes(32))
 
     def caller(self, **kwargs):
         return self
@@ -141,9 +144,7 @@ class Chain:
         if name == "orderDeclared":
             return SimpleNamespace(commits=0, newKeys=0, startTimeoutSeconds=START_TIMEOUT)
         return {"_getOrder": SimpleNamespace(status=self.status, doRequest=DO_REQUEST), "orderTerminatedAt": 0,
-                "sessionOf": SimpleNamespace(taskWallet="0x" + "00" * 20, startedAt=0, outputs=0, inputs=0,
-                                             outputHead=bytes(32), inputHead=bytes(32)),
-                "settlementOutcome": 0, "orderTerms": SimpleNamespace(gasPriceCapWei=0),
+                "sessionOf": self.session, "settlementOutcome": 0, "orderTerms": SimpleNamespace(gasPriceCapWei=0),
                 "getDORequestImages": SimpleNamespace(session=False),
                 "orderResultAt": SimpleNamespace(at=0, blockNumber=0)}[name]
 

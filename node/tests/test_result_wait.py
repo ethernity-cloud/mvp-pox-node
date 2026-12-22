@@ -36,9 +36,8 @@ def test_an_object_written_2900_s_after_the_orders_end_is_read():
     started(run, store, sender)
     assert ticks(run, clock, 1000 + 2900) is None and run.state["closing"] is None
     finished(store)
-    end = run.tick()
-    assert end.kind == order_run.CALL and clock[0] == 3900
-    assert [key for key, *rest in sender.wanted if key.startswith("close")] == []
+    assert run.tick() is None and run.state["result"] is not None and clock[0] == 3900
+    assert [key for key, *rest in sender.wanted] == ["result:7"]
 
 
 def test_a_termination_read_meanwhile_moves_the_end_of_the_wait():
@@ -65,4 +64,4 @@ def test_a_trustedzone_that_exited_ends_nothing_and_the_object_is_read_at_the_ne
     lines = [r.getMessage() for r in caplog.records if "its trustedzone does not run" in r.getMessage()]
     assert len(lines) == 1 and run.state["closing"] is None
     finished(store)
-    assert run.tick().kind == order_run.CALL
+    assert run.tick() is None and run.state["result"] is not None

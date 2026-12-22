@@ -8,9 +8,9 @@ refusal at its estimate stands; the order's status, orderTerminatedAt and
 sessionOf are read every 60 s; the store's port closed and the RPC away for
 two minutes at each step end nothing; a start mined 1,500 s after the
 approval is a start; an order CLOSED on the chain (a LIVE verdict) ends the
-run within 60 s, nothing sent; the enclave's stored result taken ends it,
-and at the end of the wait the node closes the order. The queue, the chain
-and the store are stand-ins."""
+run within 60 s, nothing sent; the enclave's stored result is taken and
+sent, and at the end of the wait with none the node closes the order. The
+queue, the chain and the store are stand-ins."""
 import json
 import logging
 from pathlib import Path
@@ -299,9 +299,8 @@ def test_a_start_mined_1500_s_after_the_approval_is_a_start_and_the_run_goes_on(
     chain.session = SimpleNamespace(taskWallet=Web3.to_checksum_address(WALLET), startedAt=1500)
     assert ticks(run, clock, 600) is None
     finished(store)
-    assert run.tick() == order_run.End(order_run.CALL, "Order 7: the enclave finished the execution; its stored "
-                                                       "result is taken")
-    assert len(sender.wanted) == 1
+    assert run.tick() is None and run.state["result"] is not None
+    assert [key for key, *rest in sender.wanted] == ["start:7", "result:7"]
 
 
 # ------------------------------------------------------------ outages
@@ -326,7 +325,7 @@ def test_an_outage_of_two_minutes_at_each_step_ends_nothing(step, outage):
     assert ticks(run, clock, 60) is None
     assert [key for key, *rest in sender.wanted] == ["start:7"]
     finished(store)
-    assert run.tick().kind == order_run.CALL
+    assert run.tick() is None and run.state["result"] is not None
 
 
 # ------------------------------------------------------------ the ends
@@ -370,17 +369,17 @@ def test_the_end_of_the_wait_closes_the_order_with_a_start_object_read_or_none()
         assert [key for key, *rest in sender.wanted][-1] == "close:7"
 
 
-def test_the_agents_run_sends_the_start_its_enclave_wrote_and_ends_at_transaction_call(agent, monkeypatch, tmp_path):
+def test_the_agents_run_sends_the_start_its_enclave_wrote_and_then_its_result(agent, monkeypatch, tmp_path):
     """etny-node's run of test_order_bucket's order: once its enclaves are
     up, the start object the enclave wrote is sent through the wallet's
-    queue with the PoX's start call, and transaction.call, written once the
-    start is asked, ends the run, its objects read."""
-    from test_order_bucket import BUCKET, Client, bucket_node, written_by_the_enclave
+    queue with the PoX's start call; transaction.call, written once the
+    start is asked, has its objects read and its result sent once the start
+    is mined."""
+    from test_order_bucket import BUCKET, Client, Mined, bucket_node, written_by_the_enclave
     import test_order_run
-    monkeypatch.setattr(order_run, "TICK_SECONDS", 0)
     attestation = vector()["expected"]["attestation"]
     client = Client()
-    node, events, results = bucket_node(agent, monkeypatch, tmp_path, client,
+    node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, start=False,
                                         enclave={order_run.START_OBJECT: f"v1:41:{WALLET}:{attestation[2:]}".encode()})
     abi = json.loads((NODE / "docker" / "pox.abi").read_text())
 
@@ -396,26 +395,24 @@ def test_the_agents_run_sends_the_start_its_enclave_wrote_and_ends_at_transactio
             return super().view(name, *args, block=block)
 
         def gas_table(self, block):
-            return SimpleNamespace(gStart=150_000, gStartSession=180_000)
+            return SimpleNamespace(gStart=150_000, gStartSession=180_000, gResult=400_000, gResultSession=450_000)
 
-    node._EtnyPoXNode__pox_client = PoxReads()
+    reads = PoxReads()
+    node._EtnyPoXNode__pox_client = reads
     node._EtnyPoXNode__etny.functions = Web3().eth.contract(abi=abi).functions
     node._EtnyPoXNode__pricing = SimpleNamespace(functions=SimpleNamespace(
         params=lambda: SimpleNamespace(call=lambda: SimpleNamespace(priorityFeeWei=0, epochSeconds=3600))))
-    sender = Sender()
-    want = sender.want
 
-    def wanting(key, call, kind, test, **kwargs):
-        client.buckets[BUCKET].update(written_by_the_enclave())
-        return want(key, call, kind, test, **kwargs)
+    def written(key):
+        if key.startswith("start:"):
+            client.buckets[BUCKET].update(written_by_the_enclave())
 
-    sender.want = wanting
+    sender = Mined(reads, on_want=written)
     node._EtnyPoXNode__sender = sender
     test_order_run.run(node)
-    assert [(key, kind, gas.figure) for key, call, kind, gas, percent in sender.wanted] == [("start:41", "start",
-                                                                                            150_000)]
-    (key, call, *rest), = sender.wanted
-    assert call.fn_name == "start" and call.args == (41, Web3.to_checksum_address(WALLET), bytes.fromhex(attestation[2:]))
+    assert [(key, kind, gas) for key, second, third, kind, gas in sender.wanted] == [
+        ("start:41", "start", 150_000), ("result:41", "result", 400_000)]
+    assert sender.wanted[0][1:3] == (Web3.to_checksum_address(WALLET), bytes.fromhex(attestation[2:]))
     assert results == [] and (Path(node.order_folder) / "result.txt").exists()
 
 

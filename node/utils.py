@@ -2328,19 +2328,6 @@ def await_enclave_runtime(name, timeout, states=None, log_tail=None, sleep=time.
         sleep(min(ENCLAVE_RUNTIME_POLL_SECONDS, timeout - (now() - started)))
 
 
-# How many transactions, at the configured gas limit and price, a node's wallet
-# must cover before the node takes a request: the RPC refuses a transaction
-# whose sender cannot pay gas limit times price up front, and an order's first
-# two are the DP request and the placement.
-WALLET_GAS_TRANSACTIONS = 2
-
-
-def wallet_covers(balance_wei, gas_limit, gas_price_wei, transactions=WALLET_GAS_TRANSACTIONS):
-    """Whether `balance_wei` pays `transactions` transactions of `gas_limit`
-    gas at `gas_price_wei`."""
-    return int(balance_wei) >= int(transactions) * int(gas_limit) * int(gas_price_wei)
-
-
 def block_ranges(from_block, to_block, chunk):
     """The inclusive block ranges (start, stop) that cover [from_block,
     to_block] in ascending order, each of at most `chunk` blocks: the ranges
