@@ -531,36 +531,35 @@ image_registry_address = None
 
 base_path = Path(__file__).parent
 
-# The PoX ABI, the 2.0 union (pox-smart-contract-litvm
-# abi/EthernityImplementationV2_2_0.json). It holds both signatures of
-# addDPRequestV2, the uint32 gflops and the uint40 gflops, with doStamp's
-# three outputs, farmJoinOf and farmApprovalOf, from
-# abi/IEthernityCloudV2.json at 52e36e0.
+# The ABI files of the release's contracts, each a byte copy of its file of
+# pox-smart-contract-litvm abi/ at the commit node/tests/litvm_spec.py names
+# (tests/test_abi_selectors.py compares each with that commit's file, and
+# the calls and events the agent names with its spec/abi-selectors.json):
+# the PoX (EthernityImplementationV2_2_0.json), its image registry
+# (ECImageRegistryV4.json), the contracts the PoX names (readerAddress
+# PoxReader.json, pricingAddress PoxPricing.json, reservationBrokerAddress
+# ReservationBroker.json, erc20Address IEthernityCloudERC20.json,
+# matchingAddress IPoxMatching.json, approvalsAddress IPoxApprovals.json),
+# the reader PoxMatching names (IPoxMatchReader.json) and the resolver
+# interface a reserved request's owner answers (IReservationResolver.json).
 abi_filepath = base_path / 'docker/pox.abi'
 image_registry_abi_filepath = base_path / 'image_registry.abi'
-# The contracts the PoX names (readerAddress, pricingAddress,
-# reservationBrokerAddress, erc20Address) and the resolver interface a
-# reserved request's owner answers; copied from pox-smart-contract-litvm abi/
-# (IPoxReader, IPoxPricing, IReservationBroker, IReservationResolver,
-# IEthernityCloudERC20).
 reader_abi_filepath = base_path / 'reader.abi'
 pricing_abi_filepath = base_path / 'pricing.abi'
 broker_abi_filepath = base_path / 'broker.abi'
 resolver_abi_filepath = base_path / 'resolver.abi'
 erc20_abi_filepath = base_path / 'erc20.abi'
-# PoX 2.0 matching's PoxMatching and PoxMatchReader, byte copies of
-# pox-smart-contract-litvm abi/IPoxMatching.json and abi/IPoxMatchReader.json
-# at 2f600f6 (tests/test_abi_selectors.py compares them with that commit and
-# with spec/abi-selectors.json).
 matching_abi_filepath = base_path / 'matching.abi'
 match_reader_abi_filepath = base_path / 'match_reader.abi'
+approvals_abi_filepath = base_path / 'approvals.abi'
 # The first sample of each network's gas profile (gas_profile.load_seed).
 gas_profile_seed_filepath = base_path / 'gas_profile_seed.json'
 
 # --- Enclave State Registry (ESR) ------------------------------------------
 # Enclaves publish an IPFS CID of their encrypted state to this registry. Nodes
 # replicate that state by pinning the CIDs locally, so a dApp's state survives
-# any single node going away.
+# any single node going away. The ABI is a byte copy of
+# pox-smart-contract-litvm abi/EnclaveStateRegistry.json at the commit above.
 esr_abi_filepath = base_path / 'esr.abi'
 # The registry of each network whose section of networks.ini holds
 # ESR_CONTRACT_ADDRESS, keyed by network; on a network without one, state

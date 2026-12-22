@@ -75,6 +75,11 @@ VALIDATOR_REGISTRY_ABI = [
     # store is read directly.
     {"name": "keyStore", "type": "function", "stateMutability": "view",
      "inputs": [], "outputs": [{"type": "address"}]},
+    # The registry's set epoch, which a member's signature of a record's
+    # admission binds (pox-smart-contract-litvm spec/approvals.json
+    # typedDigest setEpoch, uint64; spec/record-request.json).
+    {"name": "setEpoch", "type": "function", "stateMutability": "view",
+     "inputs": [], "outputs": [{"type": "uint64"}]},
 ]
 
 # The endpoint directory, read straight from the store.

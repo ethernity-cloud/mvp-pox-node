@@ -1,54 +1,76 @@
-"""The bundled ABI files (config.abi_filepath, the image registry's and the
-files of the contracts the PoX names) carry every function and event the
-agent calls or scans, at the signature the agent uses; the reader's
-_getOrderTerms answers its twenty outputs in IPoxReader.sol's order; the
-resolver's two selectors XOR to broker-interface-id.json's id; and
-utils.result_transaction reads a signed _addResultToOrder encoded under the
-2.0 union, the seven result-v5.json examples' fields by position."""
+"""The ABI files under node/ are byte copies of their files of
+pox-smart-contract-litvm abi/ at SPEC_COMMIT (tests/litvm_spec.py), and the
+calls and events of the agent are the release's: every function and event
+the sources call or scan, named in CALLS and EVENTS with the file they are
+bound under, is in that file at the signature the agent uses and carries its
+selector (an event its topic0) in spec/abi-selectors.json at that commit;
+a scan of the sources finds no call or event that the tables do not name;
+the functions, events and errors of each copied file that abi-selectors.json
+covers are exactly its entries of that file; the image registry's events
+and records etny-node.py binds in code are the registry file's; the
+resolver's two selectors XOR to broker-interface-id.json's id; the
+ValidatorRegistry's ABI of cas_resolver holds setEpoch(); and
+utils.result_transaction reads a signed _addResultToOrder(uint256,string),
+the seven result-v5.json examples' fields by position."""
 import json
+import re
 import subprocess
 from pathlib import Path
 
 import pytest
+from eth_abi import encode
 from eth_account import Account
 from eth_utils import keccak
 from eth_utils.abi import collapse_if_tuple
 from web3 import Web3
 
+import cas_resolver
 import config
-from litvm_spec import spec_json
-from utils import result_transaction
+import pox20
+from litvm_spec import SPEC_COMMIT, litvm_checkout, not_held, spec_json
+from utils import ADD_RESULT_SELECTOR, result_transaction
 
-# The contract repository beside this one, and the commit node/matching.abi
-# and node/match_reader.abi are copied from.
-SOURCE = Path(__file__).resolve().parents[3] / "pox-smart-contract-litvm"
-SOURCE_COMMIT = "2f600f6"
+NODE = Path(__file__).resolve().parents[1]
 # {bundled ABI file: the abi/ file it is a byte copy of}.
-COPIED_ABIS = {config.matching_abi_filepath: "IPoxMatching.json",
-               config.match_reader_abi_filepath: "IPoxMatchReader.json"}
+COPIED_ABIS = {
+    config.abi_filepath: "EthernityImplementationV2_2_0.json",
+    config.image_registry_abi_filepath: "ECImageRegistryV4.json",
+    config.reader_abi_filepath: "PoxReader.json",
+    config.pricing_abi_filepath: "PoxPricing.json",
+    config.broker_abi_filepath: "ReservationBroker.json",
+    config.resolver_abi_filepath: "IReservationResolver.json",
+    config.erc20_abi_filepath: "IEthernityCloudERC20.json",
+    config.matching_abi_filepath: "IPoxMatching.json",
+    config.match_reader_abi_filepath: "IPoxMatchReader.json",
+    config.esr_abi_filepath: "EnclaveStateRegistry.json",
+    config.approvals_abi_filepath: "IPoxApprovals.json",
+}
 
-# {ABI file: [signature the agent calls or scans]}
+# {ABI file: [signature the agent calls]}
 CALLS = {
     config.abi_filepath: [
-        "readerAddress()",
-        "pricingAddress()",
-        "reservationBrokerAddress()",
         "VERSION()",
-        "doStamp(uint256)",
+        "matchingAddress()",
+        "pricingAddress()",
+        "readerAddress()",
+        "reservationBrokerAddress()",
+        "erc20Address()",
+        "approvalsAddress()",
+        "_getOrder(uint256)",
+        "_getDORequest(uint256)",
+        "_getDORequestsCount()",
+        "_getOrdersCount()",
+        "orderPlacedAt(uint256)",
+        "orderApprovedAt(uint256)",
         "farmJoinOf(address)",
         "farmApprovalOf(address,address)",
-        "orderPlacedAt(uint256)",
-        "_getOrder(uint256)",
-        "setPayoutAddress(address)",
         "payoutAddressOf(address)",
-        "_getOrdersCount()",
-        "_getResultFromOrder(uint256)",
-        "_getDORequestMetadata(uint256)",
-        "_getDORequestsCount()",
-        "_getDORequest(uint256)",
+        "setPayoutAddress(address)",
     ],
     config.image_registry_abi_filepath: [
         "getLatestTrustedZoneImageCertPublicKey(string,string)",
+        "imageDetails(string)",
+        "trustedZoneImageDetails(string)",
     ],
     config.esr_abi_filepath: [
         "getState(address,bytes32)",
@@ -56,33 +78,55 @@ CALLS = {
     config.reader_abi_filepath: [
         "settlementOf(uint256)",
     ],
-    config.pricing_abi_filepath: [
-        "params()",
-        "avgGasPriceWei()",
-    ],
     config.broker_abi_filepath: [
         "holderOf(uint256)",
         "farmOf(address)",
         "joinFarm(address,uint64,bytes)",
         "supportsInterface(bytes4)",
     ],
-    config.resolver_abi_filepath: [
-        "handoverOf(uint256)",
-        "holderOf(uint256)",
+    config.matching_abi_filepath: [
+        "slotSeconds()",
+        "parameterSetCount()",
+        "parameterSet(uint256)",
+        "templateOf(bytes32)",
+        "periodsOf(address[])",
+        "nodeStanding(address)",
+        "beatCounts(address)",
+        "recordOf(address)",
+        "minimumOn()",
+        "beat()",
+        "announce(uint256,uint16)",
+        "pause()",
     ],
 }
 
 # {ABI file: [event signature the agent scans]}
 EVENTS = {
-    config.esr_abi_filepath: ["StateCommitted(address,bytes32,string,uint256,uint256,uint256)"],
+    config.esr_abi_filepath: ["StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)"],
+    config.image_registry_abi_filepath: ["ImageRegistered(string,string,string,address,string)",
+                                         "TrustedZoneImageRegistered(string,string,string,address,string)"],
 }
 
-ORDER_TERMS_OUTPUTS = [
-    "pricePerCuHourWei", "gflops", "chainFeeWei", "chainSpentWei", "gasPriceCapWei", "gasAllocated",
-    "tokenPerPol", "trustedZoneFee", "secureLockFee", "placedAt", "approvedAt", "startedAt",
-    "lastOutputAt", "terminatedAt", "resultAt", "successorStartedAt", "esrCommits", "esrGasWei",
-    "reserved", "recorded",
-]
+# The calls the sources make that the release's PoX does not hold, by name:
+# the intake's read of a request's metadata and the mirror's read of an
+# order's result. abi-selectors.json lists each among the functions the
+# release removed.
+NOT_HELD = {"_getDORequestMetadata": "0xd9edc139", "_getResultFromOrder": "0x008a81a6"}
+
+# The calls of the contracts of ethernity-cas, which abi-selectors.json does
+# not cover, by the ABI the sources write for each.
+OTHER_CONTRACTS = {
+    "VALIDATOR_REGISTRY_ABI": ["validatorCount", "validatorSet", "isValidator", "validators", "keyStore", "setEpoch"],
+    "CAS_KEY_STORE_ABI": ["multiaddrsOf", "ensNamesOf"],
+    "IPFS_ENDPOINTS_ABI": ["ipfsMultiaddrsOf"],
+    "the SessionRegistry's ABI of etny-node.py": ["latest", "record"],
+}
+
+# A call or an event in a source: of a contract's caller(), functions or
+# events, through matching_node.ChainAdapter.function or pox_function, and
+# of an image registry's caller.
+CALLED = re.compile(r"\.(?:caller\(\)|functions|events)\.(\w+)\(|\b(?:pox_)?function\('(\w+)'|"
+                    r"\bregistry\.(?!caller\()(\w+)\(")
 
 
 def load(path):
@@ -93,12 +137,20 @@ def signature(entry):
     return f"{entry['name']}({','.join(collapse_if_tuple(i) for i in entry.get('inputs', []))})"
 
 
-def selectors(path, kind):
+def selectors(abi, kind):
     """{four-byte selector (events: the 32-byte topic): signature} of the
-    entries of `kind` in the ABI file, each from keccak over its signature."""
+    entries of `kind` in `abi` (a list, or the path of an ABI file), each from
+    keccak over its signature."""
+    abi = load(abi) if isinstance(abi, Path) else abi
     width = 32 if kind == "event" else 4
-    return {keccak(text=signature(e))[:width]: signature(e)
-            for e in load(path) if e.get("type") == kind}
+    return {keccak(text=signature(e))[:width]: signature(e) for e in abi if e.get("type") == kind}
+
+
+def spec_values(kind):
+    """{signature: selector (events: topic0)} of abi-selectors.json's
+    entries of `kind`."""
+    key = "topic0" if kind == "event" else "selector"
+    return {e["signature"]: e[key] for e in spec_json("abi-selectors.json")["entries"] if e["kind"] == kind}
 
 
 def cases(table, kind):
@@ -106,78 +158,127 @@ def cases(table, kind):
             for path, sigs in table.items() for sig in sigs]
 
 
-@pytest.mark.parametrize("path,sig,kind",
-                         cases(CALLS, "function") + cases(EVENTS, "event"))
-def test_the_bundled_abi_carries_the_signature(path, sig, kind):
-    width = 32 if kind == "event" else 4
-    assert keccak(text=sig)[:width] in selectors(path, kind), f"{Path(path).name} lacks {sig}"
-
-
-def test_the_union_holds_both_v2_dp_adds_and_the_three_value_stamp():
-    """The V2 DP add of a PoX whose VERSION() is "1.2" (uint32 gflops,
-    0x6e01d461) and of one whose VERSION() is "2.0" (uint40, 0x72a6bda7,
-    pox-smart-contract-litvm 52e36e0), and doStamp's three outputs."""
-    found = selectors(config.abi_filepath, "function")
-    assert found[bytes.fromhex("6e01d461")].split(",")[5] == "uint32"
-    assert found[bytes.fromhex("72a6bda7")].split(",")[5] == "uint40"
-    stamp = next(e for e in load(config.abi_filepath) if e.get("name") == "doStamp")
-    assert [o["type"] for o in stamp["outputs"]] == ["uint128", "uint16", "uint16"]
-
-
 @pytest.mark.parametrize("path, source", list(COPIED_ABIS.items()), ids=list(COPIED_ABIS.values()))
-def test_the_matching_abis_are_the_source_commits_byte_for_byte(path, source):
+def test_each_abi_file_is_its_abi_file_at_the_spec_commit_byte_for_byte(path, source):
     """The bundled copy as git stores it (git hash-object, which takes off
     the CR a checkout with core.autocrlf writes before each LF) is the
-    source commit's blob."""
-    if not (SOURCE / ".git").exists():
-        pytest.skip(f"{SOURCE} is not checked out beside this repository")
-    shown = subprocess.run(["git", "-C", str(SOURCE), "rev-parse", f"{SOURCE_COMMIT}:abi/{source}"],
+    commit's blob."""
+    checkout = litvm_checkout()
+    if checkout is None:
+        pytest.skip(not_held())
+    shown = subprocess.run(["git", "-C", str(checkout), "rev-parse", f"{SPEC_COMMIT}:abi/{source}"],
                            capture_output=True, text=True)
     if shown.returncode != 0:
-        pytest.skip(f"{SOURCE} holds no commit {SOURCE_COMMIT}")
+        pytest.skip(not_held())
     stored = subprocess.run(["git", "-C", str(Path(path).parent), "hash-object", str(path)], capture_output=True,
                             text=True, check=True)
     assert stored.stdout.strip() == shown.stdout.strip()
 
 
-@pytest.mark.parametrize("path, source", list(COPIED_ABIS.items()), ids=list(COPIED_ABIS.values()))
-def test_every_entry_of_the_matching_abis_carries_its_spec_selector(path, source):
+def test_every_abi_file_under_node_is_a_copy():
+    found = {path.resolve() for path in NODE.rglob("*.abi") if "tests" not in path.parts}
+    assert found == {Path(path).resolve() for path in COPIED_ABIS}
+
+
+@pytest.mark.parametrize("path,sig,kind", cases(CALLS, "function") + cases(EVENTS, "event"))
+def test_each_call_and_event_is_in_its_file_and_carries_its_spec_selector(path, sig, kind):
+    width = 32 if kind == "event" else 4
+    value = keccak(text=sig)[:width]
+    assert value in selectors(Path(path), kind), f"{Path(path).name} lacks {sig}"
+    assert spec_values(kind).get(sig) == "0x" + value.hex(), f"abi-selectors.json lacks {sig}"
+
+
+def test_a_scan_of_the_sources_finds_no_call_the_tables_do_not_name():
+    named = {sig.partition("(")[0] for table in (CALLS, EVENTS) for sigs in table.values() for sig in sigs}
+    named |= {function for _, function, _ in pox20.NAMED}
+    named |= set(NOT_HELD) | {name for names in OTHER_CONTRACTS.values() for name in names}
+    found = set()
+    for source in NODE.glob("*.py"):
+        for match in CALLED.finditer(source.read_text(encoding="utf-8")):
+            found.add(next(group for group in match.groups() if group))
+    assert found - named == set()
+
+
+def test_the_calls_the_release_does_not_hold_are_its_removed_functions():
+    removed = {e["signature"].partition("(")[0]: e["selector"] for e in spec_json("abi-selectors.json")["removed"]}
+    pox = {sig.partition("(")[0] for sig in selectors(Path(config.abi_filepath), "function").values()}
+    for name, selector in NOT_HELD.items():
+        assert removed[name] == selector and name not in pox
+
+
+@pytest.mark.parametrize("name", list(OTHER_CONTRACTS))
+def test_the_calls_of_the_ethernity_cas_contracts_are_in_their_abis(name):
+    if name in ("VALIDATOR_REGISTRY_ABI", "CAS_KEY_STORE_ABI", "IPFS_ENDPOINTS_ABI"):
+        functions = {e["name"] for e in getattr(cas_resolver, name)}
+    else:
+        text = (NODE / "etny-node.py").read_text(encoding="utf-8")
+        functions = set(re.findall(r'"type":"function","name":"(\w+)"', text))
+    assert set(OTHER_CONTRACTS[name]) <= functions
+
+
+@pytest.mark.parametrize("path, source", [(p, s) for p, s in COPIED_ABIS.items()],
+                         ids=list(COPIED_ABIS.values()))
+def test_every_entry_of_a_covered_file_carries_its_spec_selector(path, source):
     """The functions, events and errors of the bundled copy are exactly
     abi-selectors.json's entries of the abi/ file it copies, each with its
-    selector (events: topic0)."""
-    entries = spec_json("abi-selectors.json")["entries"]
+    selector (events: topic0), for each file the specification covers."""
+    spec = spec_json("abi-selectors.json")
+    if source not in spec["abis"]:
+        assert source in ("PoxReader.json", "IEthernityCloudERC20.json")
+        return
     for kind, value in (("function", "selector"), ("event", "topic0"), ("error", "selector")):
-        found = {(sig, "0x" + sel.hex()) for sel, sig in selectors(path, kind).items()}
-        listed = {(e["signature"], e[value]) for e in entries if e["abi"] == source and e["kind"] == kind}
+        found = {(sig, "0x" + sel.hex()) for sel, sig in selectors(Path(path), kind).items()}
+        listed = {(e["signature"], e[value]) for e in spec["entries"] if e["abi"] == source and e["kind"] == kind}
         assert found == listed, kind
 
 
-def test_the_entries_this_line_changed_or_added_that_the_agent_uses_carry_their_values():
-    """abi-selectors.json's changed and added entries in the agent's
-    bundled files: the new Announced (with epcUnits) and ParametersReplaced
-    of PoxMatching, the uint40 DP add beside the uint32 one it replaced,
-    farmJoinOf, and the signal VERSION() of the PoX."""
+def test_the_signals_and_the_changed_and_added_entries_the_agent_calls_carry_their_values():
+    """VERSION() answers "2.0" on the PoX of this line and matchingAddress()
+    names its PoxMatching; every entry of abi-selectors.json's changed and
+    added lists that the agent calls holds the value the bundled file gives
+    it."""
     spec = spec_json("abi-selectors.json")
-    changed = {c["name"]: c for c in spec["changed"]}
-    added = {a["name"]: a for a in spec["added"]}
-    events = {"0x" + sel.hex(): sig for sel, sig in selectors(config.matching_abi_filepath, "event").items()}
-    assert changed["Announced"]["now"] == "0xd3b318a1e99c3395d79424d596c72f8fe353d8510372e958846f833dc5ebca59"
-    assert changed["Announced"]["now"] in events and changed["Announced"]["beforeValue"] not in events
-    assert added["ParametersReplaced"]["value"] in events
-    functions = {"0x" + sel.hex() for sel in selectors(config.abi_filepath, "function")}
-    assert {changed["addDPRequestV2"]["now"], changed["addDPRequestV2"]["beforeValue"],
-            added["farmJoinOf"]["value"], spec["signals"]["version"]["selector"]} <= functions
-    assert spec["signals"]["version"]["answers"][0]["value"] == "2.0"
+    functions = {"0x" + sel.hex(): sig for sel, sig in selectors(Path(config.abi_filepath), "function").items()}
+    assert functions[spec["signals"]["version"]["selector"]] == "VERSION()"
+    assert spec["signals"]["version"]["answers"][0]["value"] == pox20.RELEASE_VERSION
+    assert functions[spec["signals"]["matching"]["selector"]] == "matchingAddress()"
+    called = {sig for sigs in CALLS.values() for sig in sigs}
+    for entry in spec["changed"]:
+        if entry["kind"] == "function" and entry["signature"] in called:
+            assert "0x" + keccak(text=entry["signature"])[:4].hex() == entry["now"]
+    for entry in spec["added"]:
+        if entry["kind"] == "function" and entry["signature"] in called:
+            assert "0x" + keccak(text=entry["signature"])[:4].hex() == entry["value"]
 
 
-def test_the_order_terms_outputs_are_in_the_readers_order():
-    entry = next(e for e in load(config.reader_abi_filepath) if e.get("name") == "_getOrderTerms")
-    assert [o["name"] for o in entry["outputs"]] == ORDER_TERMS_OUTPUTS
+@pytest.fixture(scope="module")
+def agent():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("etny_node", NODE / "etny-node.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_image_registry_records_etny_node_binds_in_code_are_the_registry_files(agent):
+    """Each event and function of IMAGE_REGISTRY_V2_ABI is the registry
+    file's entry of its name, its inputs and outputs alike."""
+    registry = {e["name"]: e for e in load(config.image_registry_abi_filepath) if e.get("type") in ("event", "function")}
+
+    def form(entry):
+        return ([(i["name"], i["type"], i.get("indexed")) for i in entry.get("inputs", [])],
+                [(o["name"], o["type"]) for o in entry.get("outputs", [])])
+    bound = json.loads(agent.IMAGE_REGISTRY_V2_ABI)
+    assert {e["name"] for e in bound} == {"ImageRegistered", "TrustedZoneImageRegistered", "imageDetails",
+                                         "trustedZoneImageDetails"}
+    for entry in bound:
+        assert form(entry) == form(registry[entry["name"]]), entry["name"]
 
 
 def test_the_resolver_selectors_make_the_fixtures_interface_id():
     fixture = spec_json("broker-interface-id.json")
-    found = {sig.partition("(")[0]: sel for sel, sig in selectors(config.resolver_abi_filepath, "function").items()}
+    found = {sig.partition("(")[0]: sel for sel, sig in selectors(Path(config.resolver_abi_filepath),
+                                                                  "function").items()}
     assert {name: "0x" + sel.hex() for name, sel in found.items()} == fixture["resolver"]["selectors"]
     xor = 0
     for sel in found.values():
@@ -185,35 +286,40 @@ def test_the_resolver_selectors_make_the_fixtures_interface_id():
     assert f"0x{xor:08x}" == fixture["resolver"]["interfaceId"]
 
 
-def test_the_union_names_the_legacy_entries_of_the_replaced_file():
-    names = {e["name"] for e in load(config.abi_filepath) if e.get("type") == "function"}
-    assert {"_addDPRequest", "_placeOrder", "_addResultToOrder", "_getOrder", "_getDORequest"} <= names
+def test_the_validator_registry_abi_reads_the_set_epoch():
+    entry = next(e for e in cas_resolver.VALIDATOR_REGISTRY_ABI if e["name"] == "setEpoch")
+    assert entry["stateMutability"] == "view" and entry["inputs"] == []
+    assert [o["type"] for o in entry["outputs"]] == ["uint64"]
+    contract = Web3().eth.contract(abi=cas_resolver.VALIDATOR_REGISTRY_ABI)
+    assert contract.encode_abi("setEpoch", args=[]) == "0x" + keccak(text="setEpoch()")[:4].hex()
 
 
 POX = "0x549A6E06BB2084100148D50F51CF77a3436C3Ae7"
 
 
-def signed_result_transaction(abi, order_id, result):
+def signed_result_transaction(order_id, result):
     """The hex text, with 0x, of the legacy transaction of
-    _addResultToOrder(order_id, result) to POX on chain 8995, encoded under
-    `abi` and signed by a test key, as a trustedzone writes
-    transaction.txt."""
+    _addResultToOrder(order_id, result) to POX on chain 8995 (its selector
+    and its two arguments ABI-encoded), signed by a test key, as a
+    trustedzone writes transaction.txt."""
     account = Account.from_key("0x" + "ab" * 32)
-    contract = Web3().eth.contract(abi=abi)
-    data = contract.encode_abi("_addResultToOrder", args=[order_id, result])
+    data = "0x" + (ADD_RESULT_SELECTOR + encode(["uint256", "string"], [order_id, result])).hex()
     signed = account.sign_transaction({
         "nonce": 7, "gasPrice": 10**9, "gas": 400000, "value": 0, "chainId": 8995, "to": POX, "data": data,
     })
     return Web3.to_hex(signed.raw_transaction)
 
 
+def test_the_result_selector_is_add_result_to_order_of_an_order_id_and_a_string():
+    assert ADD_RESULT_SELECTOR == keccak(text="_addResultToOrder(uint256,string)")[:4]
+
+
 @pytest.mark.parametrize("example", ["plain", "session", "esr", "probed", "transferred", "forced", "replayed"])
 def test_result_transaction_yields_the_result_fields_by_position(example):
     fixture = spec_json("result-v5.json")
     case = fixture["examples"][example]
-    abi = Path(config.abi_filepath).read_text()
     order_id = fixture["constants"]["orderId"]
-    text = signed_result_transaction(abi, order_id, case["result"])
+    text = signed_result_transaction(order_id, case["result"])
     transaction, rule = result_transaction(text.encode(), order_id, POX, 8995)
     assert rule is None and transaction.text == text
     assert transaction.result == case["result"]

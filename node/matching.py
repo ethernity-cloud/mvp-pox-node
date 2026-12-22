@@ -42,14 +42,22 @@ END_REPLACED = 6
 END_BANNED = 7
 
 # The fields of IPoxMatchingTypes.ParameterSet, in the order of the struct
-# and of parameterSet(index)'s answer (spec/matching.md section 2).
+# (spec/matching.md section 2).
 PARAMETER_FIELDS = (
     'effectAt', 'claims', 'fitPercent', 'maxSteps', 'maxRounds', 'fullBlockPercent', 'settleMax', 'pendingMax',
     'correctionMaxEntries', 'stepBlocks', 'leadBlocks', 'banSlots', 'gain', 'missUnits', 'lateUnits', 'bandWidth',
     'minListedSeconds', 'maxRequestAgeSeconds', 'startTimeoutSeconds', 'minPauseSeconds', 'servingGraceSeconds',
     'correctionWindowSeconds', 'correctionAskSeconds', 'fullWindowSeconds', 'fetchTrySeconds', 'heldMarginSeconds',
-    'nodeFaultCodes', 'defaultFaultCodes', 'ambiguousCodes', 'runBilledCodes')
+    'nodeFaultCodes', 'defaultFaultCodes', 'ambiguousCodes', 'runBilledCodes', 'messageMaxBytes', 'fileMaxBytes',
+    'limitSeconds', 'limitBlocks', 'inputSeconds', 'inputBlocks', 'allowanceSeconds', 'allowanceBlocks',
+    'membersSeconds', 'membersBlocks')
 Parameters = namedtuple('Parameters', PARAMETER_FIELDS)
+
+
+class UnknownParameters(ValueError):
+    """A parameter set whose fields are not PARAMETER_FIELDS by name: it
+    holds a field the agent does not know or lacks one, or its answer
+    carries no names. str() names the fields."""
 
 # A period of a node (PoxMatchingState.Period): `start` is its `from`;
 # `epc_units` its EPC in units of 64 MiB, 0 for an offer that states none
@@ -84,11 +92,23 @@ ZERO_HASH = b'\x00' * 32
 
 
 def parameters_of(answer):
-    """Parameters of a parameterSet(index) answer: a tuple in the struct's
-    order, or a mapping by field name."""
+    """Parameters of a parameterSet(index) answer, read by its fields'
+    names: the struct as web3 answers it under decode_tuples (a named tuple
+    whose fields carry the ABI's names), or a mapping by field name.
+    UnknownParameters where the names are not PARAMETER_FIELDS, and for an
+    answer without names."""
     if isinstance(answer, dict):
-        return Parameters(*(answer[name] for name in PARAMETER_FIELDS))
-    return Parameters(*answer)
+        names, value = list(answer), answer.__getitem__
+    elif hasattr(answer, '_fields'):
+        names, value = list(answer._fields), lambda name: getattr(answer, name)
+    else:
+        raise UnknownParameters("the parameter set's answer carries no field names")
+    unknown = [name for name in names if name not in PARAMETER_FIELDS]
+    lacking = [name for name in PARAMETER_FIELDS if name not in names]
+    if unknown or lacking:
+        raise UnknownParameters(f"the parameter set holds {', '.join(unknown) or 'no field'} the agent does not "
+                                f"know and lacks {', '.join(lacking) or 'no field'}")
+    return Parameters(*(value(name) for name in PARAMETER_FIELDS))
 
 
 def parameters_in_force(sets, t):

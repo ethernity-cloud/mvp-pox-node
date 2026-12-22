@@ -2,9 +2,25 @@
   {
     "inputs": [
       {
+        "internalType": "address",
+        "name": "node",
+        "type": "address"
+      }
+    ],
+    "name": "BeatNotCounted",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint256",
-        "name": "orderId",
+        "name": "doRequestId",
         "type": "uint256"
+      },
+      {
+        "internalType": "address",
+        "name": "node",
+        "type": "address"
       },
       {
         "internalType": "uint8",
@@ -12,18 +28,7 @@
         "type": "uint8"
       }
     ],
-    "name": "BanRefused",
-    "type": "error"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "node",
-        "type": "address"
-      }
-    ],
-    "name": "BeatNotCounted",
+    "name": "ClaimNotStanding",
     "type": "error"
   },
   {
@@ -66,60 +71,12 @@
         "type": "address"
       },
       {
-        "internalType": "uint8",
-        "name": "reason",
-        "type": "uint8"
-      }
-    ],
-    "name": "ExpireRefused",
-    "type": "error"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "node",
-        "type": "address"
-      },
-      {
         "internalType": "uint32",
         "name": "bannedUntil",
         "type": "uint32"
       }
     ],
     "name": "NodeBanned",
-    "type": "error"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint8",
-        "name": "reason",
-        "type": "uint8"
-      }
-    ],
-    "name": "NodeFaultRefused",
-    "type": "error"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint8",
-        "name": "reason",
-        "type": "uint8"
-      }
-    ],
-    "name": "NotAmbiguous",
     "type": "error"
   },
   {
@@ -163,39 +120,7 @@
         "type": "address"
       }
     ],
-    "name": "NotPricing",
-    "type": "error"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint8",
-        "name": "reason",
-        "type": "uint8"
-      }
-    ],
-    "name": "NotRunRefused",
-    "type": "error"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint8",
-        "name": "reason",
-        "type": "uint8"
-      }
-    ],
-    "name": "NotUnstarted",
+    "name": "NotPox",
     "type": "error"
   },
   {
@@ -313,17 +238,17 @@
   {
     "inputs": [
       {
-        "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
+        "internalType": "uint32",
+        "name": "slot",
+        "type": "uint32"
       },
       {
-        "internalType": "uint8",
-        "name": "reason",
-        "type": "uint8"
+        "internalType": "address",
+        "name": "node",
+        "type": "address"
       }
     ],
-    "name": "RefundRefused",
+    "name": "RollNotHeld",
     "type": "error"
   },
   {
@@ -356,6 +281,22 @@
       }
     ],
     "name": "TemplateRefused",
+    "type": "error"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "orderId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint8",
+        "name": "reason",
+        "type": "uint8"
+      }
+    ],
+    "name": "VerdictRefused",
     "type": "error"
   },
   {
@@ -566,18 +507,6 @@
         "internalType": "uint16",
         "name": "score",
         "type": "uint16"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint8",
-        "name": "band",
-        "type": "uint8"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "index",
-        "type": "uint256"
       }
     ],
     "name": "Beat",
@@ -698,27 +627,33 @@
       },
       {
         "indexed": false,
-        "internalType": "uint8",
-        "name": "round",
-        "type": "uint8"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint8",
-        "name": "step",
-        "type": "uint8"
-      },
-      {
-        "indexed": false,
         "internalType": "uint48",
         "name": "blockNumber",
         "type": "uint48"
       },
       {
         "indexed": false,
+        "internalType": "bytes32",
+        "name": "roundStamp",
+        "type": "bytes32"
+      },
+      {
+        "indexed": false,
         "internalType": "uint24",
         "name": "steps",
         "type": "uint24"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "tipWei",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "late",
+        "type": "bool"
       }
     ],
     "name": "Claimed",
@@ -891,6 +826,68 @@
       }
     ],
     "name": "MinimumOn",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "node",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "dpRequestId",
+        "type": "uint256"
+      }
+    ],
+    "name": "OfferClosed",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "node",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "dpRequestId",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint128",
+        "name": "resources",
+        "type": "uint128"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "tipWei",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint16",
+        "name": "templates",
+        "type": "uint16"
+      },
+      {
+        "indexed": false,
+        "internalType": "bool",
+        "name": "acceptsReserved",
+        "type": "bool"
+      }
+    ],
+    "name": "OfferOpened",
     "type": "event"
   },
   {
@@ -1156,6 +1153,43 @@
         "internalType": "uint256",
         "name": "orderId",
         "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "node",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "judgedWord",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "word",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint16",
+        "name": "scoreAfter",
+        "type": "uint16"
+      }
+    ],
+    "name": "VerdictEffectsCorrected",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "orderId",
+        "type": "uint256"
       }
     ],
     "name": "WideProven",
@@ -1383,6 +1417,56 @@
             "internalType": "uint64",
             "name": "runBilledCodes",
             "type": "uint64"
+          },
+          {
+            "internalType": "uint32",
+            "name": "messageMaxBytes",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "fileMaxBytes",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint16",
+            "name": "limitSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "limitBlocks",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "inputSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "inputBlocks",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "allowanceSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "allowanceBlocks",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "membersSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "membersBlocks",
+            "type": "uint16"
           }
         ],
         "internalType": "struct IPoxMatchingTypes.ParameterSet",
@@ -1441,19 +1525,6 @@
       }
     ],
     "name": "askCorrection",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
-      }
-    ],
-    "name": "ban",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -1545,9 +1616,9 @@
         "type": "uint256"
       },
       {
-        "internalType": "uint256",
+        "internalType": "uint48",
         "name": "dpRequestId",
-        "type": "uint256"
+        "type": "uint48"
       },
       {
         "internalType": "bytes32",
@@ -1558,6 +1629,16 @@
         "internalType": "uint24",
         "name": "steps",
         "type": "uint24"
+      },
+      {
+        "internalType": "uint72",
+        "name": "tipWei",
+        "type": "uint72"
+      },
+      {
+        "internalType": "bool",
+        "name": "late",
+        "type": "bool"
       }
     ],
     "name": "claim",
@@ -1573,22 +1654,17 @@
         "type": "uint256"
       },
       {
-        "internalType": "uint256",
-        "name": "from",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "count",
-        "type": "uint256"
+        "internalType": "address",
+        "name": "node",
+        "type": "address"
       }
     ],
-    "name": "claimerSlice",
+    "name": "claimStands",
     "outputs": [
       {
-        "internalType": "address[]",
-        "name": "claimers",
-        "type": "address[]"
+        "internalType": "uint8",
+        "name": "reason",
+        "type": "uint8"
       }
     ],
     "stateMutability": "view",
@@ -1657,6 +1733,25 @@
   {
     "inputs": [
       {
+        "internalType": "address",
+        "name": "node",
+        "type": "address"
+      }
+    ],
+    "name": "countsOf",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "word",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint256",
         "name": "orderId",
         "type": "uint256"
@@ -1674,32 +1769,6 @@
     "type": "function"
   },
   {
-    "inputs": [],
-    "name": "ethStorage",
-    "outputs": [
-      {
-        "internalType": "address",
-        "name": "",
-        "type": "address"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "node",
-        "type": "address"
-      }
-    ],
-    "name": "expire",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
     "inputs": [
       {
         "internalType": "uint256",
@@ -1713,6 +1782,19 @@
         "internalType": "uint256",
         "name": "word",
         "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "farmMinScore",
+    "outputs": [
+      {
+        "internalType": "uint16",
+        "name": "",
+        "type": "uint16"
       }
     ],
     "stateMutability": "view",
@@ -1859,6 +1941,59 @@
     "type": "function"
   },
   {
+    "inputs": [
+      {
+        "internalType": "uint32",
+        "name": "slot",
+        "type": "uint32"
+      },
+      {
+        "internalType": "address[]",
+        "name": "nodes",
+        "type": "address[]"
+      }
+    ],
+    "name": "listOf",
+    "outputs": [
+      {
+        "internalType": "uint256[]",
+        "name": "words",
+        "type": "uint256[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "node",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "from",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "to",
+        "type": "uint256"
+      }
+    ],
+    "name": "liveThrough",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
     "inputs": [],
     "name": "minimumOn",
     "outputs": [
@@ -1875,18 +2010,51 @@
     "inputs": [
       {
         "internalType": "uint256",
-        "name": "orderId",
+        "name": "index",
         "type": "uint256"
-      },
-      {
-        "internalType": "uint256[]",
-        "name": "hints",
-        "type": "uint256[]"
       }
     ],
-    "name": "nodeFault",
-    "outputs": [],
-    "stateMutability": "nonpayable",
+    "name": "nodeAt",
+    "outputs": [
+      {
+        "internalType": "address",
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "nodeCount",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "node",
+        "type": "address"
+      }
+    ],
+    "name": "nodeOf",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "word",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   },
   {
@@ -1922,55 +2090,6 @@
     "inputs": [
       {
         "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
-      },
-      {
-        "internalType": "bool",
-        "name": "startUnverified",
-        "type": "bool"
-      }
-    ],
-    "name": "notRun",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256[]",
-        "name": "hints",
-        "type": "uint256[]"
-      }
-    ],
-    "name": "noteAmbiguous",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
-      }
-    ],
-    "name": "noteRefund",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
         "name": "doRequestId",
         "type": "uint256"
       },
@@ -1998,7 +2117,33 @@
         "type": "uint256"
       }
     ],
+    "name": "onOfferAdded",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "dpRequestId",
+        "type": "uint256"
+      }
+    ],
     "name": "onOfferRemoved",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "dpRequestId",
+        "type": "uint256"
+      }
+    ],
+    "name": "onOfferTipSet",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -2012,6 +2157,24 @@
       }
     ],
     "name": "onOrderClosed",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "orderId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "bool",
+        "name": "started",
+        "type": "bool"
+      }
+    ],
+    "name": "onOrderExpired",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -2040,7 +2203,13 @@
       }
     ],
     "name": "onOrderPlaced",
-    "outputs": [],
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "startTimeoutSeconds",
+        "type": "uint256"
+      }
+    ],
     "stateMutability": "nonpayable",
     "type": "function"
   },
@@ -2065,17 +2234,36 @@
         "type": "uint256"
       },
       {
-        "internalType": "uint32",
-        "name": "billedGflops",
-        "type": "uint32"
-      },
-      {
-        "internalType": "uint16",
-        "name": "billedHours",
-        "type": "uint16"
+        "internalType": "address",
+        "name": "node",
+        "type": "address"
       }
     ],
-    "name": "onOrderSettled",
+    "name": "onProbeBacked",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "strikeAt",
+        "type": "uint32"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "doRequestId",
+        "type": "uint256"
+      },
+      {
+        "internalType": "string",
+        "name": "imageCid",
+        "type": "string"
+      }
+    ],
+    "name": "onRequestAdded",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -2086,9 +2274,24 @@
         "internalType": "uint256",
         "name": "orderId",
         "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "word",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint32",
+        "name": "billedGflops",
+        "type": "uint32"
+      },
+      {
+        "internalType": "uint16",
+        "name": "billedHours",
+        "type": "uint16"
       }
     ],
-    "name": "onOrderUnstarted",
+    "name": "onVerdict",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -2097,11 +2300,41 @@
     "inputs": [
       {
         "internalType": "uint256",
-        "name": "doRequestId",
+        "name": "orderId",
         "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "judgedWord",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "judgedAt",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint16",
+        "name": "judgedHours",
+        "type": "uint16"
+      },
+      {
+        "internalType": "uint256",
+        "name": "word",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint32",
+        "name": "billedGflops",
+        "type": "uint32"
+      },
+      {
+        "internalType": "uint16",
+        "name": "billedHours",
+        "type": "uint16"
       }
     ],
-    "name": "onRequestAdded",
+    "name": "onVerdictCorrected",
     "outputs": [],
     "stateMutability": "nonpayable",
     "type": "function"
@@ -2318,6 +2551,56 @@
             "internalType": "uint64",
             "name": "runBilledCodes",
             "type": "uint64"
+          },
+          {
+            "internalType": "uint32",
+            "name": "messageMaxBytes",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "fileMaxBytes",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint16",
+            "name": "limitSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "limitBlocks",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "inputSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "inputBlocks",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "allowanceSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "allowanceBlocks",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "membersSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "membersBlocks",
+            "type": "uint16"
           }
         ],
         "internalType": "struct IPoxMatchingTypes.ParameterSet",
@@ -2385,6 +2668,25 @@
         "internalType": "address",
         "name": "",
         "type": "address"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "orderId",
+        "type": "uint256"
+      }
+    ],
+    "name": "pendingStrikeAt",
+    "outputs": [
+      {
+        "internalType": "uint32",
+        "name": "at",
+        "type": "uint32"
       }
     ],
     "stateMutability": "view",
@@ -2820,6 +3122,56 @@
             "internalType": "uint64",
             "name": "runBilledCodes",
             "type": "uint64"
+          },
+          {
+            "internalType": "uint32",
+            "name": "messageMaxBytes",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "fileMaxBytes",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint16",
+            "name": "limitSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "limitBlocks",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "inputSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "inputBlocks",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "allowanceSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "allowanceBlocks",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "membersSeconds",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "membersBlocks",
+            "type": "uint16"
           }
         ],
         "internalType": "struct IPoxMatchingTypes.ParameterSet",
@@ -2870,6 +3222,25 @@
         "internalType": "uint256",
         "name": "price",
         "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint32",
+        "name": "slot",
+        "type": "uint32"
+      }
+    ],
+    "name": "rollHeld",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
       }
     ],
     "stateMutability": "view",
@@ -3141,21 +3512,16 @@
     "type": "function"
   },
   {
-    "inputs": [
-      {
-        "internalType": "address",
-        "name": "node",
-        "type": "address"
-      },
+    "inputs": [],
+    "name": "startTimeoutNow",
+    "outputs": [
       {
         "internalType": "uint256",
-        "name": "orderId",
+        "name": "",
         "type": "uint256"
       }
     ],
-    "name": "strike",
-    "outputs": [],
-    "stateMutability": "nonpayable",
+    "stateMutability": "view",
     "type": "function"
   },
   {

@@ -21,11 +21,6 @@ FUNCTION_ABSENT = (ContractLogicError, BadFunctionCallOutput, DecodingError)
 RELEASE_VERSION = "2.0"
 # The most characters of a PoX's VERSION() answer a log line quotes.
 VERSION_QUOTED_MAX = 32
-# matchingAddress() and approvalsAddress() of the PoX, as
-# pox-smart-contract-litvm abi/EthernityImplementationV2_2_0.json declares
-# them; the agent's docker/pox.abi carries the PoX's other reads.
-NAMES_ABI = [{"type": "function", "name": name, "stateMutability": "view", "inputs": [],
-              "outputs": [{"name": "", "type": "address"}]} for name in ("matchingAddress", "approvalsAddress")]
 # The contracts a PoX of the release names, each with the function that
 # names it and whether the zero address is admitted there.
 NAMED = (('matching', 'matchingAddress', False), ('pricing', 'pricingAddress', False),
@@ -38,14 +33,11 @@ class NotRelease(Exception):
     what it answered, a text that completes "The PoX at <address> ..."."""
 
 
-def _named(pox, names, function):
-    """The address the PoX's `function` answers: read through `names` (under
-    NAMES_ABI) for the two functions it holds, through `pox` for the
-    others. NotRelease where the call reverts or its answer does not
-    decode."""
-    contract = names if function in ('matchingAddress', 'approvalsAddress') else pox
+def _named(pox, function):
+    """The address the PoX's `function` answers. NotRelease where the call
+    reverts or its answer does not decode."""
     try:
-        return str(getattr(contract.functions, function)().call())
+        return str(getattr(pox.functions, function)().call())
     except FUNCTION_ABSENT:
         raise NotRelease(f"answers VERSION() \"{RELEASE_VERSION}\" but its {function}() reverts or its answer does "
                          f"not decode") from None
@@ -67,10 +59,9 @@ def release_addresses(w3, pox):
         raise NotRelease("has no VERSION(): the call reverts or its answer does not decode") from None
     if version != RELEASE_VERSION:
         raise NotRelease(f"answers VERSION() {version[:VERSION_QUOTED_MAX]!r}, not \"{RELEASE_VERSION}\"")
-    names = w3.eth.contract(address=pox.address, abi=NAMES_ABI)
     addresses = {}
     for what, function, zero_admitted in NAMED:
-        address = _named(pox, names, function)
+        address = _named(pox, function)
         if address.lower() == ZERO_ADDRESS and not zero_admitted:
             raise NotRelease(f"answers VERSION() \"{RELEASE_VERSION}\" but names no {what} contract ({function}() "
                              f"answers the zero address)")

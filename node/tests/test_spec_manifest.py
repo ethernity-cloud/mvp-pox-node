@@ -2,9 +2,11 @@
 at SPEC_COMMIT (tests/litvm_spec.py; spec/README.md "Pinning a copy"):
 spec/MANIFEST.sha256 at that commit names each of them in bytewise name
 order, each file hashes to its line there, and spec/README.md at that commit
-lists exactly them for mvp-pox-node; where neither a local copy nor a
-checkout holds the commit those tests skip (the README's without a checkout
-holding it). The local copies are ignored by git and none is tracked."""
+lists exactly them for mvp-pox-node (the names in backquotes of its row that
+end in .json or .md); where neither a local copy nor a checkout holds the
+commit those tests skip (the README's without a checkout holding it). The
+local copies are ignored by git and none is tracked."""
+import re
 import subprocess
 
 import pytest
@@ -13,11 +15,15 @@ from litvm_spec import (COPY_DIR, MANIFEST, REPO, SPEC_COMMIT, copy_path, litvm_
                         spec_bytes, spec_manifest)
 
 SPEC_FILES = [
-    "matching-rank.json", "ranking.json", "matching.md", "result-fields.json", "metadata-keys.md",
-    "broker-interface-id.json", "capability-record.json", "farm-invite.json", "result-v5.json",
-    "session-commits.json", "session-fence.json", "bench-record.json", "time-statement.json",
-    "abi-selectors.json", "reserved-prefixes.json", "words.json",
+    "matching-rank.json", "ranking.json", "claim-stands.json", "matching.md", "result-fields.json",
+    "metadata-keys.md", "broker-interface-id.json", "capability-record.json", "farm-invite.json", "result-v5.json",
+    "session-commits.json", "bench-record.json", "time-statement.json", "abi-selectors.json",
+    "reserved-prefixes.json", "words.json", "records.json", "ledger.json", "image-terms.json", "output-seal.json",
+    "agent-objects.json", "session-rows.json", "contract-blocks.json", "challenge-line.json", "record-request.json",
+    "approvals.json", "gas-table.json", "verdict-word.json",
 ]
+# A name in backquotes that ends in .json or .md.
+LISTED = re.compile(r"`([^`\s]+\.(?:json|md))`")
 # The repository's own file in the directory of the local copies.
 OWN_FILES = ["node/tests/spec/.gitattributes"]
 
@@ -53,7 +59,8 @@ def test_the_readme_lists_these_files_for_this_repository():
         pytest.skip(not_held())
     rows = [line for line in readme.decode("utf-8").splitlines() if line.startswith("| mvp-pox-node |")]
     assert len(rows) == 1
-    listed = [entry.strip(" `") for entry in rows[0].split("|")[2].split(",")]
+    listed = LISTED.findall(rows[0].split("|", 2)[2])
+    assert len(listed) == len(set(listed))
     assert sorted(listed) == sorted(SPEC_FILES)
 
 

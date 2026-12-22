@@ -28,7 +28,9 @@ def params(**overrides):
                 startTimeoutSeconds=900, minPauseSeconds=3600, servingGraceSeconds=3600,
                 correctionWindowSeconds=86400, correctionAskSeconds=3600, fullWindowSeconds=120,
                 fetchTrySeconds=600, heldMarginSeconds=300, nodeFaultCodes=0, defaultFaultCodes=0,
-                ambiguousCodes=0, runBilledCodes=0)
+                ambiguousCodes=0, runBilledCodes=0, messageMaxBytes=20971520, fileMaxBytes=104857600,
+                limitSeconds=60, limitBlocks=12, inputSeconds=60, inputBlocks=12, allowanceSeconds=60,
+                allowanceBlocks=12, membersSeconds=120, membersBlocks=24)
     base.update(overrides)
     return matching.Parameters(**base)
 
@@ -269,8 +271,10 @@ def test_the_fill_cuts_the_count_only_for_a_node_mandated_before():
 # --------------------------------------------------------- the full blocks
 
 def test_the_full_window_test_of_the_shared_fixture():
-    # Kind 4 is no kind of correction: its cases test no window of the agent.
-    for case in (c for c in spec_json("matching-rank.json")["windows"] if c["kind"] != 4):
+    windows = spec_json("matching-rank.json")["windows"]
+    # Kind 4 is no kind of correction: no window is one of it.
+    assert {case["kind"] for case in windows} <= {2, 3, 5}
+    for case in windows:
         p = case["parameters"]
         window = rules.time_window(case["blocks"], case["end"], p["fullWindowSeconds"])
         assert [b["number"] for b in window] == case["expected"]["inWindow"], case["name"]

@@ -2,6 +2,22 @@
   {
     "inputs": [
       {
+        "internalType": "address",
+        "name": "_pox",
+        "type": "address"
+      },
+      {
+        "internalType": "address",
+        "name": "_pricing",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "constructor"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "uint256",
         "name": "id",
         "type": "uint256"
@@ -139,11 +155,6 @@
         "type": "uint256"
       },
       {
-        "internalType": "uint64",
-        "name": "expiresAt",
-        "type": "uint64"
-      },
-      {
         "internalType": "uint32",
         "name": "createdAt",
         "type": "uint32"
@@ -259,7 +270,7 @@
       },
       {
         "internalType": "uint256",
-        "name": "esrGasWei",
+        "name": "newKeys",
         "type": "uint256"
       },
       {
@@ -289,24 +300,46 @@
         "type": "uint256"
       },
       {
-        "internalType": "uint8",
-        "name": "cpu",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "mem",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "storageGB",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "bw",
-        "type": "uint8"
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "cpu",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "memGB",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "storageGB",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "bandwidthMbps",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "enclaveGiB",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "epcUnits",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint32",
+            "name": "gflops",
+            "type": "uint32"
+          }
+        ],
+        "internalType": "struct Resources",
+        "name": "ask_",
+        "type": "tuple"
       },
       {
         "internalType": "uint32",
@@ -348,29 +381,46 @@
         "type": "uint256"
       },
       {
-        "internalType": "uint8",
-        "name": "cpu",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "mem",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "storageGB",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint8",
-        "name": "bw",
-        "type": "uint8"
-      },
-      {
-        "internalType": "uint32",
-        "name": "minGflops",
-        "type": "uint32"
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "cpu",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "memGB",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "storageGB",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "bandwidthMbps",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "enclaveGiB",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "epcUnits",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint32",
+            "name": "gflops",
+            "type": "uint32"
+          }
+        ],
+        "internalType": "struct Resources",
+        "name": "ask_",
+        "type": "tuple"
       },
       {
         "internalType": "uint32",
@@ -394,6 +444,88 @@
         "internalType": "address[]",
         "name": "dprocs",
         "type": "address[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "string",
+        "name": "metadata1",
+        "type": "string"
+      }
+    ],
+    "name": "epcNeedOf",
+    "outputs": [
+      {
+        "internalType": "uint16",
+        "name": "units",
+        "type": "uint16"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "string",
+        "name": "metadata1",
+        "type": "string"
+      }
+    ],
+    "name": "keysOf",
+    "outputs": [
+      {
+        "internalType": "bytes32",
+        "name": "trustedZoneKey",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "imageKey",
+        "type": "bytes32"
+      }
+    ],
+    "stateMutability": "pure",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "networkFeePercent",
+    "outputs": [
+      {
+        "internalType": "uint8",
+        "name": "",
+        "type": "uint8"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "pox",
+    "outputs": [
+      {
+        "internalType": "contract IPoxImplementation",
+        "name": "",
+        "type": "address"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "pricing",
+    "outputs": [
+      {
+        "internalType": "contract IPoxPricing",
+        "name": "",
+        "type": "address"
       }
     ],
     "stateMutability": "view",
@@ -520,29 +652,9 @@
             "type": "uint32"
           },
           {
-            "internalType": "uint32",
-            "name": "dpRequestTtl",
-            "type": "uint32"
-          },
-          {
             "internalType": "uint16",
             "name": "maxOrderHours",
             "type": "uint16"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerRow",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerCommit",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerResult",
-            "type": "uint32"
           },
           {
             "internalType": "uint32",
@@ -587,6 +699,97 @@
     "inputs": [
       {
         "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint16",
+            "name": "cpu",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "memGB",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "storageGB",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "bandwidthMbps",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "enclaveGiB",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint16",
+            "name": "epcUnits",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint32",
+            "name": "gflops",
+            "type": "uint32"
+          }
+        ],
+        "internalType": "struct Resources",
+        "name": "ask",
+        "type": "tuple"
+      },
+      {
+        "internalType": "uint32",
+        "name": "maxGflops",
+        "type": "uint32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "trustedZoneKey",
+        "type": "bytes32"
+      },
+      {
+        "internalType": "bytes32",
+        "name": "imageKey",
+        "type": "bytes32"
+      }
+    ],
+    "name": "reservedOffer",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "fits",
+        "type": "bool"
+      },
+      {
+        "internalType": "address",
+        "name": "dproc",
+        "type": "address"
+      },
+      {
+        "internalType": "uint32",
+        "name": "gflops",
+        "type": "uint32"
+      },
+      {
+        "internalType": "uint8",
+        "name": "status",
+        "type": "uint8"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
         "name": "orderId",
         "type": "uint256"
       }
@@ -621,6 +824,19 @@
       {
         "internalType": "uint8",
         "name": "outcome",
+        "type": "uint8"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
+    "name": "validatorFeePercent",
+    "outputs": [
+      {
+        "internalType": "uint8",
+        "name": "",
         "type": "uint8"
       }
     ],

@@ -32,7 +32,9 @@ def params(**overrides):
                 startTimeoutSeconds=900, minPauseSeconds=3600, servingGraceSeconds=3600,
                 correctionWindowSeconds=86400, correctionAskSeconds=3600, fullWindowSeconds=120,
                 fetchTrySeconds=600, heldMarginSeconds=300, nodeFaultCodes=0, defaultFaultCodes=0,
-                ambiguousCodes=0, runBilledCodes=0)
+                ambiguousCodes=0, runBilledCodes=0, messageMaxBytes=20971520, fileMaxBytes=104857600,
+                limitSeconds=60, limitBlocks=12, inputSeconds=60, inputBlocks=12, allowanceSeconds=60,
+                allowanceBlocks=12, membersSeconds=120, membersBlocks=24)
     base.update(overrides)
     return matching.Parameters(**base)
 
@@ -327,6 +329,31 @@ def test_a_replaced_pending_set_is_read_again_and_a_set_in_force_is_not():
     assert chain.set_reads == [0, 1, 1]
 
 
+def test_a_set_is_read_by_its_fields_names_and_a_set_of_other_fields_is_refused():
+    from collections import namedtuple
+    p = params(maxSteps=3, membersBlocks=7)
+    # The struct of the release answers its 40 fields; their order is not read.
+    answer = namedtuple("ParameterSet", list(reversed(matching.PARAMETER_FIELDS)))(*reversed(p))
+    assert len(matching.PARAMETER_FIELDS) == 40 and matching.parameters_of(answer) == p
+    assert matching.parameters_of(p._asdict()) == p
+    unknown = namedtuple("ParameterSet", matching.PARAMETER_FIELDS + ("newField",))(*p, 1)
+    lacking = namedtuple("ParameterSet", matching.PARAMETER_FIELDS[:-1])(*p[:-1])
+    for refused in (unknown, lacking, tuple(p)):
+        with pytest.raises(matching.UnknownParameters):
+            matching.parameters_of(refused)
+    with pytest.raises(matching.UnknownParameters) as named:
+        matching.parameters_of(unknown)
+    assert "newField" in str(named.value)
+    # A set of other fields read from PoxMatching ends the read; nothing is
+    # sent.
+    chain, node = beat_node()
+    chain.parameter_set = lambda index: matching.parameters_of(unknown)
+    chain.sets = chain.sets + [params(effectAt=1)]
+    with pytest.raises(matching.UnknownParameters):
+        node.read_sets()
+    assert chain.sent == []
+
+
 def test_an_added_set_is_read_at_the_next_read():
     chain, node = beat_node(sets=[params(effectAt=0)])
     added = params(effectAt=41550 * 3600 + 3000, maxSteps=2)
@@ -457,7 +484,7 @@ def test_the_adapter_reads_the_standing_of_poxmatching_and_the_pox():
         return SimpleNamespace(address=address, functions=SimpleNamespace(**{n: fn(n) for n in answers}))
     matching_contract = contract({
         'slotSeconds': lambda: 3600, 'parameterSetCount': lambda: 1,
-        'parameterSet': lambda i: tuple(params()), 'nodeStanding': lambda node: (24700, 1, 0),
+        'parameterSet': lambda i: params(), 'nodeStanding': lambda node: (24700, 1, 0),
         'beatCounts': lambda node: True, 'minimumOn': lambda: False,
         'recordOf': lambda node: (1, 2, 3, 4, 5, 6, 7), 'periodsOf': lambda nodes: [5, 6],
         'templateOf': lambda key: ((1 << 48) | (7 << 8) | 3, "provider")})

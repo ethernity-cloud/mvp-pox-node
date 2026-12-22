@@ -368,45 +368,6 @@
         "type": "uint256"
       },
       {
-        "internalType": "uint256",
-        "name": "from",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "count",
-        "type": "uint256"
-      }
-    ],
-    "name": "claimersOf",
-    "outputs": [
-      {
-        "internalType": "address[]",
-        "name": "nodes",
-        "type": "address[]"
-      },
-      {
-        "internalType": "uint256[]",
-        "name": "claims",
-        "type": "uint256[]"
-      },
-      {
-        "internalType": "bool[]",
-        "name": "approvable",
-        "type": "bool[]"
-      }
-    ],
-    "stateMutability": "view",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "doRequestId",
-        "type": "uint256"
-      },
-      {
         "internalType": "address[]",
         "name": "nodes",
         "type": "address[]"
@@ -454,6 +415,21 @@
         "internalType": "uint256",
         "name": "gasLevel",
         "type": "uint256"
+      },
+      {
+        "internalType": "uint16",
+        "name": "commits",
+        "type": "uint16"
+      },
+      {
+        "internalType": "uint16",
+        "name": "newKeys",
+        "type": "uint16"
+      },
+      {
+        "internalType": "bool",
+        "name": "session",
+        "type": "bool"
       },
       {
         "internalType": "string",
@@ -724,16 +700,6 @@
         "internalType": "uint8",
         "name": "filledStep",
         "type": "uint8"
-      },
-      {
-        "internalType": "uint16",
-        "name": "claimCount",
-        "type": "uint16"
-      },
-      {
-        "internalType": "bool",
-        "name": "claimedInRound",
-        "type": "bool"
       },
       {
         "internalType": "uint16",

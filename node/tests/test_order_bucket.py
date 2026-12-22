@@ -22,11 +22,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from eth_abi import encode
 from eth_account import Account
 from minio.error import S3Error
 from web3 import Web3
 
 import swift_stream_service
+import utils
 from test_order_run import CHALLENGE_TEXT, ORDER, TRUSTEDZONE, order_node, run
 
 NODE = Path(__file__).resolve().parents[1]
@@ -198,11 +200,17 @@ def store_over(client):
 
 
 def signed_transaction(order_id, to=POX, function="_addResultToOrder", args=None):
-    """The hex text, with 0x, of a legacy transaction calling `function` of
-    the PoX's ABI on `to` (by default _addResultToOrder(order_id, a v4
-    result)), signed by a test key, as a trustedzone writes transaction.txt."""
+    """The hex text, with 0x, of a legacy transaction calling `function` on
+    `to` (by default _addResultToOrder(order_id, a v4 result), its selector
+    and its two arguments ABI-encoded, as utils.result_transaction reads it;
+    another function of the PoX's ABI), signed by a test key, as a
+    trustedzone writes transaction.txt."""
     account = Account.from_key("0x" + "ab" * 32)
-    data = Web3().eth.contract(abi=ABI).encode_abi(function, args=args or [order_id, f"v4:0:{order_id}:challenge"])
+    args = args or [order_id, f"v4:0:{order_id}:challenge"]
+    if function == "_addResultToOrder":
+        data = "0x" + (utils.ADD_RESULT_SELECTOR + encode(["uint256", "string"], args)).hex()
+    else:
+        data = Web3().eth.contract(abi=ABI).encode_abi(function, args=args)
     signed = account.sign_transaction({"nonce": 0, "gasPrice": 10 ** 9, "gas": 400000, "value": 0, "chainId": 8995,
                                        "to": Web3.to_checksum_address(to), "data": data})
     return Web3.to_hex(signed.raw_transaction)

@@ -1,19 +1,15 @@
 """replay: the successor's spool path of a
 predecessor's input and the check of a file's bytes against a row's digest,
-read in blocks; and capability.verify_p384 over the fixture fence
-signatures of pox-smart-contract-litvm spec/session-fence.json under the
-trustedzone key of spec/capability-record.json at SPEC_COMMIT
-(tests/litvm_spec.py; the test that reads a spec file skips where no
-checkout holds the commit)."""
+read in blocks; and capability.verify_p384 over signatures a P-384 key of
+the test makes, ECDSA over SHA-256 in DER."""
 from pathlib import Path
 
 from cryptography.hazmat.backends import default_backend
-from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
 import capability
 import replay
-from litvm_spec import spec_json
 
 
 def pem_of(private):
@@ -21,11 +17,15 @@ def pem_of(private):
                                             serialization.PublicFormat.SubjectPublicKeyInfo).decode()
 
 
-def test_verify_p384_checks_the_fixture_fence_signatures_under_the_trustedzone_key():
-    pem = spec_json("capability-record.json")["trustedzoneKey"]["publicKeyPem"]
-    for example in spec_json("session-fence.json")["examples"].values():
-        assert capability.verify_p384(pem, example["signedText"], example["signatureDerHex"])
-        assert not capability.verify_p384(pem, example["signedText"] + " ", example["signatureDerHex"])
+def test_verify_p384_checks_a_signature_under_its_key_alone():
+    key = ec.generate_private_key(ec.SECP384R1(), default_backend())
+    pem = pem_of(key)
+    text = "the signed text"
+    signature = key.sign(text.encode(), ec.ECDSA(hashes.SHA256())).hex()
+    assert capability.verify_p384(pem, text, signature)
+    assert not capability.verify_p384(pem, text + " ", signature)
+    other = pem_of(ec.generate_private_key(ec.SECP384R1(), default_backend()))
+    assert not capability.verify_p384(other, text, signature)
     assert capability.verify_p384("not a key", "x", "00") is False
     assert capability.verify_p384(pem, "x", "zz") is False
     assert capability.p384_public_key("") is None

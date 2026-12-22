@@ -479,10 +479,10 @@ def stop_of(network_name):
     is atomic, so every thread gets the same Event."""
     return network_stops.setdefault(network_name, threading.Event())
 
-# What the registered-image replication reads from an ECImageRegistryV2: the
-# two registration events and the two per-hash records (both tables share the
-# Image struct). The node's image_registry.abi is the V1 one the task path
-# reads with.
+# What the registered-image replication reads from an ECImageRegistryV2 and
+# later: the two registration events and the two per-hash records (both
+# tables share the Image struct), as image_registry.abi holds them
+# (tests/test_abi_selectors.py holds the two alike).
 IMAGE_REGISTRY_V2_ABI = json.dumps([
     {"type": "event", "name": "ImageRegistered", "anonymous": False, "inputs": [
         {"name": "ipfsHash", "type": "string", "indexed": False},
@@ -4169,10 +4169,11 @@ class EtnyPoXNode:
         """Binds the node's standing in PoX 2.0 matching (MATCHING-DESIGN.md
         section 7) on the matching contract `address` the PoX names: a
         matching_node.MatchingNode over PoxMatching and the PoX, sending
-        through __matching_transact."""
+        through __matching_transact. PoxMatching answers a struct as a named
+        tuple of its fields' names (a parameter set is read by them)."""
         with open(config.matching_abi_filepath) as f:
             matching_abi = f.read()
-        matching_contract = self.__w3.eth.contract(address=self.__w3.to_checksum_address(address), abi=matching_abi)
+        matching_contract = pox20.bind(self.__w3, address, matching_abi, decode_tuples=True)
         chain = matching_node.ChainAdapter(self.__w3, matching_contract, self.__etny, self.__address,
                                            self.__matching_transact)
         settings = matching_node.Settings(self.__network_config.minimum_score_hold,

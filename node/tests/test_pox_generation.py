@@ -38,10 +38,9 @@ class Contract:
 
 
 class W3:
-    """A chain whose PoX at POX holds `code` and answers `answers`: the
-    agent's PoX ABI reaches every function but matchingAddress and
-    approvalsAddress, which the contract bound under pox20.NAMES_ABI
-    reaches."""
+    """A chain whose PoX at POX holds `code` and answers `answers` through
+    the agent's PoX ABI, which reaches every function the release's PoX
+    holds; each contract it binds is recorded."""
 
     def __init__(self, answers, code=b"\x60\x80"):
         self.calls = []
@@ -57,20 +56,14 @@ class W3:
 
             def contract(self, address, abi, decode_tuples=False):
                 w3.bound.append((address, abi))
-                names = {"matchingAddress", "approvalsAddress"}
-                if abi is pox20.NAMES_ABI:
-                    held = {k: v for k, v in w3.answers.items() if k in names}
-                else:
-                    held = {}
-                return Contract(address, held, w3.calls)
+                return Contract(address, {}, w3.calls)
         self.eth = Eth()
 
     def to_checksum_address(self, address):
         return address
 
     def pox(self):
-        names = {"matchingAddress", "approvalsAddress"}
-        return Contract(POX, {k: v for k, v in self.answers.items() if k not in names}, self.calls)
+        return Contract(POX, self.answers, self.calls)
 
 
 def answers(**over):
@@ -83,12 +76,12 @@ def test_a_pox_of_the_release_names_its_six_contracts():
     assert named == {"matching": NAMED["matchingAddress"], "pricing": NAMED["pricingAddress"],
                      "reader": NAMED["readerAddress"], "broker": NAMED["reservationBrokerAddress"],
                      "token": NAMED["erc20Address"], "approvals": NAMED["approvalsAddress"]}
-    # The code first, then VERSION(), then the six names, the matching
-    # contract the PoX's own answer.
+    # The code first, then VERSION(), then the six names, each the PoX's own
+    # answer: no other contract is bound for them.
     assert w3.calls[:2] == [("get_code", POX), "VERSION"]
     assert w3.calls[2:] == ["matchingAddress", "pricingAddress", "readerAddress", "reservationBrokerAddress",
                             "erc20Address", "approvalsAddress"]
-    assert w3.bound == [(POX, pox20.NAMES_ABI)]
+    assert w3.bound == []
 
 
 def test_a_pox_without_a_broker_is_the_release_s_and_binds_none():

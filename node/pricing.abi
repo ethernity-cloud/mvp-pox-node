@@ -1,209 +1,21 @@
 [
   {
-    "anonymous": false,
     "inputs": [
       {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "epoch",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "utilization",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "capacityGflops",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "pricePerCuHourWei",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "avgGasPriceWei",
-        "type": "uint256"
+        "internalType": "bool",
+        "name": "hasBaseFee_",
+        "type": "bool"
       }
     ],
-    "name": "BasePriceUpdated",
-    "type": "event"
+    "stateMutability": "nonpayable",
+    "type": "constructor"
   },
   {
-    "anonymous": false,
-    "inputs": [
-      {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "epoch",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "tokenPerPol",
-        "type": "uint256"
-      },
-      {
-        "indexed": false,
-        "internalType": "uint256",
-        "name": "refTokenPerPol",
-        "type": "uint256"
-      }
-    ],
-    "name": "OracleDivergence",
-    "type": "event"
-  },
-  {
-    "anonymous": false,
-    "inputs": [
-      {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "epoch",
-        "type": "uint256"
-      }
-    ],
-    "name": "OracleStale",
-    "type": "event"
-  },
-  {
-    "anonymous": false,
-    "inputs": [
-      {
-        "indexed": true,
-        "internalType": "uint256",
-        "name": "fromEpoch",
-        "type": "uint256"
-      },
-      {
-        "components": [
-          {
-            "internalType": "uint256",
-            "name": "baseMinWei",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "baseRefWei",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "uRef",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "alpha",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "growth",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint256",
-            "name": "decay",
-            "type": "uint256"
-          },
-          {
-            "internalType": "uint8",
-            "name": "k",
-            "type": "uint8"
-          },
-          {
-            "internalType": "uint8",
-            "name": "beta",
-            "type": "uint8"
-          },
-          {
-            "internalType": "uint32",
-            "name": "cRef",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gflopsMax",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "epochSeconds",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "dpRequestTtl",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint16",
-            "name": "maxOrderHours",
-            "type": "uint16"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerRow",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerCommit",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerResult",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasEmaWindowEpochs",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint64",
-            "name": "priorityFeeWei",
-            "type": "uint64"
-          },
-          {
-            "internalType": "uint32",
-            "name": "oracleStaleSeconds",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint8",
-            "name": "divergenceBoundPercent",
-            "type": "uint8"
-          },
-          {
-            "internalType": "uint32",
-            "name": "emaWindowEpochs",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gflopsMaxDefault",
-            "type": "uint32"
-          }
-        ],
-        "indexed": false,
-        "internalType": "struct IPoxPricing.PricingParams",
-        "name": "scheduled",
-        "type": "tuple"
-      }
-    ],
-    "name": "PricingParamsScheduled",
-    "type": "event"
+    "inputs": [],
+    "name": "acceptOwnership",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
   },
   {
     "inputs": [],
@@ -224,7 +36,7 @@
     "outputs": [
       {
         "internalType": "uint256",
-        "name": "",
+        "name": "capacity",
         "type": "uint256"
       }
     ],
@@ -319,6 +131,19 @@
   },
   {
     "inputs": [],
+    "name": "hasBaseFee",
+    "outputs": [
+      {
+        "internalType": "bool",
+        "name": "",
+        "type": "bool"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "implementation",
     "outputs": [
       {
@@ -390,29 +215,9 @@
             "type": "uint32"
           },
           {
-            "internalType": "uint32",
-            "name": "dpRequestTtl",
-            "type": "uint32"
-          },
-          {
             "internalType": "uint16",
             "name": "maxOrderHours",
             "type": "uint16"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerRow",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerCommit",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerResult",
-            "type": "uint32"
           },
           {
             "internalType": "uint32",
@@ -471,7 +276,7 @@
     "outputs": [
       {
         "internalType": "uint256",
-        "name": "",
+        "name": "load",
         "type": "uint256"
       }
     ],
@@ -479,129 +284,29 @@
     "type": "function"
   },
   {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint32",
-        "name": "gflops",
-        "type": "uint32"
-      },
-      {
-        "internalType": "bool",
-        "name": "acceptsReserved",
-        "type": "bool"
-      }
-    ],
-    "name": "onDPRequestAdded",
+    "inputs": [],
+    "name": "newOwner",
     "outputs": [
       {
-        "internalType": "uint64",
-        "name": "expiresAt",
-        "type": "uint64"
+        "internalType": "address",
+        "name": "",
+        "type": "address"
       }
     ],
-    "stateMutability": "nonpayable",
+    "stateMutability": "view",
     "type": "function"
   },
   {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
-      }
-    ],
-    "name": "onDPRequestRefreshed",
+    "inputs": [],
+    "name": "owner",
     "outputs": [
       {
-        "internalType": "uint64",
-        "name": "expiresAt",
-        "type": "uint64"
+        "internalType": "address",
+        "name": "",
+        "type": "address"
       }
     ],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "id",
-        "type": "uint256"
-      }
-    ],
-    "name": "onDPRequestRemoved",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
-      }
-    ],
-    "name": "onOrderClosed",
-    "outputs": [],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "dpRequestId",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint64",
-        "name": "endsAt",
-        "type": "uint64"
-      }
-    ],
-    "name": "onOrderPlaced",
-    "outputs": [
-      {
-        "internalType": "uint256",
-        "name": "pricePerCuHourWei",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "tokenPerPol",
-        "type": "uint256"
-      },
-      {
-        "internalType": "uint256",
-        "name": "avgGasPriceWei",
-        "type": "uint256"
-      }
-    ],
-    "stateMutability": "nonpayable",
-    "type": "function"
-  },
-  {
-    "inputs": [
-      {
-        "internalType": "uint256",
-        "name": "orderId",
-        "type": "uint256"
-      }
-    ],
-    "name": "onOrderRejected",
-    "outputs": [],
-    "stateMutability": "nonpayable",
+    "stateMutability": "view",
     "type": "function"
   },
   {
@@ -666,29 +371,9 @@
             "type": "uint32"
           },
           {
-            "internalType": "uint32",
-            "name": "dpRequestTtl",
-            "type": "uint32"
-          },
-          {
             "internalType": "uint16",
             "name": "maxOrderHours",
             "type": "uint16"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerRow",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerCommit",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerResult",
-            "type": "uint32"
           },
           {
             "internalType": "uint32",
@@ -761,7 +446,7 @@
     "outputs": [
       {
         "internalType": "uint256",
-        "name": "",
+        "name": "reserved",
         "type": "uint256"
       }
     ],
@@ -780,7 +465,7 @@
     "outputs": [
       {
         "internalType": "uint256",
-        "name": "dpRequestId",
+        "name": "",
         "type": "uint256"
       }
     ],
@@ -886,29 +571,9 @@
             "type": "uint32"
           },
           {
-            "internalType": "uint32",
-            "name": "dpRequestTtl",
-            "type": "uint32"
-          },
-          {
             "internalType": "uint16",
             "name": "maxOrderHours",
             "type": "uint16"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerRow",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerCommit",
-            "type": "uint32"
-          },
-          {
-            "internalType": "uint32",
-            "name": "gasPerResult",
-            "type": "uint32"
           },
           {
             "internalType": "uint32",
@@ -966,6 +631,37 @@
   },
   {
     "inputs": [],
+    "name": "settledEpoch",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint16",
+        "name": "hint",
+        "type": "uint16"
+      },
+      {
+        "internalType": "uint16",
+        "name": "referenceHint",
+        "type": "uint16"
+      }
+    ],
+    "name": "settleEpoch",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [],
     "name": "smoothedUtilization",
     "outputs": [
       {
@@ -976,5 +672,260 @@
     ],
     "stateMutability": "view",
     "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "_newOwner",
+        "type": "address"
+      }
+    ],
+    "name": "transferOwnership",
+    "outputs": [],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "epoch",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "utilization",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "capacityGflops",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "pricePerCuHourWei",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "avgGasPriceWei",
+        "type": "uint256"
+      }
+    ],
+    "name": "BasePriceUpdated",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "epoch",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "fromEpoch",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "steps",
+        "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "sender",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "creditedWei",
+        "type": "uint256"
+      }
+    ],
+    "name": "EpochSettled",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "epoch",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "tokenPerPol",
+        "type": "uint256"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "refTokenPerPol",
+        "type": "uint256"
+      }
+    ],
+    "name": "OracleDivergence",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "epoch",
+        "type": "uint256"
+      }
+    ],
+    "name": "OracleStale",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "_from",
+        "type": "address"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "_to",
+        "type": "address"
+      }
+    ],
+    "name": "OwnershipTransferred",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "fromEpoch",
+        "type": "uint256"
+      },
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "baseMinWei",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "baseRefWei",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "uRef",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "alpha",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "growth",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "decay",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint8",
+            "name": "k",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint8",
+            "name": "beta",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint32",
+            "name": "cRef",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "gflopsMax",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "epochSeconds",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint16",
+            "name": "maxOrderHours",
+            "type": "uint16"
+          },
+          {
+            "internalType": "uint32",
+            "name": "gasEmaWindowEpochs",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint64",
+            "name": "priorityFeeWei",
+            "type": "uint64"
+          },
+          {
+            "internalType": "uint32",
+            "name": "oracleStaleSeconds",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint8",
+            "name": "divergenceBoundPercent",
+            "type": "uint8"
+          },
+          {
+            "internalType": "uint32",
+            "name": "emaWindowEpochs",
+            "type": "uint32"
+          },
+          {
+            "internalType": "uint32",
+            "name": "gflopsMaxDefault",
+            "type": "uint32"
+          }
+        ],
+        "indexed": false,
+        "internalType": "struct IPoxPricing.PricingParams",
+        "name": "scheduled",
+        "type": "tuple"
+      }
+    ],
+    "name": "PricingParamsScheduled",
+    "type": "event"
   }
 ]

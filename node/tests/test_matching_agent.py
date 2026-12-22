@@ -91,8 +91,8 @@ def test_the_poxs_matching_contract_binds_the_standing(agent, monkeypatch):
     node.logger = logging.getLogger("test")
     contracts = []
 
-    def contract(address, abi):
-        contracts.append(address)
+    def contract(address, abi, decode_tuples=False):
+        contracts.append((address, decode_tuples))
         return SimpleNamespace(address=address)
     node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(contract=contract), to_checksum_address=lambda a: a)
     node._EtnyPoXNode__etny = SimpleNamespace(address="0x" + "21" * 20)
@@ -102,7 +102,9 @@ def test_the_poxs_matching_contract_binds_the_standing(agent, monkeypatch):
     node._EtnyPoXNode__bind_matching(MATCHING)
     m = node._EtnyPoXNode__matching
     assert isinstance(m, matching_node.MatchingNode)
-    assert contracts == [MATCHING] and m.chain.matching.address == MATCHING and m.chain.pox.address == "0x" + "21" * 20
+    # PoxMatching's structs are answered by their fields' names.
+    assert contracts == [(MATCHING, True)]
+    assert m.chain.matching.address == MATCHING and m.chain.pox.address == "0x" + "21" * 20
     assert m.settings == matching_node.Settings(minimum_score_hold=True, beat_gas_allowance=1200000)
 
 
