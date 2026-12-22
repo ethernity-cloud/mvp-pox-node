@@ -4,16 +4,19 @@ utils.trustedzone_refused): the securelock's log ends nothing; a
 trustedzone the CAS refused (a refusal in its log, whether docker runs it
 again or not, or an exit with status 1) is started again with a compose
 file written anew for the registry's next member while the start window
-lasts; where no trustedzone runs once the window has passed and no start
-object was read, the node closes the order. The chain, the store, docker and
-the registry's sweep are stand-ins; the clock is moved by hand."""
+lasts; a trustedzone that does not run once the window has passed ends
+nothing, one line saying so, and the node closes the order at the end of
+the wait for transaction.call. The chain, the store, docker and the
+registry's sweep are stand-ins; the clock is moved by hand."""
+import logging
+
 import pytest
 
 import cas_resolver
 import order_run
 import utils
 from test_order_run import CHALLENGE_TEXT, ORDER, agent, order_node
-from test_order_run_tick import vector, run_on, ticks
+from test_order_run_tick import EPOCH, vector, run_on, ticks
 
 REFUSAL = "CAS sent an error: the session's policy does not admit this enclave"
 MEMBERS = ["cas1.example:19765", "cas2.example:19765", "cas3.example:19765"]
@@ -50,20 +53,26 @@ def test_one_member_refuses_and_the_next_serves():
     assert run.end is None
 
 
-UNSTARTED = ("Order 7: Task execution failed, no trustedzone runs at the end of its start window and no start object "
-             "was read")
+UNSTARTED = ("Order 7: Task execution failed, no transaction.call was read by the end of the wait for it, 300 s "
+             "before the order's result deadline")
+NOT_RUNNING = ("Order 7: its trustedzone does not run and no transaction.call is read; the wait for it goes on to its "
+               "end, 300 s before the order's result deadline, and the node closes the order then")
 
 
-def test_all_members_refuse_restarts_until_the_window_ends_and_then_the_node_closes_the_order():
+def test_all_members_refuse_restarts_until_the_window_ends_and_the_node_closes_the_order_at_the_waits_end(caplog):
     """The closing's send is the node's own result with zeros for its cover,
-    asked once; the run ends when the chain holds the order CLOSED."""
-    run, chain, store, sender, clock = run_on(deadline=300)
+    asked once, at the end of the wait; the run ends when the chain holds
+    the order CLOSED."""
+    run, chain, store, sender, clock = run_on(order_end=1000, deadline=300)
     run.containers.trustedzone_is = order_run.Trustedzone(True, True)
     assert ticks(run, clock, 300) is None
     assert len(run.containers.restarts) == 30
     run.containers.trustedzone_is = order_run.Trustedzone(False, True)
-    assert ticks(run, clock, 60) is None
-    assert len(run.containers.restarts) == 30
+    with caplog.at_level(logging.WARNING):
+        assert ticks(run, clock, 1000 + EPOCH - 300 - 300) is None
+    assert len(run.containers.restarts) == 30 and sender.wanted == []
+    assert [r.getMessage() for r in caplog.records].count(NOT_RUNNING) == 1
+    assert ticks(run, clock, 5) is None
     assert [(key, call, kind) for key, call, kind, gas, percent in sender.wanted] == [
         ("close:7", ("close", "v3:" + UNSTARTED, (0, 0, bytes(32), bytes(32))), "result")]
     chain.status = order_run.CLOSED
@@ -71,11 +80,13 @@ def test_all_members_refuse_restarts_until_the_window_ends_and_then_the_node_clo
     assert len(sender.wanted) == 1
 
 
-def test_a_trustedzone_that_runs_at_the_windows_end_keeps_the_run_and_one_that_stops_later_closes_it():
-    run, chain, store, sender, clock = run_on(deadline=100)
+def test_a_trustedzone_that_stops_after_the_windows_end_ends_nothing_before_the_waits_end():
+    run, chain, store, sender, clock = run_on(order_end=1000, deadline=100)
     assert ticks(run, clock, 600) is None and sender.wanted == []
     run.containers.trustedzone_is = order_run.Trustedzone(False, False)
-    assert ticks(run, clock, 20) is None
+    assert ticks(run, clock, 1000 + EPOCH - 300 - 600) is None
+    assert run.state["closing"] is None and sender.wanted == []
+    ticks(run, clock, 5)
     assert run.state["closing"] == "v3:" + UNSTARTED and [key for key, *rest in sender.wanted] == ["close:7"]
 
 

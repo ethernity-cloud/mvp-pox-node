@@ -1,6 +1,5 @@
 """The agent's fixed values of PHASE-E-PLAN.md section 10, shared by
-etny-node.py and the modules beside it. The order grace (utils.ORDER_GRACE_SECONDS)
-keeps its place."""
+etny-node.py and the modules beside it."""
 from fractions import Fraction
 
 # The trustedzone's integration test: the wait for its result object, which

@@ -131,7 +131,7 @@ class Chain:
 
     def view(self, name, *args, block):
         assert args in ((ORDER,), (DO_REQUEST,)) and block == 1000
-        if name == "orderApprovedAt":
+        if name in ("orderApprovedAt", "orderPlacedAt"):
             return int(time.time()) - APPROVED_AGO
         if name == "orderDeclared":
             return SimpleNamespace(commits=0, newKeys=0, startTimeoutSeconds=START_TIMEOUT)
@@ -183,7 +183,7 @@ class Closings:
 
 # The PoX's pricing as the run reads it (its params by name).
 PRICING = SimpleNamespace(functions=SimpleNamespace(
-    params=lambda: SimpleNamespace(call=lambda: SimpleNamespace(priorityFeeWei=0))))
+    params=lambda: SimpleNamespace(call=lambda: SimpleNamespace(priorityFeeWei=0, epochSeconds=3600))))
 ZERO_COVER = (0, 0, bytes(32), bytes(32))
 
 
@@ -307,7 +307,6 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     node._EtnyPoXNode__integration_images = [TRUSTEDZONE]
     node._EtnyPoXNode__replication_only = False
     node._EtnyPoXNode__advertised_record = lambda: None
-    node._EtnyPoXNode__order_placed_at_on_chain = lambda order_id: int(time.time())
     node._EtnyPoXNode__start_enclave_environment = start
     node.storage = SimpleNamespace(fetch_file=fetch_file, fetch_bounds=fetch_bounds)
     node.swift_stream_service = Store(events)

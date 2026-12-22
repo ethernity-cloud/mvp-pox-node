@@ -12,13 +12,17 @@ next tick. The store's objects every tick; the start object
 (sends.Sender) once it is read, held by the order's gas wait alone
 (gas_ledger.gas_wait_active); the order's status, orderTerminatedAt and
 sessionOf every READ_SECONDS; the heartbeat every BEAT_SECONDS; the
-validators' IPFS nodes every PEERS_SECONDS. Once the
-start object is read, these ends alone leave the run: transaction.call in
-the bucket, the end of the wait for it, and the order CLOSED or CANCELED on
-the chain. Before it, the trustedzone's container is looked at every
-CONTAINER_SECONDS: a trustedzone the CAS refused is started again for the
-registry's next member while the start window lasts, and where no
-trustedzone runs once the window has passed the node closes the order. The
+validators' IPFS nodes every PEERS_SECONDS. The wait for transaction.call
+is one: it ends WAIT_BEFORE_DEADLINE_SECONDS before the order's result
+deadline (result_deadline), counted by the newest header's time at each read
+of the chain, so that a termination read meanwhile moves it. These ends
+alone leave the run: transaction.call in the bucket, the end of the wait for
+it, after which the node closes the order, and the order CLOSED or CANCELED
+on the chain. Until transaction.call is read, the trustedzone's container is
+looked at every CONTAINER_SECONDS: a trustedzone the CAS refused is started
+again for the registry's next member while the start window lasts and no
+start object is read; a trustedzone that does not run once the window has
+passed or the start object is read ends nothing, one line saying so. The
 securelock's container ends nothing.
 
 Every closing before the start is the node's own: its text, which the
@@ -26,7 +30,7 @@ stored grammar reads as no transaction (close_text), through
 _addResultToOrderV2 with the cover sessionOf answers, zeros with no start
 (cover_of), asked of the queue under close:<order> while the order is
 PROCESSING; a run that closes ends once the chain holds the order CLOSED or
-CANCELED, or at the end of its wait."""
+CANCELED."""
 import re
 import time
 from collections import namedtuple
@@ -58,6 +62,9 @@ STORED_MAX_BYTES = 2768
 # how far apart (close_order), chosen values.
 CLOSE_TRIES = 10
 CLOSE_TRY_SECONDS = 3
+# The seconds before the order's result deadline at which the wait for
+# transaction.call ends (agent-objects.json result.agent.wait: no sooner).
+WAIT_BEFORE_DEADLINE_SECONDS = 300
 ZERO_WALLET = '0x' + '00' * 20
 ZERO_HEAD = bytes(32)
 # The statuses of an order (_getOrder's status).
@@ -67,12 +74,11 @@ CANCELED = 3
 STATUS_NAMES = {0: 'OPEN', PROCESSING: 'PROCESSING', CLOSED: 'CLOSED', CANCELED: 'CANCELED'}
 
 # How a run ended: `kind` one of CALL (transaction.call in the bucket),
-# CLOSED_BY_CHAIN (the order CLOSED or CANCELED on the chain), WAIT_ENDED
-# (the wait for transaction.call ended); `text` its line.
+# CLOSED_BY_CHAIN (the order CLOSED or CANCELED on the chain); `text` its
+# line.
 End = namedtuple('End', 'kind text')
 CALL = 'call'
 CLOSED_BY_CHAIN = 'closed'
-WAIT_ENDED = 'wait'
 # What a look at the trustedzone's container answers: whether it runs, and
 # whether the CAS refused it (utils.trustedzone_refused).
 Trustedzone = namedtuple('Trustedzone', 'running refused')
@@ -98,6 +104,15 @@ def close_text(text):
     STORED_MAX_BYTES. The stored grammar reads it as no transaction, which
     is v3:0x and hex: no closing text begins with 0x."""
     return ('v3:' + ''.join(c for c in text if ' ' <= c <= '~'))[:STORED_MAX_BYTES]
+
+
+def result_deadline(order_end, terminated_at, epoch_seconds):
+    """The order's result deadline by the chain's time: the earlier of its
+    end `order_end` (orderPlacedAt plus the hours) and its termination
+    `terminated_at` (orderTerminatedAt, 0 for none), plus `epoch_seconds`
+    (the pricing's params().epochSeconds)."""
+    end = int(order_end) if not terminated_at else min(int(order_end), int(terminated_at))
+    return end + int(epoch_seconds)
 
 
 def cover_of(session):
@@ -178,7 +193,9 @@ class OrderChain:
 class Run:
     """The run of order `order_id` whose bucket is `bucket` once its
     enclaves are up. `deadline` (the clock's value) ends its start window;
-    `wait_end` (the clock's value) ends the wait for transaction.call.
+    `order_end` is the order's end by the chain's time (orderPlacedAt plus
+    the hours), from which the wait for transaction.call ends (wait_end, the
+    clock's value, set at each read of the chain; None until the first).
     `chain` its OrderChain, `store(name, max_bytes)` a read of the bucket's
     object, (True, bytes) or (False, why), raising where the store gives no
     answer; `containers` with trustedzone() (a Trustedzone, raising where
@@ -192,7 +209,7 @@ class Run:
     the restarts for the next member, the node's own closing asked (its
     result) and the end."""
 
-    def __init__(self, order_id, bucket, deadline, wait_end, chain, store, containers, sender, params, logger,
+    def __init__(self, order_id, bucket, deadline, order_end, chain, store, containers, sender, params, logger,
                  heartbeat=None, peers=None, clock=time.monotonic, state=None):
         self.chain = chain
         self.store = store
@@ -205,11 +222,13 @@ class Run:
         self.peers_at = None
         self.clock = clock
         self.deadline = deadline
-        self.wait_end = wait_end
+        self.order_end = order_end
+        self.wait_end = None
         self.state = state if state is not None else {
             'order': int(order_id), 'bucket': bucket, 'start': None, 'restarts': 0, 'closing': None, 'end': None}
         self.order_id = self.state['order']
         self.facts = None
+        self.pricing = None
         self.session = None
         self.status = None
         self.terminated_at = None
@@ -241,7 +260,7 @@ class Run:
             self._look_store()
         if self.end is None and not closing and self.state['start'] is not None:
             self._want_start()
-        if self.end is None and not closing and self.state['start'] is None:
+        if self.end is None and not closing:
             self._look_trustedzone(now)
         if self.end is None and closing:
             self._want_closing()
@@ -252,12 +271,10 @@ class Run:
                                                              or now - self.peers_at >= PEERS_SECONDS):
             self.peers_at = now
             self.peers()
-        if self.end is None and now >= self.wait_end:
-            if self.state['start'] is None and self.state['closing'] is None:
-                self.close(f"Order {self.order_id}: Task execution failed, no start object was read by the end of "
-                           f"the wait for its result")
-            else:
-                self._ended(WAIT_ENDED, f"Order {self.order_id}: Task execution timed out")
+        if (self.end is None and self.state['closing'] is None and self.wait_end is not None
+                and now >= self.wait_end):
+            self.close(f"Order {self.order_id}: Task execution failed, no {CALL_OBJECT} was read by the end of the "
+                       f"wait for it, {WAIT_BEFORE_DEADLINE_SECONDS} s before the order's result deadline")
         return self.end
 
     def close(self, text):
@@ -274,7 +291,9 @@ class Run:
 
     def _read_chain(self, now):
         """The order's status, orderTerminatedAt and sessionOf at the newest
-        header, every READ_SECONDS; CLOSED or CANCELED ends the run."""
+        header, every READ_SECONDS, and the pricing's params once; the end of
+        the wait for transaction.call set anew from them where the order's
+        end is known. CLOSED or CANCELED ends the run."""
         if self.read_at is not None and now - self.read_at < READ_SECONDS:
             return
         try:
@@ -282,12 +301,17 @@ class Run:
             status = int(self.chain.view('_getOrder', head.number).status)
             self.terminated_at = int(self.chain.view('orderTerminatedAt', head.number))
             self.session = self.chain.view('sessionOf', head.number)
+            if self.pricing is None:
+                self.pricing = self.chain.pricing_params()
         except ReadEnd as e:
             self._say('chain', f"Order {self.order_id}: the order was not read ({e}); next tick")
             return
         self.read_at = now
         self.said.pop('chain', None)
         self.status = status
+        if self.order_end is not None:
+            deadline = result_deadline(self.order_end, self.terminated_at, self.pricing.epochSeconds)
+            self.wait_end = now + deadline - WAIT_BEFORE_DEADLINE_SECONDS - int(head.timestamp)
         if status in (CLOSED, CANCELED):
             try:
                 outcome = int(self.chain.view('settlementOutcome', head.number))
@@ -332,7 +356,9 @@ class Run:
         if self.facts is None:
             try:
                 head = self.chain.head()
-                self.facts = self.chain.facts(head.number) + (self.chain.pricing_params(),)
+                if self.pricing is None:
+                    self.pricing = self.chain.pricing_params()
+                self.facts = self.chain.facts(head.number) + (self.pricing,)
             except ReadEnd as e:
                 self._say('facts', f"Order {self.order_id}: its terms were not read ({e}); next tick")
                 return None
@@ -402,11 +428,13 @@ class Run:
     # ----------------------------------------------------------- the containers
 
     def _look_trustedzone(self, now):
-        """Every CONTAINER_SECONDS while no start object is read: a
+        """Every CONTAINER_SECONDS while no transaction.call is read: a
         trustedzone the CAS refused is started again for the registry's next
-        member while the start window lasts, where its compose names a CAS;
-        once the window has passed, a trustedzone that does not run ends the
-        run unstarted. Nothing is looked at of the securelock."""
+        member while the start window lasts and no start object is read,
+        where its compose names a CAS. A trustedzone that does not run once
+        the window has passed or the start object is read ends nothing: one
+        line says so, and the wait for transaction.call goes on to its end.
+        Nothing is looked at of the securelock."""
         if self.looked_at is not None and now - self.looked_at < CONTAINER_SECONDS:
             return
         self.looked_at = now
@@ -417,7 +445,7 @@ class Run:
                                     f"next look")
             return
         self.said.pop('containers', None)
-        if now < self.deadline:
+        if now < self.deadline and self.state['start'] is None:
             if trustedzone.refused and self.containers.names_cas:
                 self.state['restarts'] += 1
                 started = self.containers.restart()
@@ -425,9 +453,12 @@ class Run:
                                  f"{'started again' if started else 'not started again'} for the registry's next "
                                  f"member ({self.state['restarts']})")
             return
-        if not trustedzone.running:
-            self.close(f"Order {self.order_id}: Task execution failed, no trustedzone runs at the end of its start "
-                       f"window and no start object was read")
+        if trustedzone.running:
+            self.said.pop('trustedzone', None)
+            return
+        self._say('trustedzone', f"Order {self.order_id}: its trustedzone does not run and no {CALL_OBJECT} is "
+                                 f"read; the wait for it goes on to its end, {WAIT_BEFORE_DEADLINE_SECONDS} s before "
+                                 f"the order's result deadline, and the node closes the order then")
 
     # ----------------------------------------------------------- the closing
 
@@ -474,7 +505,7 @@ def close_order(order_id, text, chain, sender, params, logger, sleep=time.sleep)
     newest header and, where it is PROCESSING, the closing asked of the queue
     `sender`, the reads tried CLOSE_TRIES times CLOSE_TRY_SECONDS apart;
     whether the send was asked. The queue carries the send from there."""
-    run = Run(order_id, None, 0, 0, chain, None, None, sender, params, logger)
+    run = Run(order_id, None, 0, None, chain, None, None, sender, params, logger)
     logger.error(text)
     run.state['closing'] = close_text(text)
     for attempt in range(CLOSE_TRIES):

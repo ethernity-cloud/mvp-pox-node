@@ -2,7 +2,6 @@
 from fractions import Fraction
 
 import constants
-from utils import ORDER_GRACE_SECONDS
 
 
 def test_the_phase_e_values():
@@ -16,10 +15,6 @@ def test_the_phase_e_values():
     assert constants.CU_VERSION_MIN == 4
     assert constants.GAS_PROFILE_ALPHA == Fraction(1, 4)
     assert constants.RPC_REPLICA_LAG_BLOCKS == 8
-
-
-def test_the_existing_values_keep_their_places():
-    assert ORDER_GRACE_SECONDS == 120
 
 
 def test_the_re_measure_margin_is_inside_the_ttl():

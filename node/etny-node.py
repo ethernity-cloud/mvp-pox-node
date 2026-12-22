@@ -23,7 +23,7 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, wallet_covers, block_ranges, retry, pinned_within, order_placed_at, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, order_window, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
+from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, wallet_covers, block_ranges, retry, pinned_within, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside, file_gives_cid
 from utils import container_look, trustedzone_refused, CollectionHold
 import scone_image
@@ -2665,18 +2665,13 @@ class EtnyPoXNode:
         else:
             unprepared = start_passed
 
-        # The order and its request are read again until they answer, and
-        # the placement the PoX recorded once, each read and each wait within
-        # the start's deadline (utils.read_within); where it passes, the run
-        # ends then, as one whose environment did not start.
-        #
-        # The waits are sized from the block that placed the order, so a
-        # run resumed after a restart gets what is left of the window, not
-        # the duration over again: the placement the PoX recorded (2.0's
-        # orderPlacedAt), else the agent's record. An order placed by an
-        # agent that did not record its placement gets the duration from
-        # now. The enclave waits are bounded by its deadline
-        # (utils.order_window).
+        # The order, its request and the placement the PoX recorded
+        # (orderPlacedAt) are read again until they answer, each read and
+        # each wait within the start's deadline (utils.read_within); where it
+        # passes, the run ends then, as one whose environment did not start.
+        # The order's end by the chain's time is its placement plus its
+        # request's hours, from which the run's wait for transaction.call
+        # ends (order_run.result_deadline).
         step = "the read of the order and its request"
         try:
             while True:
@@ -2684,17 +2679,18 @@ class EtnyPoXNode:
                     order = read_within(lambda: Order(self.__etny.caller()._getOrder(order_id)), start_deadline, step)
                     do_req = read_within(lambda: DORequest(self.__etny.caller()._getDORequest(order.do_req)),
                                          start_deadline, step)
+                    placed_at = read_within(lambda: int(self.__pox_client.view(
+                        'orderPlacedAt', int(order_id), block=self.__pox_client.header().number)), start_deadline, step)
+                    if not placed_at:
+                        raise pox_client.ReadEnd("orderPlacedAt reads 0")
                     break
                 except Exception as e:
                     logger.warning(f"Unable to fetch order details: {e}")
                     time.sleep(min(1, time_left(start_deadline, step)))
-            placed_on_chain = read_within(lambda: self.__order_placed_at_on_chain(order_id), start_deadline, step)
         except DeadlinePassed as passed:
             logger.info(f"Order {order_id}: {passed}; no enclave is started for it")
             return self.__close_order(order_id, f"Order {order_id}: Task execution failed, {start_passed}")
-        placed_at = placed_on_chain or order_placed_at(self.orders_dir(), order_id)
-        _, order_deadline = order_window(placed_at, do_req.duration, time.time())
-        window = max(0, order_deadline - time.time())
+        order_end = placed_at + int(do_req.duration) * 3600
 
         # A bucket the object store did not prepare (build_prerequisites_v3):
         # no enclave is started, and the run ends as one whose environment
@@ -2718,14 +2714,15 @@ class EtnyPoXNode:
         # Once the enclaves are up the order's run is one object
         # (order_run.Run), a tick every order_run.TICK_SECONDS until one of
         # its ends; its start window is the order's deadline, its wait for
-        # transaction.call ends at the order's window (utils.order_window). A
+        # transaction.call ends 300 s before the order's result deadline
+        # (order_run.result_deadline). A
         # read of the bucket that raises is one the store did not answer
         # (SwiftStreamService.read_object). A trustedzone the CAS refused is
         # started again for the registry's next member
         # (__restart_trustedzone) where the compose names a CAS.
         containers = SimpleNamespace(trustedzone=self.__trustedzone_look, names_cas=self.__names_cas(compose),
                                      restart=lambda: self.__restart_trustedzone(order_id, compose, start_deadline))
-        run = order_run.Run(order_id, bucket_name, start_deadline, time.monotonic() + window,
+        run = order_run.Run(order_id, bucket_name, start_deadline, order_end,
                             order_run.OrderChain(self.__pox_client, self.__etny, self.__pricing, self.__network_config,
                                                  order_id, order.do_req),
                             lambda name, bound: self.swift_stream_service.read_object(bucket_name, name, bound),
@@ -2744,8 +2741,7 @@ class EtnyPoXNode:
         # the store's reads, at most __object_bound() bytes. One not taken or
         # not read ends the run as one whose enclave delivered no result, its
         # text naming the rule, at ERROR; a run whose objects are read ends at
-        # INFO, an order the chain holds CLOSED or CANCELED at WARNING, the end
-        # of the wait at ERROR.
+        # INFO, an order the chain holds CLOSED or CANCELED at WARNING.
         if end.kind == order_run.CALL:
             _, refusal = self.__order_transaction(bucket_name, order_id)
             if refusal is None:
@@ -2755,10 +2751,8 @@ class EtnyPoXNode:
                             f"result.txt are read")
             else:
                 logger.error(f"Order {order_id}: Task execution failed, {refusal}")
-        elif end.kind == order_run.CLOSED_BY_CHAIN:
-            logger.warning(end.text)
         else:
-            logger.error(end.text)
+            logger.warning(end.text)
         self.__enclave_environment_down()
 
     # --------------------------------------------- the predecessor's inputs
@@ -2857,16 +2851,6 @@ class EtnyPoXNode:
                              f"{e}")
             return None
         return spool
-
-    def __order_placed_at_on_chain(self, order_id):
-        """The placement time the PoX recorded for `order_id`
-        (orderPlacedAt); 0 for an order it did not record and when the read
-        fails."""
-        try:
-            return int(self.__etny.caller().orderPlacedAt(int(order_id)))
-        except Exception as e:
-            self.logger.debug(f"Order {order_id}: orderPlacedAt not read ({e})")
-            return 0
 
     @staticmethod
     def __enclave_compose_env():

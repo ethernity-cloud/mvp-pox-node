@@ -3,13 +3,11 @@ gasWaitActive, bounded as trustedzone.js.tmpl bounds it): a row, commit or
 result waits while the base fee plus the pricing's priority fee is above the
 order's cap, never without a base fee, under a cap of 0, inside the own
 handover window or past the order's end; the fee fields of a relay outside
-the wait are the cap bounded by the operator's ceiling (E22); utils.order_window
-gives the end the wait is bounded by. The pricing's params() is read by
-its field's name, priorityFeeWei."""
+the wait are the cap bounded by the operator's ceiling (E22). The pricing's
+params() is read by its field's name, priorityFeeWei."""
 from types import SimpleNamespace
 
 from gas_ledger import capped_fee_fields, gas_wait_active
-from utils import ORDER_GRACE_SECONDS, order_window
 
 GWEI = 10**9
 CAP = 100 * GWEI
@@ -53,12 +51,3 @@ def test_the_relay_fee_is_the_cap_bounded_by_the_ceiling():
         CAP, {'type': 2, 'maxFeePerGas': CAP, 'maxPriorityFeePerGas': PRIORITY})
     assert capped_fee_fields(CAP, PRIORITY, 20 * GWEI) == (
         20 * GWEI, {'type': 2, 'maxFeePerGas': 20 * GWEI, 'maxPriorityFeePerGas': 20 * GWEI})
-
-
-def test_the_orders_end_is_the_placement_plus_the_duration():
-    assert order_window(1_000, 2, NOW) == (8_200, 8_200 + ORDER_GRACE_SECONDS)
-
-
-def test_without_a_placement_the_end_is_unknown_and_the_deadline_runs_from_now():
-    assert order_window(None, 2, NOW) == (None, NOW + 7200 + ORDER_GRACE_SECONDS)
-    assert order_window(0, 1, NOW) == (None, NOW + 3600 + ORDER_GRACE_SECONDS)

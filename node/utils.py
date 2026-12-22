@@ -2754,39 +2754,6 @@ def settlement_reward_wei(raw):
     return settlement.work_wei + settlement.chain_paid_wei
 
 
-# An order's window ends ORDER_GRACE_SECONDS after the duration its DO request
-# paid for, counted from the block that placed the order, whatever restarts
-# the agent in between.
-ORDER_GRACE_SECONDS = 120
-
-
-def order_placement_path(orders_dir, order_id):
-    return os.path.join(orders_dir, str(order_id), 'placed_at')
-
-
-def order_placed_at(orders_dir, order_id):
-    """The recorded placement timestamp of `order_id`, or None when none is
-    recorded."""
-    try:
-        with open(order_placement_path(orders_dir, order_id)) as f:
-            return int(f.read().strip())
-    except (OSError, ValueError):
-        return None
-
-
-def order_window(placed_at, duration_hours, now):
-    """(order_end, order_deadline) of an order placed at `placed_at` (the
-    PoX's orderPlacedAt on 2.0, else the agent's placement record; 0 or None
-    for unknown) for `duration_hours`: order_end the placement plus the
-    duration and the deadline ORDER_GRACE_SECONDS later; without a placement,
-    order_end is None and the deadline the duration and grace from `now`.
-    The enclave waits are bounded by the deadline."""
-    if placed_at:
-        order_end = int(placed_at) + duration_hours * 3600
-        return order_end, order_end + ORDER_GRACE_SECONDS
-    return None, now + duration_hours * 3600 + ORDER_GRACE_SECONDS
-
-
 # The most bytes the agent reads of each object below that an integration
 # test's enclaves write into its bucket (SwiftStreamService.read_object).
 # Each bound is at least the widest object the trustedzones of etny-pynithy

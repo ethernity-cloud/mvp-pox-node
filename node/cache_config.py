@@ -10,8 +10,7 @@ TESTED_LAS_PREFIX = 'las-tested-'
 # The pin cache's file under a network's base path (CacheConfig.ipfs_cache_filepath).
 IPFS_CACHE_FILE = 'ipfs_cache.txt'
 # The folder of a network's orders under its base path
-# (EtnyPoXNode.orders_dir): each order's placement record
-# (utils.order_placed_at) and its order folder.
+# (EtnyPoXNode.orders_dir): each order's folder.
 ORDERS_DIR = 'orders'
 # The file under a network's base path that names the PoX the network's
 # state belongs to (CacheConfig.pox_state_paths).

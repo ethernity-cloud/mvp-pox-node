@@ -27,6 +27,7 @@ from eth_account import Account
 from minio.error import S3Error
 from web3 import Web3
 
+import order_run
 import swift_stream_service
 import utils
 from test_order_run import CHALLENGE_TEXT, ORDER, TRUSTEDZONE, order_node, run
@@ -229,10 +230,12 @@ def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None):
     """(node, events, results): test_order_run's order_node whose object
     store is store_over(`client`) and whose environment's start writes the
     objects `enclave` ({name: bytes}) into the order's bucket, as the
-    enclaves would, and returns; the waits and the reads of the enclave's
-    objects then run as the agent runs them."""
+    enclaves would, and returns, and whose look at the trustedzone's
+    container answers that it runs; the waits and the reads of the
+    enclave's objects then run as the agent runs them."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     node.swift_stream_service = store_over(client)
+    node._EtnyPoXNode__trustedzone_look = lambda: order_run.Trustedzone(True, False)
 
     def start(tree, compose, deadline, trustedzones=()):
         events.append(("start", tree))

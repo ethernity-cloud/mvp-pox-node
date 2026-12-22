@@ -8,8 +8,9 @@ refusal at its estimate stands; the order's status, orderTerminatedAt and
 sessionOf are read every 60 s; the store's port closed and the RPC away for
 two minutes at each step end nothing; a start mined 1,500 s after the
 approval is a start; an order CLOSED on the chain (a LIVE verdict) ends the
-run within 60 s, nothing sent; transaction.call and the end of the wait end
-it. The queue, the chain and the store are stand-ins."""
+run within 60 s, nothing sent; transaction.call ends it, and at the end of
+the wait the node closes the order. The queue, the chain and the store are
+stand-ins."""
 import json
 import logging
 from pathlib import Path
@@ -35,12 +36,21 @@ def vector():
     return spec_json("agent-objects.json")["vectors"]["start"]
 
 
-class Chain:
-    """The order's chain as the run reads it: its status, its session, the
-    newest block's base fee; `away` while the RPC gives no answer."""
+# The chain's time of the run's clock 0, and the pricing's epochSeconds.
+TIME0 = 1_800_000_000
+EPOCH = 3600
 
-    def __init__(self):
+
+class Chain:
+    """The order's chain as the run reads it: its status, its termination
+    (0 for none), its session, the newest block's base fee and the newest
+    header, whose time is TIME0 and the run's clock (`clock`, a list the
+    test moves); `away` while the RPC gives no answer."""
+
+    def __init__(self, clock=None):
+        self.clock = clock or [0.0]
         self.status = order_run.PROCESSING
+        self.terminated = 0
         self.session = SimpleNamespace(taskWallet=ZERO, startedAt=0, outputs=0, inputs=0, outputHead=bytes(32),
                                        inputHead=bytes(32))
         self.base = None
@@ -55,13 +65,13 @@ class Chain:
 
     def head(self):
         self._answer()
-        return pox_client.Header(1000, 0)
+        return pox_client.Header(1000, TIME0 + int(self.clock[0]))
 
     def view(self, name, block, *args):
         self._answer()
         self.reads.append(name)
-        return {"_getOrder": SimpleNamespace(status=self.status), "orderTerminatedAt": 0, "sessionOf": self.session,
-                "settlementOutcome": 5, "orderResultAt": SimpleNamespace(at=0)}[name]
+        return {"_getOrder": SimpleNamespace(status=self.status), "orderTerminatedAt": self.terminated,
+                "sessionOf": self.session, "settlementOutcome": 5, "orderResultAt": SimpleNamespace(at=0)}[name]
 
     def base_fee(self):
         self._answer()
@@ -69,7 +79,7 @@ class Chain:
 
     def pricing_params(self):
         self._answer()
-        return SimpleNamespace(priorityFeeWei=self.priority)
+        return SimpleNamespace(priorityFeeWei=self.priority, epochSeconds=EPOCH)
 
     def facts(self, block):
         self._answer()
@@ -138,13 +148,15 @@ class Containers:
         return True
 
 
-def run_on(wait_end=10_000, beats=None, deadline=900):
+def run_on(order_end=20_000, beats=None, deadline=900):
     """(run, chain, store, sender, clock): a Run of ORDER whose start window
-    ends at `deadline` and whose clock is a list the test moves; its
-    containers are run.containers."""
+    ends at `deadline`, whose order ends `order_end` seconds after the
+    chain's time of the clock's 0, and whose clock is a list the test moves;
+    its containers are run.containers."""
     clock = [0.0]
-    chain, store, sender = Chain(), Store(), Sender()
-    run = order_run.Run(ORDER, "etny-pynithy-testnet-v3", deadline, wait_end, chain, store, Containers(), sender,
+    chain, store, sender = Chain(clock), Store(), Sender()
+    run = order_run.Run(ORDER, "etny-pynithy-testnet-v3", deadline, TIME0 + order_end, chain, store, Containers(),
+                        sender,
                         lambda t: SimpleNamespace(fullBlockPercent=95), LOGGER,
                         heartbeat=None if beats is None else (lambda: beats.append(clock[0])), clock=lambda: clock[0])
     return run, chain, store, sender, clock
@@ -318,9 +330,20 @@ def test_the_order_its_termination_and_its_session_are_read_once_a_minute():
     assert chain.reads.count("sessionOf") == 5
 
 
-def test_the_end_of_the_wait_ends_the_run():
-    run, chain, store, sender, clock = run_on(wait_end=100)
-    assert ticks(run, clock, 200) == order_run.End(order_run.WAIT_ENDED, "Order 7: Task execution timed out")
+def test_the_end_of_the_wait_closes_the_order_with_a_start_object_read_or_none():
+    """The wait ends 300 s before the result deadline, the order's end plus
+    one epoch; the node's own closing is asked then, whether a start object
+    was read or not."""
+    for start in (False, True):
+        run, chain, store, sender, clock = run_on(order_end=100)
+        if start:
+            store.objects[order_run.START_OBJECT] = vector()["object"].encode()
+            sender.statuses["start:7"] = sends.Status(sends.MINED, 4, "0xab", 77, None, None)
+        assert ticks(run, clock, 100 + EPOCH - 300) is None and run.state["closing"] is None
+        ticks(run, clock, 10)
+        assert run.state["closing"] == ("v3:Order 7: Task execution failed, no transaction.call was read by the end "
+                                        "of the wait for it, 300 s before the order's result deadline")
+        assert [key for key, *rest in sender.wanted][-1] == "close:7"
 
 
 def test_the_agents_run_sends_the_start_its_enclave_wrote_and_ends_at_transaction_call(agent, monkeypatch, tmp_path):
@@ -354,7 +377,7 @@ def test_the_agents_run_sends_the_start_its_enclave_wrote_and_ends_at_transactio
     node._EtnyPoXNode__pox_client = PoxReads()
     node._EtnyPoXNode__etny.functions = Web3().eth.contract(abi=abi).functions
     node._EtnyPoXNode__pricing = SimpleNamespace(functions=SimpleNamespace(
-        params=lambda: SimpleNamespace(call=lambda: SimpleNamespace(priorityFeeWei=0))))
+        params=lambda: SimpleNamespace(call=lambda: SimpleNamespace(priorityFeeWei=0, epochSeconds=3600))))
     sender = Sender()
     want = sender.want
 
