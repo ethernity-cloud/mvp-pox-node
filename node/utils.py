@@ -55,7 +55,6 @@ import contextlib
 
 import threading
 
-from constants import ESR_LEDGER_CAP, RESULT_SEND_GRACE_SECONDS
 from cache_config import IPFS_CACHE_FILE, TESTED_LAS_PREFIX, tested_las_files
 import compose_form
 import json_bound
@@ -407,17 +406,6 @@ def _cid_codec(cid):
 def _pb_raw_cid(content):
     """CIDv1, codec raw (0x55), sha2-256 (0x12, 32 bytes)."""
     return bytes([0x01, 0x55, 0x12, 0x20]) + hashlib.sha256(content).digest()
-
-
-def raw_file_cid(path, block_size=BLOCK_SIZE):
-    """Storage.cidv1_raw of the bytes of the file `path` (CIDv1, codec raw,
-    sha2-256 of the whole file, in base32), read one block of `block_size`
-    bytes at a time."""
-    digest = hashlib.sha256()
-    with open(path, 'rb') as fh:
-        for block in iter(lambda: fh.read(block_size), b''):
-            digest.update(block)
-    return _cid_b32(bytes([0x01, 0x55, 0x12, 0x20]) + digest.digest())
 
 
 def _pb_file_node(children):
@@ -1879,13 +1867,9 @@ def request_cids(metadata):
     (__trustedzone_refusal), and the order then joins it into its object
     store bucket (<trustedzone>-v3) and into the tested LAS files
     las-tested-<trustedzone>.id and .yml under the base path. The CIDs the
-    rows of a session and of a hand-over, the ESR records and the tokens the
-    replication pins name are checked with canonical_cid where they are
-    read, before Kubo is asked or an object is named after them: in
-    etny-node.py for a session's input rows, a predecessor's rows the spool
-    reads, a fence's state CIDs, the ESR records and the replication's
-    tokens; in replay.py (replay_set) for the hand-over's replay set; in
-    broker.py (template_cids) for the reservation templates' tokens."""
+    ESR records and the tokens the replication pins name are checked with
+    canonical_cid where they are read, in etny-node.py, before Kubo is asked
+    or an object is named after them."""
     image, code, data = (value if isinstance(value, str) else None for value in metadata[1:4])
     fields = image.split(':') if image is not None else []
     if len(fields) != 6 or fields[0] != 'v3':
@@ -2453,98 +2437,6 @@ def pinned_within(storage, cid, deadline, now=time.monotonic, made=None):
     return None
 
 
-# A state object no node served when an order's staging asked for it is asked
-# for again this many seconds later, doubling per failed attempt up to the
-# maximum.
-ESR_FETCH_DEFER_SECONDS = 600
-ESR_FETCH_DEFER_MAX_SECONDS = 6 * 3600
-
-
-class FetchDeferrals:
-    """For each CID whose network fetch failed, when it is fetched again."""
-
-    def __init__(self, now=time.monotonic):
-        self._now = now
-        # cid -> (time of the next attempt, the wait that set it)
-        self._next = {}
-
-    def deferred(self, cid):
-        """True while `cid`'s next attempt lies ahead."""
-        entry = self._next.get(cid)
-        return entry is not None and self._now() < entry[0]
-
-    def failed(self, cid):
-        """Record that `cid` was not served and return the wait, in seconds,
-        before its next attempt: ESR_FETCH_DEFER_SECONDS after the first
-        failure, twice the previous wait after each further one, at most
-        ESR_FETCH_DEFER_MAX_SECONDS."""
-        entry = self._next.get(cid)
-        wait = ESR_FETCH_DEFER_SECONDS if entry is None else min(entry[1] * 2, ESR_FETCH_DEFER_MAX_SECONDS)
-        self._next[cid] = (self._now() + wait, wait)
-        return wait
-
-    def served(self, cid):
-        """Forget `cid`'s failures: it was fetched."""
-        self._next.pop(cid, None)
-
-
-def staging_plan(cids, is_pinned, deferrals):
-    """(local, remote): the CIDs of `cids` pinned here, which an order's
-    staging writes first, and the ones to fetch from the network, without
-    those whose fetch `deferrals` holds back. Each list is sorted."""
-    local, remote = [], []
-    for cid in cids:
-        if is_pinned(cid):
-            local.append(cid)
-        elif not deferrals.deferred(cid):
-            remote.append(cid)
-    return sorted(local), sorted(remote)
-
-
-# A uint256 in the text of a row's field (an order id, a block number): 1 to
-# 78 ASCII digits, the digits of 2**256 - 1, as the intake reads a request id
-# (ipfs_intake._PATH).
-UINT256_TEXT = re.compile(r'[0-9]{1,78}')
-
-
-def uint256_of(text):
-    """The number the text `text` of a row's field names, read with int()
-    only where it is 1 to 78 ASCII digits (UINT256_TEXT); None for any other
-    text (a sign, a blank, an underscore, a digit outside ASCII, more
-    digits) and for a value that is no str."""
-    if not isinstance(text, str) or not UINT256_TEXT.fullmatch(text):
-        return None
-    return int(text)
-
-
-# A session's task wallet attestation, staged by the trustedzone as
-# session.wallet.proof and broadcast by the node as the 'etny-sw' row:
-# 'v1:<orderId>:<taskWallet>:<sigDerHex>', the signature being the enclave's
-# certificate key's over 'etny-sw|<orderId>|<taskWallet>'.
-SESSION_WALLET_ROW_VERSION = 'v1'
-
-
-def session_wallet_attestation(value, order_id):
-    """(wallet, signature hex) from a session.wallet.proof value staged for
-    `order_id`, its order id read as uint256_of reads it; None for a value
-    of any other shape or order."""
-    parts = str(value or '').strip().split(':')
-    if len(parts) != 4 or parts[0] != SESSION_WALLET_ROW_VERSION:
-        return None
-    wallet, sig = parts[2], parts[3]
-    try:
-        if uint256_of(parts[1]) != int(order_id):
-            return None
-        if len(wallet) != 42 or not wallet.startswith('0x'):
-            return None
-        int(wallet[2:], 16)
-        if len(sig) < 16 or len(bytes.fromhex(sig)) * 2 != len(sig):
-            return None
-    except ValueError:
-        return None
-    return wallet, sig
-
-
 # The .env the agent uploads for the trustedzones (PHASE-E-PLAN.md E5). The
 # trustedzones admit ETNY_MODE, ETNY_ORDER_ID, ETNY_CLIENT_CHALLENGE,
 # ETNY_RUN_INTEGRATION_TEST, ETNY_NODE_ADDRESS and ETNY_PROBE_FIRST and log
@@ -2673,42 +2565,6 @@ GFLOPS_PER_CU = 100
 Settlement = namedtuple('Settlement', 'hours_billed work_wei fees_wei chain_paid_wei refund_wei outcome')
 
 
-def has_standing_dp_request(dp_request_id):
-    """Whether the agent holds a standing DP request: its chain id is stored,
-    None before one is adopted. Request ids count from 0, so the first
-    request on a storage is a standing request too."""
-    return dp_request_id is not None
-
-
-def read_cursor(path, name):
-    """The value recorded under `name` in the JSON object of `path` (a
-    network's broker_cursor.json), None when the file, its object or the
-    name is absent or the file is unreadable."""
-    try:
-        with open(path) as f:
-            cursors = json.load(f)
-    except (OSError, ValueError):
-        return None
-    return cursors.get(name) if isinstance(cursors, dict) else None
-
-
-def write_cursor(path, name, value):
-    """Records `value` (JSON) under `name` in the JSON object of `path`, the
-    other names kept; the file is replaced whole through a temporary file."""
-    try:
-        with open(path) as f:
-            cursors = json.load(f)
-    except (OSError, ValueError):
-        cursors = {}
-    if not isinstance(cursors, dict):
-        cursors = {}
-    cursors[name] = value
-    temporary = f"{path}.tmp"
-    with open(temporary, 'w') as f:
-        json.dump(cursors, f)
-    os.replace(temporary, path)
-
-
 # The enclave images of the networks on PoX 2.0 are signed with 64 TCS
 # (scone-signer --tcs=64) and ship /etc/sgx-musl.conf with four queues, the
 # floor SCONE accepts.
@@ -2806,13 +2662,6 @@ def settlement_reward_wei(raw):
 ORDER_GRACE_SECONDS = 120
 
 
-def remaining_order_seconds(placed_at, duration_hours, now=None):
-    """Seconds left of an order placed at `placed_at` (a block timestamp) for
-    `duration_hours`, the grace included; negative once the window is over."""
-    now = time.time() if now is None else now
-    return placed_at + duration_hours * 3600 + ORDER_GRACE_SECONDS - now
-
-
 def order_placement_path(orders_dir, order_id):
     return os.path.join(orders_dir, str(order_id), 'placed_at')
 
@@ -2833,154 +2682,21 @@ def order_window(placed_at, duration_hours, now):
     for unknown) for `duration_hours`: order_end the placement plus the
     duration and the deadline ORDER_GRACE_SECONDS later; without a placement,
     order_end is None and the deadline the duration and grace from `now`.
-    The gas waits are bounded by order_end, the enclave waits and the result
-    send by the deadline."""
+    The enclave waits are bounded by the deadline."""
     if placed_at:
         order_end = int(placed_at) + duration_hours * 3600
         return order_end, order_end + ORDER_GRACE_SECONDS
     return None, now + duration_hours * 3600 + ORDER_GRACE_SECONDS
 
 
-def order_relay_ledger_path(orders_dir, order_id):
-    """Where an order's gas ledger (gas_ledger.OrderGasLedger) persists."""
-    return os.path.join(orders_dir, str(order_id), 'relay.json')
-
-
-# The DP-request rows the agent relays for an order's enclaves: the task
-# wallet attestation (session.wallet.proof) as 'etny-sw' on every order, the
-# session's output proofs as 'etny-so' on sessions only; and the DO-request
-# rows of a session's inputs, 'etny-si', which it delivers and replays.
-SESSION_WALLET_KEY = 'etny-sw'
-SESSION_OUTPUT_KEY = 'etny-so'
-SESSION_INPUT_KEY = 'etny-si'
-
-
-def ledger_rebuild(contents):
-    """The ESR ledger JSON the securelock writes to esr.authorizations.json
-    from the staged authorization records `contents` (each one record's
-    JSON text, in staging order): the compact JSON array of them."""
-    return '[' + ','.join(contents) + ']'
-
-
-# The result string's versions and the fields the agent reads: the task
-# code (1), the ESR root (4) and ledger CID (6), and on v5 the relayed commit
-# count (12) and their gas (14), which _addResultToOrderV2 takes.
-RESULT_V5_FIELDS = 15
-# A v6 result carries fields 15 landedAt, 16 ranUntil and 17 slClass after
-# the fifteen of v5, each a plain unsigned decimal (D175, D182).
-RESULT_V6_FIELDS = 18
-RESULT_FIELD_DECIMAL = re.compile(r'0|[1-9][0-9]*', re.ASCII)
-ESR_COMMITS_PREFIX = 'etny-esr-commits='
-ESR_GAS_PREFIX = 'etny-esr-gas='
-ESR_COMMITS_MAX = 65535
-ESR_GAS_MAX_DIGITS = 78
-ResultFields = namedtuple('ResultFields', 'version task_code esr_root ledger_cid esr_commits esr_gas_wei')
-
-
-def _strict_decimal(text, prefix, max_digits, max_value=None):
-    if not text.startswith(prefix):
-        raise ValueError(f"field does not start with {prefix}")
-    digits = text[len(prefix):]
-    if not digits.isdigit() or not digits.isascii() or len(digits) > max_digits:
-        raise ValueError(f"{prefix} does not carry a decimal of at most {max_digits} digits")
-    value = int(digits)
-    if max_value is not None and value > max_value:
-        raise ValueError(f"{prefix} is above {max_value}")
-    return value
-
-
-def result_end_fields(result_string):
-    """(landedAt, ranUntil, slClass) of a result string carrying the three
-    fields after the fifteen of v5 (pox-smart-contract-litvm spec/matching.md
-    section 17; spec/matching/result-fields.json): fields 15, 16 and 17, each
-    "0" or a digit 1 to 9 followed by digits, at most 2^64 - 1 and the class
-    0 (custom) or 1 (default); None for a string of fewer than eighteen
-    fields or one of the three not in that form. Field 0 is not read, and
-    nothing after the eighteenth colon."""
-    parts = str(result_string or '').split(':')
-    if len(parts) < RESULT_V6_FIELDS:
-        return None
-    values = []
-    for text, bound in zip(parts[15:18], (2**64 - 1, 2**64 - 1, 1)):
-        if not RESULT_FIELD_DECIMAL.fullmatch(text) or int(text) > bound:
-            return None
-        values.append(int(text))
-    return tuple(values)
-
-
-def result_fields(result_string):
-    """The fields of the trustedzone's result string (spec/result-v5.json):
-    a v5 string of fifteen fields, and a v6 string of eighteen or more
-    (result_end_fields), yields its esrCommits (etny-esr-commits=, a decimal
-    at most 65535) and esrGas (etny-esr-gas=, a decimal of at most 78 digits)
-    parsed strictly; a v3 or v4 string yields 0 and 0 for them. Raises
-    ValueError for any other string."""
-    parts = str(result_string or '').strip().split(':')
-    version = parts[0]
-    if version == 'v6':
-        if len(parts) < RESULT_V6_FIELDS:
-            raise ValueError(f"a v6 result has at least {RESULT_V6_FIELDS} fields, not {len(parts)}")
-        return ResultFields('v6', parts[1], parts[4], parts[6],
-                            _strict_decimal(parts[12], ESR_COMMITS_PREFIX, len(str(ESR_COMMITS_MAX)), ESR_COMMITS_MAX),
-                            _strict_decimal(parts[14], ESR_GAS_PREFIX, ESR_GAS_MAX_DIGITS))
-    if version == 'v5':
-        if len(parts) != RESULT_V5_FIELDS:
-            raise ValueError(f"a v5 result has {RESULT_V5_FIELDS} fields, not {len(parts)}")
-        return ResultFields('v5', parts[1], parts[4], parts[6],
-                            _strict_decimal(parts[12], ESR_COMMITS_PREFIX, len(str(ESR_COMMITS_MAX)), ESR_COMMITS_MAX),
-                            _strict_decimal(parts[14], ESR_GAS_PREFIX, ESR_GAS_MAX_DIGITS))
-    if version in ('v3', 'v4') and len(parts) >= 2:
-        return ResultFields(version, parts[1], parts[4] if len(parts) > 4 else '',
-                            parts[6] if len(parts) > 6 else '', 0, 0)
-    raise ValueError(f"not a v3, v4 or v5 result string: {str(result_string)[:32]!r}")
-
-
-# The most bytes the agent reads of each object below that an order's or an
-# integration test's enclaves write into its bucket
-# (SwiftStreamService.read_object). Each bound is at least the widest object
-# the trustedzones of etny-pynithy and etny-nodenithy and the securelocks of
-# the two SDKs make. The widths
-# counted: an order id or any other uint256 78 digits, a block number or
-# another u64 20, an address 42 characters, a CIDv1 of a sha2-256 digest in
-# base32 59, an Ethereum signature 0x and 130 hex digits, a DER signature of
-# ECDSA secp384r1 at most 104 bytes, 208 hex digits.
+# The most bytes the agent reads of each object below that an integration
+# test's enclaves write into its bucket (SwiftStreamService.read_object).
+# Each bound is at least the widest object the trustedzones of etny-pynithy
+# and etny-nodenithy make. The widths counted: an order id or any other
+# uint256 78 digits, a block number or another u64 20, an address 42
+# characters, a DER signature of ECDSA secp384r1 at most 104 bytes, 208 hex
+# digits.
 #
-# esr.commit.*.json and session.commit.*.json, one authorization record: the
-# compact JSON of its nine fields (ecld_state.py _sign_commit and
-# _records_json; ecld_state.js _sendCommit, JSON.stringify), at most 698 bytes
-# with each of its three numbers at 78 digits (gas_ledger.authorization_number
-# takes no more).
-AUTHORIZATION_OBJECT_MAX_BYTES = 1024
-# esr.authorizations.json: the compact JSON array of the order's records, at
-# most MAX_COMMITS_PER_TASK (256, ecld_state.py and ecld_state.js;
-# ESR_LEDGER_CAP) of them (ecld_state.py _write_ledger,
-# ecld_state.js writeAuthorizations), at most 178,945 bytes.
-ESR_LEDGER_OBJECT_MAX_BYTES = 1 + ESR_LEDGER_CAP * (AUTHORIZATION_OBJECT_MAX_BYTES + 1)
-# state.<key>.cid: the CID the securelock computes of state.<key>.enc
-# (unixfs_cid / unixfsCid, a CIDv1 in base32 of 59 characters; ecld_state.py
-# _publish, ecld_state.js _publish); the bound is the longest CID text the
-# agent takes.
-STATE_CID_OBJECT_MAX_BYTES = CID_TEXT_MAX_LENGTH
-# session.wallet.proof, `v1:<order>:<wallet>:<DER hex>`
-# (trustedzone.py.tmpl stage_wallet_attestation, etny_session.py
-# _stage_wallet_attestation, etny_session.js stageWalletAttestation): at most
-# 333 bytes.
-SESSION_WALLET_PROOF_MAX_BYTES = 512
-# session.output.<seq>.proof,
-# `v1:<seq>:<order>:<ack>:<status>:<code>:<cid>:<sha256 hex>:<signature>`
-# (etny_session.py _stage_output_row, etny_session.js stageOutputRow): at
-# most 356 bytes, the seq and the
-# ack below 256 (MAX_SESSION_MESSAGES of the trustedzones), the status at
-# most `error`, the code two digits (the securelocks' task codes and the
-# trustedzones' notices 50 to 54).
-SESSION_OUTPUT_PROOF_MAX_BYTES = 512
-# session.output.<seq>.commits, the compact JSON array of the step's commit
-# names (the same functions; the trustedzones of PoX 1.0 write none): at
-# most MAX_COMMITS_PER_TASK names in an
-# order, each `session.commit.<n>.<key16>.<relay nonce>.json` of at most 119
-# characters with n below 256 and the relay nonce 78 digits, 31,233 bytes in
-# all.
-SESSION_OUTPUT_COMMITS_MAX_BYTES = 32 * 1024
 # context_test.etny, `Trusted zone status:success. Block number:<block>`
 # (integration_record.py context_test_etny, trustedzone.py.tmpl,
 # trustedzone.js.tmpl): at most 62 bytes.
@@ -3172,22 +2888,6 @@ def result_transaction(text, order_id, pox_address, chain_id):
     if signed_chain not in (0, int(chain_id)):
         return None, 'chain'
     return ResultTransaction('0x' + digits.decode('ascii'), named, '0x' + to.hex(), signed_chain, result), None
-
-
-def result_send_decision(now, order_end, deadline, gas_wait, in_window, ceiling_exceeded):
-    """What the result send does before a build: 'wait' while the order's
-    gas wait holds before its end (`order_end`, None for unknown) and, at
-    the live price, while the chain's base fee is above the operator's
-    ceiling until RESULT_SEND_GRACE_SECONDS past the deadline, 'abandon'
-    past that, 'send' otherwise; inside the own handover window always
-    'send'."""
-    if in_window:
-        return 'send'
-    if gas_wait and (order_end is None or now < order_end):
-        return 'wait'
-    if ceiling_exceeded:
-        return 'wait' if now < deadline + RESULT_SEND_GRACE_SECONDS else 'abandon'
-    return 'send'
 
 
 def retry(func, *func_args, attempts, delay=1, callback=None):
@@ -5168,17 +4868,6 @@ class Storage:
     # What add_bytes_raw passes to Kubo's add: the parameters unixfs_cid()
     # computes the CID for.
     RAW_ADD_PARAMS = {'cid-version': '1', 'raw-leaves': 'true', 'chunker': f'size-{BLOCK_SIZE}'}
-
-    @staticmethod
-    def cidv1_raw(content_bytes):
-        """CIDv1/raw/sha2-256 for `content_bytes`, computed locally.
-
-        Layout: 'b' + base32( 0x01 0x55 0x12 0x20 || sha256(content) )
-                        CIDv1  raw  sha256  32 bytes
-
-        The CID add_bytes_raw stores content of up to BLOCK_SIZE bytes under.
-        """
-        return _cid_b32(_pb_raw_cid(content_bytes))
 
     @staticmethod
     def cid_of(content_bytes):

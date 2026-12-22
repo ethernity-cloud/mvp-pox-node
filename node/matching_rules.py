@@ -126,14 +126,12 @@ def below_default_minimum(minimum_on, score, hold_on):
     return bool(hold_on) and bool(minimum_on) and int(score) < DEFAULT_MIN_SCORE
 
 
-def hold_reasons(slot_elsewhere, handover_accepted, near_ceiling, below_minimum):
+def hold_reasons(slot_elsewhere, near_ceiling, below_minimum):
     """The reasons the node holds its offer, paused (7.8, 7.19); empty when
     it announces."""
     reasons = []
     if slot_elsewhere:
         reasons.append('the task slot is taken on another network')
-    if handover_accepted:
-        reasons.append("its acceptance of a hand-over stands")
     if near_ceiling:
         reasons.append('the fee it would offer is near its fee ceiling')
     if below_minimum:

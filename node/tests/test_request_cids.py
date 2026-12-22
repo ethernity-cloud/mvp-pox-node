@@ -2,8 +2,9 @@
 text (utils.request_cids, utils.canonical_cid): the image tree, the compose
 and the challenge (metadata1, exactly six fields of which the first is v3),
 the code (metadata2 field 1) and the input (metadata3 field 1, where it is
-not empty). An order of a request that fails is closed with a refusal
-before anything is fetched (__run_order), and __fetch_image_tree and each
+not empty). An order of a request that fails is refused, its run ending in
+one line at ERROR with the refusal, before anything is fetched
+(__run_order), and __fetch_image_tree and each
 fetch of Storage refuse such a string. The
 trustedzone (metadata1 field 2) is checked against the names the network
 runs. Driven on EtnyPoXNode and Storage objects built without __init__: no
@@ -21,6 +22,7 @@ import pytest
 
 import compose_form
 import utils
+from test_order_run import RunLogger
 from utils import FILE_KIND, Storage
 
 NODE = Path(__file__).resolve().parents[1]
@@ -112,16 +114,16 @@ class Recorder:
 
 def order_node(agent, monkeypatch, tmp_path, base):
     """(node, results, storage calls): an EtnyPoXNode whose base path is
-    `base`, whose results are appended to `results` and whose storage calls
-    to the list returned."""
+    `base`, whose log lines at ERROR, the line the run of an order ends with
+    among them, are appended to `results` (test_order_run's RunLogger, as
+    (41, the line)) and whose storage calls to the list returned."""
     results, storage_calls = [], []
     node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("request-cids")
+    node.logger = RunLogger(results)
     node.cache_config = SimpleNamespace(base_path=base,
                                         process_orders_cache_filepath=tmp_path / CACHES / "process_order_data.json")
     node.process_order_data = {}
     node.storage = Recorder(storage_calls)
-    node.add_result_to_order = lambda order_id, result, **kwargs: results.append((order_id, result)) or True
     node._EtnyPoXNode__trustedzones = {TRUSTEDZONE: "dcap"}
     node._EtnyPoXNode__integration_images = [TRUSTEDZONE]
     node._EtnyPoXNode__replication_only = False
@@ -140,7 +142,7 @@ def test_an_order_whose_string_is_no_canonical_cid_is_closed_with_a_refusal_and_
     before = snapshot(tmp_path)
     node, results, storage_calls = order_node(agent, monkeypatch, tmp_path, base)
     node.process_order(41, metadata(**{field: value}))
-    assert results == [(41, f"[Warn] Order refused by the node: its {NAMES[field]} is not a CID in canonical text")]
+    assert results == [(41, f"Refusing order 41: its {NAMES[field]} is not a CID in canonical text")]
     assert storage_calls == []
     assert snapshot(tmp_path) == before
 
@@ -166,7 +168,7 @@ def test_an_order_of_another_shape_is_closed_with_a_refusal_and_nothing_is_fetch
     before = snapshot(tmp_path)
     node, results, storage_calls = order_node(agent, monkeypatch, tmp_path, base)
     node.process_order(41, metadata(**strings))
-    assert results == [(41, f"[Warn] Order refused by the node: {why}")]
+    assert results == [(41, f"Refusing order 41: {why}")]
     assert storage_calls == []
     assert snapshot(tmp_path) == before
 
@@ -194,14 +196,11 @@ def test_the_files_of_an_orders_folder(agent, monkeypatch, tmp_path):
     order_id = 41
     node.build_prerequisites_v3(f"{TRUSTEDZONE}-v3", order_id, str(base / CODE), str(base / INPUT), compose,
                                 "challenge")
-    # The order's gas ledger (gas_ledger.OrderGasLedger) persists here.
-    Path(utils.order_relay_ledger_path(node.orders_dir(), order_id)).write_text("{}")
     spooled = Path(replay.spooled_input_path(node.orders_dir(), order_id, 3))
     spooled.parent.mkdir(parents=True)
     spooled.write_bytes(b"ciphertext")
     folder = base / "orders" / str(order_id)
-    assert sorted(os.listdir(folder)) == sorted(["docker-compose.yml", f"etny-order-{order_id}", "relay.json",
-                                                 "replay"])
+    assert sorted(os.listdir(folder)) == sorted(["docker-compose.yml", f"etny-order-{order_id}", "replay"])
     assert node.order_docker_compose_file == os.path.join(str(base), "orders", str(order_id), "docker-compose.yml")
     assert not (folder / ".env").exists() and (folder / f"etny-order-{order_id}" / ".env").exists()
 

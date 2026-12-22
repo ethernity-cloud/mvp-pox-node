@@ -9,8 +9,8 @@ read again first, until fetchTrySeconds after the order's approval by the
 chain's time or the order's deadline, whichever comes first, while content
 the node refuses, a bound reached, the deadline and a fetch ended for
 another cause end it at once (the order run of test_order_run with
-stand-ins for the chain's reads); the farm step names no payout and waits for
-the rewards wallet's approval."""
+stand-ins for the chain's reads); the farm's join waits for the rewards
+wallet's approval."""
 import importlib.util
 import logging
 import time
@@ -29,7 +29,7 @@ import config
 import matching_node
 import utils
 from test_order_bucket import failed
-from test_order_run import CHALLENGE, CHALLENGE_TEXT, CODE, COMPOSE, INPUT, ORDER, TREE, Chain, order_node, run
+from test_order_run import CHALLENGE, CHALLENGE_TEXT, CODE, COMPOSE, INPUT, ORDER, REFUSED, TREE, Chain, order_node, run
 
 NODE = Path(__file__).resolve().parents[1]
 ADDRESS = Web3.to_checksum_address("0x" + "11" * 20)
@@ -225,7 +225,7 @@ def matching_fetch(agent, monkeypatch, tmp_path, tree_answers, matching=True, fe
     return node, events, results, tree_fetches, synced, waits
 
 
-NOT_FETCHED = "Error: cannot download files from IPFS"
+NOT_FETCHED = f"Order {ORDER}: its files were not fetched from IPFS"
 
 
 def test_a_tree_found_at_the_second_try_after_the_peers_are_read_again_runs_the_order(agent, monkeypatch, tmp_path):
@@ -267,9 +267,9 @@ def test_a_fetch_is_given_up_at_the_orders_deadline_where_that_is_earlier(agent,
 
 @pytest.mark.parametrize("answer, result", [
     (utils.ArchiveRefused(TREE, "the member 'x/link' of the tree is no regular file or directory"),
-     "[Warn] Order refused by the node: its image tree (metadata1 field 1) names content the node refuses"),
+     REFUSED + "its image tree (metadata1 field 1) names content the node refuses"),
     (utils.BoundReached(TREE, "its image tree (metadata1 field 1) holds more than 2147483648 bytes"),
-     "[Warn] Order refused by the node: its image tree (metadata1 field 1) holds more than 2147483648 bytes"),
+     REFUSED + "its image tree (metadata1 field 1) holds more than 2147483648 bytes"),
     (utils.DeadlinePassed(f"the fetch of {TREE}: the deadline passed"),
      failed("the enclave environment did not start within 900 s")),
     ('ended', NOT_FETCHED)],
@@ -355,9 +355,3 @@ def test_a_node_without_a_wallet_joins_on_its_own_key(agent, monkeypatch, tmp_pa
                            refuse=False)
     node._EtnyPoXNode__join_farm_if_invited()
     assert sent == ["joinFarm"]
-
-
-def test_the_farm_step_names_no_payout_on_a_matching_network(agent, monkeypatch, tmp_path):
-    node, sent = farm_node(agent, monkeypatch, tmp_path, StubMatching(), ADDRESS, refuse=False)
-    node._EtnyPoXNode__set_farm_payout()
-    assert sent == []

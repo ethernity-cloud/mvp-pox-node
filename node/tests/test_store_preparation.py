@@ -88,7 +88,7 @@ def test_a_preparation_that_does_not_answer_ok_holds_back_its_trustedzone_and_lo
     for _ in range(2):
         node, events, results = bucket_node(agent, monkeypatch, tmp_path / str(_), client)
         run(node)
-        assert results == [(ORDER, NOT_PREPARED.format("the clean-up of the integration bucket"))]
+        assert results[-1] == (ORDER, NOT_PREPARED.format("the clean-up of the integration bucket"))
     assert list(agent._buckets_unprepared) == [INTEGRATION]
     assert len(held_lines(caplog)) == 1
     assert node._EtnyPoXNode__store_holds_back(TRUSTEDZONE) is True
@@ -331,7 +331,8 @@ def test_a_preparation_step_the_store_did_not_take_is_logged_as_such_and_holds_i
         "the object store did not take a request up to the deadline (NewConnectionError)")
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
     run(node)
-    assert results == [(ORDER, "v3:Task execution failed, the enclave environment did not start within 900 s:[WARN]")]
+    assert results[-1] == (ORDER, f"Order {ORDER}: Task execution failed, the enclave environment did not start "
+                                  f"within 900 s")
     lines = [r.getMessage() for r in caplog.records]
     assert [line for line in lines if "did not take the requests of the clean-up of the order's bucket" in line]
     assert not [line for line in lines if "did not answer Ok" in line]

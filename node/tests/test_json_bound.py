@@ -1,9 +1,7 @@
 """The reader json_bound (loads, load_answer, JSON_MAX_DEPTH) and each parse
 that goes through it:
 scone_image._manifest (an image tree's manifest), utils.
-ListCacheWithTimestamp (the pin cache's file), etny-node.py
-__session_staged_outputs (a session output's commits object),
-gas_ledger.parse_authorization (a staged authorization),
+ListCacheWithTimestamp (the pin cache's file),
 capability.parse_capability_time_etny (a capability's time statements),
 cas_resolver._fetch_identity (a CAS's answer) and utils.get_node_geo
 (ipinfo.io's answer). A text whose arrays and objects nest deeper than
@@ -16,8 +14,7 @@ really; the suite opens no connection).
 Each test runs under a recursion limit of 100,000, the limit of the
 agent's process: each caller's input at the bound is read, one level
 deeper is refused with the refusal the caller gives a text that is no JSON,
-and 100,000 levels deep are refused the same way (a session output's
-commits as deep as its object's bound lets), before the parser runs.
+and 100,000 levels deep are refused the same way, before the parser runs.
 
 The scan's own tests read 1 MiB texts of escaped backslashes, escaped
 quotes, quotes and empty arrays: the memory loads takes beyond the text,
@@ -28,7 +25,6 @@ below a bound with its margin; a fuzz of 100,000 texts with a fixed seed
 reaches no RecursionError under a recursion limit three levels above what
 32 levels need, once the scan lets a text through."""
 import base64
-import importlib.util
 import io
 import json
 import logging
@@ -39,28 +35,21 @@ import time
 import tracemalloc
 import urllib.parse
 import urllib.request
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import capability
 import cas_resolver
-import gas_ledger
 import json_bound
 import scone_image
 import utils
 from json_bound import JSON_MAX_DEPTH, NestedTooDeep, loads
 from scone_image import NotAnEnclaveImage
-from test_bucket_object_bounds import bucket_reader
 from test_cas_resolver_recheck import ADDRESS, CERT, MRENCLAVE, SELECTION, _identity
-from test_order_bucket import BUCKET
-from test_order_object_pins import output
-from test_order_run import ORDER
 from test_scone_image import BASE, Tree, run
 from utils import ListCacheWithTimestamp
 
-NODE = Path(__file__).resolve().parents[1]
 DEPTHS = pytest.mark.parametrize("depth", [JSON_MAX_DEPTH, JSON_MAX_DEPTH + 1, 100_000],
                                  ids=["at the bound", "one level deeper", "100,000 levels"])
 V1 = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
@@ -101,16 +90,6 @@ def in_object(depth, **fields):
 
 def read_whole(depth):
     return depth <= JSON_MAX_DEPTH
-
-
-@pytest.fixture(scope="module")
-def agent():
-    """etny-node.py as a module, loaded from its path (its name is no
-    identifier); its entry point runs under __main__ alone."""
-    spec = importlib.util.spec_from_file_location("etny_node", NODE / "etny-node.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 def test_the_bound_is_at_most_512():
@@ -289,39 +268,6 @@ def test_a_pin_cache_file_nested_deeper_than_the_bound_is_set_aside(tmp_path, de
         assert cache.get_values == [V1] and unreadable == []
     else:
         assert cache.get_values == [] and len(unreadable) == 1
-
-
-COMMIT_NAME = '"session.commit.0.json"'
-
-
-# The commits object is read up to SESSION_OUTPUT_COMMITS_MAX_BYTES, which
-# holds at most 16,372 levels around one name: one deeper text is not read
-# whole, and no parse is made of it.
-@pytest.mark.parametrize("depth", [JSON_MAX_DEPTH, JSON_MAX_DEPTH + 1,
-                                   (utils.SESSION_OUTPUT_COMMITS_MAX_BYTES - len(COMMIT_NAME)) // 2],
-                         ids=["at the bound", "one level deeper", "as deep as the object's bound lets"])
-def test_a_session_outputs_commits_nested_deeper_than_the_bound_name_no_commit(agent, tmp_path, depth):
-    objects = output(0, b"an output")
-    objects["session.output.0.commits"] = nested(depth, COMMIT_NAME).encode()
-    assert len(objects["session.output.0.commits"]) <= utils.SESSION_OUTPUT_COMMITS_MAX_BYTES
-    node, client, pins = bucket_reader(agent, objects, tmp_path)
-    staged = node._EtnyPoXNode__session_staged_outputs(BUCKET, ORDER, {"proof_next": 0})
-    assert len(staged) == 1
-    assert (staged[0][3] != []) == read_whole(depth)
-
-
-AUTHORIZATION = {"enclave": "0x" + "ab" * 20, "keyHash": "0x" + "cd" * 32, "cid": V1, "expectedVersion": 1,
-                 "relayNonce": 2, "nonce": 3, "signature": "0x" + "ef" * 65}
-
-
-@DEPTHS
-def test_a_staged_authorization_nested_deeper_than_the_bound_is_malformed(depth):
-    raw = in_object(depth, **AUTHORIZATION).encode()
-    if read_whole(depth):
-        assert gas_ledger.parse_authorization(raw)[0] == AUTHORIZATION["enclave"]
-    else:
-        with pytest.raises(ValueError):
-            gas_ledger.parse_authorization(raw)
 
 
 @DEPTHS

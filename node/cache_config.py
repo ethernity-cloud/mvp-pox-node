@@ -53,20 +53,9 @@ class CacheConfig:
         # The bench record of this network's memory probe
         # (bench_record.BenchStore).
         self.bench_filepath = base_path / 'bench.json'
-        # The idle tick's state kept across process starts, {name: value}
-        # (utils.read_cursor, utils.write_cursor): the block cursor of the
-        # broker's log scan and the broker's pending and refused acceptances
-        # and started reservations.
-        self.broker_cursor_filepath = base_path / 'broker_cursor.json'
         # The gas this node's matching transactions used
         # (gas_profile.GasProfile).
         self.gas_profile_filepath = base_path / 'gas_profile.json'
-        # The --handover command's request and the running agent's answer
-        # (broker.handover_request_path).
-        self.handover_request_filepath = base_path / 'handover.json'
-        # The handover this node accepted, until the successor is placed
-        # ({orderId, reservation}).
-        self.accepted_handover_filepath = base_path / 'accepted.json'
         # The farm invitation a broker refused (broker.farm_refusal_path).
         self.farm_refusal_filepath = base_path / 'farm.json'
 

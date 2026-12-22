@@ -29,9 +29,9 @@ ORDER_FETCH_SECONDS = 3600
 # refused. 2 GiB, a chosen value. No setting changes it.
 ORDER_TREE_MAX_BYTES = 2_147_483_648
 # The most bytes of a PoX 2.0 order's code and input together, and of each
-# of its result.txt, state objects and session inputs and outputs
-# (etny-node.py __order_limits, __object_bound). 100 MiB, a chosen value. No
-# setting changes it.
+# of its result.txt and its predecessor's inputs (etny-node.py
+# __order_limits, __object_bound). 100 MiB, a chosen value. No setting
+# changes it.
 ORDER_DATA_MAX_BYTES = 104_857_600
 # The longest benchmark run (t1 - t0) a capability record may carry: the
 # validators cancel a request above it (ethernity-cas capability.rs
@@ -73,23 +73,6 @@ RATE_TOLERANCE_PERCENT = 10
 # The weight of a status-1 receipt in the gas profile's moving average.
 GAS_PROFILE_ALPHA = Fraction(1, 4)
 
-# From this many relayable items of one kind at a tick they go as one batch.
-RELAY_BATCH_MIN = 2
-# The most commits relayed for one order (the trustedzone's ledger cap).
-ESR_LEDGER_CAP = 256
-# How long past the order's deadline a result held by the gas price is still
-# sent.
-RESULT_SEND_GRACE_SECONDS = 3600
 # How many blocks a read is kept below the head, for the RPC's lagging
 # replicas.
 RPC_REPLICA_LAG_BLOCKS = 8
-# How long, and over how many ticks, the historical state objects of a fence
-# are staged.
-FENCE_STAGE_SECONDS = 120
-FENCE_STAGE_TICKS = 24
-# The reserved commitment's window, in multiples of the broker's commitMinSeconds.
-COMMIT_WINDOW_FACTOR = 2
-# How many broker transactions an idle tick sends.
-BROKER_TX_PER_TICK = 1
-# How long the --handover command waits for the running agent's answer.
-HANDOVER_REQUEST_TIMEOUT_SECONDS = 120

@@ -1,18 +1,12 @@
 """The steps of an order that take what is left of its deadline beside its
 fetches, its store calls and its chain reads (etny-node.py
-__write_order_compose, build_prerequisites_v3, __open_order_ledger,
-__read_order_terms, __begin_order_handover, __retest_requirement,
+__write_order_compose, build_prerequisites_v3, __retest_requirement,
 __run_integration_test_if_due, __run_integration_test,
 __admit_capability_record):
 
 - the CAS resolution of an order's compose ends by the preparation's
   deadline (utils.read_within): where it passes, utils.DeadlinePassed is
   raised, no compose is written and the .env is not uploaded;
-- the reads that open the order's gas ledger (orderTerms, the pricing's
-  params) and its handover state (orderReservation) end by the start's
-  deadline: one it ends is taken as one that failed (no gas wait holds the
-  order's relays; the order is a spot order) and the start that follows
-  closes the order;
 - the backstop's re-run of an integration test ends by the order's fetch
   deadline: the registry's read, the registry image's pull, the fetches, the
   start, the enclave wait and the reads of the test's objects take what is
@@ -91,75 +85,6 @@ def test_the_preparation_of_an_orders_bucket_ends_at_its_deadline_in_the_cas_res
     assert time.monotonic() - begun < SHORT + MARGIN
     assert ("fput_object", BUCKET, "payload.etny") in client.calls
     assert ("fput_object", BUCKET, ".env") not in client.calls
-
-
-def ledger_node(agent, tmp_path, etny=None, pricing=None, broker=None):
-    """An EtnyPoXNode of a PoX 2.0 network whose PoX, pricing and broker
-    are the stand-ins given."""
-    node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("deadline-steps")
-    node.cache_config = SimpleNamespace(base_path=tmp_path)
-    node._EtnyPoXNode__network = "bloxberg_testnet_pox20"
-    node._EtnyPoXNode__etny = etny
-    node._EtnyPoXNode__pricing = pricing
-    node._EtnyPoXNode__broker = broker
-    return node
-
-
-def contract(**functions):
-    """A contract stand-in whose caller() answers `functions`."""
-    return SimpleNamespace(caller=lambda: SimpleNamespace(**functions))
-
-
-def test_the_order_terms_read_ends_by_the_deadline_and_no_gas_wait_holds(
-        agent, tmp_path, caplog, unanswered):
-    call, _ = unanswered
-    node = ledger_node(agent, tmp_path, etny=contract(orderTerms=call), pricing=contract(params=call))
-    begun = time.monotonic()
-    with caplog.at_level(logging.WARNING, logger="deadline-steps"):
-        ledger = node._EtnyPoXNode__open_order_ledger(ORDER, None, begun + SHORT)
-    assert time.monotonic() - begun < SHORT + MARGIN
-    assert ledger.terms is None and ledger.params is None
-    assert f"Order {ORDER}: orderTerms not read (the read of the order's terms: the deadline passed)" in [
-        record.getMessage() for record in caplog.records]
-
-
-def test_the_pricing_params_read_ends_by_the_deadline(agent, monkeypatch, tmp_path, caplog, unanswered):
-    call, _ = unanswered
-    terms = object()
-    monkeypatch.setattr(agent.gas_ledger, "order_terms", lambda answer: terms)
-    monkeypatch.setattr(agent.gas_ledger, "OrderGasLedger", lambda order_id, terms, params, path, order_end:
-                        SimpleNamespace(terms=terms, params=params))
-    node = ledger_node(agent, tmp_path, etny=contract(orderTerms=lambda order_id: "answered"),
-                       pricing=contract(params=call))
-    begun = time.monotonic()
-    with caplog.at_level(logging.WARNING, logger="deadline-steps"):
-        ledger = node._EtnyPoXNode__open_order_ledger(ORDER, None, begun + SHORT)
-    assert time.monotonic() - begun < SHORT + MARGIN
-    assert ledger.terms is terms and ledger.params is None
-    assert any("pricing params not read (the read of the pricing's params: the deadline passed)" in record.getMessage()
-               for record in caplog.records)
-
-
-def test_the_reservation_read_ends_by_the_deadline_and_the_order_is_a_spot_order(agent, tmp_path, unanswered):
-    call, _ = unanswered
-    node = ledger_node(agent, tmp_path, broker=contract(orderReservation=call))
-    begun = time.monotonic()
-    node._EtnyPoXNode__begin_order_handover(ORDER, begun + SHORT)
-    assert time.monotonic() - begun < SHORT + MARGIN
-    state = node._EtnyPoXNode__order_handover
-    assert state["reserved"] is False and state["reservation"] is None
-
-
-def test_an_order_opens_its_ledger_and_its_handover_with_its_start_deadline(agent, monkeypatch, tmp_path):
-    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
-    given = []
-    node._EtnyPoXNode__open_order_ledger = lambda order_id, order_end, deadline: given.append(("ledger", deadline))
-    node._EtnyPoXNode__begin_order_handover = lambda order_id, deadline: given.append(("handover", deadline))
-    run(node)
-    # On this PoX 2.0 network the start's deadline is the fetches' one.
-    fetch_deadline = node.storage.fetch_bounds[0][1]
-    assert given == [("ledger", fetch_deadline), ("handover", fetch_deadline)]
 
 
 def test_the_backstops_retest_takes_the_orders_fetch_deadline(agent, monkeypatch, tmp_path):
@@ -255,7 +180,10 @@ def test_the_registry_image_pull_of_a_retest_takes_what_is_left(agent, monkeypat
 def test_the_seat_read_of_a_retests_record_ends_by_the_orders_deadline(agent, monkeypatch, tmp_path, caplog,
                                                                        unanswered):
     call, _ = unanswered
-    node = ledger_node(agent, tmp_path)
+    node = object.__new__(agent.EtnyPoXNode)
+    node.logger = logging.getLogger("deadline-steps")
+    node.cache_config = SimpleNamespace(base_path=tmp_path)
+    node._EtnyPoXNode__network = "bloxberg_testnet_pox20"
     node._EtnyPoXNode__trustedzones = {IMAGE: "dcap"}
     node._EtnyPoXNode__address = "0x" + "11" * 20
     node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", chain_id=8995,

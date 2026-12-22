@@ -1,8 +1,8 @@
 """The roads into the pin cache hand Kubo, and the cache, a string only as a
 CID in canonical text, and the cleanup (__clear_ipfs_cache) removes only
 what the cache names after Kubo took its unpin: the replication of DO
-request inputs, protocol results, session rows, reservation templates and
-ESR state, and of the latest CAS session bodies, pins and records a token
+request inputs, protocol results, session rows and ESR state, and of the
+latest CAS session bodies, pins and records a token
 only where it passes canonical_cid; a pin asked of a Storage
 with no IPFS connection is not
 recorded; an entry whose unpin made no call keeps its files and its entry
@@ -160,15 +160,6 @@ class Chain:
         return "etny-so", f"v1:0:0:0:ok:0:{self.token}:{SHA}:0xsig"
 
 
-def broker_of(token):
-    """A reservation broker of one reservation, running, whose template
-    names `token` in its three metadata strings."""
-    caller = SimpleNamespace(reservationCount=lambda: 1, reservationOf=lambda rid: {"end": int(time.time()) + DAY},
-                             templateOf=lambda rid: {"metadata1": f"v3:{token}", "metadata2": f"v3:{token}",
-                                                     "metadata3": f"v3:{token}"})
-    return SimpleNamespace(caller=lambda: caller)
-
-
 def cas_session_registry_of(token):
     """(SessionRegistry, w3): one session registered, whose latest body is
     `token`."""
@@ -215,14 +206,13 @@ def node_on(agent, monkeypatch, tmp_path, base, chain, connected=True, kubo=None
     """(node, kubo): an EtnyPoXNode of network bloxberg_testnet on the base
     path `base` and the PoX `chain`, its Storage on the stand-in `kubo`, its
     pin cache and esr_progress under tmp_path/CACHES; no trustedzone to keep,
-    no ESR, broker or SessionRegistry unless a road sets one; the disk free."""
+    no ESR or SessionRegistry unless a road sets one; the disk free."""
     kubo = kubo or Kubo()
     cache = ListCacheWithTimestamp(10_000, tmp_path / CACHES / "ipfs_cache.txt", LOGGER)
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = LOGGER
     node._EtnyPoXNode__etny = chain
     node._EtnyPoXNode__esr = None
-    node._EtnyPoXNode__broker = None
     node._EtnyPoXNode__cas_session_registry = None
     node._EtnyPoXNode__cas_sessreg_last_block = 0
     node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", rpc_delay=0, logs_chunk_blocks=1000)
@@ -257,9 +247,6 @@ def replicate(node, road, token):
         node._EtnyPoXNode__replicate_protocol_results()
     elif road == "session object":
         node._EtnyPoXNode__replicate_session_rows()
-    elif road == "reservation template":
-        node._EtnyPoXNode__broker = broker_of(token)
-        node._EtnyPoXNode__replicate_reservation_templates()
     elif road == "CAS session body":
         node._EtnyPoXNode__cas_session_registry, node._EtnyPoXNode__w3 = cas_session_registry_of(token)
         node._EtnyPoXNode__replicate_cas_session_registry()
@@ -269,7 +256,7 @@ def replicate(node, road, token):
         node._EtnyPoXNode__esr = None
 
 
-ROADS = ["DO input", "protocol result", "session object", "reservation template", "CAS session body", "ESR state"]
+ROADS = ["DO input", "protocol result", "session object", "CAS session body", "ESR state"]
 # The roads that record what they pin in the pin cache: every one.
 RECORDING = ROADS
 

@@ -453,19 +453,3 @@ class SwiftStreamService:
                 return self.is_object_in_bucket(bucket_name, object_name)
             else:
                 return False, err
-
-
-    @one_call
-    def list_object_names(self, bucket_name: str) -> list:
-        """Object names in a bucket, or [] on failure."""
-        try:
-            return [obj.object_name for obj in self.client.list_objects(bucket_name)]
-        except S3Error as err:
-            if self.restart_etny_swift_stream_and_reconnect():
-                try:
-                    return [obj.object_name for obj in self.client.list_objects(bucket_name)]
-                except S3Error:
-                    return []
-            return []
-        except Exception:
-            return []

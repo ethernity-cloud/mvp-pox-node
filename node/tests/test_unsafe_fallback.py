@@ -357,7 +357,6 @@ def bare(agent, network, replication_only=False):
     node._EtnyPoXNode__trustedzones = config.trustedzone_requirements(network.trustedzone_images)
     node._EtnyPoXNode__integration_images = config.integration_test_images(network)
     node._EtnyPoXNode__unsafe_only_stop_logged = False
-    node._EtnyPoXNode__handover_drain = False
     return node
 
 

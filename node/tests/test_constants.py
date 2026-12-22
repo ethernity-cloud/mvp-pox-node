@@ -15,15 +15,7 @@ def test_the_phase_e_values():
     assert constants.CU_MAX_GFLOPS == 6400
     assert constants.CU_VERSION_MIN == 4
     assert constants.GAS_PROFILE_ALPHA == Fraction(1, 4)
-    assert constants.RELAY_BATCH_MIN == 2
-    assert constants.ESR_LEDGER_CAP == 256
-    assert constants.RESULT_SEND_GRACE_SECONDS == 3600
     assert constants.RPC_REPLICA_LAG_BLOCKS == 8
-    assert constants.FENCE_STAGE_SECONDS == 120
-    assert constants.FENCE_STAGE_TICKS == 24
-    assert constants.COMMIT_WINDOW_FACTOR == 2
-    assert constants.BROKER_TX_PER_TICK == 1
-    assert constants.HANDOVER_REQUEST_TIMEOUT_SECONDS == 120
 
 
 def test_the_existing_values_keep_their_places():

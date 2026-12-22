@@ -542,16 +542,15 @@ def test_a_changed_tip_is_announced_again(tmp_path):
 
 def test_the_hold_below_the_runners_default_minimum(tmp_path):
     chain, node = beat_node(tmp_path, score=4999, minimum=True)
-    assert node.hold_reasons(False, False, 0, 0, 80) == ["its score is below the runner's default minimum"]
+    assert node.hold_reasons(False, 0, 0, 80) == ["its score is below the runner's default minimum"]
     chain.score = 5000
-    assert node.hold_reasons(False, False, 0, 0, 80) == []
+    assert node.hold_reasons(False, 0, 0, 80) == []
     off = node_on(chain, tmp_path, SETTINGS._replace(minimum_score_hold=False))
     chain.score = 0
-    assert off.hold_reasons(False, False, 0, 0, 80) == []
+    assert off.hold_reasons(False, 0, 0, 80) == []
     chain.score = 5000
-    assert node.hold_reasons(False, False, 80, 100, 80) == ['the fee it would offer is near its fee ceiling']
-    assert node.hold_reasons(True, True, 0, 0, 80) == ['the task slot is taken on another network',
-                                                        'its acceptance of a hand-over stands']
+    assert node.hold_reasons(False, 80, 100, 80) == ['the fee it would offer is near its fee ceiling']
+    assert node.hold_reasons(True, 0, 0, 80) == ['the task slot is taken on another network']
 
 
 # ------------------------------------------------------------- claims

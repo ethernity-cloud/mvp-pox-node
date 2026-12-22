@@ -4,11 +4,9 @@ read_within, FetchLimit, BoundReached, _closing_reads, unpack_archive,
 Storage.download_many; swift_stream_service.SwiftStreamService.within and
 _StorePool).
 
-Time: on a PoX 2.0 network one deadline of ORDER_START_SECONDS counts from
-the order's begin and bounds every step up to the enclaves' start; on any
-other network the fetches end ORDER_FETCH_SECONDS from the order's begin
-and the start's deadline counts ORDER_START_SECONDS from the end of the
-fetches. A step the deadline ends closes the order then: a fetch, a call of
+Time: one deadline of ORDER_START_SECONDS counts from the order's begin and
+bounds every step up to the enclaves' start. A step the deadline ends ends
+the run then: a fetch, a call of
 the object store, the registry image's pull. A get whose body keeps
 arriving, and one whose read waits on its socket, end at the deadline.
 Bytes: every get of an order has a bound counted on the bytes it writes, the
@@ -36,8 +34,8 @@ import swift_stream_service
 import utils
 from tar_answers import CID, LOGGER, Response, answering_storage, archive, place
 from test_order_bucket import BUCKET, Client, bucket_node, failed
-from test_order_run import (CHALLENGE, CODE, COMPOSE, INPUT, ORDER, TREE, CHALLENGE_TEXT, EnvironmentStarted, agent,
-                            order_node, run)
+from test_order_run import (CHALLENGE, CODE, COMPOSE, INPUT, ORDER, REFUSED, TREE, CHALLENGE_TEXT, EnvironmentStarted,
+                            agent, order_node, run)
 
 STARTED_LATE = "the enclave environment did not start within 900 s"
 # The largest size a ustar header states, 8 GiB less one byte: a root's
@@ -400,15 +398,14 @@ def test_a_get_that_reaches_its_bound_refuses_the_order_naming_the_object_and_th
 
     node.storage.download_many = bounded
     run(node)
-    assert results == [(ORDER, "[Warn] Order refused by the node: its compose (metadata1 field 3) holds more than "
-                               "16385 bytes")]
+    assert results == [(ORDER, REFUSED + "its compose (metadata1 field 3) holds more than 16385 bytes")]
     assert not [event for event in events if event[0] in ("object store up", "delete_bucket", "start")]
 
 
 def test_a_deadline_that_passes_during_a_call_of_the_object_store_closes_the_order_then(agent, monkeypatch, tmp_path):
     """The removal of the earlier order's payload.etny takes the clock past
     the deadline: no further call of the store is made, no enclave starts,
-    the order closes as one whose environment did not start, and the bucket
+    the run ends as one whose environment did not start, and the bucket
     is held back for the clean-up the deadline ended."""
     monkeypatch.setattr(agent, "_buckets_unprepared", {})
     client = Client({BUCKET: {"payload.etny": b"p", "result.txt": b"r", "transaction.txt": b"t"}})
@@ -416,7 +413,7 @@ def test_a_deadline_that_passes_during_a_call_of_the_object_store_closes_the_ord
     clock = clock_at(monkeypatch, 10_000.0)
     client.after[("remove_object", "payload.etny")] = lambda: clock.__setitem__(0, clock[0] + 1000)
     run(node)
-    assert results == [(ORDER, failed(STARTED_LATE))]
+    assert results[-1] == (ORDER, failed(STARTED_LATE))
     assert client.calls[-1] == ("remove_object", BUCKET, "payload.etny")
     assert [event for event in events if event[0] == "start"] == []
     assert agent._buckets_unprepared[BUCKET][0] == "the clean-up of the order's bucket was ended at the deadline"
@@ -485,7 +482,7 @@ def test_held_registry_image_pulls_for_the_seconds_it_is_given(agent, monkeypatc
 
 def test_the_fetches_and_the_start_take_the_orders_one_deadline(agent, monkeypatch, tmp_path):
     """The fetch of the code and the input takes 3,000 s of the clock: the
-    order's one deadline has passed by then and the order closes."""
+    order's one deadline has passed by then and the run ends."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     clock = clock_at(monkeypatch, 7_000.0)
     fetched = node.storage.download_many
@@ -503,7 +500,6 @@ def test_the_fetches_and_the_start_take_the_orders_one_deadline(agent, monkeypat
 
     node.storage.download_many = slow_artefacts
     node._EtnyPoXNode__start_enclave_environment = start
-    node._EtnyPoXNode__dprequest = 7
     run(node)
     deadlines = {deadline for cids, deadline, limit in node.storage.fetch_bounds}
     assert deadlines == {7_000.0 + agent.ORDER_START_SECONDS}

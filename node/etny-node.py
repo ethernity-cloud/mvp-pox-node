@@ -23,24 +23,22 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, revert_reason, wallet_covers, insufficient_funds, transaction_known, transaction_refused, nonce_held, block_ranges, retry, pinned_within, FetchDeferrals, staging_plan, remaining_order_seconds, order_placed_at, ORDER_GRACE_SECONDS, session_wallet_attestation, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, GetTimedOut, refused_content, remove_other_entry, stored_as_cid, hold_collection, FILE_KIND, DIRECTORY_KIND, unixfs_file_cid, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, has_standing_dp_request, read_cursor, write_cursor, settlement_line, settlement_reward_wei, order_window, order_relay_ledger_path, ledger_rebuild, result_fields, result_send_decision, SESSION_WALLET_KEY, SESSION_OUTPUT_KEY, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, AUTHORIZATION_OBJECT_MAX_BYTES, ESR_LEDGER_OBJECT_MAX_BYTES, STATE_CID_OBJECT_MAX_BYTES, SESSION_WALLET_PROOF_MAX_BYTES, SESSION_OUTPUT_PROOF_MAX_BYTES, SESSION_OUTPUT_COMMITS_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, uint256_of, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
-from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside, raw_file_cid
+from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, revert_reason, wallet_covers, transaction_known, transaction_refused, nonce_held, block_ranges, retry, pinned_within, order_placed_at, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, remove_other_entry, stored_as_cid, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, order_window, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
+from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside
 import scone_image
 import compose_form
-import json_bound
 import pox20
 import capability
 import bench_record
 import epc_claim
 import probe_run
 import gas_profile
-import gas_ledger
 import broker
 import replay
 import matching_node
 import matching_rules
 import offer_shape
-from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, RPC_REPLICA_LAG_BLOCKS, RELAY_BATCH_MIN, ESR_LEDGER_CAP, RESULT_SEND_GRACE_SECONDS, FENCE_STAGE_SECONDS, FENCE_STAGE_TICKS, HANDOVER_REQUEST_TIMEOUT_SECONDS, CU_VERSION_MIN
+from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN
 from models import *
 from error_messages import errorMessages
 from swift_stream_service import SwiftStreamService, object_store_up, OBJECT_STORE_UP_SECONDS, StoreNotReached
@@ -101,10 +99,9 @@ platform_test_images = {}
 unsafe_only_decided = threading.Event()
 unsafe_only_decision_lock = threading.Lock()
 # Held by each fetch and spool of a predecessor's input
-# (EtnyPoXNode.__fetch_predecessor_input). A successor order's spool thread
-# (__spool_pending_inputs) and its replay staging thread
-# (__stage_replay_blobs) both spool inputs of its predecessor, the same seq
-# among them, at the same time.
+# (EtnyPoXNode.__fetch_predecessor_input) over the steps that touch the
+# spool's directory, so that two threads that spool one seq of one order
+# stand one at a time there.
 predecessor_spool_lock = threading.Lock()
 # The folder an order's files live in, under the network's base path
 # (EtnyPoXNode.orders_dir): its placement record (utils.order_placed_at) and
@@ -234,46 +231,26 @@ REGISTRY_ID_FILE = os.path.join(str(config.base_path), 'registry-image.id')
 # The most characters of a request's text the agent quotes into a result or
 # a log line.
 REQUEST_TEXT_QUOTED_MAX = 64
-# How often, at most, a wallet that cannot pay its transactions is logged
-# (__await_funding, __session_broadcast_row), and a result held by the
-# operator's fee ceiling.
+# How often, at most, a wallet that cannot pay a transaction is logged
+# (__await_funding).
 WALLET_GAS_LOG_SECONDS = 600
-# How often the wallet's balance is read while an order's result waits for
-# the wallet to be funded (__await_funding).
+# How often the wallet's balance is read while a transaction waits for the
+# wallet to be funded (__await_funding).
 RESULT_FUNDING_RETRY_SECONDS = 30
-# The most sends of one order's result that fail, a transaction mined with a
-# status other than 1 among them, and the wait after each
-# (add_result_to_order).
-RESULT_SEND_ATTEMPTS = 20
-RESULT_SEND_RETRY_SECONDS = 5
-# How long the send of an order's result waits after the RPC refused it
-# because another transaction of this wallet holds its nonce
-# (utils.nonce_held), before the order's kept transactions are settled once
-# and the result is built again (add_result_to_order); and the most seconds
-# such refusals of one send of a result are waited out, counted from the
-# first of them.
-RESULT_NONCE_WAIT_SECONDS = 30
-RESULT_NONCE_HELD_SECONDS = 1800
 # How long a transaction's receipt is waited for, in seconds. web3's default
 # of 120 s is shorter than a receipt takes on the bloxberg testnet under load.
 RECEIPT_TIMEOUT_SECONDS = 600
-# How long the send of an order's rows or commits waits for its receipt
+# How long the send of a signed transaction waits for its receipt
 # (__hand_over) before the transaction is kept (gas_ledger.KeptSend) and
-# settled at the later ticks (__settle_kept); while a kept transaction's nonce
+# settled at later attempts (__settle_kept); while a kept transaction's nonce
 # is not below the wallet's count, how often at most its bytes are handed to
-# the RPC again; and how often at most it is logged while it is waited for,
-# as a session's first read of its DP request's rows that fails is, and a
-# session's rows the RPC refuses, for each label.
+# the RPC again; and how often at most it is logged while it is waited for.
 RELAY_RECEIPT_SECONDS = 180
 KEPT_SEND_SECONDS = 30
 KEPT_LOG_SECONDS = 60
 # How long the CAS selected for a task is kept for the next tasks, as long as
 # it answers and attests again before each (__resolve_cas_for_task).
 CAS_SELECTION_TTL_SECONDS = 900
-# The free disk, in GB, under which the ESR state objects an order reads are
-# not staged into its bucket (stage_esr_state_for_read); the objects are
-# kilobytes, so only a disk about to be full stops them.
-ESR_STAGING_MIN_FREE_GB = 1
 # On a matching network: how often an order's enclave wait runs the
 # heartbeat (MATCHING-DESIGN.md 7.2), and how often the idle tick runs the
 # correction list.
@@ -293,19 +270,6 @@ PROCESS_START = time.time()
 # forms, which utils.image_trees does not report).
 misnamed_image_trees_said = set()
 misnamed_image_trees_lock = threading.Lock()
-# How often the running order's handoverOf window is read at the enclave
-# wait's idle points (the trustedzones' TERMINATION_POLL_SECONDS).
-HANDOVER_POLL_SECONDS = 15
-# Set by the SIGHUP handler while a reserved order runs: the order's agent
-# announces a handover, serves the order to the window, posts the result and
-# exits (broker.signal_action 'drain'). {network: order id} of the reserved
-# orders running, read by the handler; SIGHUP with none exits at once.
-handover_signal = threading.Event()
-reserved_orders_running = {}
-# The networks whose running agent announced a handover (__announce_handover):
-# they idle for the rest of the process, through the daily restart's new
-# handles, until the operator stops it (E28).
-drained_networks = set()
 
 
 class EnclaveFailed(Exception):
@@ -736,19 +700,6 @@ class EtnyPoXNode:
         # without one, state replication is skipped.
         self.__esr = None
         self.__esr_last_block = 0
-        # When each state object no node served is fetched again for an
-        # order's staging (stage_esr_state_for_read).
-        self.__esr_fetch_deferrals = FetchDeferrals()
-        # The CIDs of the state objects whose staging their content ended in
-        # the order being run (__stage_esr_object: a get past its bound in
-        # time or in bytes, Kubo's get timed out while the daemon answered,
-        # content refused, bytes that do not give the CID), which no later
-        # staging of the order asks for; a new set for each order
-        # (__run_order). Such an object is left out of the next orders'
-        # stagings for the wait __esr_get_deferrals sets, pinned here or not,
-        # until a staging writes it.
-        self._esr_timed_out = set()
-        self.__esr_get_deferrals = FetchDeferrals()
         try:
             # Network names are lowercase at runtime ("bloxberg_testnet") and
             # the config keys uppercase, so the lookup is case-insensitive.
@@ -817,21 +768,6 @@ class EtnyPoXNode:
         self.__enclave_up = False
         # The CAS selected for this network's tasks and when (__resolve_cas_for_task).
         self.__cas_selection = None
-        # The node's standing DP request, which __supervise_hint offers;
-        # nothing sets it.
-        self.__dprequest = None
-        # The reservation broker's side (broker.py): its params() read once
-        # per handle; the running order's window state (__handover_tick); a
-        # handover announced for the running order (the process idle after
-        # the result; drained_networks keeps it past this handle) and whether
-        # SIGHUP asked for the exit after it. The HandoverRequested events
-        # whose acceptance is due later ({order id: HandoverRequested}) and
-        # the started reservations without an order since ({id: block}) are
-        # loaded from broker_cursor.json below.
-        self.__broker_params_read = None
-        self.__order_handover = None
-        self.__handover_drain = False
-        self.__handover_exit = False
         self.__order_id = 0
         # {trustedzone name: platform requirement} and the images whose
         # integration tests prove those requirements on this platform.
@@ -859,9 +795,6 @@ class EtnyPoXNode:
 
         self.cache_config = CacheConfig(network.name)
         self.__reset_caches_of_another_contract(network)
-        self.__pending_acceptances = broker.acceptances_from_record(self.__scan_cursor('pending_acceptances'))
-        self.__started_reservations = broker.started_reservations_from_record(
-            self.__scan_cursor('started_reservations'))
         # The passed integration tests and their capability records of this
         # network, kept across process starts (capability.RecordStore).
         self.__record_store = capability.RecordStore(self.cache_config.capability_filepath)
@@ -913,11 +846,6 @@ class EtnyPoXNode:
                                self.__kubo_version, self.__network)
 
         self.process_order_data = {}
-        # The running order's gas ledger (gas_ledger.OrderGasLedger), opened
-        # by process_order (__open_order_ledger) and charged by the relays.
-        self._order_ledger = None
-        # When a result held by the operator's fee ceiling was last logged.
-        self._result_ceiling_logged = 0
 
         # The platform is classified by what its integration tests show it
         # runs, not by its driver: each of this network's test images runs
@@ -937,9 +865,9 @@ class EtnyPoXNode:
             logger.info(f"The task slot is held by {get_task_running_on() or 'another network'}: this network's "
                         f"start integration tests run once it is free")
 
-        # The broker's start calls (the commitment, the farm) on a 2.0
-        # contract with a reservation broker; a replication-only handle sends
-        # nothing.
+        # The farm's join on a contract with a reservation broker
+        # (__join_farm_if_invited) and the matching; a replication-only handle
+        # sends nothing.
         if not self.__replication_only:
             self.__broker_start()
             self.__start_matching()
@@ -1271,8 +1199,7 @@ class EtnyPoXNode:
                         self.ipfs_cache.add(cid)  # keep it fresh against retention
                         continue
 
-                    # Already pinned (e.g. by serve_esr_state_pins on the
-                    # producing node): record progress and clear any attempt
+                    # Already pinned: record progress and clear any attempt
                     # bookkeeping.
                     if self.storage.is_pinned(cid):
                         self.ipfs_cache.add(cid)
@@ -1351,8 +1278,8 @@ class EtnyPoXNode:
         """Pin the result CIDs of recent protocol-contract orders.
 
         Every completed order has a result recorded on-chain by
-        _addResultToOrder in the form 'v<n>:<transaction_hex>:<result_cid>' (see
-        build_result_format_v3). The result lives on IPFS at result_cid; one
+        _addResultToOrder in the form 'v<n>:<transaction_hex>:<result_cid>'
+        (_getResultFromOrder). The result lives on IPFS at result_cid; one
         pinned only by the producing node disappears with that node, so recent
         result CIDs are replicated here.
 
@@ -1607,72 +1534,6 @@ class EtnyPoXNode:
             return kept
         except Exception as e:
             self.logger.warning(f"Session replication skipped: {e}")
-            return kept
-
-    def __replicate_reservation_templates(self):
-        """Pin the template artefacts of every reservation of this network's
-        broker for its term (PHASE-E-PLAN.md F.8, E36).
-
-        A reservation's template (templateOf) names, in its metadata1 to
-        metadata3, the artefacts of every order the broker places for it: the
-        enclave images and compose, the payload, the challenge and the
-        session request; the holder lodges them once, under the first placed
-        request, and every later order of the term reads them from the
-        network. The round reads the reservations added since the last one
-        (reservationCount, from the 'next_id' kept in esr_progress
-        'reservation_templates', with each one's end), pins the current
-        template's CIDs of every reservation whose term runs
-        (broker.template_pins_due, which reads the end of a reservation
-        again once the recorded one has passed, the term being extended by
-        its lost seconds) and drops an ended one from the record; its
-        artefacts then age out through the retention sweep. Nothing on a
-        network without a broker. Returns the CIDs it kept. Never raises.
-        """
-        kept = set()
-        if self.__broker is None:
-            return kept
-        try:
-            state = self.esr_progress.get('reservation_templates') or {}
-            ends = {int(rid): int(end) for rid, end in (state.get('ends') or {}).items()}
-            next_id = int(state.get('next_id') or 0)
-            count = int(self.__broker.caller().reservationCount())
-
-            def read_end(rid):
-                time.sleep(self.__network_config.rpc_delay / 1000)
-                return broker.reservation_end(self.__broker.caller().reservationOf(rid))
-
-            for rid in range(next_id, count):
-                ends[rid] = read_end(rid)
-            live, ended = broker.template_pins_due(ends, time.time(), read_end)
-            for rid in ended:
-                ends.pop(rid, None)
-            for rid in live:
-                free_gb = HardwareInfoProvider.get_free_storage()
-                if free_gb < config.esr_min_free_storage_gb:
-                    self.logger.warning(
-                        f"Free storage {free_gb}GB below ESR_MIN_FREE_STORAGE_GB; "
-                        f"stopping reservation template replication for this round")
-                    break
-                try:
-                    time.sleep(self.__network_config.rpc_delay / 1000)
-                    cids = broker.template_cids(self.__broker.caller().templateOf(rid))
-                except Exception as e:
-                    self.logger.debug(f"reservation {rid}: templateOf not read ({e})")
-                    continue
-                for cid in cids:
-                    if cid in kept:
-                        continue
-                    try:
-                        if self.__repl_pin(cid, "reservation template"):
-                            kept.add(cid)
-                    except Exception as e:
-                        self.logger.debug(f"Could not pin reservation {rid} template object {cid}: {e}")
-            self.esr_progress.add('reservation_templates',
-                                  {'next_id': count, 'ends': {str(rid): end for rid, end in ends.items()}})
-            self.__repl_log_kept(kept, "reservation template")
-            return kept
-        except Exception as e:
-            self.logger.warning(f"Reservation template replication skipped: {e}")
             return kept
 
     def __replicate_cas_session_registry(self):
@@ -2276,7 +2137,6 @@ class EtnyPoXNode:
                         self.__replicate_protocol_results()
                         self.__replicate_do_request_inputs()
                         self.__replicate_session_rows()
-                        self.__replicate_reservation_templates()
                         self.__replicate_cas_session_registry()
                         self.__replicate_registered_images()
                         # A replication-only process has no order loop, so
@@ -2745,21 +2605,10 @@ class EtnyPoXNode:
 
     # ------------------------------------------------------------ the broker
 
-    def __broker_params(self):
-        """broker.BrokerParams of the reservation broker's params(), read
-        once per handle; None without a broker."""
-        if self.__broker is None:
-            return None
-        if self.__broker_params_read is None:
-            self.__broker_params_read = broker.params_of(self.__broker.caller().params())
-        return self.__broker_params_read
-
-    def __broker_tx(self, label, fn, keeper=False):
+    def __broker_tx(self, label, fn):
         """Simulates the bound call `fn` from this node's wallet, sends it
         in the wallet's nonce sequence (get_transaction_build) and awaits
-        its receipt; the receipt. A keeper call (`keeper`: supervise,
-        superviseWith) carries its estimate plus the margin as its gas limit
-        (broker.keeper_gas_limit). A simulation that reverts raises with the
+        its receipt; the receipt. A simulation that reverts raises with the
         contract's reason (utils.revert_reason) and costs no gas; a
         reverted transaction raises too."""
         try:
@@ -2767,10 +2616,7 @@ class EtnyPoXNode:
         except exceptions.ContractLogicError as refusal:
             raise Exception(revert_reason(refusal) or str(refusal))
         time.sleep(self.__network_config.rpc_delay / 1000)
-        opts = self.get_transaction_build()
-        if keeper:
-            opts['gas'] = broker.keeper_gas_limit(fn.estimate_gas({'from': self.__address}))
-        _hash = self.send_transaction(fn.build_transaction(opts))
+        _hash = self.send_transaction(fn.build_transaction(self.get_transaction_build()))
         self.logger.info(f"TXID {_hash} pending ({label})... ")
         receipt = self.__w3.eth.wait_for_transaction_receipt(_hash, timeout=RECEIPT_TIMEOUT_SECONDS)
         if receipt.status != 1:
@@ -2779,37 +2625,15 @@ class EtnyPoXNode:
         return receipt
 
     def __broker_start(self):
-        """The broker's start calls on a 2.0 contract with a reservation
-        broker (PHASE-E-PLAN.md E27, E30): the commitment window committed or
-        extended when accept_reserved is set, the farm joined on the
-        configured invitation, the payout address pointed at the farm's
-        reward address. Each failure is logged; the idle tick extends the
-        commitment again."""
+        """The broker's start call on a contract with a reservation broker:
+        the farm joined on the configured invitation
+        (__join_farm_if_invited); a failure is logged."""
         if self.__broker is None:
             return
-        for step in (self.__extend_commitment, self.__join_farm_if_invited, self.__set_farm_payout):
-            try:
-                step()
-            except Exception as e:
-                self.logger.warning(f"Broker start: {step.__name__.replace('_EtnyPoXNode__', '')} failed ({e})")
-
-    def __extend_commitment(self):
-        """commitReserved(now + COMMIT_WINDOW_FACTOR x commitMinSeconds) when
-        this node's commitment window reaches less than commitMinSeconds
-        ahead and recommitAfter has passed (broker.commitment_extension),
-        with accept_reserved set; True when a transaction was sent."""
-        if self.__broker is None or not self.__network_config.accept_reserved:
-            return False
-        params = self.__broker_params()
-        commitment = broker.commitment_of(self.__broker.caller().commitmentOf(self.__address))
-        now = int(time.time())
-        until = broker.commitment_extension(commitment, now, params.commit_min_seconds)
-        if until is None:
-            return False
-        self.__broker_tx(f"commitReserved({until})", self.__broker.functions.commitReserved(int(until)))
-        self.logger.info(f"Reserved commitment: window extended to {until} "
-                         f"(was {commitment.until}, commitMinSeconds {params.commit_min_seconds})")
-        return True
+        try:
+            self.__join_farm_if_invited()
+        except Exception as e:
+            self.logger.warning(f"Broker start: join_farm_if_invited failed ({e})")
 
     def __join_farm_if_invited(self):
         """joinFarm once on the configured invitation (<NETWORK>_FARM_INVITE,
@@ -2852,281 +2676,6 @@ class EtnyPoXNode:
                               f"the node stays farmless until a fresh invitation is configured")
             return
         self.logger.info(f"Joined farm {farm} on {self.__network}")
-
-    def __set_farm_payout(self):
-        """setPayoutAddress(farmRewardOf(farmOf(self))) on the PoX when the
-        node's farm has a reward address and the payout address differs.
-        Nothing on a network with matching, whose PoX sets the farm's reward
-        address at the join (D89, 7.13)."""
-        if self.__broker is None or self.__matching is not None:
-            return
-        farm = str(self.__broker.caller().farmOf(self.__address))
-        if farm.lower() == broker.ZERO_ADDRESS:
-            return
-        reward = str(self.__broker.caller().farmRewardOf(farm))
-        if reward.lower() == broker.ZERO_ADDRESS:
-            return
-        if str(self.__etny.caller().payoutAddressOf(self.__address)).lower() == reward.lower():
-            return
-        self.__broker_tx(f"setPayoutAddress({reward})", self.__etny.functions.setPayoutAddress(
-            self.__w3.to_checksum_address(reward)))
-        self.logger.info(f"Payout address set to the farm's reward address {reward}")
-
-    def __accepted_handover(self):
-        """The acceptance standing in accepted.json ({orderId, reservation}),
-        None for none."""
-        try:
-            with open(self.cache_config.accepted_handover_filepath) as f:
-                record = json.load(f)
-            return record if isinstance(record, dict) and 'orderId' in record else None
-        except (OSError, ValueError):
-            return None
-
-    def __record_accepted_handover(self, order_id, reservation):
-        path = self.cache_config.accepted_handover_filepath
-        temporary = f"{path}.tmp"
-        with open(temporary, 'w') as f:
-            json.dump({'orderId': int(order_id), 'reservation': int(reservation)}, f)
-        os.replace(temporary, path)
-
-    def __forget_accepted_handover(self):
-        try:
-            os.remove(self.cache_config.accepted_handover_filepath)
-        except OSError:
-            pass
-
-    def __refresh_acceptance(self):
-        """Drops the standing acceptance once the window's successor is
-        placed or the window is gone (broker.acceptance_standing over
-        handoverOf of the announced order)."""
-        accepted = self.__accepted_handover()
-        if not accepted or self.__broker is None:
-            return
-        try:
-            window = broker.handover_of(self.__broker.caller().handoverOf(int(accepted['orderId'])))
-        except Exception as e:
-            self.logger.debug(f"handoverOf({accepted['orderId']}) not read ({e}); the acceptance stands")
-            return
-        if broker.acceptance_standing(accepted, window):
-            return
-        self.logger.info(f"The acceptance of order {accepted['orderId']}'s handover does not stand "
-                         f"({'successor placed' if window.successor_placed else 'window gone'})")
-        self.__forget_accepted_handover()
-
-    def __broker_logs(self, event_name, from_block, to_block):
-        """The broker's `event_name` logs over [from_block, to_block], read in
-        ranges of the network's logs_chunk_blocks as
-        __esr_state_committed_logs reads."""
-        out = []
-        event = getattr(self.__broker.events, event_name)()
-        for start, stop in block_ranges(from_block, to_block, self.__network_config.logs_chunk_blocks):
-            out.extend(event.get_logs(from_block=start, to_block=stop))
-        return out
-
-    def __scan_broker_events(self, sent):
-        """The idle tick's scan of the broker's logs from the 'broker_events'
-        cursor to RPC_REPLICA_LAG_BLOCKS below the head (PHASE-E-PLAN.md E31,
-        E33): a HandoverRequested whose acceptance is due now is accepted,
-        one due later kept for a later tick; an Unmatched reservation takes
-        superviseWith with this node's AVAILABLE offer at once; a
-        reservation made ACTIVE (StateChanged) with no OrderPlaced since
-        takes it past the assigned broker's grace. `sent` broker transactions
-        went out this tick already; returns the count after this scan (at
-        most BROKER_TX_PER_TICK in all). The pending acceptances and the
-        started reservations are kept in broker_cursor.json, whose
-        'broker_events' cursor passes their logs, so a process start finds
-        them."""
-        if self.__broker is None:
-            return sent
-        logger = self.logger
-        cursor = self.__scan_cursor('broker_events')
-        kept = self.__broker_memory_record()
-        try:
-            head = self.__w3.eth.block_number
-            end = head - RPC_REPLICA_LAG_BLOCKS
-            start = end if cursor is None else int(cursor)
-            if start <= end:
-                requested = self.__broker_logs('HandoverRequested', start, end)
-                unmatched = self.__broker_logs('Unmatched', start, end)
-                changed = self.__broker_logs('StateChanged', start, end)
-                placed = self.__broker_logs('OrderPlaced', start, end)
-            else:
-                requested = unmatched = changed = placed = []
-        except Exception as e:
-            logger.warning(f"The broker's log scan failed ({e}); next tick")
-            return sent
-        if start <= end:
-            self.__set_scan_cursor('broker_events', end + 1)
-        for log in placed:
-            self.__started_reservations.pop(int(log['args']['id']), None)
-        for log in changed:
-            if int(log['args']['state']) == 1:
-                self.__started_reservations[int(log['args']['id'])] = int(log['blockNumber'])
-            else:
-                self.__started_reservations.pop(int(log['args']['id']), None)
-        for log in requested:
-            try:
-                announced_at = int(self.__w3.eth.get_block(log['blockNumber']).timestamp)
-            except Exception as e:
-                logger.debug(f"HandoverRequested block {log['blockNumber']} not read ({e}); the claim runs from now")
-                announced_at = int(time.time())
-            event = broker.handover_requested(log, announced_at)
-            self.__pending_acceptances[event.order_id] = event
-        sent = self.__send_due_acceptances(sent)
-        for log in unmatched:
-            if not broker.transactions_admitted(sent):
-                break
-            reservation = int(log['args']['id'])
-            if self.__supervise_hint(reservation, 'unmatched', broker.NEVER):
-                sent += 1
-        for reservation in list(self.__started_reservations):
-            if not broker.transactions_admitted(sent):
-                break
-            try:
-                next_due = int(self.__broker.caller().nextDue(reservation))
-            except Exception as e:
-                logger.debug(f"nextDue({reservation}) not read ({e})")
-                continue
-            if self.__supervise_hint(reservation, 'started', next_due):
-                sent += 1
-        record = self.__broker_memory_record()
-        if record != kept:
-            self.__set_scan_cursor('pending_acceptances', record[0])
-            self.__set_scan_cursor('started_reservations', record[1])
-        return sent
-
-    def __broker_memory_record(self):
-        """(the pending acceptances' list, the started reservations' mapping)
-        as broker_cursor.json keeps them."""
-        return (broker.acceptances_record(self.__pending_acceptances),
-                broker.started_reservations_record(self.__started_reservations))
-
-    def __send_due_acceptances(self, sent):
-        """acceptHandover for the pending HandoverRequested events whose
-        acceptance is due now (broker.acceptance_due); a refused one is
-        recorded in the cursor file ('refused_acceptances') and never
-        retried; one no longer due is dropped. Returns the transaction count."""
-        if not self.__pending_acceptances:
-            return sent
-        logger = self.logger
-        try:
-            params = self.__broker_params()
-            commitment = broker.commitment_of(self.__broker.caller().commitmentOf(self.__address))
-            my_farm = str(self.__broker.caller().farmOf(self.__address))
-        except Exception as e:
-            logger.debug(f"The commitment or farm was not read for the acceptances ({e}); next tick")
-            return sent
-        refused = set(self.__scan_cursor('refused_acceptances') or [])
-        now = int(time.time())
-        for order_id, event in list(self.__pending_acceptances.items()):
-            if order_id in refused or self.__accepted_handover():
-                self.__pending_acceptances.pop(order_id, None)
-                continue
-            due, detail = broker.acceptance_due(event, now, self.__address, my_farm, params, commitment,
-                                                self.__network_config.farm_accept)
-            if due == 'never':
-                logger.debug(f"The handover of order {order_id} (reservation {event.id}) is not this node's to accept: {detail}")
-                self.__pending_acceptances.pop(order_id, None)
-                continue
-            if due == 'after':
-                continue
-            if not broker.transactions_admitted(sent):
-                return sent
-            self.__pending_acceptances.pop(order_id, None)
-            sent += 1
-            try:
-                self.__broker_tx(f"acceptHandover({order_id})", self.__broker.functions.acceptHandover(int(order_id)))
-            except Exception as e:
-                logger.info(f"The handover of order {order_id} (reservation {event.id}) was not accepted ({e}); not retried")
-                self.__set_scan_cursor('refused_acceptances', sorted(refused | {order_id}))
-                continue
-            self.__record_accepted_handover(order_id, event.id)
-            logger.info(f"Accepted the handover of order {order_id} (reservation {event.id}, announced by {event.dproc})")
-        return sent
-
-    def __supervise_hint(self, reservation, kind, next_due):
-        """superviseWith(reservation, own DP request) when
-        broker.supervise_decision says so for `kind` ('unmatched',
-        'started'): the standing request must be AVAILABLE and the
-        pre-flight call must answer acted; True when sent. A started
-        reservation whose hint was sent or dropped is forgotten."""
-        logger = self.logger
-        if not has_standing_dp_request(self.__dprequest):
-            return False
-        try:
-            request = DPRequest(self.__etny.caller()._getDPRequest(self.__dprequest))
-        except Exception as e:
-            logger.debug(f"DP request {self.__dprequest} not read for the supervise hint ({e})")
-            return False
-        if request.status != RequestStatus.AVAILABLE:
-            return False
-        params = self.__broker_params()
-        fn = self.__broker.functions.superviseWith(int(reservation), int(self.__dprequest))
-        decision = broker.supervise_decision(kind, next_due, params.broker_grace_seconds, int(time.time()), False, None)
-        if decision != 'send':
-            return False
-        try:
-            acted = bool(fn.call({'from': self.__address}))
-        except Exception as e:
-            logger.debug(f"superviseWith({reservation}) pre-flight failed ({e}); dropped")
-            self.__started_reservations.pop(reservation, None)
-            return False
-        if broker.supervise_decision(kind, next_due, params.broker_grace_seconds, int(time.time()), False, acted) != 'send':
-            self.__started_reservations.pop(reservation, None)
-            return False
-        self.__started_reservations.pop(reservation, None)
-        try:
-            self.__broker_tx(f"superviseWith({reservation}, {self.__dprequest})", fn, keeper=True)
-            logger.info(f"Reservation {reservation} ({kind}): superviseWith sent with this node's offer {self.__dprequest}")
-        except Exception as e:
-            logger.info(f"Reservation {reservation}: superviseWith failed ({e})")
-        return True
-
-    def __broker_tick(self):
-        """The idle tick's broker work on a 2.0 contract with a reservation
-        broker: the commitment's extension, the log scan with its
-        acceptances and hints (at most BROKER_TX_PER_TICK transactions in
-        all), the standing acceptance refreshed and a --handover request
-        answered while no order runs."""
-        if self.__broker is None:
-            return
-        sent = 0
-        try:
-            if self.__extend_commitment():
-                sent += 1
-        except Exception as e:
-            self.logger.warning(f"The reserved commitment was not extended ({e}); next tick")
-        try:
-            self.__scan_broker_events(sent)
-        except Exception as e:
-            self.logger.warning(f"The broker's event scan failed ({e}); next tick")
-        self.__refresh_acceptance()
-        self.__answer_idle_handover_request()
-
-    def __answer_idle_handover_request(self):
-        """A --handover request standing while no order runs is answered
-        refused; a SIGHUP pending with no order running exits the process,
-        today's effect of the signal."""
-        if handover_signal.is_set() and not reserved_orders_running:
-            self.logger.info("SIGHUP with no reserved order running; exiting")
-            os._exit(0)
-        path = str(self.cache_config.handover_request_filepath)
-        if broker.read_handover_request(path) is None:
-            return
-        broker.write_handover_answer(path, {'refused': 'no order is running on this network'})
-        self.logger.info("A --handover request was refused: no order is running")
-
-    def __scan_cursor(self, name):
-        """The next block the idle tick's `name` log scan reads
-        (broker_cursor.json, utils.read_cursor), None when none is recorded."""
-        return read_cursor(self.cache_config.broker_cursor_filepath, name)
-
-    def __set_scan_cursor(self, name, value):
-        """Records `value` (JSON: the next block of a scan, the order ids of
-        the refused acceptances, the pending acceptances' list, the started
-        reservations' mapping) under `name` in broker_cursor.json
-        (utils.write_cursor), the file replaced whole."""
-        write_cursor(self.cache_config.broker_cursor_filepath, name, value)
 
     def __fetch_again(self, order_id, limits, deadline):
         """Whether a fetch of order `order_id` whose content was not found is
@@ -3172,13 +2721,6 @@ class EtnyPoXNode:
                          f"and the fetch made again")
         return True
 
-    def ipfs_timeout_cancel(self, order_id):
-        """add_result_to_order of the result of an order whose files were
-        not fetched; its answer."""
-        result = 'Error: cannot download files from IPFS'
-        return self.add_result_to_order(order_id, result)
-
-
     def calculate_reward(self, order_id):
         """Logs the node's payout for the order `order_id` just closed: the
         settlement's work plus the chain gas repaid (the reader's
@@ -3204,16 +2746,8 @@ class EtnyPoXNode:
             logger.info(f"HODL your {self.__network_config.token_name} for long-term growth. Payout after validation.")
 
     def process_order(self, order_id, metadata=None):
-        """Runs order `order_id` (__run_order); a run that raises releases the
-        order's gas ledger and handover state (__release_order_handover), so
-        a reserved order whose run failed holds neither the SIGHUP handler
-        nor the idle tick's exit."""
-        try:
-            self.__run_order(order_id, metadata)
-        except BaseException:
-            self._order_ledger = None
-            self.__release_order_handover()
-            raise
+        """Runs order `order_id` (__run_order)."""
+        self.__run_order(order_id, metadata)
 
     def __fetch_order_files(self, order_id, cids, fetches, passed, limits=None, deadline=None):
         """Runs `fetches`, pairs (fields, fetch) in order, `fetch` a call that
@@ -3222,15 +2756,16 @@ class EtnyPoXNode:
         answers False is made again while __fetch_again answers True for the
         order's `limits` (__order_limits) and `deadline` (the fetches'), on
         a network with matching alone. A fetch whose content the node
-        refuses (ArchiveRefused; Storage logged the CID and the reason) closes
-        order `order_id` with a refusal naming the field
-        whose fetch was refused, as the check of the request's strings closes
-        one, and a get that reached its bound in bytes (BoundReached) with a
+        refuses (ArchiveRefused; Storage logged the CID and the reason) ends
+        the run of order `order_id` with a refusal naming the field whose
+        fetch was refused, as the check of the request's strings ends one,
+        and a get that reached its bound in bytes (BoundReached) with a
         refusal that names the object and the bound; a fetch that failed
-        closes it as the order whose files IPFS did not give, and a fetch the
+        ends it as the order whose files IPFS did not give, and a fetch the
         deadline ended (DeadlinePassed) as one whose environment did not
-        start, with `passed`. Each of these answers False, and nothing after
-        it is fetched."""
+        start, with `passed`. Each of these is logged in one line at ERROR
+        (the deadline's own text before it, at INFO), answers False, and
+        nothing after it is fetched."""
         fields = ()
         try:
             for fields, fetch in fetches:
@@ -3238,28 +2773,24 @@ class EtnyPoXNode:
                 while not fetched and self.__fetch_again(order_id, limits, deadline):
                     fetched = fetch()
                 if not fetched:
-                    self.logger.info("Cannot download data from IPFS, cancelling processing")
-                    self.ipfs_timeout_cancel(order_id)
+                    self.logger.error(f"Order {order_id}: its files were not fetched from IPFS")
                     return False
         except BoundReached as reached:
             self.logger.error(f"Refusing order {order_id}: {reached}")
-            self.add_result_to_order(order_id, f"[Warn] Order refused by the node: {reached}")
             return False
         except ArchiveRefused as refused:
-            refusal = refused_content(cids, refused.cid, fields)
-            self.logger.error(f"Refusing order {order_id}: {refusal}")
-            self.add_result_to_order(order_id, f"[Warn] Order refused by the node: {refusal}")
+            self.logger.error(f"Refusing order {order_id}: {refused_content(cids, refused.cid, fields)}")
             return False
         except DeadlinePassed as ended:
-            self.logger.error(f"Order {order_id}: {ended}; it closes as one whose environment did not start")
-            self.add_result_to_order(order_id, self.build_result_format_v3("[WARN]", f"Task execution failed, {passed}"))
+            self.logger.info(f"Order {order_id}: {ended}")
+            self.logger.error(f"Order {order_id}: Task execution failed, {passed}")
             return False
         return True
 
     def __run_order(self, order_id, metadata=None):
         logger = self.logger
         # The deadline of the order's fetches, counted from this run's begin,
-        # and the text the order closes with where a step ends at it
+        # and the text the run ends with where a step ends at it
         # (__fetch_deadline): the order's one deadline up to its enclaves'
         # start.
         fetch_deadline, fetch_passed = self.__fetch_deadline(time.monotonic())
@@ -3278,7 +2809,7 @@ class EtnyPoXNode:
 
         # The order and its request's metadata are read again until they
         # answer, each read and each wait within the fetches' deadline
-        # (utils.read_within); where it passes, the order closes then.
+        # (utils.read_within); where it passes, the run ends then.
         if not metadata:
             step = "the read of the order's metadata"
             try:
@@ -3296,48 +2827,38 @@ class EtnyPoXNode:
                         timeout_in_seconds = int(self.__network_config.block_time) - 1.3
                         time.sleep(min(timeout_in_seconds, time_left(fetch_deadline, step)))
             except DeadlinePassed as passed:
-                logger.error(f"Order {order_id}: {passed}; it closes as one whose environment did not start")
-                self.add_result_to_order(order_id, self.build_result_format_v3(
-                    "[WARN]", f"Task execution failed, {fetch_passed}"))
+                logger.info(f"Order {order_id}: {passed}")
+                logger.error(f"Order {order_id}: Task execution failed, {fetch_passed}")
                 return
 
         # The five strings the order fetches, the image tree, the compose,
         # the challenge, the code and the input, are CIDs in canonical text
         # (utils.request_cids). The trustedzone (metadata1 field 2) is
         # checked against the names this network runs by the backstop below,
-        # and names the order's bucket and its tested LAS files. An order can
-        # reach this point without the DO-request filter's check (one
-        # resumed after a restart, one another party placed): it is closed
-        # with a refusal, as the backstop below closes one, before anything
-        # is fetched.
+        # and names the order's bucket and its tested LAS files. An order
+        # whose strings are not is refused, its refusal logged, as the
+        # backstop below refuses one, before anything is fetched.
         cids, refusal = request_cids(metadata)
         if refusal:
             logger.error(f"Refusing order {order_id}: {refusal}")
-            self.add_result_to_order(order_id, f"[Warn] Order refused by the node: {refusal}")
             return
 
-        # Backstop to the DO-request filter, for an order this node holds but
-        # cannot run, such as one resumed after a restart whose integration
-        # tests no longer pass: closed with a refusal rather than left
-        # PROCESSING. The failed tests that decide its trustedzone run once
-        # more first, so a test that failed in transit does not cost an order
-        # the platform runs; they end by the fetches' deadline, a test it
-        # ends a failed one (__retest_requirement).
+        # Backstop for an order this node holds but cannot run, such as one
+        # resumed after a restart whose integration tests do not pass: it
+        # is refused, its refusal logged. The failed tests that decide its
+        # trustedzone run once more first, so a test that failed in transit
+        # does not cost an order the platform runs; they end by the fetches'
+        # deadline, a test it ends a failed one (__retest_requirement).
         refusal = self.__trustedzone_refusal(metadata[1])
         if refusal and self.__requested_trustedzone(metadata[1]) in self.__trustedzones:
             self.__retest_requirement(self.__requested_trustedzone(metadata[1]), fetch_deadline)
             refusal = self.__trustedzone_refusal(metadata[1])
         if refusal:
             logger.error(f"Refusing order {order_id}: {refusal}")
-            self.add_result_to_order(order_id, f"[Warn] Order refused by the node: {refusal}")
             return
 
         if self.process_order_data['process_order_retry_counter'] > 10:
-            logger.debug('Building result ')
-            logger.warn('Too many retries for the current order_id: %d', order_id)
-            logger.info('Adding result to order')
-            result_msg='[Warn] Order execution failed more than 10 times'
-            self.add_result_to_order(order_id, result_msg)
+            logger.error(f"Order {order_id}: its run was begun more than 10 times; it is not run again")
             return
 
         self.process_order_data['process_order_retry_counter'] += 1
@@ -3391,30 +2912,29 @@ class EtnyPoXNode:
             # stored are held to their CIDs as a fetch's reuse holds a cached
             # file (utils.stored_as_cid): a regular file whose bytes give the
             # CID, a compose's CIDv0 computed for a file of one block; where
-            # one is not, the order closes as one whose files IPFS did not
-            # give. The compose is then read through the form as a fetched
-            # one is (__order_compose). The image tree is fetched by the
+            # one is not, the run ends as one whose files IPFS did not give.
+            # The compose is then read through the form as a fetched one is
+            # (__order_compose). The image tree is fetched by the
             # environment's start (__pull_enclave_images).
             for cid in [enclave_image_hash, docker_compose_hash, challenge_hash] + artefact_hashes:
                 remove_other_entry(os.path.join(str(self.cache_config.base_path), cid), logger)
             for cid in [challenge_hash, docker_compose_hash] + artefact_hashes:
                 if not stored_as_cid(os.path.join(str(self.cache_config.base_path), cid), cid):
-                    logger.warning(f"Order {order_id}: the stored file of {cid} does not give its CID; the run that "
-                                   f"fetches nothing does not run it")
-                    self.ipfs_timeout_cancel(order_id)
+                    logger.error(f"Order {order_id}: the stored file of {cid} does not give its CID; the run that "
+                                 f"fetches nothing does not run it")
                     return
 
         # The challenge's stored bytes, nothing trimmed, cut or changed, are
         # the value of ETNY_CLIENT_CHALLENGE in the order's .env only where
         # they hold clause 1 of the validators' form of a stored challenge
         # and the request names them by their raw CIDv1
-        # (utils.order_challenge). Any other bytes, and bytes named by another CID, close the order with a
-        # refusal, as the check of the request's strings above closes one,
-        # before the image tree, the compose, the code or the input is
-        # fetched and before the object store or docker is asked anything for
-        # this order. A name that holds no regular file
-        # (read_file answers None), and a challenge file whose read raises an
-        # OSError, close the order the same way.
+        # (utils.order_challenge). Any other bytes, and bytes named by
+        # another CID, refuse the order, its refusal logged, as the check of
+        # the request's strings above refuses one, before the image tree,
+        # the compose, the code or the input is fetched and before the object
+        # store or docker is asked anything for this order. A name that holds
+        # no regular file (read_file answers None), and a challenge file
+        # whose read raises an OSError, refuse it the same way.
         challenge_file = f'{self.cache_config.base_path}/{challenge_hash}'
         read_error = stored = None
         try:
@@ -3425,12 +2945,10 @@ class EtnyPoXNode:
         challenge_content, refusal = order_challenge(stored, challenge_hash, read_error)
         if refusal:
             logger.error(f"Refusing order {order_id}: {refusal}")
-            self.add_result_to_order(order_id, f"[Warn] Order refused by the node: {refusal}")
             return
 
         # The compose is read as bytes and held to the form (compose_form);
-        # one outside the form closes the order with a refusal, as the
-        # challenge's does.
+        # one outside the form refuses the order, as the challenge's does.
         if fetch and not self.__fetch_order_files(order_id, cids, [
                 (('compose',), lambda: self.storage.download_many(
                     [docker_compose_hash], kind=FILE_KIND, attempts=5, delay=3, deadline=fetch_deadline,
@@ -3439,7 +2957,6 @@ class EtnyPoXNode:
         compose, refusal = self.__order_compose(f'{self.cache_config.base_path}/{docker_compose_hash}')
         if refusal:
             logger.error(f"Refusing order {order_id}: {refusal}")
-            self.add_result_to_order(order_id, f"[Warn] Order refused by the node: {refusal}")
             return
 
         if fetch and not self.__fetch_order_files(order_id, cids, [
@@ -3453,7 +2970,7 @@ class EtnyPoXNode:
         # The start's deadline is the order's one deadline. It bounds the
         # object store's start and calls, the chain reads below, the
         # registry image's pull and every docker command of the start; the
-        # order closes when it passes in any of them.
+        # run ends when it passes in any of them.
         start_deadline = fetch_deadline
         start_passed = f"the enclave environment did not start within {ORDER_START_SECONDS} s"
 
@@ -3473,8 +2990,8 @@ class EtnyPoXNode:
         # label are removed, and the removal read back
         # (remove_enclave_environment), first; the order's bucket is cleaned
         # and made after it. Where any of it stands, or a listing does not
-        # answer, the order closes as one whose environment did not start,
-        # and its bucket is not cleaned or made.
+        # answer, the run ends as one whose environment did not start, and
+        # its bucket is not cleaned or made.
         left = start_deadline - time.monotonic()
         if left > 0:
             object_store_up(logger, min(OBJECT_STORE_UP_SECONDS, left))
@@ -3493,16 +3010,16 @@ class EtnyPoXNode:
 
         # The order and its request are read again until they answer, and
         # the placement the PoX recorded once, each read and each wait within
-        # the start's deadline (utils.read_within); where it passes, the
-        # order closes then, as one whose environment did not start.
+        # the start's deadline (utils.read_within); where it passes, the run
+        # ends then, as one whose environment did not start.
         #
         # The waits are sized from the block that placed the order, so a
         # run resumed after a restart gets what is left of the window, not
         # the duration over again: the placement the PoX recorded (2.0's
         # orderPlacedAt), else the agent's record. An order placed by an
         # agent that did not record its placement gets the duration from
-        # now. The gas waits are bounded by the order's end, the enclave
-        # waits and the result send by its deadline (utils.order_window).
+        # now. The enclave waits are bounded by its deadline
+        # (utils.order_window).
         step = "the read of the order and its request"
         try:
             while True:
@@ -3516,559 +3033,83 @@ class EtnyPoXNode:
                     time.sleep(min(1, time_left(start_deadline, step)))
             placed_on_chain = read_within(lambda: self.__order_placed_at_on_chain(order_id), start_deadline, step)
         except DeadlinePassed as passed:
-            logger.error(f"Order {order_id}: {passed}; no enclave is started for it")
-            self.add_result_to_order(order_id, self.build_result_format_v3("[WARN]", f"Task execution failed, "
-                                                                                     f"{start_passed}"))
+            logger.info(f"Order {order_id}: {passed}; no enclave is started for it")
+            logger.error(f"Order {order_id}: Task execution failed, {start_passed}")
             return
         placed_at = placed_on_chain or order_placed_at(self.orders_dir(), order_id)
-        order_end, order_deadline = order_window(placed_at, do_req.duration, time.time())
+        _, order_deadline = order_window(placed_at, do_req.duration, time.time())
         window = order_deadline - time.time()
 
-        # The order's gas ledger: its terms and the pricing's params, which
-        # its gas wait reads; and its handover state (reserved or not, the window polled at the
-        # enclave wait's idle points). Their reads take what is left of the
-        # start's deadline; a read it ends is taken as one that failed, and
-        # the start that follows closes the order as one whose environment
-        # did not start (__start_enclave_environment fails at once past it).
-        self.__open_order_ledger(order_id, order_end, start_deadline)
-        self.__begin_order_handover(order_id, start_deadline)
-
         # A bucket the object store did not prepare (build_prerequisites_v3):
-        # no enclave is started, and the order closes as one whose
-        # environment did not start.
+        # no enclave is started, and the run ends as one whose environment
+        # did not start.
         if unprepared is not None:
-            logger.error(f"Order {order_id}: {unprepared}; no enclave is started for it")
-            result = self.build_result_format_v3("[WARN]", f"Task execution failed, {unprepared}")
-            self.add_result_to_order(order_id, result, until=order_deadline, after_send=self.__order_result_sent,
-                                     order_end=order_end)
-            self._order_ledger = None
-            self.__end_order_handover()
+            logger.error(f"Order {order_id}: Task execution failed, {unprepared}")
             return
 
         # The waits end early when an enclave container will not finish
         # the task (EnclaveFailed: a CAS refusal, an exit, a container
         # never started), as does the start of the environment when its
-        # registry or compose does not come up; the order is then closed
-        # below with the reason.
+        # registry or compose does not come up; the run then ends below with
+        # the reason.
         failure = None
-        elapsed_wait1 = elapsed_wait2 = 0
-        # The bucket objects pinned for this order, its ESR state objects
-        # (serve_esr_state_pins) and its session's outputs
-        # (__session_staged_outputs), {name: the CID published for it}; the
-        # state objects whose staging their content ended
-        # (__stage_esr_object); the pairs (name, the CID published for it)
-        # read and not pinned, which are not read again in the order; and
-        # the bytes pinned of the order's bucket objects
-        # (__pin_bucket_object).
-        self._order_objects_pinned = {}
-        self._esr_timed_out = set()
-        self._order_objects_refused = set()
-        self._order_pinned_bytes = [0]
         try:
             with integration_test_lock:
                 passed = dict(integration_test_passed)
             self.__start_enclave_environment(
                 enclave_image_hash, compose, start_deadline,
                 candidate_las_names(enclave_image_name, self.__trustedzones, passed))
-            # The enclave reads its ESR state as soon as it is up: the state
-            # objects are staged first (the waits stage them again, which
-            # costs nothing for an object present).
-            if self.__esr is not None:
-                try:
-                    self.stage_esr_state_for_read(bucket_name)
-                except Exception as e:
-                    logger.debug(f'[esr-read] staging at the start skipped: {e}')
             logger.info('Docker environment ready. Execution started in SGX enclave')
 
             # First wait
-            start_wait = time.time()
             status_enclave = self.wait_for_enclave_v2(bucket_name, 'result.txt', window, order_id=order_id)
-            elapsed_wait1 = time.time() - start_wait
 
             # Second wait. Both trustedzones write transaction.txt before
             # result.txt, so the object is found at once after a normal
-            # run; a trustedzone still landing its rows and commits (its
-            # timeouts suspended through a gas wait) is given the rest of
-            # the order's window, and at least 300 s, while its container
-            # lives (EnclaveFailed ends the wait).
-            start_wait = time.time()
+            # run; a trustedzone still writing is given the rest of the
+            # order's window, and at least 300 s, while its container lives
+            # (EnclaveFailed ends the wait).
             status_enclave = self.wait_for_enclave_v2(bucket_name, 'transaction.txt',
                                                       max(300, order_deadline - time.time()), order_id=order_id)
-            elapsed_wait2 = time.time() - start_wait
         except EnclaveFailed as e:
             failure = str(e)
             status_enclave = False
-
-        total_elapsed_wait = elapsed_wait1 + elapsed_wait2
 
         # transaction.txt is read up to TRANSACTION_TEXT_MAX_BYTES, its size
         # before its body, and taken by utils.result_transaction for this
         # order, this network's PoX and chain; result.txt is copied into the
         # order's folder in pieces of the store's reads, at most
-        # __object_bound() bytes. One not taken or not read closes the order
-        # as one whose enclave delivered no result, its text naming the
-        # rule.
-        transaction = transaction_refusal = None
-        result_path = os.path.join(self.order_folder, 'result.txt')
+        # __object_bound() bytes. One not taken or not read ends the run as
+        # one whose enclave delivered no result, its text naming the rule;
+        # each end is logged in one line at ERROR, but the end of a run whose
+        # objects are read, at INFO.
         if status_enclave == True:
-            transaction, transaction_refusal = self.__order_transaction(bucket_name, order_id)
-            if transaction_refusal is None:
-                transaction_refusal = self.__order_result_copy(bucket_name, result_path)
-            if transaction_refusal is not None:
-                transaction = None
-                logger.error(f"Order {order_id}: {transaction_refusal}; nothing of it is posted")
-                failure, status_enclave = transaction_refusal, False
-
-        if failure is None:
-            logger.info('Enclave finished the execution')
-
-        # Pin the ESR state objects the enclave wrote at the end of its run:
-        # it writes state.<key>.enc together with result.txt, which ends the
-        # wait loop, so an object written after the loop's last poll is
-        # pinned here, before the relay puts its pointer on chain.
-        if self.__esr is not None:
-            try:
-                self.serve_esr_state_pins(bucket_name, time.time() + 60)
-            except Exception as e:
-                logger.debug(f'[esr] final state-pin sweep skipped: {e}')
-
-        # Final session sweep: deliver any raced inputs, pin the remaining
-        # outputs and broadcast their signed rows (late notices included)
-        # before the result transaction goes out, so the notices precede
-        # the completion. The rows go before the commits: a session
-        # step's commits are relayed once its row's receipt is in.
-        try:
-            self.__serve_session(bucket_name, order_id)
-        except Exception as e:
-            logger.debug(f'[session] final sweep skipped: {e}')
-
-        # Relay any ESR state commits the enclave signed for this order. The
-        # enclave never pays gas: it stages signed commitFor authorizations
-        # (esr.commit.*.json, session.commit.*.json) and the node submits
-        # and pays them within the order's gas ledger. (Also runs in-loop
-        # during the enclave wait; this is the final sweep.)
-        self.__relay_esr_commits(bucket_name, order_id)
-
-        # Pin the signed authorization ledger: the validator fetches it by
-        # the CID the trustedzone attested into the result, and invalidates
-        # an order whose ledger it cannot fetch. Whether the order made
-        # commits is read from the attested result in transaction.txt
-        # (fields 5-7: merkleRoot:countByte:ledgerCid); a zero root means
-        # no commits, and nothing is fetched or pinned. The staged ledger
-        # bytes are checked against the attested CID before they are
-        # pinned.
-        if self.__esr is not None and transaction_refusal is None:
-            try:
-                esr_root, esr_cid = '', ''
-                if transaction is not None:
-                    parts = transaction.result.split(':')
-                    if len(parts) > 6:
-                        esr_root, esr_cid = parts[4], parts[6]
-
-                if esr_root and set(esr_root) == {'0'}:
-                    logger.debug(f'[esr] order {order_id}: attested zero ESR '
-                                 f'commits -- nothing to pin')
-                else:
-                    exists, _m = self.swift_stream_service.is_object_in_bucket(
-                        bucket_name, 'esr.authorizations.json')
-                    if not exists:
-                        if esr_root:
-                            logger.error(
-                                f'[esr] order {order_id}: result attests ESR '
-                                f'commits (ledger {esr_cid}) but no staged '
-                                f'ledger exists -- cannot pin; the validator '
-                                f'will fail this order')
-                    else:
-                        # Read up to ESR_LEDGER_OBJECT_MAX_BYTES; one not read
-                        # whole is not pinned, as one not staged is not.
-                        ok, lb = self.__bucket_object(bucket_name, 'esr.authorizations.json',
-                                                      ESR_LEDGER_OBJECT_MAX_BYTES)
-                        if not ok and esr_root:
-                            logger.error(
-                                f'[esr] order {order_id}: result attests ESR '
-                                f'commits (ledger {esr_cid}) but the staged '
-                                f'ledger {lb} -- cannot pin; the validator '
-                                f'will fail this order')
-                        if ok and lb:
-                            local_cid = Storage.cidv1_raw(lb)
-                            if esr_cid and local_cid != esr_cid:
-                                # The securelock rewrites the file after
-                                # every step while the trustedzone's
-                                # ledger is the records of the rows it
-                                # staged: a step cut by the handover
-                                # window leaves the file ahead of the
-                                # ledger, which the staged rows' .commits
-                                # names rebuild.
-                                lb = self.__rebuild_esr_ledger(bucket_name, order_id, esr_cid, local_cid)
-                            if lb is not None:
-                                cidl = self.storage.pin_bytes_deferred(
-                                    lb, name=f'esr-ledger-{order_id}.json')
-                                logger.info(f'[esr] pinned authorizations ledger '
-                                            f'for order {order_id}: {cidl}')
-            except Exception as e:
-                logger.error(f'[esr] ledger pin failed for order {order_id}: {e}')
-
-        if status_enclave == True:
-            logger.debug(f'[v3] Result file copied to {result_path}')
-            # The CID is computed locally and the result submitted at once;
-            # the IPFS add and pin run in the background with their own
-            # retries (Storage.pin_file_deferred).
-            result_hash = self.storage.pin_file_deferred(result_path, name=f'result-{order_id}.txt')
-            logger.debug(f'[v3] Result CID {result_hash}; pinning in background')
-            result = self.build_result_format_v3(result_hash, transaction.text)
-            logger.debug(f'Result is: {result}')
-            # The enclave's result string inside the signed transaction:
-            # its task code, read as an output row's code is
-            # (replay.STATUS_CODE_TEXT; any other text is no code), and on v5
-            # the relayed commits and their gas (fields 12 and 14), which
-            # _addResultToOrderV2 carries verbatim on a recorded 2.0 order.
-            task_code = None
-            attested = None
-            try:
-                attested = result_fields(transaction.result)
-                if replay.STATUS_CODE_TEXT.fullmatch(attested.task_code):
-                    task_code = int(attested.task_code)
-            except ValueError as ex:
-                logger.info(f"Order {order_id}: the result string of its transaction is not read ({ex})")
-            sent = self.add_result_to_order(order_id, result, until=order_deadline, after_send=self.__order_result_sent,
-                                            order_end=order_end, attested=attested)
-            if sent:
-                logger.info("ZK proof added. Task integrity submitted for validation.")
-                self.calculate_reward(order_id)
-
-            if sent and task_code == ResultStatus.EXECVE:
-                logger.info(f"Process EXECVE is still running")
-
-                total_duration = do_req.duration * 3600
-                remaining_sleep = (remaining_order_seconds(placed_at, do_req.duration) - ORDER_GRACE_SECONDS
-                                   if placed_at is not None else total_duration - total_elapsed_wait)
-
-                logger.info(f"Waiting till the end of execution - {remaining_sleep}")
-
-                if remaining_sleep > 0:
-                    time.sleep(remaining_sleep)
-                else:
-                    logger.info(f'No remaining sleep required. Already waited {total_elapsed_wait} seconds.')
-
-        else:
-            # The message carries no ':': the result is colon-separated and
-            # its readers take the second field.
-            message = f"Task execution failed, {failure}" if failure else "Task execution timed out"
-            result = self.build_result_format_v3("[WARN]", message)
-            self.add_result_to_order(order_id, result, until=order_deadline, after_send=self.__order_result_sent,
-                                     order_end=order_end)
+            _, refusal = self.__order_transaction(bucket_name, order_id)
+            if refusal is None:
+                refusal = self.__order_result_copy(bucket_name, os.path.join(self.order_folder, 'result.txt'))
+            if refusal is None:
+                logger.info(f"Order {order_id}: the enclave finished the execution; its transaction.txt and "
+                            f"result.txt are read")
+            else:
+                failure = refusal
+        if status_enclave != True or failure is not None:
+            logger.error(f"Order {order_id}: " + (f"Task execution failed, {failure}" if failure
+                                                  else "Task execution timed out"))
 
         self.__enclave_environment_down()
-        self._order_ledger = None
-        self.__end_order_handover()
 
-    # --------------------------------------------- the running order's window
+    # --------------------------------------------- the predecessor's inputs
 
-    def __begin_order_handover(self, order_id, deadline=None):
-        """Opens the running order's handover state (PHASE-E-PLAN.md E28,
-        E34, E35): whether the order is reserved (the broker's
-        orderReservation) and its reservation; the window handoverOf answers
-        and the role it gives this order, polled at the enclave wait's idle
-        points (__handover_tick); as the successor, the predecessor's rows
-        spooled, the replays and the fence's state staged at the switch.
-        A reserved order is registered for the SIGHUP handler. The read of
-        orderReservation takes what is left before `deadline`
-        (time.monotonic(), None for none; utils.read_within); one that fails
-        or that the deadline ends takes the order as a spot order."""
-        state = {'order_id': int(order_id), 'reserved': False, 'reservation': None, 'window': None, 'role': None,
-                 'head': 0, 'last_poll': 0.0, 'signal_handled': False, 'predecessor': None, 'same_image': None,
-                 # The predecessor's inputs: spooled, refused (a digest
-                 # mismatch), pending ({seq: InputRow} read from its rows and
-                 # not fetched yet), the fetching thread, the rows read.
-                 'spooled': set(), 'spool_refused': set(), 'spool_pending': {}, 'spool_thread': None,
-                 'spool_rows_seen': 0, 'replays_staged': False,
-                 # The fence: the (enclave, key) pairs seen moved after the
-                 # bound with the CID resolved for each (None for a key with
-                 # no commit at or before the bound), and the head the
-                 # (bound, head] range was read to.
-                 'fence_ticks': 0, 'fence_done': False, 'fence_staged': set(), 'fence_pairs': {},
-                 'fence_scanned_to': None,
-                 # supervise sent, and the earliest time of its next try.
-                 'supervised': False, 'supervise_after': 0}
-        if self.__broker is not None:
-            try:
-                found, reservation = read_within(lambda: self.__broker.caller().orderReservation(int(order_id)),
-                                                 deadline, "the read of the order's reservation")
-                state['reserved'], state['reservation'] = bool(found), int(reservation)
-            except (Exception, DeadlinePassed) as e:
-                self.logger.warning(f"Order {order_id}: orderReservation not read ({e}); taken as a spot order")
-        if state['reserved']:
-            reserved_orders_running[self.__network] = int(order_id)
-            self.logger.info(f"Order {order_id} is reserved (reservation {state['reservation']}); its handover window "
-                             f"is read every {HANDOVER_POLL_SECONDS} s")
-        self.__order_handover = state
-
-    def __release_order_handover(self):
-        """Closes the running order's handover state: the order is no longer
-        among the reserved orders running."""
-        reserved_orders_running.pop(self.__network, None)
-        self.__order_handover = None
-
-    def __end_order_handover(self):
-        """Closes the running order's handover state after its result; a
-        SIGHUP drain that asked for the exit ends the process here, the
-        result posted and the enclaves down."""
-        self.__release_order_handover()
-        if self.__handover_exit:
-            self.logger.info("The handed-over order is done and its enclaves are down; exiting as SIGHUP asked")
-            os._exit(0)
-
-    def __in_own_window(self):
-        """Whether the running order is the predecessor of a recorded window
-        the head has reached: no gas wait holds its relays or result, which
-        go at the live price."""
-        st = self.__order_handover
-        return bool(st and st['role'] == broker.ROLE_PREDECESSOR and st['head'] >= st['window'].from_block)
-
-    def __handover_tick(self, bucket_name, order_id):
-        """The enclave wait's handover work at an idle point: the window
-        polled every HANDOVER_POLL_SECONDS on a reserved order, a --handover
-        request or SIGHUP served, and the successor's spool, replays and
-        fence."""
-        st = self.__order_handover
-        if st is None or st['order_id'] != int(order_id):
-            return
-        if st['reserved'] and time.time() - st['last_poll'] >= HANDOVER_POLL_SECONDS:
-            st['last_poll'] = time.time()
-            self.__poll_handover_window(order_id)
-        self.__serve_handover_requests(order_id)
-        if st['role'] == broker.ROLE_SUCCESSOR:
-            try:
-                self.__successor_tick(bucket_name, order_id)
-            except Exception as e:
-                self.logger.warning(f"Order {order_id}: the successor's tick failed ({e}); next tick")
-
-    def __poll_handover_window(self, order_id):
-        """Reads handoverOf(order_id) and the head into the handover state;
-        a changed window or role is logged."""
-        st = self.__order_handover
-        try:
-            head = int(self.__w3.eth.block_number)
-            window = broker.handover_of(self.__broker.caller().handoverOf(int(order_id)))
-        except Exception as e:
-            self.logger.debug(f"Order {order_id}: handoverOf not read ({e})")
-            return
-        role = broker.window_role(window, order_id)
-        changed = role != st['role'] or (role is not None and (
-            st['window'] is None or (window.from_block, window.to_block) != (st['window'].from_block, st['window'].to_block)))
-        if changed:
-            if role is None:
-                self.logger.info(f"Order {order_id}: no handover window recorded")
-            else:
-                self.logger.info(f"Order {order_id}: handover window: {role} of order {window.predecessor}, blocks "
-                                 f"{window.from_block} to {window.to_block}")
-        st['window'] = window if role is not None else None
-        st['role'] = role
-        st['head'] = head
-
-    def __serve_handover_requests(self, order_id):
-        """A --handover request in the marker file is answered with the
-        announcement or its refusal; SIGHUP announces with the exit asked,
-        and exits at once when the order is not reserved or the
-        announcement is refused (broker.signal_action)."""
-        st = self.__order_handover
-        path = str(self.cache_config.handover_request_filepath)
-        request = broker.read_handover_request(path)
-        if request is not None:
-            answer = self.__announce_handover(order_id, request['appoint'], exit_asked=False)
-            broker.write_handover_answer(path, answer)
-        # The signal is set only while a reserved order runs; the thread of
-        # that order drains and exits, an unreserved order of another
-        # network runs on.
-        if handover_signal.is_set() and st['reserved'] and not st['signal_handled']:
-            st['signal_handled'] = True
-            if self.__handover_drain:
-                self.__handover_exit = True
-                self.logger.info("SIGHUP: a handover is announced already; the process exits after the result")
-                return
-            answer = self.__announce_handover(order_id, '', exit_asked=True)
-            if broker.signal_action(st['reserved'], 'refused' in answer) == 'exit':
-                self.logger.info(f"SIGHUP: order {order_id} is not handed over ({answer.get('refused')}); exiting")
-                os._exit(0)
-
-    def __announce_handover(self, order_id, appoint, exit_asked):
-        """requestHandover for the running order (PHASE-E-PLAN.md E28, E29):
-        refused (broker.handover_refusal) when the order is not reserved, a
-        window is recorded, the cooldown holds or the token balance is below
-        the gas deposit; the window (broker.handover_window) from the
-        broker's params, the template's handoverTimeOfDay, orderEndSlot, the
-        reservation's end and the order's PoX end; the deposit approved to
-        the broker, the request simulated and sent. On success the agent
-        drains: idle after the result, the exit when `exit_asked`. Returns the answer written to the marker file."""
-        logger = self.logger
-        st = self.__order_handover
-        if self.__handover_drain:
-            return {'refused': 'a handover is announced already'}
-        try:
-            if self.__broker is None or not st['reserved']:
-                return {'refused': 'the order is not reserved'}
-            params = self.__broker_params()
-            now = int(time.time())
-            self.__poll_handover_window(order_id)
-            commitment = broker.commitment_of(self.__broker.caller().commitmentOf(self.__address))
-            balance = int(self.__token.caller().balanceOf(self.__address)) if self.__token is not None else 0
-            refusal = broker.handover_refusal(True, st['window'], commitment, now, balance, params.handover_gas_deposit_wei)
-            if refusal:
-                logger.info(f"Order {order_id}: handover not announced: {refusal}")
-                return {'refused': refusal}
-            successor = broker.appointee(appoint)
-            if successor is None:
-                return {'refused': f'the appointee {appoint!r} is not an address'}
-            head = self.__w3.eth.get_block('latest')
-            time_of_day = broker.template_handover_time_of_day(self.__broker.caller().templateOf(st['reservation']))
-            end_slot = int(self.__broker.caller().orderEndSlot(int(order_id)))
-            res_end = broker.reservation_end(self.__broker.caller().reservationOf(st['reservation']))
-            placed_at = self.__order_placed_at_on_chain(order_id)
-            order = Order(self.__etny.caller()._getOrder(int(order_id)))
-            duration = DORequest(self.__etny.caller()._getDORequest(order.do_req)).duration
-            window, reason = broker.handover_window(now, head.number, head.timestamp, params, time_of_day, end_slot,
-                                                    res_end, placed_at, duration)
-            if window is None:
-                logger.info(f"Order {order_id}: handover not announced: {reason}; the order serves to its end window")
-                return {'refused': reason}
-            deposit = params.handover_gas_deposit_wei
-            if int(self.__token.caller().allowance(self.__address, self.__broker.address)) < deposit:
-                self.__broker_tx(f"approve({self.__broker.address}, {deposit})",
-                                 self.__token.functions.approve(self.__broker.address, int(deposit)))
-            receipt = self.__broker_tx(
-                f"requestHandover({order_id}, {window.from_block}, {window.to_block}, {successor})",
-                self.__broker.functions.requestHandover(int(order_id), int(window.from_block), int(window.to_block),
-                                                        self.__w3.to_checksum_address(successor)))
-        except Exception as e:
-            logger.error(f"Order {order_id}: the handover announcement failed ({e})")
-            return {'refused': str(e)}
-        self.__handover_drain = True
-        drained_networks.add(self.__network)
-        self.__handover_exit = self.__handover_exit or exit_asked
-        tx = receipt.transactionHash.hex()
-        logger.info(f"Order {order_id}: handover announced for blocks {window.from_block} to {window.to_block} (slot "
-                    f"{window.slot}, appointee {successor}, TXID {tx}); this network idles after the result")
-        self.__poll_handover_window(order_id)
-        return {'announced': True, 'tx': tx, 'fromBlock': window.from_block, 'toBlock': window.to_block,
-                'slot': window.slot}
-
-    def __successor_tick(self, bucket_name, order_id):
-        """The successor's work at an idle point (PHASE-E-PLAN.md E34, E35):
-        the predecessor's request read once (its trustedzone name against
-        this order's), its input ciphertexts spooled as they are served, and
-        at the switch (replay.switch_bound once the pinned block reaches the
-        bound) the replays staged, the fence's state objects staged and the
-        supervise sent past toBlock."""
-        st = self.__order_handover
-        window = st['window']
-        if st['predecessor'] is None:
-            predecessor = Order(self.__etny.caller()._getOrder(window.predecessor))
-            metadata = self.__etny.caller()._getDORequestMetadata(predecessor.do_req)
-            own = Order(self.__etny.caller()._getOrder(int(order_id)))
-            own_metadata = self.__etny.caller()._getDORequestMetadata(own.do_req)
-            st['predecessor'] = {'order': int(window.predecessor), 'do_req': int(predecessor.do_req),
-                                 'dp_req': int(predecessor.dp_req), 'trustedzone': replay.trustedzone_name(metadata[1])}
-            st['same_image'] = replay.trustedzone_name(own_metadata[1]) == st['predecessor']['trustedzone']
-            self.logger.info(f"Order {order_id}: successor of order {window.predecessor} (DO request {predecessor.do_req}, "
-                             f"trustedzone {st['predecessor']['trustedzone'] or 'unknown'}"
-                             f"{'' if st['same_image'] else ', another image: its inputs are not replayed'})")
-        if st['same_image']:
-            self.__spool_predecessor_inputs(order_id)
-        if st['replays_staged'] and st['fence_done'] and st['supervised']:
-            return
-        result_at = self.__etny.caller().orderResultAt(st['predecessor']['order'])
-        own_placed_at = self.__order_placed_at_on_chain(order_id)
-        switch = replay.switch_bound(window, st['head'], result_at, own_placed_at)
-        if switch is None:
-            return
-        pinned = replay.pinned_block(st['head'])
-        if switch.replay_bound is not None and not st['replays_staged'] and pinned >= switch.replay_bound:
-            self.__stage_replays(bucket_name, order_id, switch.replay_bound, pinned)
-        if switch.kind in (replay.FENCE_TO_BLOCK, replay.FENCE_RESULT_BLOCK) and not st['fence_done'] and pinned >= switch.bound:
-            self.__stage_fence_blobs(bucket_name, order_id, switch.bound)
-        elif switch.kind == replay.FENCE_NONE:
-            st['fence_done'] = True
-        if switch.kind == replay.FENCE_TO_BLOCK and not st['supervised']:
-            self.__supervise_past_window(order_id)
-        elif switch.kind != replay.FENCE_TO_BLOCK:
-            st['supervised'] = True
-
-    def __spool_predecessor_inputs(self, order_id):
-        """Reads the predecessor's etny-si rows as they appear and fetches
-        their ciphertexts by CID off the tick (__spool_pending_inputs, one
-        thread at a time), each checked against its digest and kept under
-        orders/<id>/replay/<seq> (replay.spooled_input_path) for the switch;
-        a row not fetchable yet stays pending for the next thread, one
-        contradicting its digest never. A row of the predecessor whose CID is
-        no CID in canonical text (canonical_cid) is set aside as a row of
-        another format is, with one log line, before Kubo is asked: the rows
-        after it are read on, and it is not read again."""
-        st = self.__order_handover
-        predecessor = st['predecessor']
-        try:
-            count = int(self.__etny.caller()._getMetadataCountForRequest(predecessor['do_req']))
-        except Exception as e:
-            self.logger.debug(f"Order {order_id}: the predecessor's row count was not read ({e})")
-            return
-        while st['spool_rows_seen'] < count:
-            i = st['spool_rows_seen']
-            try:
-                key, value = self.__etny.caller()._getMetadataValueForRequest(predecessor['do_req'], i)
-            except Exception as e:
-                self.logger.debug(f"Order {order_id}: the predecessor's row {i} was not read ({e})")
-                return
-            st['spool_rows_seen'] = i + 1
-            if key != replay.SESSION_INPUT_KEY:
-                continue
-            row = replay.parse_input_row(value)
-            if (row is None or row.order_id != predecessor['order'] or row.seq in st['spooled']
-                    or row.seq in st['spool_refused'] or row.seq in st['spool_pending']):
-                continue
-            if not canonical_cid(row.cid):
-                self.logger.warning(f"Order {order_id}: the predecessor's input {row.seq} names "
-                                    f"{row.cid[:REQUEST_TEXT_QUOTED_MAX]!r}, "
-                                    f"not a CID in canonical text; set aside")
-                continue
-            if os.path.isfile(replay.spooled_input_path(self.orders_dir(), order_id, row.seq)):
-                st['spooled'].add(row.seq)
-                continue
-            st['spool_pending'][row.seq] = row
-        thread = st['spool_thread']
-        if st['spool_pending'] and (thread is None or not thread.is_alive()):
-            st['spool_thread'] = threading.Thread(target=self.__spool_pending_inputs, args=(order_id,),
-                                                  name=f"spool-{order_id}", daemon=True)
-            st['spool_thread'].start()
-
-    def __spool_pending_inputs(self, order_id):
-        """Fetches the pending predecessor inputs of the order's handover
-        state, in seq order, each within config.session_input_fetch_seconds:
-        a fetched ciphertext is written to its spool path and the seq moves
-        to spooled, one contradicting its digest to refused, one not
-        fetchable yet stays pending."""
-        st = self.__order_handover
-        if st is None or st['order_id'] != int(order_id):
-            return
-        for seq in sorted(st['spool_pending']):
-            row = st['spool_pending'].get(seq)
-            if row is None:
-                continue
-            fetched = self.__fetch_predecessor_input(order_id, row)
-            if fetched is None:
-                continue
-            if fetched is False:
-                st['spool_refused'].add(seq)
-                st['spool_pending'].pop(seq, None)
-                continue
-            st['spooled'].add(seq)
-            st['spool_pending'].pop(seq, None)
-            self.logger.info(f"Order {order_id}: spooled the predecessor's input {seq} for its replay")
-
-    def __fetch_predecessor_input(self, order_id, row):
-        """The ciphertext of the predecessor's input `row` fetched by its
-        CID and spooled: its spool path (replay.spooled_input_path). Its pin
+    def __fetch_predecessor_input(self, order_id, row, timed_out=None):
+        """The ciphertext of the predecessor's input `row` (its seq, cid and
+        sha256) fetched by its CID and spooled: its spool path
+        (replay.spooled_input_path). Its pin
         is asked within config.session_input_fetch_seconds and its get is
         one within ORDER_START_SECONDS, bounded at a session input's bound
-        (__session_input_get). The fetched file is copied with one open
+        (__session_input_get); `timed_out` is the set of the CIDs whose get
+        timed out while the daemon answered, which the get asks of Kubo no
+        more (Storage.download; None for none). The fetched file is copied
+        with one open
         (utils.private_copy) into the spool's directory, the copy's digest
         read in blocks (replay.digest_matches), and the copy, where it
         matches, renamed to the spool path, which holds checked copies alone;
@@ -4083,10 +3124,6 @@ class EtnyPoXNode:
         with predecessor_spool_lock:
             if os.path.isfile(spool):
                 return spool
-        # A CID whose get timed out while the daemon answered is not asked
-        # of Kubo again in this order (the hand-over's 'kubo_timed_out').
-        st = self.__order_handover
-        timed_out = st.setdefault('kubo_timed_out', set()) if st is not None else None
         fetched = self.__session_input_get(order_id, row.cid, f"the predecessor's input {row.seq}", timed_out)
         if fetched is not True:
             return fetched
@@ -4158,194 +3195,6 @@ class EtnyPoXNode:
             return None
         return spool
 
-    def __output_rows_added(self, order_id, from_block, to_block):
-        """OutputRowAdded logs naming `order_id` over [from_block, to_block],
-        read in ranges of the network's logs_chunk_blocks."""
-        out = []
-        for start, stop in block_ranges(from_block, to_block, self.__network_config.logs_chunk_blocks):
-            out.extend(self.__etny.events.OutputRowAdded().get_logs(
-                argument_filters={'orderId': int(order_id)}, from_block=start, to_block=stop))
-        return out
-
-    def __stage_replays(self, bucket_name, order_id, bound, at_block):
-        """Stages the predecessor's unanswered inputs as session.replay.<seq>
-        at the switch (replay.replay_set): the OutputRowAdded logs after
-        `bound` up to `at_block`, the predecessor's rows read pinned at
-        `at_block`, the certificates the image registry holds for its
-        trustedzone name (replay.registry_certificates) and the task wallet
-        its etny-sw row attests in a form the network admits (the statement
-        form alone where the pricing names a PoxMatching,
-        replay.wallet_attested_by). The rows are read here; the ciphertexts go
-        into the bucket off the tick (__stage_replay_blobs): a spooled one is
-        staged, one not spooled is fetched once more and left unstaged when
-        that fails. A predecessor of another trustedzone image stages
-        nothing."""
-        st = self.__order_handover
-        predecessor = st['predecessor']
-        logger = self.logger
-        if not st['same_image']:
-            logger.info(f"Order {order_id}: the predecessor ran another trustedzone image; no replay is staged")
-            st['replays_staged'] = True
-            return
-        logs = self.__output_rows_added(predecessor['order'], bound + 1, at_block)
-        caller = self.__etny.caller(block_identifier=int(at_block))
-        input_values = []
-        for i in range(int(caller._getMetadataCountForRequest(predecessor['do_req']))):
-            key, value = caller._getMetadataValueForRequest(predecessor['do_req'], i)
-            if key == replay.SESSION_INPUT_KEY:
-                input_values.append(value)
-        output_rows, wallet_values = [], []
-        for i in range(int(caller._getMetadataCountForDPRequest(predecessor['dp_req']))):
-            key, value = caller._getMetadataValueForDPRequest(predecessor['dp_req'], i)
-            if key == replay.SESSION_OUTPUT_KEY:
-                output_rows.append((i, value))
-            elif key == replay.SESSION_WALLET_KEY:
-                wallet_values.append(value)
-        registry = self.__image_registry.caller()
-        certs = replay.registry_certificates(registry.trustedZoneVersionsHash,
-                                             registry.getTrustedZoneImageCertPublicKey, predecessor['trustedzone'])
-        wallet = replay.attested_wallet(wallet_values, predecessor['order'], certs)
-        rows = replay.replay_set(predecessor['order'], input_values, output_rows, wallet, replay.first_late_row(logs))
-        logger.info(f"Order {order_id}: predecessor {predecessor['order']} at block {at_block}: {len(input_values)} input "
-                    f"row(s), {len(output_rows)} output row(s), wallet {wallet or 'unattested'}, {len(rows)} to replay")
-        st['replays_staged'] = True
-        if rows:
-            threading.Thread(target=self.__stage_replay_blobs, args=(bucket_name, order_id, rows),
-                             name=f"replay-stage-{order_id}", daemon=True).start()
-
-    def __stage_replay_blobs(self, bucket_name, order_id, rows):
-        """Writes the replay set's ciphertexts into the bucket as
-        session.replay.<seq>, each uploaded from its spool file, which holds
-        a copy whose digest was checked: one not spooled is fetched and
-        spooled at the staging (__fetch_predecessor_input), and left
-        unstaged when that fails."""
-        staged = 0
-        for row in rows:
-            path = replay.spooled_input_path(self.orders_dir(), order_id, row.seq)
-            if not os.path.isfile(path):
-                path = self.__fetch_predecessor_input(order_id, row)
-                if path is None or path is False:
-                    self.logger.warning(f"Order {order_id}: the predecessor's input {row.seq} is not staged for its "
-                                        f"replay; the trustedzone answers it SESSION_REPLAY_UNAVAILABLE")
-                    continue
-            self.swift_stream_service.put_file_content(bucket_name, f"{replay.REPLAY_OBJECT_PREFIX}{row.seq}", path)
-            staged += 1
-        self.logger.info(f"Order {order_id}: {staged} of {len(rows)} replay input(s) staged")
-
-    def __state_committed_before(self, bound, logs_after):
-        """replay.fence_state_cids of the pairs `logs_after` name, over the
-        StateCommitted logs at or before `bound` scanned backwards in ranges
-        of the network's logs_chunk_blocks until every pair has its CID or
-        config.esr_scan_lookback_blocks are read."""
-        moved = {replay.log_pair(log) for log in logs_after}
-        collected = []
-        to = int(bound)
-        floor = max(0, int(bound) - config.esr_scan_lookback_blocks)
-        cids = {}
-        while to >= floor:
-            start = max(floor, to - self.__network_config.logs_chunk_blocks + 1)
-            collected.extend(self.__esr_state_committed_logs(start, to))
-            cids = replay.fence_state_cids(logs_after, collected, bound)
-            if moved <= set(cids):
-                break
-            to = start - 1
-        return cids
-
-    def __stage_fence_blobs(self, bucket_name, order_id, bound):
-        """Stages the state objects the securelock's fence reads
-        (PHASE-E-PLAN.md E35): for every (enclave, key) a StateCommitted log
-        names after `bound`, the CID of its last commit at or before it
-        (replay.fence_state_cids), written as state.<cid>.enc from the pins
-        here or fetched from the network (utils.staging_plan). Repeated at
-        each tick until a state.fence.*.cid object appears in the bucket or
-        FENCE_STAGE_TICKS pass; each tick reads the logs since the last one
-        and resolves the pairs they name for the first time, once each (a
-        key with no commit at or before the bound resolves to nothing). A
-        CID that is no CID in canonical text (canonical_cid) is set aside,
-        with one log line, before Kubo is asked or an object is named after
-        it; its pair is resolved and not read again."""
-        st = self.__order_handover
-        if self.__esr is None:
-            st['fence_done'] = True
-            return
-        st['fence_ticks'] += 1
-        try:
-            names = self.swift_stream_service.list_object_names(bucket_name) or []
-        except Exception as e:
-            self.logger.debug(f"Order {order_id}: bucket not listed for the fence ({e})")
-            names = []
-        if replay.fence_objects_present(names) or st['fence_ticks'] > FENCE_STAGE_TICKS:
-            self.logger.info(f"Order {order_id}: the fence's state staging is done "
-                             f"({'the securelock published a fenced key' if replay.fence_objects_present(names) else f'{FENCE_STAGE_TICKS} ticks passed'}); "
-                             f"{len(st['fence_staged'])} object(s) staged")
-            st['fence_done'] = True
-            return
-        scanned_to = int(bound) if st['fence_scanned_to'] is None else st['fence_scanned_to']
-        if st['head'] <= scanned_to:
-            return
-        logs_after = self.__esr_state_committed_logs(scanned_to + 1, st['head'])
-        st['fence_scanned_to'] = st['head']
-        new_logs = [log for log in logs_after if replay.log_pair(log) not in st['fence_pairs']]
-        if not new_logs:
-            return
-        found = self.__state_committed_before(bound, new_logs)
-        for log in new_logs:
-            st['fence_pairs'][replay.log_pair(log)] = found.get(replay.log_pair(log))
-        cids = set()
-        for (enclave, key), cid in found.items():
-            if canonical_cid(cid):
-                cids.add(cid)
-            else:
-                self.logger.warning(f"Order {order_id}: the fence's state of {enclave}/{key[:10]} names "
-                                    f"{str(cid)[:REQUEST_TEXT_QUOTED_MAX]!r}, not a CID in canonical text; set aside")
-        cids -= st['fence_staged']
-        if not cids:
-            return
-        local, remote = staging_plan(cids, self.storage.is_pinned, self.__esr_fetch_deferrals)
-        for cid in local:
-            self.__stage_esr_object(bucket_name, cid)
-        if remote:
-            threading.Thread(target=self.__stage_esr_objects_from_network, args=(bucket_name, remote),
-                             name=f"fence-stage-{bucket_name}", daemon=True).start()
-        st['fence_staged'] |= cids
-        self.logger.info(f"Order {order_id}: fence at block {bound}: {len(cids)} historical state object(s) staged "
-                         f"({len(local)} pinned here, {len(remote)} fetched, within {FENCE_STAGE_SECONDS} s)")
-
-    def __supervise_past_window(self, order_id):
-        """supervise(reservation) once toBlock passed without the
-        predecessor's result inside the window and the assigned broker's
-        grace is out (broker.supervise_decision 'window'), the pre-flight
-        answering acted; sent once. A pre-flight that fails or answers acted
-        false is tried again HANDOVER_POLL_SECONDS later, while the window
-        stays passed without a result."""
-        st = self.__order_handover
-        now = int(time.time())
-        if now < st['supervise_after']:
-            return
-        params = self.__broker_params()
-        reservation = st['reservation']
-        next_due = int(self.__broker.caller().nextDue(reservation))
-        if broker.supervise_decision('window', next_due, params.broker_grace_seconds, now, False, None) != 'send':
-            return
-        fn = self.__broker.functions.supervise(int(reservation))
-        try:
-            acted = bool(fn.call({'from': self.__address}))
-        except Exception as e:
-            self.logger.debug(f"Order {order_id}: supervise({reservation}) pre-flight failed ({e}); tried again in "
-                              f"{HANDOVER_POLL_SECONDS} s")
-            st['supervise_after'] = now + HANDOVER_POLL_SECONDS
-            return
-        if broker.supervise_decision('window', next_due, params.broker_grace_seconds, now, False, acted) != 'send':
-            st['supervise_after'] = now + HANDOVER_POLL_SECONDS
-            return
-        st['supervised'] = True
-        try:
-            self.__broker_tx(f"supervise({reservation})", fn, keeper=True)
-            self.logger.info(f"Order {order_id}: supervise sent for reservation {reservation}: the window passed without "
-                             f"the predecessor's result")
-        except Exception as e:
-            self.logger.info(f"Order {order_id}: supervise({reservation}) failed ({e})")
-
     def __order_placed_at_on_chain(self, order_id):
         """The placement time the PoX recorded for `order_id`
         (orderPlacedAt); 0 for an order it did not record and when the read
@@ -4355,137 +3204,6 @@ class EtnyPoXNode:
         except Exception as e:
             self.logger.debug(f"Order {order_id}: orderPlacedAt not read ({e})")
             return 0
-
-    def __read_order_terms(self, order_id, deadline=None):
-        """gas_ledger.order_terms of orderTerms(order_id); None for an order
-        without terms, and when the read fails or does not answer by
-        `deadline` (time.monotonic(), None for none; utils.read_within)."""
-        try:
-            return gas_ledger.order_terms(read_within(lambda: self.__etny.caller().orderTerms(int(order_id)),
-                                                      deadline, "the read of the order's terms"))
-        except (Exception, DeadlinePassed) as e:
-            self.logger.warning(f"Order {order_id}: orderTerms not read ({e})")
-            return None
-
-    def __open_order_ledger(self, order_id, order_end, deadline=None):
-        """Opens the gas ledger of `order_id` (gas_ledger.OrderGasLedger,
-        persisted in orders/<id>/relay.json and reloaded by a resumed order):
-        the order's terms and the pricing's params() (its fields by name),
-        which its gas wait and its capped fees read; `order_end` bounds its
-        gas waits. Each of the
-        two reads takes what is left before `deadline` (time.monotonic(),
-        None for none; utils.read_within), and one the deadline ends is
-        taken as one that failed: an order whose terms or params were not
-        read waits for no gas and is sent at today's fees."""
-        params = None
-        terms = self.__read_order_terms(order_id, deadline)
-        if terms is not None and self.__pricing is not None:
-            try:
-                params = read_within(lambda: self.__pricing.caller().params(), deadline,
-                                     "the read of the pricing's params")
-            except (Exception, DeadlinePassed) as e:
-                self.logger.warning(f"Order {order_id}: pricing params not read ({e}); no gas wait holds its relays")
-        ledger = gas_ledger.OrderGasLedger(order_id, terms, params,
-                                           path=order_relay_ledger_path(self.orders_dir(), order_id), order_end=order_end)
-        self._order_ledger = ledger
-        return ledger
-
-    def __order_ledger(self, order_id):
-        """The running order's ledger, opened for `order_id` when none is."""
-        if self._order_ledger is None or self._order_ledger.order_id != int(order_id):
-            self.__open_order_ledger(order_id, None)
-        return self._order_ledger
-
-    def __ledger_refresh_terms(self, ledger):
-        """Re-reads a recorded order's terms into its ledger, where a
-        ChainFeeIncreased raise lands: when a relay was refused, and every
-        HANDOVER_POLL_SECONDS while a gas wait holds (__gas_wait_active), the
-        cadence the trustedzone re-reads orderTerms at."""
-        terms = self.__read_order_terms(ledger.order_id)
-        if terms is not None:
-            ledger.set_terms(terms, time.time())
-
-    def __gas_wait_active(self, ledger):
-        """Whether the order's relays and result wait for gas
-        (gas_ledger.gas_wait_active over the latest block): a recorded 2.0
-        order on an EIP-1559 chain whose base fee plus the pricing's priority
-        fee is above the order's cap, before the order's end. A wait that
-        holds re-reads the terms when they are HANDOVER_POLL_SECONDS old and
-        judges the block against the cap they carry, so a raised cap ends
-        the wait as it ends the trustedzone's."""
-        if not ledger.recorded or not getattr(self.__network_config, 'eip1559', False):
-            return False
-        try:
-            base_fee = self.__w3.eth.get_block('latest').get('baseFeePerGas')
-        except Exception as e:
-            self.logger.debug(f"order {ledger.order_id}: the latest block was not read for the gas wait ({e})")
-            return False
-        now = time.time()
-        active = gas_ledger.gas_wait_active(base_fee, ledger.params, ledger.cap_wei,
-                                            now, ledger.order_end, in_window=self.__in_own_window())
-        if active and ledger.terms_stale(now, HANDOVER_POLL_SECONDS):
-            self.__ledger_refresh_terms(ledger)
-            active = gas_ledger.gas_wait_active(base_fee, ledger.params, ledger.cap_wei,
-                                                now, ledger.order_end, in_window=self.__in_own_window())
-        return active
-
-    def __gas_wait_holds(self, ledger, label):
-        """True, logged once per stretch, while the order's gas wait holds
-        for the relay `label`."""
-        if not self.__gas_wait_active(ledger):
-            if ledger.gas_wait_logged:
-                self.logger.info(f"order {ledger.order_id}: gas wait over; relaying again")
-                ledger.gas_wait_logged = False
-            return False
-        if not ledger.gas_wait_logged:
-            ledger.gas_wait_logged = True
-            self.logger.info(f"order {ledger.order_id}: gas wait: the base fee plus the priority fee is above the "
-                             f"order's cap of {ledger.cap_wei} wei/gas; {label} is held until it falls or the order ends")
-        return True
-
-    def __relay_fee(self, ledger):
-        """(price per gas, fee fields) of a row or commit of the order: the
-        cap-bounded EIP-1559 fields (gas_ledger.capped_fee_fields) on a
-        recorded 2.0 order before its end, today's fields (__esr_fee)
-        otherwise and inside the own handover window, where the closing
-        rows, commits and result go at the live price whatever the cap."""
-        if (ledger.recorded and ledger.cap_wei and getattr(self.__network_config, 'eip1559', False)
-                and not self.__in_own_window()
-                and (ledger.order_end is None or time.time() < ledger.order_end)):
-            return gas_ledger.capped_fee_fields(
-                ledger.cap_wei, ledger.params.priorityFeeWei,
-                self.__w3.to_wei(self.__network_config.max_fee_per_gas, self.__network_config.gas_price_measure))
-        return self.__esr_fee()
-
-    def __rebuild_esr_ledger(self, bucket_name, order_id, esr_cid, staged_cid):
-        """The ESR ledger of a session whose staged esr.authorizations.json
-        (`staged_cid`) is not the attested one (`esr_cid`): the records of
-        the session.commit files the staged rows' .commits objects name, in
-        row order (utils.ledger_rebuild), as bytes when their CIDv1 is the
-        attested one; None, logged, otherwise. An esr.commit file is never
-        part of it."""
-        ledger = self.__order_ledger(order_id)
-        contents = []
-        for seq in sorted(ledger.rows_landed):
-            for name in ledger.commits_by_row.get(seq, []):
-                if not name.startswith('session.commit.'):
-                    continue
-                ok, raw = self.__bucket_object(bucket_name, name, AUTHORIZATION_OBJECT_MAX_BYTES)
-                if not ok or not raw:
-                    self.logger.error(f"[esr] order {order_id}: staged ledger ({staged_cid}) does not match the attested "
-                                      f"CID ({esr_cid}) and {name} is not staged; nothing is pinned")
-                    return None
-                contents.append(raw.decode('utf-8'))
-        rebuilt = ledger_rebuild(contents).encode('utf-8')
-        rebuilt_cid = Storage.cidv1_raw(rebuilt)
-        if rebuilt_cid != esr_cid:
-            self.logger.error(f"[esr] order {order_id}: staged ledger ({staged_cid}) does not match the attested CID "
-                              f"({esr_cid}), nor does the ledger rebuilt from the {len(contents)} staged record(s) "
-                              f"({rebuilt_cid}); refusing to pin mismatched bytes")
-            return None
-        self.logger.info(f"[esr] order {order_id}: the ledger rebuilt from the staged rows' {len(contents)} record(s) "
-                         f"is the attested one; the staged file was ahead of it")
-        return rebuilt
 
     @staticmethod
     def __enclave_compose_env():
@@ -4513,9 +3231,9 @@ class EtnyPoXNode:
         29.9.2 and docker-compose v5.6.1, `down` of three containers whose
         process takes no SIGTERM took 10.6 s and the removal by label 0.65 s,
         and the removal by label leaves nothing of an `up` that was ended.
-        Run once an
-        order's result is sent and when an order fails: a container left
-        running holds EPC memory and CPU until the next order removes it.
+        Run at the end of an order's run, after an integration test and when
+        a start fails: a container left running holds EPC memory and CPU
+        until the next order removes it.
         The removal's listings and removals are read back
         (remove_enclave_environment): the environment is marked down only
         where the read-back answers that nothing of it stands; otherwise what
@@ -4544,14 +3262,14 @@ class EtnyPoXNode:
         """(deadline, text) of the fetches of an order begun at `begun`
         (time.monotonic()): the order's one deadline, `begun` plus
         ORDER_START_SECONDS, which bounds every step up to the enclaves'
-        start. `text` is what the order closes with where a fetch ends at the
+        start. `text` is what the run ends with where a fetch ends at the
         deadline, with no ':'."""
         return begun + ORDER_START_SECONDS, f"the enclave environment did not start within {ORDER_START_SECONDS} s"
 
     def __object_bound(self):
         """The bound in bytes of each of an order's objects that is no
-        challenge, compose or image tree (its result.txt, a state object, a
-        session's output and a session's input): ORDER_DATA_MAX_BYTES."""
+        challenge, compose or image tree (its result.txt and a predecessor's
+        input): ORDER_DATA_MAX_BYTES."""
         return ORDER_DATA_MAX_BYTES
 
     def __order_limits(self):
@@ -4600,12 +3318,6 @@ class EtnyPoXNode:
             raise EnclaveFailed(f"the enclave environment did not start within {ORDER_START_SECONDS} s")
         return min(limit, left)
 
-    def __order_result_sent(self, transaction):
-        """Runs once an order's result transaction is in the pool, while its
-        receipt is awaited: the order's enclave containers are removed
-        (__enclave_environment_down)."""
-        self.__enclave_environment_down()
-
     def __start_enclave_environment(self, enclave_image_hash, compose, deadline, trustedzones=()):
         """Starts the enclave environment of the order whose compose the
         agent wrote as self.order_docker_compose_file from the values
@@ -4627,8 +3339,8 @@ class EtnyPoXNode:
         the deadline passed among it, every container and network that
         carries the project's label is removed (remove_enclave_environment)
         and the registry container with it (__pull_enclave_images), and
-        EnclaveFailed is raised: the order is closed as one whose
-        environment did not start.
+        EnclaveFailed is raised: the run ends as one whose environment did
+        not start.
 
         First the containers named ENVIRONMENT_CONTAINER_NAMES
         (etny-securelock, etny-trustedzone, las and REGISTRY_CONTAINER) are
@@ -5296,17 +4008,6 @@ class EtnyPoXNode:
         logger = self.logger
         deadline = time.time() + timeout
         logger.info(f'Checking if object {object_name} exists in bucket {bucket_name} for {timeout} seconds')
-        # Stage the current ESR state objects (getState) into this order's
-        # bucket: the enclave reads state.<cid>.enc from the bucket, cannot
-        # reach IPFS, and each order has a fresh bucket. Not for the
-        # integration-test bucket: its payload reads no ESR state.
-        if self.__esr is not None and bucket_name != getattr(self, 'integration_bucket_name', INTEGRATION_BUCKET):
-            try:
-                self.stage_esr_state_for_read(bucket_name)
-            except Exception as e:
-                logger.debug(f'[esr-read] staging skipped: {e}')
-        last_state_poll = 0
-        last_session_poll = 0
         # The first container poll comes one interval after compose up, once
         # the containers have left 'created'.
         last_container_poll = time.time()
@@ -5336,40 +4037,6 @@ class EtnyPoXNode:
                         return True
                     logger.error(f'Enclave failed while waiting for {object_name} in {bucket_name}: {reason}')
                     raise EnclaveFailed(reason)
-            # The session transport (the wallet row of every order, a
-            # session's inputs and output rows) runs every 5 s and does not
-            # depend on ESR being deployed on this network. It runs before
-            # the commit relay: a session step's commits are relayed once
-            # its row's receipt is in.
-            if order_id is not None and (time.time() - last_session_poll) >= 5:
-                last_session_poll = time.time()
-                try:
-                    self.__serve_session(bucket_name, order_id)
-                except Exception as e:
-                    logger.debug(f'[session] in-loop serve skipped: {e}')
-                # The handover window of a reserved order, a --handover
-                # request or SIGHUP, and the successor's replays and fence.
-                try:
-                    self.__handover_tick(bucket_name, order_id)
-                except Exception as e:
-                    logger.debug(f'[handover] in-loop tick skipped: {e}')
-            # While waiting on the enclave, serve any ESR state it has dropped
-            # for pinning. The enclave blocks on the CID coming back, so this
-            # runs during the wait, not after it, and polls the bucket every
-            # 5 s rather than every pass.
-            if self.__esr is not None and (time.time() - last_state_poll) >= 5:
-                last_state_poll = time.time()
-                self.serve_esr_state_pins(bucket_name, deadline)
-                # Relay staged ESR commits AS THEY APPEAR: the trustedzone
-                # verifies (up to 5 blocks) that every signed commit landed
-                # on the registry before it signs the result, so the relay
-                # must run DURING its wait, not after. Idempotent -- already-
-                # relayed files are skipped.
-                if order_id is not None:
-                    try:
-                        self.__relay_esr_commits(bucket_name, order_id)
-                    except Exception as e:
-                        logger.debug(f'[esr-relay] in-loop relay skipped: {e}')
             time.sleep(1)
         logger.info('Enclave execution timed out')
         return False
@@ -5390,264 +4057,6 @@ class EtnyPoXNode:
                 return reason
         return None
 
-    def stage_esr_state_for_read(self, bucket_name):
-        """Deliver the current ESR state objects into the bucket so the enclave
-        can read them.
-
-        The enclave's StateRegistry.get() reads the CID from the chain
-        (getState = the last committed value + version) and then fetches the
-        blob from the SwiftStream bucket as state.<cid>.enc -- it cannot reach
-        IPFS itself. Each task runs in a FRESH bucket, so state committed by a
-        previous order is not present without this. The enclave verifies the
-        blob against the on-chain CID, so a wrong or corrupted stage is
-        rejected rather than trusted.
-
-        The objects pinned here are written now, on the order's thread,
-        before the enclave wait starts, until config.esr_stage_fetch_seconds
-        from before the registry's records are read have passed: the reads of
-        the records and the pin/ls of each CID (staging_plan, each with its
-        own bound) come out of that time and are not ended by it, and no
-        object is begun on the order's thread once it has passed; the ones
-        that time leaves, and the
-        ones not pinned here (committed on another node before replication
-        reached this one), are written as they arrive by a thread of their
-        own, the latter fetched from the network, within
-        config.esr_stage_fetch_seconds for all of them, so no fetch holds the
-        wait -- and with it the pin service, the commit relay and the session
-        transport -- back; the enclave's read waits for a staged object. The
-        stagings of one order (one before the started row, one at the head
-        of each enclave wait) share the order's set of the CIDs whose Kubo
-        get timed out while the daemon answered (_esr_timed_out,
-        Storage.download): such an object is asked of Kubo once and of the
-        gateway once in the order, and not again in it. An object no node
-        served is left out of the next orders' staging for the wait
-        self.__esr_fetch_deferrals sets, and one whose staging its content
-        ended (__stage_esr_object) for the wait self.__esr_get_deferrals
-        sets, pinned here or not, and is not asked again in this order; one
-        whose staging the node's own store, daemon or disk ended is asked
-        again at the next staging. Returns the number written now; never
-        raises.
-        """
-        if self.__esr is None or not bucket_name:
-            return 0
-        deadline = time.monotonic() + config.esr_stage_fetch_seconds
-        try:
-            records = self.__esr_current_state_cids()
-            cids = {r['cid'] for r in records if not self.__esr_get_deferrals.deferred(r['cid'])}
-            local, remote = staging_plan(cids, self.storage.is_pinned, self.__esr_fetch_deferrals)
-        except Exception as e:
-            self.logger.debug(f"[esr-read] could not resolve current state CIDs: {e}")
-            return 0
-        if not (local or remote):
-            return 0
-        # Not the replication floor (ESR_MIN_FREE_STORAGE_GB), which keeps
-        # replication from filling the disk: the objects staged here are the
-        # kilobytes the order reads, and an order without them fails.
-        if HardwareInfoProvider.get_free_storage() < ESR_STAGING_MIN_FREE_GB:
-            self.logger.warning(f"[esr-read] under {ESR_STAGING_MIN_FREE_GB} GB free; not staging state objects for this order")
-            return 0
-        staged = 0
-        for index, cid in enumerate(local):
-            if time.monotonic() >= deadline:
-                self.logger.info(f"[esr-read] {len(local) - index} state object(s) pinned here are left to the "
-                                 f"staging thread: the order's thread staged for {config.esr_stage_fetch_seconds} s")
-                remote = local[index:] + remote
-                break
-            staged += self.__stage_esr_object(bucket_name, cid)
-        if remote:
-            threading.Thread(
-                target=self.__stage_esr_objects_from_network, args=(bucket_name, remote),
-                name=f"esr-stage-{bucket_name}", daemon=True).start()
-        return staged
-
-    def __stage_esr_object(self, bucket_name, cid, made=None):
-        """Write the state object `cid`, pinned here, into the bucket as
-        state.<cid>.enc unless it is there already; 1 when written, else 0.
-        The bytes are checked against the CID before the enclave gets them:
-        the CID is computed in blocks (utils.unixfs_file_cid), and the
-        object uploaded, from one copy of the fetched file of this staging
-        alone (utils.private_copy), so what is uploaded is what was checked.
-        `made` is the set of the caller's fetch of `cid` (Storage.fetch_of),
-        which names the pin the caller made for it; with None the download
-        is a fetch of its own (Storage.download). The download shares the
-        order's set of timed-out gets (_esr_timed_out); its get ends within
-        ORDER_START_SECONDS, each attempt given what is left of it, and on a
-        PoX 2.0 network at most __object_bound() bytes. A staging the
-        content ends (its get past its bound in time or in bytes, Kubo's get
-        timed out while the daemon answered, content refused, fetched bytes
-        that do not give the CID) puts `cid` in that set, so no later
-        staging of the order asks for it, and defers it across orders
-        (__esr_get_deferrals: __esr_not_staged). A staging the node's own
-        store, daemon or disk ends (the store's answer whether the object is
-        there, a fetch that failed otherwise, no file where the fetch
-        returned, the copy, the upload) does neither: the next staging asks
-        for it again (__esr_not_staged_here). A staging that writes the
-        object forgets its waits across orders (FetchDeferrals.served)."""
-        object_name = f"state.{cid}.enc"
-        if cid in self._esr_timed_out:
-            return 0
-        try:
-            present, _ = self.swift_stream_service.is_object_in_bucket(bucket_name, object_name)
-        except Exception as e:
-            return self.__esr_not_staged_here(cid, f"the object store did not answer whether it holds it ({e})")
-        if present:
-            return 0
-        bound = self.__object_bound()
-        try:
-            self.storage.download(cid, FILE_KIND, made, self._esr_timed_out, time.monotonic() + ORDER_START_SECONDS,
-                                  None if bound is None else FetchLimit(bound, f"the state object {cid} holds more "
-                                                                               f"than {bound} bytes"))
-        except DeadlinePassed:
-            return self.__esr_not_staged(cid, f"its get did not end within {ORDER_START_SECONDS} s")
-        except (ArchiveRefused, GetTimedOut) as e:
-            return self.__esr_not_staged(cid, str(e))
-        except Exception as e:
-            return self.__esr_not_staged_here(cid, f"its fetch failed ({e})")
-        blob_path = os.path.join(self.storage.target, cid)
-        if not os.path.isfile(blob_path):
-            return self.__esr_not_staged_here(cid, "no file of it stands where its fetch returned")
-        try:
-            with private_copy(blob_path, cid, self.logger) as copy:
-                if unixfs_file_cid(copy) != cid:
-                    return self.__esr_not_staged(cid, "its fetched bytes do not give its CID")
-                stored, answer = self.swift_stream_service.put_file_content(bucket_name, object_name, copy)
-        except Exception as e:
-            return self.__esr_not_staged_here(cid, f"its copy or its upload failed ({e})")
-        if not stored:
-            return self.__esr_not_staged_here(cid, f"its upload did not answer Ok ({answer})")
-        self.__esr_get_deferrals.served(cid)
-        self.logger.info(f"[esr-read] staged {object_name} into {bucket_name}")
-        return 1
-
-    def __esr_not_staged_here(self, cid, why):
-        """0, the state object `cid` whose staging the node's own store,
-        daemon or disk ended (`why`, logged): neither set aside for the
-        order nor deferred across orders, so the next staging asks for it
-        again."""
-        self.logger.info(f"[esr-read] {cid} not staged: {why}; asked again at the next staging")
-        return 0
-
-    def __esr_not_staged(self, cid, why):
-        """0, once the state object `cid` whose staging its content ended is
-        in the order's set _esr_timed_out and deferred across orders
-        (__esr_get_deferrals), the reason logged."""
-        self._esr_timed_out.add(cid)
-        wait = self.__esr_get_deferrals.failed(cid)
-        self.logger.info(f"[esr-read] {cid} not staged: {why}; asked again in {wait} s at the earliest, in "
-                         f"another order")
-        return 0
-
-    def __stage_esr_objects_from_network(self, bucket_name, cids):
-        """Pin the state objects `cids` from the network, within
-        config.esr_stage_fetch_seconds for all of them, and write each into
-        the bucket as it arrives; one not served in time is deferred."""
-        deadline = time.monotonic() + config.esr_stage_fetch_seconds
-        for cid in cids:
-            # The object's fetch (Storage.fetch_of): a pin pinned_within
-            # makes here is this fetch's (`made`), released at the fetch's
-            # end where it ended without the content.
-            with self.storage.fetch_of(cid) as made:
-                why = pinned_within(self.storage, cid, deadline, made=made)
-                if why:
-                    wait = self.__esr_fetch_deferrals.failed(cid)
-                    self.logger.info(f"[esr-read] {cid} {why}; not staged, fetched again in {wait} s at the earliest")
-                    continue
-                self.__esr_fetch_deferrals.served(cid)
-                self.__stage_esr_object(bucket_name, cid, made)
-
-    def serve_esr_state_pins(self, bucket_name, deadline_ts):
-        """Pin the ESR state objects the enclave writes into the bucket.
-
-        The enclave cannot reach IPFS (the Kubo API binds 127.0.0.1 on the
-        host; MinIO is a container on the ethernity network), so per key it
-        writes state.<key>.enc (the encrypted state) and state.<key>.cid (the
-        CID it computed from those bytes) into its bucket, and the node pins
-        the object once the CID matches its content. The node never supplies
-        the CID: the enclave commits the one it computed, so a node can refuse
-        to pin but cannot change what is committed. The enclave does not wait
-        for the pin; `deadline_ts` bounds the node's own time here. An object
-        whose CID does not match what the enclave published is not pinned.
-
-        Never raises: a failed state pin does not fail the task.
-
-        The objects pinned for the current order are kept in
-        self._order_objects_pinned (name -> the CID the enclave published;
-        reset by process_order, a session's outputs beside them), and an
-        object whose published CID is unchanged is neither read nor pinned
-        again on the later calls of the order's wait loop and in the sweep
-        before its result; a key the enclave commits again publishes a new
-        CID and is pinned again. What is set aside is the pair read: a name
-        with the CID its state.<key>.cid gave, whose bytes did not give that
-        CID or which the order's bound refused (_order_objects_refused), is
-        not read again in the order while its state.<key>.cid gives that
-        CID, and is read again once it gives another (both securelocks put
-        state.<key>.enc first and state.<key>.cid second at each commit).
-        Returns that record.
-        """
-        served = self.__dict__.setdefault('_order_objects_pinned', {})
-        if not bucket_name:
-            return served
-        try:
-            objects = self.swift_stream_service.list_object_names(bucket_name) or []
-        except Exception:
-            objects = []
-        refused = self.__dict__.setdefault('_order_objects_refused', set())
-        try:
-            read = 0
-            for name in list(objects):
-                if not name or not name.startswith('state.') or not name.endswith('.enc'):
-                    continue
-                key = name[len('state.'):-len('.enc')]
-                cid_object = f'state.{key}.cid'
-                if time.time() > deadline_ts:
-                    self.logger.warning('Deadline reached while serving ESR state pins')
-                    break
-
-                # The enclave publishes the CID it computed. Without it there is
-                # nothing to verify against, so wait for it rather than invent one.
-                has_cid, _ = self.swift_stream_service.is_object_in_bucket(bucket_name, cid_object)
-                if not has_cid:
-                    continue
-                # The CID object is read up to STATE_CID_OBJECT_MAX_BYTES and
-                # the state object, into a file, up to __object_bound()
-                # bytes (__pin_bucket_object); one not read whole is passed
-                # over as one not there is.
-                ok, declared_cid = self.__bucket_object(bucket_name, cid_object, STATE_CID_OBJECT_MAX_BYTES)
-                declared_cid = declared_cid.decode('utf-8').strip() if ok else ''
-                if not declared_cid:
-                    continue
-                if served.get(name) == declared_cid or (name, declared_cid) in refused:
-                    continue
-
-                # The enclave's CID is checked against the object's bytes: a
-                # mismatch means the object and the committed pointer disagree,
-                # and pinning it would serve content the chain does not name.
-                # The add and pin are queued in the background from a file
-                # (__pin_bucket_object): the CID is known and verified, and a
-                # large object or an unhealthy Kubo does not hold order
-                # processing. One call reads at most ORDER_TICK_OBJECTS_MAX
-                # state objects.
-                read += 1
-                if read > ORDER_TICK_OBJECTS_MAX:
-                    self.logger.warning(f"ESR state: more than {ORDER_TICK_OBJECTS_MAX} state objects to read in "
-                                        f"{bucket_name}; the others are read at a later call")
-                    break
-                pinned, why = self.__pin_bucket_object(bucket_name, name, declared_cid, unixfs_file_cid, name)
-                if pinned is False:
-                    self.logger.warning(f'Could not read {name} for pinning: it {why}')
-                    continue
-                if pinned is None:
-                    self.logger.warning(f'ESR state {name}: {why}; not pinned, not read again in the order while '
-                                        f'state.{key}.cid gives that CID')
-                    continue
-                self.logger.info(f'ESR state {name} -> {declared_cid} (pinning in background)')
-        except Exception as e:
-            self.logger.warning(f'Serving ESR state pins failed: {e}')
-        return served
-
-    def build_result_format_v3(self, result_hash, transaction_hex):
-        return f'v3:{transaction_hex}:{result_hash}'
-
     def __bucket_object(self, bucket_name, name, max_bytes, path=None):
         """(True, the bytes) of the object `name` of `bucket_name` where
         SwiftStreamService.read_object reads it whole within `max_bytes`
@@ -5663,49 +4072,6 @@ class EtnyPoXNode:
         except Exception as e:
             self.logger.debug(f"{name} of {bucket_name} was not read ({e})")
             return False, "was not read"
-
-    def __pin_bucket_object(self, bucket_name, name, expected, cid_of, pin_name):
-        """Pins the object `name` of `bucket_name`, one an order's container
-        wrote, where its bytes give the CID `expected` by `cid_of` (a
-        function of a file's path): the object is read, never held whole in
-        memory, at most __object_bound() bytes, into a new file of the
-        Storage's spool of pending pins (Storage.spooled_read), its CID
-        computed from that file, and the file filed under its CID and pinned
-        in the background (Storage.pin_spooled_read, `pin_name`), the one
-        copy of its bytes on disk until the pin is recorded; nothing of it
-        is written to the order's folder. (True, None) once the pin is
-        queued, the pair recorded (_order_objects_pinned: `name` ->
-        `expected`) and its count of bytes added to _order_pinned_bytes;
-        (False, why) where the object was not read whole (__bucket_object)
-        or its file was not filed in the spool, taken as one not staged yet;
-        (None, why) where its bytes do not give `expected`, or where on a
-        PoX 2.0 network the bytes pinned of the order's bucket objects would
-        pass ORDER_PINNED_OBJECTS_FACTOR times that bound: not pinned, and
-        the pair (`name`, `expected`) not read again in the order
-        (_order_objects_refused). A file not filed is removed at the read's
-        end."""
-        bound = self.__object_bound()
-        refused = self.__dict__.setdefault('_order_objects_refused', set())
-        pinned = self.__dict__.setdefault('_order_pinned_bytes', [0])
-        with self.storage.spooled_read() as path:
-            ok, count = self.__bucket_object(bucket_name, name, bound, path)
-            if not ok:
-                return False, count
-            why = None
-            computed = cid_of(path)
-            if computed != expected:
-                why = f"its bytes give {computed}, not the CID {expected} the enclave published"
-            elif bound is not None and pinned[0] + count > ORDER_PINNED_OBJECTS_FACTOR * bound:
-                why = (f"the order's bucket objects pinned would pass {ORDER_PINNED_OBJECTS_FACTOR * bound} bytes "
-                       f"with its {count}")
-            if why is not None:
-                refused.add((name, expected))
-                return None, why
-            if self.storage.pin_spooled_read(path, pin_name) is None:
-                return False, "was not filed in the spool of pending pins"
-        pinned[0] += count
-        self.__dict__.setdefault('_order_objects_pinned', {})[name] = expected
-        return True, None
 
     def __order_transaction(self, bucket_name, order_id):
         """(utils.ResultTransaction, None) of the order's transaction.txt in
@@ -5738,188 +4104,15 @@ class EtnyPoXNode:
             read, why = False, "was not read"
         return None if read else f"its result.txt {why}"
 
-    def add_result_to_order(self, order_id, result, until=None, after_send=None, order_end=None, attested=None):
-        """Sends the order's result from this node's wallet: on a 2.0 PoX
-        that recorded the order (orderReport.recorded), with an enclave-signed
-        result whose fields `attested` (utils.result_fields) are known,
-        _addResultToOrderV2(orderId, result, esrCommits, esrGasWei) with the
-        enclave's fields 12 and 14 verbatim; otherwise (legacy orders, the
-        agent's own failure results) _addResultToOrder. True once the result
-        is confirmed, False when it is abandoned.
-
-        Before each build the send waits (__result_send_plan): while the
-        order's gas wait holds before `order_end`, and at the live price
-        while the chain's base fee is above the operator's ceiling, until
-        RESULT_SEND_GRACE_SECONDS past `until` (the order's deadline, seconds
-        since the epoch; now when None), after which the result is abandoned
-        and logged, never raised. While `until` has not passed, a send the
-        RPC refuses for the wallet's balance (utils.insufficient_funds) waits
-        for the wallet to cover the transaction (__await_funding) and is made
-        again: the enclave's work is done and the client waits for the result
-        until then, so a wallet funded meanwhile completes the order. A send
-        the RPC refuses because a transaction of this wallet holds its nonce
-        (utils.nonce_held; an earlier send of this result among them) is not
-        counted either for RESULT_NONCE_HELD_SECONDS from the first such
-        refusal of the call, and not past RESULT_SEND_GRACE_SECONDS after
-        `until`: the send waits RESULT_NONCE_WAIT_SECONDS (no longer than to
-        that end), settles each of the order's kept row and commit
-        transactions once (__settle_order_kept), an exception said at
-        WARNING, reads the order's status and builds the result again; it is logged
-        at WARNING at the first such refusal and at most every
-        KEPT_LOG_SECONDS after it. Any other failure, a
-        transaction mined with a status other than 1 among them, and a
-        refusal past those ends, counts as a failed send: the sends of one
-        result are RESULT_SEND_ATTEMPTS at most, RESULT_SEND_RETRY_SECONDS
-        apart, the last failure raised. After a failed send the order's
-        status is read before another transaction is built, and an order
-        CLOSED or CANCELLED ends the send (False); OPEN, a status an RPC
-        replica behind the chain answers, and a status not read let the send
-        go on. `after_send` is called with the transaction once
-        it is in the pool, before its receipt is awaited. The result string
-        of an enclave's transaction is at most 3 + TRANSACTION_TEXT_MAX_BYTES
-        + 1 + 128 bytes (a CID in canonical text of at most 128
-        characters)."""
-        logger = self.logger
-
-        logger.info(f'Packaging results for blockchain submission.')
-
-        retries = 0
-        deadline = until if until is not None else time.time()
-        ledger = self._order_ledger if self._order_ledger is not None and self._order_ledger.order_id == int(order_id) else None
-        v2 = attested is not None and self.__order_recorded(order_id)
-        if v2:
-            logger.info(f"Order {order_id}: the result carries {attested.esr_commits} landed commit(s) at "
-                        f"{attested.esr_gas_wei} wei of gas (_addResultToOrderV2)")
-
-        failed = False
-        held_logged = held_since = None
-        while True:
-            if failed:
-                # Only a status that follows PROCESSING ends the send: OPEN,
-                # read from an RPC replica behind the chain, lets it go on
-                # as a status not read does.
-                status = self.__order_status(order_id)
-                if status in (OrderStatus.CLOSED, OrderStatus.CANCELLED):
-                    logger.error(f"Order {order_id} is no longer PROCESSING (status {status}); its result is not "
-                                 f"sent again (an earlier send of it may be the one that closed it)")
-                    return False
-            unicorn_txn = None
-            try:
-                decision, fee_fields = self.__result_send_plan(order_id, ledger, order_end, deadline)
-                if decision == 'wait':
-                    time.sleep(RESULT_FUNDING_RETRY_SECONDS)
-                    continue
-                if decision == 'abandon':
-                    logger.error(f"Order {order_id}: its result was held by the gas price "
-                                 f"{RESULT_SEND_GRACE_SECONDS} s past the order's deadline; abandoned")
-                    return False
-                if v2:
-                    call = self.__etny.functions._addResultToOrderV2(order_id, result, int(attested.esr_commits),
-                                                                     int(attested.esr_gas_wei))
-                else:
-                    call = self.__etny.functions._addResultToOrder(order_id, result)
-                unicorn_txn = call.build_transaction(self.get_transaction_build(fee_fields=fee_fields))
-
-                _hash = self.send_transaction(unicorn_txn)
-                logger.info(f"TXID {_hash} pending... ")
-                if after_send is not None:
-                    after_send(unicorn_txn)
-                    after_send = None
-                receipt = self.__w3.eth.wait_for_transaction_receipt(_hash, timeout=RECEIPT_TIMEOUT_SECONDS)
-                if receipt.status == 1:
-                    logger.info(f"TXID {_hash} confirmed!")
-                    return True
-                raise RuntimeError(f"TXID {_hash} was mined with status {receipt.status}")
-            except Exception as ex:
-                failed = True
-                if until is not None and unicorn_txn is not None and insufficient_funds(ex) \
-                        and self.__await_funding(order_id, unicorn_txn, until):
-                    continue
-                held = unicorn_txn is not None and nonce_held(ex)
-                if held and held_since is None:
-                    held_since = time.time()
-                held_end = (min(deadline + RESULT_SEND_GRACE_SECONDS, held_since + RESULT_NONCE_HELD_SECONDS)
-                            if held else 0)
-                if held and time.time() < held_end:
-                    now = time.monotonic()
-                    if held_logged is None or now - held_logged >= KEPT_LOG_SECONDS:
-                        line = (f"Order {order_id}: the RPC refused the result's transaction: a transaction of the "
-                                f"wallet holds its nonce, an earlier send of this result among them ({ex}); the "
-                                f"result is built again every {RESULT_NONCE_WAIT_SECONDS} s, for "
-                                f"{int(held_end - time.time())} s more at most")
-                        if held_logged is None:
-                            logger.warning(line)
-                        else:
-                            logger.info(line)
-                        held_logged = now
-                    time.sleep(min(RESULT_NONCE_WAIT_SECONDS, max(0.0, held_end - time.time())))
-                    try:
-                        self.__settle_order_kept(order_id, ledger)
-                    except Exception as e:
-                        logger.warning(f"Order {order_id}: a kept transaction was not settled during the result's "
-                                       f"wait ({e}); the result is built again")
-                    continue
-                retries += 1
-                logger.warning(f"Warning while adding result to Order. Retry {retries}/{RESULT_SEND_ATTEMPTS}. "
-                               f"Warning Message: {ex}")
-                if retries == RESULT_SEND_ATTEMPTS:
-                    logger.error("Maximum retries reached. Aborting.")
-                    raise
-                time.sleep(RESULT_SEND_RETRY_SECONDS)
-
-    def __order_recorded(self, order_id):
-        """Whether the PoX recorded `order_id` (orderReport.recorded): False
-        when the read fails, which sends the legacy call."""
-        try:
-            return bool(self.__etny.caller().orderReport(int(order_id))[1])
-        except Exception as e:
-            self.logger.warning(f"Order {order_id}: orderReport not read ({e}); the result goes through _addResultToOrder")
-            return False
-
-    def __result_send_plan(self, order_id, ledger, order_end, deadline):
-        """(decision, fee fields) of the next result build
-        (utils.result_send_decision over the latest block): on a recorded 2.0
-        order before `order_end` the cap-bounded fields (__relay_fee) once the
-        gas wait is over; otherwise today's fields, waiting while the base
-        fee is above the operator's ceiling (the raise of
-        get_transaction_build) and abandoning past the grace. A legacy-price
-        network never waits."""
-        if not getattr(self.__network_config, 'eip1559', False):
-            return 'send', None
-        now = time.time()
-        in_window = self.__in_own_window()
-        capped = (ledger is not None and ledger.recorded and ledger.cap_wei and not in_window
-                  and (order_end is None or now < order_end))
-        gas_wait = bool(capped) and self.__gas_wait_holds(ledger, 'the result')
-        ceiling_exceeded = False
-        base_fee = None
-        if not capped:
-            try:
-                base_fee = int(self.__w3.eth.get_block('latest').baseFeePerGas)
-            except Exception as e:
-                self.logger.debug(f"Order {order_id}: the latest block was not read for the result send ({e})")
-            else:
-                measure = self.__network_config.gas_price_measure
-                ceiling_exceeded = (int(base_fee * 1.1) + self.__w3.to_wei(self.__network_config.max_priority_fee_per_gas, measure)
-                                    > self.__w3.to_wei(self.__network_config.max_fee_per_gas, measure))
-        decision = result_send_decision(now, order_end, deadline, gas_wait, in_window, ceiling_exceeded)
-        if decision == 'wait' and ceiling_exceeded and now - self._result_ceiling_logged >= WALLET_GAS_LOG_SECONDS:
-            self._result_ceiling_logged = now
-            self.logger.info(f"Order {order_id}: the base fee ({base_fee} wei) is above the operator's ceiling; the "
-                             f"result is sent once it falls, until {int(deadline + RESULT_SEND_GRACE_SECONDS - now)} s "
-                             f"from now")
-        if decision == 'send' and capped:
-            return 'send', self.__relay_fee(ledger)[1]
-        return decision, None
-
     def __await_funding(self, order_id, transaction, until):
         """Waits, RESULT_FUNDING_RETRY_SECONDS at a time, until this node's
-        wallet covers `transaction` (its gas limit at its gas price, or its
-        maximum fee on an EIP-1559 network; utils.wallet_covers) or `until`
-        passes; True when it covers it. The shortfall is logged at ERROR at
-        most every WALLET_GAS_LOG_SECONDS. A balance that cannot be read
-        counts as covering after one wait, so an RPC failure costs a send,
-        not the order."""
+        wallet covers `transaction` of order `order_id` (its gas limit at its
+        gas price, or its maximum fee on an EIP-1559 network;
+        utils.wallet_covers) or `until` (seconds since the epoch) passes;
+        True when it covers it. The shortfall is logged at ERROR at most
+        every WALLET_GAS_LOG_SECONDS. A balance that cannot be read counts as
+        covering after one wait, so an RPC failure costs a send, not the
+        order."""
         gas_limit = int(transaction.get('gas') or 0)
         price = int(transaction.get('gasPrice') or transaction.get('maxFeePerGas') or 0)
         logged_at = 0
@@ -5940,20 +4133,6 @@ class EtnyPoXNode:
                                   f"{int(until - time.time())} s left of the order's window")
             time.sleep(RESULT_FUNDING_RETRY_SECONDS)
         return False
-
-    def __settle_order_kept(self, order_id, ledger):
-        """One attempt to settle each kept transaction of the order's
-        `ledger` (gas_ledger.KeptSend; None for no ledger): its rows
-        transaction (__session_settle_kept) where the session state is the
-        order's, and each commits transaction (__settle_kept_commits, with no
-        later commit to skip). Nothing is sent but a kept transaction's own
-        bytes."""
-        if ledger is None or not ledger.kept:
-            return
-        if any(kept.rows for kept in ledger.kept) and getattr(self, '_session_order', None) == order_id:
-            self.__session_settle_kept(order_id, self._session_state, ledger)
-        if any(kept.names for kept in ledger.kept):
-            self.__settle_kept_commits(order_id, ledger, [], {})
 
     def create_folder_v1(self, order_directory):
         if not os.path.exists(order_directory):
@@ -6086,8 +4265,8 @@ class EtnyPoXNode:
 
     def __object_store_step(self, order_id, step, bucket, kind, call):
         """None where `call`, a call of the object store that answers (ok,
-        text), answers ok; otherwise `step` in the text an order closes with,
-        which holds no ':', the store's answer, or the exception the call
+        text), answers ok; otherwise `step` in the text an order's run ends
+        with, which holds no ':', the store's answer, or the exception the call
         raised, logged with order `order_id`, and the bucket `bucket` held
         back for the step of `kind` (record_bucket_preparation). A deadline
         that ends the call (utils.DeadlinePassed) holds the bucket back the
@@ -6370,8 +4549,8 @@ class EtnyPoXNode:
 
     def __matching_hold_reasons(self):
         """Why the offer is held (7.8, 7.19): the task slot taken on another
-        network, a standing acceptance of a hand-over, the fee it would offer
-        near the fee ceiling, the score below the runner's default minimum."""
+        network, the fee it would offer near the fee ceiling, the score below
+        the runner's default minimum."""
         holder = get_task_running_on()
         fee = ceiling = 0
         if self.__network_config.eip1559 and self.__network_config.max_fee_per_gas:
@@ -6379,8 +4558,7 @@ class EtnyPoXNode:
             fee = (int(self.__w3.eth.get_block('latest').baseFeePerGas * 1.1)
                    + self.__w3.to_wei(self.__network_config.max_priority_fee_per_gas, measure))
             ceiling = self.__w3.to_wei(self.__network_config.max_fee_per_gas, measure)
-        accepted = self.__broker is not None and self.__accepted_handover() is not None
-        return self.__matching.hold_reasons(holder is not None and holder != self.__network, accepted, fee, ceiling,
+        return self.__matching.hold_reasons(holder is not None and holder != self.__network, fee, ceiling,
                                             self.__network_config.fee_ceiling_pause_percent)
 
     def __matching_tick(self, in_order=False):
@@ -6408,8 +4586,8 @@ class EtnyPoXNode:
         EIP-1559 network the fee is the latest base fee plus a tenth and the
         configured priority fee, and a base fee that takes it over the
         operator's max_fee_per_gas raises; `fee_fields` (maxFeePerGas and
-        maxPriorityFeePerGas, the cap-bounded fields of a recorded 2.0
-        order's result) replace that fee and its raise."""
+        maxPriorityFeePerGas, as gas_ledger.capped_fee_fields gives them)
+        replace that fee and its raise."""
         logger = self.logger
 
         self.__nonce = self.__w3.eth.get_transaction_count(self.__address)
@@ -6458,330 +4636,12 @@ class EtnyPoXNode:
         return transaction_options
 
 
-    def __esr_fee(self):
-        """(effective_price_per_gas, tx_fee_fields) for a relayed commit.
-
-        Uses the network's own eip1559 flag (the same one the node uses for its
-        result tx) so Bloxberg gets a legacy gasPrice and LitVM gets type-2
-        fields.
-        """
-        if getattr(self.__network_config, 'eip1559', False):
-            base = self.__w3.eth.get_block('latest')['baseFeePerGas']
-            prio = self.__w3.to_wei(
-                self.__network_config.max_priority_fee_per_gas,
-                self.__network_config.gas_price_measure)
-            max_fee = int(base * 1.1) + prio
-            return max_fee, {'type': 2, 'maxFeePerGas': max_fee, 'maxPriorityFeePerGas': prio}
-        gp = self.__w3.to_wei(self.__network_config.gas_price,
-                              self.__network_config.gas_price_measure)
-        return gp, {'gasPrice': gp}
-
-    def __serve_session(self, bucket_name, order_id):
-        """The DP-request rows of the order's enclaves and, on an interactive
-        session, its transport: the trustedzone's task wallet attestation
-        (session.wallet.proof) is broadcast as the etny-sw row once on every
-        order, after the started row and before any output row; on a session
-        (DO metadata[3] 'v3s') the etny-si inputs are delivered from IPFS
-        into the enclave bucket and the enclave's signed etny-so output
-        proofs broadcast as rows.
-
-        The node is a PURE RELAY here: inputs are authenticated by the chain
-        (only the data owner's wallet can write the rows) and verified
-        against their on-chain digests before delivery; outputs are signed by
-        the task wallet inside the enclave, so this node can delay but never
-        read, alter or inject session traffic. Idempotent, called from the
-        enclave-wait loop plus once as a final sweep before the result tx so
-        late notices and the completion land back-to-back.
-
-        Before any row of the order is sent, the rows its DP request holds
-        are read (__session_request_rows; the state is made once in the
-        agent's process for each order, a run of an order taken up again
-        after a restart among them), and a row that stands there is taken as
-        landed and not sent. A rows transaction whose outcome is not known
-        (gas_ledger.KeptSend in the order's ledger) is settled first, one
-        attempt a tick (__session_settle_kept); while it is kept no row is
-        sent, and the inputs of a session whose task wallet row is on chain
-        are delivered.
-        """
-        if not hasattr(self, '_session_state') or self._session_order != order_id:
-            order = Order(self.__etny.caller()._getOrder(order_id))
-            meta = self.__etny.caller()._getDORequestMetadata(order.do_req)
-            is_session = str(meta[3] or '').split(':')[0] == 'v3s'
-            self._session_state = {
-                'active': is_session,
-                'do_req': int(order.do_req),
-                'dp_req': int(order.dp_req),
-                'rows_seen': 0,
-                'delivered': set(),
-                'proof_next': 0,
-                'wallet_sent': False,
-                # The rows of the DP request read so far ({(key, value)}),
-                # how many of them, and whether they were read to the count
-                # the request gave at the first read.
-                'on_request': set(),
-                'on_request_read': 0,
-                'request_read': False,
-            }
-            self._session_order = order_id
-            if is_session:
-                logger.info(f"[session] order {order_id}: interactive session detected "
-                            f"(request {order.do_req}, dp request {order.dp_req})")
-        st = self._session_state
-        ledger = self.__order_ledger(order_id)
-        if not st['request_read']:
-            try:
-                st['request_read'] = self.__session_request_rows(st)
-            except Exception as e:
-                now = time.monotonic()
-                if st.get('request_read_logged') is None or now - st['request_read_logged'] >= KEPT_LOG_SECONDS:
-                    st['request_read_logged'] = now
-                    logger.warning(f"[session] order {order_id}: the rows of DP request {st['dp_req']} were not read "
-                                   f"({e}); no row of the order is sent until they are; read again every tick")
-                else:
-                    logger.debug(f"[session] order {order_id}: the rows of DP request {st['dp_req']} were not read "
-                                 f"({e})")
-                return
-            if not st['request_read']:
-                return
-        settled = self.__session_settle_kept(order_id, st, ledger)
-        if not st['wallet_sent'] and (not settled or not self.__session_relay_wallet(bucket_name, order_id, st,
-                                                                                     ledger)):
-            return
-        if not st['active']:
-            return
-        self.__session_deliver_inputs(bucket_name, order_id, st)
-        if settled:
-            self.__session_relay_outputs(bucket_name, order_id, st, ledger)
-
-    def __session_request_rows(self, st, block=None):
-        """Reads the rows of the order's DP request (st['dp_req']) after the
-        ones st['on_request'] holds, at most ORDER_TICK_OBJECTS_MAX a call,
-        into st['on_request'] ({(key, value)}) and st['on_request_read'] (how
-        many rows were read); True once every row of the count the request
-        gave was read. The count and the rows are read at `block` (the
-        latest block where None). A read that fails raises."""
-        caller = self.__etny.caller() if block is None else self.__etny.caller(block_identifier=int(block))
-        count = int(caller._getMetadataCountForDPRequest(st['dp_req']))
-        first = st['on_request_read']
-        for index in range(first, min(count, first + ORDER_TICK_OBJECTS_MAX)):
-            key, value = caller._getMetadataValueForDPRequest(st['dp_req'], index)
-            st['on_request'].add((str(key), str(value)))
-            st['on_request_read'] = index + 1
-        return st['on_request_read'] >= count
-
-    def __session_settle_kept(self, order_id, st, ledger):
-        """Settles the order's kept rows transaction (gas_ledger.KeptSend with
-        rows, __session_broadcast_rows), one attempt (__settle_kept), whose
-        check, where the wallet's count at the block it judges at is above
-        its nonce, reads the DP request's rows at that block
-        (__session_request_rows): every row it carries there is a landing,
-        one missing from the rows read to their count there a loss.
-        Landed, its rows are recorded: the task wallet's row
-        sent, each output row landed with its commit names
-        (OrderGasLedger.row_landed) and proof_next past it. Reverted, it is
-        forgotten and its rows are staged again; a batch's then go one by one
-        at the next relay ('one_by_one'). Lost, it is forgotten and its rows
-        are staged and sent again with a new nonce. True where no rows
-        transaction is kept after it, False while one is."""
-        kept = next((held for held in ledger.kept if held.rows), None)
-        if kept is None:
-            return True
-
-        def stands(block):
-            read = self.__session_request_rows(st, block)
-            if all((str(key), str(value)) in st['on_request'] for key, value in kept.rows):
-                return 'landed'
-            return 'lost' if read else None
-
-        outcome, _receipt = self.__settle_kept(order_id, ledger, kept, '[session]', stands)
-        if outcome is None:
-            return False
-        if outcome == 'landed':
-            if any(key == SESSION_WALLET_KEY for key, _ in kept.rows):
-                st['wallet_sent'] = True
-            for seq, names in kept.seqs:
-                ledger.row_landed(seq, names)
-                st['proof_next'] = max(st['proof_next'], seq + 1)
-        elif outcome == 'reverted' and len(kept.seqs) > 1:
-            st['one_by_one'] = True
-        return True
-
-    def __session_deliver_inputs(self, bucket_name, order_id, st):
-        """Fetch newly committed input CIDs and drop the ciphertext into the
-        bucket as session.input.<seq>. A row whose content is not yet
-        fetchable is retried next tick; a row whose content contradicts its
-        on-chain digest is never delivered. A row of the order whose CID is
-        no CID in canonical text (canonical_cid) is set aside as a row of
-        another format is, before Kubo or the object store is asked, with one
-        log line: the rows after it are read on, and it is not read again."""
-        try:
-            count = int(self.__etny.caller()._getMetadataCountForRequest(st['do_req']))
-        except Exception as e:
-            logger.debug(f"[session] order {order_id}: metadata count read failed: {e}")
-            return
-        while st['rows_seen'] < count:
-            i = st['rows_seen']
-            try:
-                key, value = self.__etny.caller()._getMetadataValueForRequest(st['do_req'], i)
-            except Exception as e:
-                logger.debug(f"[session] order {order_id}: row {i} read failed: {e}")
-                return
-            st['rows_seen'] = i + 1
-            if key != 'etny-si':
-                continue
-            parts = str(value or '').split(':')
-            if len(parts) != 5 or parts[0] != 'v1':
-                continue  # close rows and foreign formats are for the enclave
-            # The order id is 1 to 78 ASCII digits (utils.uint256_of); a row
-            # of any other order id text is no row of this order.
-            if uint256_of(parts[2]) != order_id:
-                continue
-            cid, sha_hex = parts[3].strip(), parts[4].strip().lower()
-            # The seq names the object (session.input.<seq>): a decimal
-            # number below the count of rows a session holds, read with that
-            # bound before int() (replay.session_row_seq).
-            seq = replay.session_row_seq(parts[1])
-            if seq is None:
-                logger.warning(f"[session] order {order_id}: input row {i} names the seq {parts[1][:20]!r}, not a "
-                               f"decimal number below {replay.SESSION_ROWS_MAX}; set aside")
-                continue
-            if seq in st['delivered']:
-                continue
-            if not canonical_cid(cid):
-                logger.warning(f"[session] order {order_id}: input {seq} names {cid[:REQUEST_TEXT_QUOTED_MAX]!r}, not "
-                               f"a CID in canonical "
-                               f"text; set aside")
-                continue
-            object_name = f"session.input.{seq}"
-            present, _ = self.swift_stream_service.is_object_in_bucket(bucket_name, object_name)
-            if present:
-                st['delivered'].add(seq)
-                continue
-            # The client uploads the input after committing its row, so a row
-            # can be ahead of its bytes; the pin is bounded per tick so a
-            # missing input holds the tick for config.session_input_fetch_seconds
-            # and is tried again next tick, and the get within
-            # ORDER_START_SECONDS and, on a PoX 2.0 network, the bound in
-            # bytes of a session's input (__session_input_get). A CID whose
-            # get timed out while the daemon answered is not asked of Kubo
-            # again in this order (the session's 'kubo_timed_out').
-            fetched = self.__session_input_get(order_id, cid, f"the session's input {seq}",
-                                               st.setdefault('kubo_timed_out', set()))
-            if fetched is None:
-                st['rows_seen'] = i  # retry this row next tick
-                return
-            if fetched is False:
-                # The row is set aside as a row of another format is, and
-                # the rows after it are read.
-                continue
-            # The digest is read in blocks (replay.digest_matches), and the
-            # object uploaded, from one copy of the fetched file of this
-            # read alone (utils.private_copy): what is uploaded is what was
-            # checked.
-            try:
-                with private_copy(os.path.join(self.storage.target, cid), cid, logger) as copy:
-                    if not replay.digest_matches(copy, sha_hex):
-                        logger.error(f"[session] order {order_id}: input {seq} content does not "
-                                     f"match its on-chain digest; refusing to deliver")
-                        st['delivered'].add(seq)
-                        continue
-                    self.swift_stream_service.put_file_content(bucket_name, object_name, copy)
-            except (AnswerNotStored, OSError) as e:
-                # The node's own disk did not give the copy or its digest
-                # read, as on the predecessor's road: the row is read again
-                # at the next tick.
-                logger.warning(f"[session] order {order_id}: input {seq} ({cid}) not readable yet: {e}")
-                st['rows_seen'] = i  # retry this row next tick
-                return
-            st['delivered'].add(seq)
-            logger.info(f"[session] order {order_id}: delivered input {seq}")
-
-    def __session_broadcast_rows(self, order_id, st, rows, ledger, label, seqs=()):
-        """Broadcasts the DP-request metadata rows `rows` ([(key, value)]) of
-        the order from this node's wallet in one transaction
-        (_addMetadataToDPRequest for one row, _addMetadataToDPRequestBatch
-        for several on 2.0), outside the order's gas wait. The nonce is
-        __relay_nonce's. 'sent' once the receipt is in with status 1;
-        'kept' where the transaction was handed to the RPC and its outcome is
-        not known (__hand_over): it is kept in the order's ledger
-        (gas_ledger.KeptSend, with `seqs`, [(seq, commit names)] of the
-        output rows it carries) and settled before any row is sent again
-        (__session_settle_kept); 'held' while the gas wait or the wallet's
-        balance holds the rows (tried again next tick, the same for one row
-        as for the batch); 'failed' on an estimate failure, a failure before
-        the transaction is handed over, a send the RPC refused
-        (utils.transaction_refused) other than for the wallet's balance, and
-        a reverted transaction (a batch's rows then go one by one)."""
-        if len(rows) == 1:
-            fn = self.__etny.functions._addMetadataToDPRequest(st['dp_req'], rows[0][0], rows[0][1])
-        else:
-            fn = self.__etny.functions._addMetadataToDPRequestBatch(
-                st['dp_req'], [key for key, _ in rows], [value for _, value in rows])
-        if self.__gas_wait_holds(ledger, label):
-            return 'held'
-        _, fee_fields = self.__relay_fee(ledger)
-        try:
-            gas_units = fn.estimate_gas({'from': self.__address})
-        except Exception as e:
-            logger.error(f"[session] order {order_id}: {label}: estimate_gas failed ({e}); retrying next tick")
-            return 'failed'
-        try:
-            nonce = self.__relay_nonce(ledger)
-            opts = {
-                'from': self.__address,
-                'nonce': nonce,
-                'chainId': self.__network_config.chain_id,
-                'gas': gas_units + 30000,
-            }
-            opts.update(fee_fields)
-            txn = fn.build_transaction(opts)
-            raw = self.__w3.eth.account.sign_transaction(txn, private_key=self.__acct.key).raw_transaction
-        except Exception as e:
-            return self.__rows_not_taken(order_id, st, label, e)
-        handed, answer = self.__hand_over(raw)
-        if handed == 'refused':
-            return self.__rows_not_taken(order_id, st, label, answer)
-        if handed == 'kept':
-            self.__keep(order_id, ledger, '[session]', answer, gas_ledger.KeptSend(
-                raw, self.__w3.to_hex(self.__w3.keccak(raw)), nonce, label, time.monotonic(), rows=rows,
-                seqs=seqs))
-            return 'kept'
-        receipt = answer
-        if int(receipt.status) != 1:
-            logger.error(f"[session] order {order_id}: the transaction of {label} reverted; sending it again next tick")
-            return 'failed'
-        logger.info(f"[session] order {order_id}: broadcast {label} (gas {gas_units})")
-        return 'sent'
-
-    def __rows_not_taken(self, order_id, st, label, error):
-        """The outcome of rows whose transaction the RPC did not take, or
-        that was not built: 'held' where the RPC refused it for the wallet's
-        balance (utils.insufficient_funds), which holds every row of the
-        session and is said at ERROR once per WALLET_GAS_LOG_SECONDS, not per
-        tick; 'failed' otherwise, said at ERROR once for each `label` in
-        KEPT_LOG_SECONDS."""
-        if insufficient_funds(error):
-            if time.time() - st.get('shortfall_logged', 0) >= WALLET_GAS_LOG_SECONDS:
-                st['shortfall_logged'] = time.time()
-                logger.error(f"[session] order {order_id}: {label} is not broadcast: the wallet cannot pay for it "
-                             f"({error}); tried again every tick until it is funded")
-            else:
-                logger.debug(f"[session] order {order_id}: broadcasting {label} failed ({error})")
-            return 'held'
-        now = time.monotonic()
-        logged = st.setdefault('refusals_logged', {})
-        if label not in logged or now - logged[label] >= KEPT_LOG_SECONDS:
-            logged[label] = now
-            logger.error(f"[session] order {order_id}: broadcasting {label} failed ({error}); tried again every tick")
-        else:
-            logger.debug(f"[session] order {order_id}: broadcasting {label} failed ({error})")
-        return 'failed'
-
     def __relay_nonce(self, ledger):
-        """The nonce of the order's next row or commit transaction: the
-        wallet's count, or the nonce after the highest one a kept transaction
-        of the order holds (OrderGasLedger.kept) where that is higher, so that
-        no new transaction takes the nonce of one that can still land."""
+        """The nonce of the wallet's next signed transaction: the wallet's
+        count, or the nonce after the highest one a transaction of
+        `ledger.kept` (gas_ledger.KeptSend) holds where that is higher, so
+        that no new transaction takes the nonce of one that can still
+        land."""
         count = int(self.__w3.eth.get_transaction_count(self.__address))
         return max([count] + [kept.nonce + 1 for kept in ledger.kept])
 
@@ -6811,16 +4671,16 @@ class EtnyPoXNode:
             return 'kept', e
 
     def __keep(self, order_id, ledger, prefix, reason, kept):
-        """Keeps `kept` (gas_ledger.KeptSend) in the order's ledger, with one
-        line at WARNING naming it, its hash and nonce and `reason`."""
+        """Keeps `kept` (gas_ledger.KeptSend) in `ledger.kept`, with one line
+        at WARNING naming it, its hash and nonce and `reason`."""
         ledger.kept.append(kept)
         logger.warning(f"{prefix} order {order_id}: {kept.label}: transaction {kept.tx_hash} (nonce {kept.nonce}) "
                        f"has no receipt ({reason}); it is kept and settled before anything it holds back is sent")
 
     def __settle_kept(self, order_id, ledger, kept, prefix, stands):
         """One attempt to settle `kept` (gas_ledger.KeptSend), a transaction
-        of the order's rows or commits handed to the RPC whose outcome is not
-        known; (outcome, receipt). Its receipt, read by its hash, decides
+        of `ledger.kept` handed to the RPC whose outcome is not known;
+        (outcome, receipt). Its receipt, read by its hash, decides
         first: 'landed' with status 1, 'reverted' with status 0. Without a
         receipt it is judged at one block, the head the RPC gives: the
         wallet's count is read at that block, and `stands(block)` reads at
@@ -6835,8 +4695,7 @@ class EtnyPoXNode:
         it. A read that raises keeps it and decides nothing at this attempt:
         an RPC answers a read at a block it does not hold with an error, and
         an RPC that refuses every read of state at its head leaves the
-        transaction kept until its receipt is read or the order ends (its
-        ledger goes with it). A settled transaction
+        transaction kept until its receipt is read. A settled transaction
         leaves ledger.kept. The log: one line once it is settled, naming its
         label, hash and outcome, and one line at most every KEPT_LOG_SECONDS
         while it is kept, which names the read that raised at that attempt."""
@@ -6891,381 +4750,6 @@ class EtnyPoXNode:
                            f"again with a new nonce")
         return outcome, receipt
 
-    def __session_relay_wallet(self, bucket_name, order_id, st, ledger):
-        """Broadcast the enclave's task wallet attestation (session.wallet.proof,
-        the 'etny-sw' row) once, on every order, before any output row; held
-        by the gas wait alone. True when it is on chain, was malformed, or the
-        enclave staged none (a trustedzone from before the attestation);
-        False to try again next tick, and while its transaction is kept
-        (__session_settle_kept records it sent once it lands). The object is
-        read up to SESSION_WALLET_PROOF_MAX_BYTES; one not read whole is
-        taken as none staged, and one that is not UTF-8 as malformed. A row
-        the DP request holds already (st['on_request']) is taken as on chain
-        and not sent."""
-        ok, raw = self.__bucket_object(bucket_name, 'session.wallet.proof', SESSION_WALLET_PROOF_MAX_BYTES)
-        if not ok or not raw:
-            return True
-        try:
-            value = raw.decode('utf-8')
-        except UnicodeDecodeError:
-            value = None
-        if value is None or session_wallet_attestation(value, order_id) is None:
-            logger.error(f"[session] order {order_id}: malformed task wallet attestation; not broadcast")
-            st['wallet_sent'] = True
-            return True
-        row = (SESSION_WALLET_KEY, str(value).strip())
-        if row in st['on_request']:
-            logger.info(f"[session] order {order_id}: the task wallet attestation stands on DP request "
-                        f"{st['dp_req']}; not sent again")
-        elif self.__session_broadcast_rows(order_id, st, [row], ledger, 'the task wallet attestation') != 'sent':
-            return False
-        st['wallet_sent'] = True
-        return True
-
-    def __session_staged_outputs(self, bucket_name, order_id, st):
-        """The output rows staged and not yet on chain, in proof order:
-        [(seq, proof, status, names)] with the names of the row's
-        session.output.<seq>.commits object ([] when the trustedzone wrote
-        none: a notice row). Each output ciphertext is pinned (verified
-        against the CID the enclave attested inside its signed proof); the
-        list stops at a proof whose ciphertext is not staged yet, and after
-        ORDER_TICK_OBJECTS_MAX rows in one call. A malformed proof is
-        skipped for good. The proof is read up to
-        SESSION_OUTPUT_PROOF_MAX_BYTES and the commit names up to
-        SESSION_OUTPUT_COMMITS_MAX_BYTES; the ciphertext is read into a file
-        of the spool of pending pins and pinned from it
-        (__pin_bucket_object), up to __object_bound() bytes. An output
-        pinned for the order is recorded
-        with the CID its proof attests (_order_objects_pinned, beside the
-        order's state objects), and while its row waits it is neither read,
-        hashed, counted nor queued again: its row is staged as before. An
-        object not read whole is taken as one not staged yet, and a proof
-        that is not UTF-8 as malformed; a ciphertext whose bytes do not give
-        the attested CID, or which the order's bound refuses, is not pinned
-        or read again in the order while its proof attests that CID."""
-        staged = []
-        seq = st['proof_next']
-        while True:
-            if seq - st['proof_next'] >= ORDER_TICK_OBJECTS_MAX:
-                return staged
-            proof_name = f"session.output.{seq}.proof"
-            ok, raw = self.__bucket_object(bucket_name, proof_name, SESSION_OUTPUT_PROOF_MAX_BYTES)
-            if not ok or not raw:
-                return staged
-            try:
-                proof = raw.decode('utf-8').strip()
-            except UnicodeDecodeError:
-                proof = ''
-            parts = proof.split(':')
-            # v1:<seq>:<orderId>:<ack>:<status>:<code>:<cid>:<sha256>:<sig>
-            if len(parts) != 9 or parts[0] != 'v1':
-                logger.error(f"[session] order {order_id}: malformed proof {proof_name}; skipping")
-                if not staged:
-                    st['proof_next'] = seq + 1
-                seq += 1
-                continue
-            status_field, cid = parts[4], parts[6]
-            output = f"session.output.{seq}.bin"
-            if cid and self.__dict__.setdefault('_order_objects_pinned', {}).get(output) != cid and \
-                    (output, cid) not in self.__dict__.setdefault('_order_objects_refused', set()):
-                pinned, why = self.__pin_bucket_object(bucket_name, output, cid, raw_file_cid,
-                                                       f"session-output-{order_id}-{seq}")
-                if pinned is False:
-                    return staged  # ciphertext not staged yet; retry next tick
-                if pinned is None:
-                    logger.error(f"[session] order {order_id}: output {seq} is not pinned: {why}")
-            names = []
-            okc, commits = self.__bucket_object(bucket_name, f"session.output.{seq}.commits",
-                                                SESSION_OUTPUT_COMMITS_MAX_BYTES)
-            if okc and commits:
-                try:
-                    names = [str(name) for name in json_bound.loads(commits)]
-                except (ValueError, TypeError) as e:
-                    logger.error(f"[session] order {order_id}: session.output.{seq}.commits is malformed ({e}); "
-                                 f"the row names no commit")
-            staged.append((seq, proof, status_field, names))
-            seq += 1
-
-    def __session_relay_outputs(self, bucket_name, order_id, st, ledger):
-        """Broadcasts the staged output proofs (__session_staged_outputs) as
-        etny-so rows from this node's wallet, strictly in proof order: two or
-        more pending rows go as one _addMetadataToDPRequestBatch on 2.0, a
-        batch that fails falls back to single rows in the same tick (a batch
-        the gas wait holds waits as a whole), and a row that
-        does not land stops the relay until the next tick. A landed row is
-        recorded in the ledger with the session.commit names it unlocks for
-        the commit relay. A row whose transaction is kept (__hand_over) stops
-        the relay, a batch's as a whole: no row of it is sent alone while it
-        can land. A staged row the DP request holds already (st['on_request'])
-        is recorded as landed and not sent; a batch whose kept transaction
-        reverted goes one by one ('one_by_one', __session_settle_kept)."""
-        staged = self.__session_staged_outputs(bucket_name, order_id, st)
-        standing = [entry for entry in staged if (SESSION_OUTPUT_KEY, entry[1]) in st['on_request']]
-        if standing:
-            for seq, _, _, names in standing:
-                ledger.row_landed(seq, names)
-            staged = [entry for entry in staged if entry not in standing]
-            first_sent = staged[0][0] if staged else None
-            leading = [seq for seq, _, _, _ in standing if first_sent is None or seq < first_sent]
-            if leading:
-                st['proof_next'] = max(st['proof_next'], leading[-1] + 1)
-            logger.info(f"[session] order {order_id}: output row(s) {', '.join(str(entry[0]) for entry in standing)} "
-                        f"stand on DP request {st['dp_req']}; not sent again")
-        if not staged:
-            return
-        one_by_one = st.pop('one_by_one', False)
-        if len(staged) >= RELAY_BATCH_MIN and not one_by_one:
-            label = f"output rows {staged[0][0]} to {staged[-1][0]}"
-            outcome = self.__session_broadcast_rows(order_id, st, [(SESSION_OUTPUT_KEY, proof) for _, proof, _, _ in staged],
-                                                    ledger, label, seqs=[(seq, names) for seq, _, _, names in staged])
-            if outcome in ('held', 'kept'):
-                return
-            if outcome == 'sent':
-                for seq, _, _, names in staged:
-                    ledger.row_landed(seq, names)
-                st['proof_next'] = staged[-1][0] + 1
-                return
-            logger.info(f"[session] order {order_id}: {label} did not go as one batch; sending them one by one")
-        for seq, proof, status_field, names in staged:
-            if self.__session_broadcast_rows(order_id, st, [(SESSION_OUTPUT_KEY, proof)], ledger,
-                                             f"output row {seq} ({status_field})", seqs=[(seq, names)]) != 'sent':
-                return
-            ledger.row_landed(seq, names)
-            st['proof_next'] = seq + 1
-
-    def __relay_esr_commits(self, bucket_name, order_id):
-        """Relays the ESR state commits the enclaves signed for this order,
-        those the order's gas_ledger.OrderGasLedger.plan lists over the
-        bucket: esr.commit.*.json (a plain task's, the fence's) as they
-        appear, a session step's
-        session.commit.<n>.<key16>.<relayNonce>.json once its etny-so row's
-        receipt is in and session.output.<seq>.commits names it, one no
-        object names never. The enclave signs each commit (commitFor) and
-        never pays gas: this node submits them from its wallet, the commits
-        of one enclave as one commitForBatch when RELAY_BATCH_MIN or more are
-        due at a tick (gas_ledger.batch_plan), outside the order's gas wait
-        (__send_commits). A batch that reverts falls
-        back to single commits, the entry it names and that key's later files
-        skipped (gas_ledger.batch_fallback); a single commit that reverts
-        skips its key's later files: relay nonces are per (enclave, key), so
-        the other keys go on. A commit whose transaction is kept (its outcome
-        not known) is settled at each tick before any commit is sent
-        (__settle_kept_commits; a gas wait holds it as it holds the sends);
-        while it is kept no commit of its (enclave, key) is sent, and the
-        other keys' go on. Idempotent and called repeatedly: in the
-        enclave-wait tick after the session transport, as files appear, and
-        once more as the final sweep; the ledger keeps what was relayed."""
-        if self.__esr is None:
-            return  # ESR not deployed on this network
-        ledger = self.__order_ledger(order_id)
-        try:
-            names = self.swift_stream_service.list_object_names(bucket_name) or []
-        except Exception as e:
-            logger.debug(f"[esr-relay] could not list bucket {bucket_name}: {e}")
-            return
-        plan = ledger.plan(names)
-        if ledger.beyond_cap and not ledger.cap_logged:
-            ledger.cap_logged = True
-            logger.error(f"[esr-relay] order {order_id}: {ledger.beyond_cap} staged commit(s) are beyond the order's "
-                         f"cap of {ESR_LEDGER_CAP} relayed commits and are not relayed; the trustedzone's ledger "
-                         f"holds the same cap")
-        if not plan:
-            return
-        if self.__gas_wait_holds(ledger, 'the commit relay'):
-            return
-        # Each authorization is read up to AUTHORIZATION_OBJECT_MAX_BYTES; one
-        # not read whole waits for the next tick, as one not staged does.
-        records = {}
-        for name in plan:
-            ok, raw = self.__bucket_object(bucket_name, name, AUTHORIZATION_OBJECT_MAX_BYTES)
-            if not ok or not raw:
-                continue
-            try:
-                records[name] = gas_ledger.parse_authorization(raw)
-            except Exception as e:
-                logger.error(f"[esr-relay] {name} malformed ({e}) -- skipping")
-                ledger.skip([name])
-        key_of = lambda name: gas_ledger.commit_file_key(name)[0]
-        alone = self.__settle_kept_commits(order_id, ledger, [name for name in plan if name in records], records)
-        blocked = {self.__commit_key(kept.records[name]) for kept in ledger.kept for name in kept.names}
-        relayable = [name for name in plan if name in records and name not in ledger.relayed
-                     and self.__commit_key(records[name]) not in blocked]
-        if not relayable:
-            return
-        _, fee_fields = self.__relay_fee(ledger)
-        for enclave, group, batched in gas_ledger.batch_plan(relayable, lambda name: records[name][0]):
-            if batched and alone.intersection(group):
-                logger.info(f"[esr-relay] order {order_id}: relaying {len(group)} commit(s) of {enclave} one by one: "
-                            f"a batch of them reverted")
-                batched = False
-            if batched:
-                outcome = self.__send_commits(order_id, ledger, enclave, group, records, fee_fields)
-                if outcome in ('sent', 'kept'):
-                    continue
-                group, skipped = gas_ledger.batch_fallback(group, outcome[1], key_of)
-                if skipped:
-                    ledger.skip(skipped)
-                    logger.error(f"[esr-relay] order {order_id}: the batch of {enclave} reverted at {skipped[0]}; "
-                                 f"it and its key's {len(skipped) - 1} later commit(s) are not relayed")
-                logger.info(f"[esr-relay] order {order_id}: relaying the batch's other {len(group)} commit(s) of "
-                            f"{enclave} one by one")
-            for name in group:
-                if name in ledger.relayed or self.__commit_key(records[name]) in blocked:
-                    continue
-                outcome = self.__send_commits(order_id, ledger, enclave, [name], records, fee_fields)
-                if outcome == 'kept':
-                    blocked.add(self.__commit_key(records[name]))
-                    continue
-                if outcome in ('sent', 'retry'):
-                    continue
-                # A revert (VersionMismatch among them) is not abuse: this
-                # key's remaining commits, whose relay nonces are now gapped,
-                # are skipped and the other keys go on.
-                later = [other for other in relayable if other != name and key_of(other) == key_of(name)
-                         and other not in ledger.relayed and records[other][0] == enclave]
-                ledger.skip([name, *later])
-
-    @staticmethod
-    def __commit_key(record):
-        """The (enclave in lower case, key hash) a parse_authorization
-        record commits to."""
-        return str(record[0]).lower(), bytes(record[1])
-
-    def __settle_kept_commits(self, order_id, ledger, relayable, records):
-        """Settles each kept commits transaction of the order (gas_ledger.
-        KeptSend with names, __send_commits), one attempt each
-        (__settle_kept), whose check, where the wallet's count at the block it
-        judges at is above its nonce, reads the registry's state at that
-        block and, where that does not show its commit, the registry's
-        StateCommitted logs (__commits_stand). Landed, its commits are
-        marked relayed (OrderGasLedger.mark_relayed). Reverted, a single
-        commit is skipped with
-        its key's later commits among `relayable` (names in relay order with
-        their `records`), as after a revert at its send; a batch's commits
-        are returned, to be sent one by one at this tick. Lost, it is
-        forgotten and its commits are relayed again with a new nonce."""
-        alone = set()
-        for kept in [held for held in ledger.kept if held.names]:
-            outcome, _receipt = self.__settle_kept(order_id, ledger, kept, '[esr-relay]',
-                                                   lambda block, kept=kept: self.__commits_stand(kept, block))
-            if outcome == 'landed':
-                ledger.mark_relayed(kept.names)
-            elif outcome == 'reverted' and len(kept.names) > 1:
-                alone.update(kept.names)
-            elif outcome == 'reverted':
-                name = kept.names[0]
-                enclave = kept.records[name][0]
-                later = [other for other in relayable if other != name and other in records
-                         and gas_ledger.commit_file_key(other)[0] == gas_ledger.commit_file_key(name)[0]
-                         and other not in ledger.relayed and records[other][0] == enclave]
-                ledger.skip([name, *later])
-        return alone
-
-    def __commits_stand(self, kept, block):
-        """What the ESR registry holds at `block` of the commits `kept`
-        carries: 'landed' where every one stands, 'lost' where one did not
-        land, None while that is not known. Each commit's (enclave, key) is
-        read at `block` (getState): a version not above its expectedVersion
-        is a commit that did not land, and the version its expectedVersion
-        leads to (expectedVersion + 1) with its CID is its commit. A later
-        version, or that version with another CID, is looked for in the
-        registry's StateCommitted logs of its enclave and key over the
-        blocks from kept.head to `block`, in ranges of the network's
-        logs_chunk_blocks: a log that names expectedVersion + 1, its CID and,
-        where the commit pins one (a nonce other than 0), its idempotency
-        nonce. Where no such log is read, it did not land once `block`
-        stands RPC_REPLICA_LAG_BLOCKS above kept.used_head, and is not known
-        before: an RPC can answer the logs of blocks it does not hold with
-        none. The registry sets each version of an (enclave, key) once, by
-        one commit (EnclaveStateRegistry.sol _commit: the stored version must equal
-        expectedVersion, which it then passes by one, and the log names the
-        version, the CID and the nonce), so no commit of another enclave or
-        of another order answers for it."""
-        logged = True
-        for name in kept.names:
-            enclave, key, cid, expected, _relay_nonce, nonce, _signature = kept.records[name]
-            checksum = self.__w3.to_checksum_address(enclave)
-            state_cid, version, _updated_at = self.__esr.caller(block_identifier=int(block)).getState(checksum, key)
-            if int(version) <= int(expected):
-                return 'lost'
-            if int(version) == int(expected) + 1 and str(state_cid) == str(cid):
-                continue
-            found = False
-            for start, stop in block_ranges(kept.head, block, self.__network_config.logs_chunk_blocks):
-                for log in self.__esr.events.StateCommitted().get_logs(
-                        argument_filters={'enclave': checksum, 'key': key}, from_block=start, to_block=stop):
-                    args = log['args']
-                    if (int(args['version']) == int(expected) + 1 and str(args['cid']) == str(cid)
-                            and (int(nonce) == 0 or int(args['nonce']) == int(nonce))):
-                        found = True
-            logged = logged and found
-        if logged:
-            return 'landed'
-        return 'lost' if int(block) >= kept.used_head + RPC_REPLICA_LAG_BLOCKS else None
-
-    def __send_commits(self, order_id, ledger, enclave, names, records, fee_fields):
-        """Sends the commits `names` of `enclave` (gas_ledger.parse_authorization
-        records) in one transaction: commitFor for one, commitForBatch for
-        several. 'retry' when a single commit's estimate fails (an RPC
-        replica behind the key's last landing; tried again next tick), 'sent'
-        once the receipt is in with status 1, which marks the commits
-        relayed, 'kept' where the transaction was handed to the RPC and its
-        outcome is not known (__hand_over): it is kept in the order's ledger
-        (gas_ledger.KeptSend, with the records of its names and the head read
-        before it was handed) and settled at the later ticks
-        (__settle_kept_commits). A single commit whose transaction was not
-        built, or that the RPC refused (utils.transaction_refused), is
-        'retry' too; a batch's is ('failed', index), and so is a transaction
-        whose receipt has status 0, the index the one a reverted batch names
-        (None for none). A transaction whose receipt has status 0 marks
-        nothing relayed: its names are the caller's to send alone or skip.
-        The nonce is __relay_nonce's."""
-        checksum = self.__w3.to_checksum_address(enclave)
-        if len(names) == 1:
-            fn = self.__esr.functions.commitFor(checksum, *records[names[0]][1:])
-        else:
-            fn = self.__esr.functions.commitForBatch(checksum, [records[name][1:] for name in names])
-        try:
-            gas_units = int(fn.estimate_gas({'from': self.__address}))
-        except Exception as e:
-            logger.error(f"[esr-relay] order {order_id}: estimate_gas of {', '.join(names)} failed ({e})")
-            if len(names) == 1:
-                return 'retry'
-            return ('failed', gas_ledger.batch_failure_index(e))
-        try:
-            head = int(self.__w3.eth.block_number)
-            nonce = self.__relay_nonce(ledger)
-            opts = {
-                'from': self.__address,
-                'nonce': nonce,
-                'chainId': self.__network_config.chain_id,
-                'gas': gas_units + 30000,
-            }
-            opts.update(fee_fields)
-            txn = fn.build_transaction(opts)
-            raw = self.__w3.eth.account.sign_transaction(txn, private_key=self.__acct.key).raw_transaction
-        except Exception as e:
-            logger.error(f"[esr-relay] order {order_id}: relaying {', '.join(names)} failed ({e})")
-            return 'retry' if len(names) == 1 else ('failed', gas_ledger.batch_failure_index(e))
-        handed, answer = self.__hand_over(raw)
-        if handed == 'refused':
-            logger.error(f"[esr-relay] order {order_id}: relaying {', '.join(names)} failed: the RPC did not take the "
-                         f"transaction ({answer})")
-            return 'retry' if len(names) == 1 else ('failed', None)
-        if handed == 'kept':
-            self.__keep(order_id, ledger, '[esr-relay]', answer, gas_ledger.KeptSend(
-                raw, self.__w3.to_hex(self.__w3.keccak(raw)), nonce, ', '.join(names), time.monotonic(),
-                names=names, records={name: records[name] for name in names}, head=head))
-            return 'kept'
-        receipt = answer
-        if int(receipt.status) != 1:
-            logger.error(f"[esr-relay] order {order_id}: the transaction of {', '.join(names)} reverted")
-            return ('failed', None)
-        ledger.mark_relayed(names)
-        logger.info(f"[esr-relay] order {order_id}: relayed {len(names)} ESR commit(s) {', '.join(names)} "
-                    f"(gas {receipt['gasUsed']})")
-        return 'sent'
-
     def send_transaction(self, unicorn_txn):
         """Signs and sends `unicorn_txn` from this node's wallet; its hash. A
         pool that holds the transaction already (utils.transaction_known)
@@ -7296,27 +4780,11 @@ class EtnyPoXNode:
         the IPFS cleanup and peering, the storage's connection state and,
         while no task runs, the start's integration tests where the slot
         held them back (__run_start_integration_tests), else those that are
-        due (__maybe_retry_integration_tests), and the broker's tick
-        (__broker_tick). No duty waits for the task slot. A duty that raises
-        is logged and the next pass runs it again."""
-        drain_logged = False
+        due (__maybe_retry_integration_tests). No duty waits for the task
+        slot. A duty that raises is logged and the next pass runs it
+        again."""
         stop = stop_of(self.__network)
         while not stop.is_set():
-
-            # After a handover announced on this network the agent idles
-            # until the operator stops it. The exit SIGHUP asked for happens
-            # here when the order's thread did not reach it (its run raised),
-            # once no reserved order runs.
-            if self.__handover_drain:
-                if self.__handover_exit and not reserved_orders_running:
-                    logger.info("The handed-over order is done; exiting as SIGHUP asked")
-                    os._exit(0)
-                if not drain_logged:
-                    drain_logged = True
-                    logger.info("The handed-over order is done; this network idles until the agent is restarted")
-                answer_drained_handover_request(self.__network)
-                time.sleep(60)
-                continue
 
             # A network without an -unsafe trustedzone on a platform that runs
             # those alone does nothing until the restart that makes the
@@ -7340,7 +4808,6 @@ class EtnyPoXNode:
                         self.__start_tests_pending = not self.__run_start_integration_tests()
                     else:
                         self.__maybe_retry_integration_tests()
-                    self.__broker_tick()
             except Exception as e:
                 self.logger.warning(f"An idle duty failed ({e}); next pass")
             stop.wait(int(self.__network_config.block_time))
@@ -8296,14 +5763,6 @@ def say_unbound(network, answer):
                    f"again every {UNBOUND_READ_SECONDS // 60} minutes")
 
 
-def answer_drained_handover_request(network_name):
-    """A --handover request in the marker file of a network whose agent
-    drains (a handover announced already) is answered refused."""
-    path = broker.handover_request_path(CacheConfig(network_name).base_path)
-    if broker.read_handover_request(path) is not None:
-        broker.write_handover_answer(path, {'refused': 'a handover is announced already'})
-
-
 def process_network(network):
     """
     Processes a single network configuration.
@@ -8318,16 +5777,6 @@ def process_network(network):
     stop = stop_of(network.name)
     if stop.is_set():
         config.logger.warning(f"[{network.name}] Stopping network processing due to interrupt.")
-        return
-
-    if network.name in drained_networks:
-        # A handover was announced on this network earlier in the process
-        # (the daily restart rebuilds the handles): no handle and no
-        # integration test; idle until the operator stops the process.
-        logger.info(f"[{network.name}] A handover was announced on this network; idle until the agent is stopped")
-        while not stop.is_set():
-            answer_drained_handover_request(network.name)
-            time.sleep(5)
         return
 
     app = None
@@ -8410,15 +5859,6 @@ def listed_ids(output):
     return list(dict.fromkeys(word for word in output.split() if DOCKER_OBJECT_ID.fullmatch(word)))
 
 
-# The objects of one kind (state.<key>.enc, session.output.<seq>.bin) one
-# call of an order's wait reads at most: the writers' own bound of a task's
-# commits and of a session's messages (MAX_COMMITS_PER_TASK and
-# MAX_SESSION_MESSAGES, 256, of the securelocks and the trustedzones).
-ORDER_TICK_OBJECTS_MAX = 256
-# On a PoX 2.0 network the bytes pinned of one order's bucket objects (its
-# state objects and its session's outputs) are at most this many times the
-# bound of one object (__pin_bucket_object), a chosen value.
-ORDER_PINNED_OBJECTS_FACTOR = 10
 # The buckets of the object store whose last preparation did not answer Ok,
 # {bucket: [the step that did not, time.monotonic() of the last try, the
 # kind of that step (STEP_CLEAN_UP, STEP_CREATION, STEP_UPLOAD), the tries
@@ -8893,59 +6333,21 @@ def run_scheduler(interval, network_configs, task_manager):
         initiate_restart(network_configs, task_manager)
 
 
-def handover_command(argv):
-    """The `--handover --network <name> [--appoint <node>]` command: writes
-    the request into node/<network>/handover.json, which the agent running
-    that network reads at the next idle point of its order, and prints the
-    answer it writes back within HANDOVER_REQUEST_TIMEOUT_SECONDS. <name>
-    is the network's name, in any letter case. Exits 0 on an announcement,
-    1 on a refusal, 2 without an answer."""
-    arguments = broker.handover_command_arguments(argv)
-    network = arguments.network.lower()
-    if network not in config.available_networks():
-        print(f"unknown network {arguments.network!r}; one of: {', '.join(sorted(config.available_networks()))}")
-        return 2
-    path = broker.handover_request_path(CacheConfig(network).base_path)
-    broker.write_handover_request(path, arguments.appoint, time.time())
-    print(f"handover requested for the order running on {network}"
-          f"{' with appointee ' + arguments.appoint if arguments.appoint else ''}; waiting for the agent's answer")
-    answer = broker.await_handover_answer(path)
-    if answer is None:
-        print(f"no answer from the agent within {HANDOVER_REQUEST_TIMEOUT_SECONDS} s (is it running on {network}?)")
-        return 2
-    if answer.get('announced'):
-        print(f"handover announced: blocks {answer.get('fromBlock')} to {answer.get('toBlock')} "
-              f"(slot {answer.get('slot')}), TXID {answer.get('tx')}")
-        return 0
-    print(f"handover refused: {answer.get('refused')}")
-    return 1
-
-
 def install_sighup_handler():
-    """SIGHUP (the unit's KillSignal): with a reserved order running the
-    order's agent announces a handover, serves to the window, posts the
-    result and exits (handover_signal); with none the process exits at
-    once, the signal's effect before. Platforms without SIGHUP install
-    nothing."""
+    """SIGHUP (the unit's KillSignal): the process exits at once with code
+    0. Platforms without SIGHUP install nothing."""
     sighup = getattr(signal, 'SIGHUP', None)
     if sighup is None:
         return
 
     def on_sighup(signum, frame):
-        if not reserved_orders_running:
-            logger.info("SIGHUP received with no reserved order running; exiting")
-            os._exit(0)
-        logger.info(f"SIGHUP received: the reserved order(s) {sorted(reserved_orders_running.values())} are handed over "
-                    f"before the exit")
-        handover_signal.set()
+        logger.info("SIGHUP received; exiting")
+        os._exit(0)
 
     signal.signal(sighup, on_sighup)
 
 
 if __name__ == '__main__':
-
-    if '--handover' in sys.argv[1:]:
-        sys.exit(handover_command(sys.argv[1:]))
 
     network_names = list(config.NETWORKS.keys())
 

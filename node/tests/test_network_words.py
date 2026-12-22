@@ -2,8 +2,7 @@
 network of this agent is a network of PoX 2.0, named with the ending _pox20,
 an -unsafe twin with _unsafe before it. A name is the network's
 NetworkConfig name, the prefix of its variables and arguments, its directory
-under node/ (CacheConfig) and the directory of the --handover command, and
-its key in gas_profile_seed.json; the runners name the network without the
+under node/ (CacheConfig) and its key in gas_profile_seed.json; the runners name the network without the
 ending, and the payload intake takes its requests under those names. A list
 of names selects each name at each place it is given; a word of
 config.SELECT_ALL_WORDS selects every network; a word that names no network
@@ -17,7 +16,6 @@ import json
 import logging
 import os
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -148,36 +146,6 @@ def test_the_trustedzones_of_a_network_carry_the_line(monkeypatch):
     for network in loaded(monkeypatch, NAMES[:1] + NAMES[2:3] + NAMES[4:5]) + loaded(monkeypatch, NAMES[1:2]):
         for image in config.trustedzone_requirements(network.trustedzone_images):
             assert image.endswith(("-pox20", "-pox20-unsafe")), (network.name, image)
-
-
-def handover(agent, monkeypatch, tmp_path, network, answer):
-    """(the exit code of `--handover --network <network>`, the directories
-    CacheConfig was asked for): the agent's answer is `answer`."""
-    asked = []
-
-    def cache_config(directory):
-        asked.append(directory)
-        return SimpleNamespace(base_path=tmp_path)
-
-    monkeypatch.setattr(agent, "CacheConfig", cache_config)
-    monkeypatch.setattr(agent.broker, "await_handover_answer", lambda path: answer)
-    return agent.handover_command(["--handover", "--network", network]), asked
-
-
-@pytest.mark.parametrize("network", ["bloxberg_testnet_pox20", "BLOXBERG_TESTNET_POX20"])
-def test_the_handover_command_writes_into_the_directory_of_the_networks_name(agent, monkeypatch, tmp_path, capsys,
-                                                                             network):
-    answer = {"announced": True, "fromBlock": 10, "toBlock": 20, "slot": 3, "tx": "0xab"}
-    assert handover(agent, monkeypatch, tmp_path, network, answer) == (0, ["bloxberg_testnet_pox20"])
-    assert Path(agent.broker.handover_request_path(tmp_path)).exists()
-    assert "handover requested for the order running on bloxberg_testnet_pox20;" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("network", ["bloxberg_testnet", "bloxberg_pox10", "testnet"])
-def test_the_handover_command_refuses_a_word_that_names_no_network(agent, monkeypatch, tmp_path, capsys, network):
-    assert handover(agent, monkeypatch, tmp_path, network, None) == (2, [])
-    message = capsys.readouterr().out
-    assert message == f"unknown network {network!r}; one of: {', '.join(sorted(config.available_networks()))}\n"
 
 
 def test_the_installers_list_ends_a_networks_name_with_its_name():

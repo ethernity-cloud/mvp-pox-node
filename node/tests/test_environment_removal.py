@@ -119,8 +119,6 @@ def test_a_removal_takes_what_is_left_of_its_deadline_and_none_is_begun_past_it(
 def test_an_earlier_environment_that_stands_closes_the_order_before_its_bucket_is_prepared(
         agent, monkeypatch, tmp_path):
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
-    node._EtnyPoXNode__dprequest = 7
-    node._EtnyPoXNode__handover_exit = False
     standing =f"docker still holds the enclave containers or networks {'e' * 12}"
     monkeypatch.setattr(agent, "remove_enclave_environment",
                         lambda logger, names=(), deadline=None: events.append(("environment removed", names))

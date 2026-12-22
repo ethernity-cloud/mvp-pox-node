@@ -1,56 +1,11 @@
-"""gas_ledger.OrderGasLedger holds what an order's relays need: the order's
-terms and the pricing's params, the names relayed and the rows landed with
-the commit names each unlocks, persisted and reloaded; it counts no gas.
-orderTerms all zero is an order the PoX did not record."""
-from types import SimpleNamespace
-
-from gas_ledger import OrderGasLedger, OrderTerms, order_terms
-
-GWEI = 10**9
-CAP = 100 * GWEI
-# The pricing's params() as the pricing contract answers it, read by name.
-PARAMS = SimpleNamespace(priorityFeeWei=30 * GWEI)
+"""gas_ledger.order_terms reads orderTerms(orderId) as the contract answers
+it, a sequence in the ABI's order or a mapping by name; orderTerms all zero
+is an order the PoX did not record."""
+from gas_ledger import OrderTerms, order_terms
 
 
-def terms_with(chain_fee_wei):
-    return OrderTerms(10**15, 100, chain_fee_wei, CAP, 0, 10**18)
-
-
-def test_a_ledger_is_recorded_with_its_terms_and_the_pricings_params_alone():
-    assert OrderGasLedger(1, terms_with(10**18), PARAMS).recorded
-    assert not OrderGasLedger(1, terms_with(10**18), None).recorded
-    assert not OrderGasLedger(1, None, PARAMS).recorded
-    assert OrderGasLedger(1, terms_with(10**18), PARAMS).cap_wei == CAP
-    assert OrderGasLedger(1, None, PARAMS).cap_wei == 0
+def test_terms_all_zero_are_an_order_the_pox_did_not_record():
     assert order_terms((0, 0, 0, 0, 0, 0)) is None
-
-
-def test_a_ledger_counts_no_gas():
-    ledger = OrderGasLedger(1, terms_with(10**18), PARAMS)
-    for name in ("spent", "estimates", "admits", "total", "charge", "budget_wei", "reserve", "rows_cost",
-                 "commit_cost", "budget_line", "legacy_budget_wei"):
-        assert not hasattr(ledger, name), name
-
-
-def test_the_relayed_names_and_the_rows_landed_are_persisted_and_reloaded(tmp_path):
-    path = str(tmp_path / "relay.json")
-    ledger = OrderGasLedger(1, terms_with(10**18), PARAMS, path=path)
-    ledger.mark_relayed(["esr.commit.k.0.json", "esr.commit.k.1.json"])
-    ledger.mark_relayed(["esr.commit.k.0.json"])
-    ledger.row_landed(3, ["session.commit.3.k.0.json"])
-    ledger.skip(["esr.commit.k.2.json"])
-    reloaded = OrderGasLedger(1, terms_with(10**18), PARAMS, path=path)
-    assert reloaded.relayed == ["esr.commit.k.0.json", "esr.commit.k.1.json", "esr.commit.k.2.json"]
-    assert reloaded.rows_landed == [3]
-    assert reloaded.commits_by_row == {3: ["session.commit.3.k.0.json"]}
-
-
-def test_a_raise_is_read_into_the_ledger():
-    ledger = OrderGasLedger(1, terms_with(231 * 10**15), PARAMS)
-    assert ledger.terms_stale(1_800_000_000, 15)
-    ledger.set_terms(terms_with(240 * 10**15), 1_800_000_000)
-    assert ledger.terms.chain_fee_wei == 240 * 10**15
-    assert not ledger.terms_stale(1_800_000_014, 15) and ledger.terms_stale(1_800_000_015, 15)
 
 
 def test_terms_parse_from_the_contract_shapes():

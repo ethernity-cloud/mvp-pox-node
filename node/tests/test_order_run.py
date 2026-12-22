@@ -3,17 +3,17 @@ canonical strings and stand-ins for the fetches (Storage.download_many),
 the object store and docker. The challenge is fetched first; its stored
 bytes are the value of ETNY_CLIENT_CHALLENGE, byte for byte, on one line of
 the order's .env where they hold clause 1 of the validators' form of a
-stored challenge and the request names them by their raw CIDv1, or on a
-network that is not PoX 2.0 by their CIDv0 of one chunk
+stored challenge and the request names them by their raw CIDv1
 (utils.order_challenge), and any other bytes, or a CID of another form,
-close the order with a refusal before anything else of it is fetched and
-before the object store or docker is asked anything for it. The cases of
-the CID are the table's cid_cases. The challenge is read only
-where os.lstat reads a regular file at its name, and no link is followed;
-any other entry, or none, closes the order with "is not a file", the run
-that fetches nothing among them, which also removes an entry of the order's
-files that is no regular file or directory as itself; a challenge file
-whose read raises closes it with "is not read". The cases of clause 1 of
+refuse the order, the run's end logged at ERROR with the refusal, before
+anything else of it is fetched and before the object store or docker is
+asked anything for it. The cases of the CID are the table's cid_cases. The
+challenge is read only where os.lstat reads a regular file at its name, and
+no link is followed; any other entry, or none, refuses the order with "is
+not a file", and on the run that fetches nothing, which also removes an
+entry of the order's files that is no regular file or directory as itself,
+ends it as a stored file that does not give its CID; a challenge file
+whose read raises refuses it with "is not read". The cases of clause 1 of
 the validators' table are held in challenge_form_clause1.json. A value of
 the .env that holds a line end or a NUL raises before the object store is
 asked anything. Driven on an EtnyPoXNode built without __init__; the
@@ -65,13 +65,31 @@ CHALLENGE_TEXT = "eyJjaXBoZXJ0ZXh0IjoiYWIifQ=="
 CHALLENGE = utils.unixfs_cid(CHALLENGE_TEXT.encode())
 METADATA = (CLIENT, f"v3:{TREE}:{TRUSTEDZONE}:{COMPOSE}:{CHALLENGE}:cert", f"v3:{CODE}", f"v3:{INPUT}",
             "0x" + "00" * 20)
-NOT_BASE64 = "[Warn] Order refused by the node: its challenge (metadata1 field 4) is not standard base64"
-LONGER = "[Warn] Order refused by the node: its challenge (metadata1 field 4) is longer than 65536 bytes"
+# The line at ERROR the run ends with where it refuses the order, before the
+# refusal's text.
+REFUSED = f"Refusing order {ORDER}: "
+NOT_BASE64 = REFUSED + "its challenge (metadata1 field 4) is not standard base64"
+LONGER = REFUSED + "its challenge (metadata1 field 4) is longer than 65536 bytes"
 
 
 class EnvironmentStarted(BaseException):
     """Raised by the stand-in of __start_enclave_environment: the run reached
     the start of its environment."""
+
+
+class RunLogger(logging.LoggerAdapter):
+    """The run's logger: each line at ERROR and above, the line each end of a
+    run is logged in among them, is appended to `results` as (ORDER, its
+    text), and every line is handed to the logger `order-run`."""
+
+    def __init__(self, results):
+        super().__init__(logging.getLogger("order-run"), {})
+        self.results = results
+
+    def log(self, level, msg, *args, **kwargs):
+        if level >= logging.ERROR:
+            self.results.append((ORDER, msg % args if args else msg))
+        super().log(level, msg, *args, **kwargs)
 
 
 @pytest.fixture(scope="module")
@@ -146,9 +164,9 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     write the order's files there (the tree a directory with the registry
     layout, the challenge the bytes `challenge` under the CID the request
     names), raise the refusal of the CID `refused` when they come to it, and
-    end False when `failed`, whose object store, docker commands, ledger,
-    handover and environment's start append to `events` in order, and whose
-    results append to `results`; the working directory `cwd`, the base path by
+    end False when `failed`, whose object store, docker commands and
+    environment's start append to `events` in order, and whose log lines at
+    ERROR append to `results` (RunLogger); the working directory `cwd`, the base path by
     default, and `moved_to`, where given, from each docker command on, as
     another network's handle moves it."""
     base = tmp_path / "repo" / "node" / "bloxberg_testnet"
@@ -200,7 +218,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
                         lambda logger, names=(), deadline=None: events.append(("environment removed", tuple(names))))
     monkeypatch.setattr(agent.config, "skip_integration_test", True)
     node = object.__new__(agent.EtnyPoXNode)
-    node.logger = logging.getLogger("order-run")
+    node.logger = RunLogger(results)
     node.cache_config = SimpleNamespace(base_path=base,
                                         process_orders_cache_filepath=tmp_path / "caches" / "process_order_data.json")
     node.process_order_data = {}
@@ -216,11 +234,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     node._EtnyPoXNode__replication_only = False
     node._EtnyPoXNode__advertised_record = lambda: None
     node._EtnyPoXNode__order_placed_at_on_chain = lambda order_id: int(time.time())
-    node._EtnyPoXNode__open_order_ledger = lambda order_id, order_end, deadline: events.append(("ledger", order_id))
-    node._EtnyPoXNode__begin_order_handover = lambda order_id, deadline: events.append(("handover", order_id))
     node._EtnyPoXNode__start_enclave_environment = start
-    node.add_result_to_order = lambda order_id, result, **kwargs: results.append((order_id, result)) or True
-    node.calculate_reward = lambda order_id: None
     node.storage = SimpleNamespace(download_many=download_many, fetch_bounds=fetch_bounds)
     node.swift_stream_service = Store(events)
     monkeypatch.chdir(cwd or base)
@@ -260,8 +274,6 @@ def test_an_order_with_canonical_strings_runs_to_the_start_of_its_environment_wi
         ("upload_file", bucket, "payload.etny", f"{base}/{CODE}", CODE_BYTES),
         ("upload_file", bucket, "input.txt", f"{base}/{INPUT}", INPUT_BYTES),
         ("upload_file", bucket, ".env", env, expected_env),
-        ("ledger", ORDER),
-        ("handover", ORDER),
         ("start", TREE, (TRUSTEDZONE,), os.path.join(folder, "docker-compose.yml"), str(base)),
     ]
     assert utils.extracted_image_trees(str(base)) == [TREE]
@@ -292,7 +304,7 @@ def test_an_order_whose_compose_is_outside_the_form_is_refused_before_its_tree_a
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode(),
                                              contents={compose: text.encode()})
     run(node)
-    assert results == [(ORDER, "[Warn] Order refused by the node: its compose (metadata1 field 3) is not in the "
+    assert results == [(ORDER, REFUSED + "its compose (metadata1 field 3) is not in the "
                                f"form ({compose_form.RULES[rule]})")]
     assert events == [("download_many", (CHALLENGE,), utils.FILE_KIND, True),
                       ("download_many", (compose,), utils.FILE_KIND, False)]
@@ -352,7 +364,7 @@ def written_challenge(events):
 
 
 def assert_refused_before_anything_else(base, events, results, refusal, named=CHALLENGE):
-    """The order is closed with `refusal` after the fetch of its challenge
+    """The run ends with the line `refusal` after the fetch of its challenge
     alone, the CID `named`: nothing else of it is fetched, nothing is
     uploaded, no bucket is touched, no docker command runs and no enclave
     environment is started."""
@@ -488,9 +500,6 @@ def test_a_challenge_of_65536_bytes_with_padding_is_written_byte_for_byte(agent,
     assert results == [] and written_challenge(events) == longest
 
 
-REFUSED = "[Warn] Order refused by the node: "
-
-
 @pytest.mark.parametrize("case", CLAUSE1["cid_cases"], ids=[case["name"] for case in CLAUSE1["cid_cases"]])
 def test_a_challenge_is_written_only_where_the_request_names_it_by_a_cid_its_network_takes(
         agent, monkeypatch, tmp_path, case):
@@ -615,13 +624,21 @@ def test_the_eleventh_run_closes_an_order_whose_stored_file_does_not_give_its_ci
     (base / name).write_bytes((base / name).read_bytes() + b" changed")
     eleventh_run(node)
     run(node)
-    assert results == [(ORDER, "Error: cannot download files from IPFS")]
+    assert results == [(ORDER, not_its_cid(name))]
     assert events == []
     assert not (base / "orders").exists()
 
 
-NOT_READ = "[Warn] Order refused by the node: its challenge (metadata1 field 4) is not read"
-NOT_A_FILE = "[Warn] Order refused by the node: its challenge (metadata1 field 4) is not a file"
+NOT_READ = REFUSED + "its challenge (metadata1 field 4) is not read"
+NOT_A_FILE = REFUSED + "its challenge (metadata1 field 4) is not a file"
+# The line the run ends with where its files were not fetched.
+NOT_FETCHED = f"Order {ORDER}: its files were not fetched from IPFS"
+
+
+def not_its_cid(cid):
+    """The line the run that fetches nothing ends with where the stored file
+    of `cid` does not give its CID."""
+    return f"Order {ORDER}: the stored file of {cid} does not give its CID; the run that fetches nothing does not run it"
 
 
 def eleventh_run(node):
@@ -702,14 +719,14 @@ def test_a_directory_at_the_challenges_name_closes_the_order_on_its_first_run(ag
 def test_no_regular_file_at_the_challenges_name_on_the_run_that_fetches_nothing_closes_the_order(
         agent, monkeypatch, tmp_path, entry):
     """The stored challenge is held to its CID first (utils.stored_as_cid):
-    no regular file there closes the order as one whose files IPFS did not
-    give."""
+    no regular file there ends the run as a stored file that does not give
+    its CID."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, VALID)
     if entry == "a directory":
         (base / CHALLENGE).mkdir()
     eleventh_run(node)
     run(node)
-    assert results == [(ORDER, "Error: cannot download files from IPFS")]
+    assert results == [(ORDER, not_its_cid(CHALLENGE))]
     assert events == []
     assert not (base / "orders").exists()
 
@@ -746,7 +763,7 @@ def test_a_link_at_the_challenges_name_closes_the_order_and_its_target_is_not_op
         eleventh_run(node)
     opened = recorded_opens(monkeypatch)
     run(node)
-    assert results == [(ORDER, NOT_A_FILE if which == "first" else "Error: cannot download files from IPFS")]
+    assert results == [(ORDER, NOT_A_FILE if which == "first" else not_its_cid(CHALLENGE))]
     assert events == ([("download_many", (CHALLENGE,), utils.FILE_KIND, True)] if which == "first" else [])
     assert os.path.normpath(str(base / CHALLENGE)) not in opened and os.path.normpath(str(target)) not in opened
     assert target.read_bytes() == VALID
@@ -768,7 +785,7 @@ def test_the_run_that_fetches_nothing_removes_a_link_at_a_files_name_as_itself(a
     (base / TREE).mkdir()
     eleventh_run(node)
     run(node)
-    assert results == [(ORDER, "Error: cannot download files from IPFS")]
+    assert results == [(ORDER, not_its_cid(CODE))]
     assert not os.path.lexists(base / CODE)
     assert target.read_bytes() == CODE_BYTES
     assert [event for event in events if event[0] in ("download_many", "upload_file")] == []
@@ -850,7 +867,7 @@ def test_an_order_whose_content_the_node_refuses_is_closed_with_the_refusal_and_
         agent, monkeypatch, tmp_path, refused, field, fetches):
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode(), refused=refused)
     run(node)
-    assert results == [(ORDER, f"[Warn] Order refused by the node: its {field} names content the node refuses")]
+    assert results == [(ORDER, REFUSED + f"its {field} names content the node refuses")]
     assert [event[0] for event in events] == ["download_many"] * fetches
     assert not (base / "orders").exists()
     assert utils.extracted_image_trees(str(base)) == ([] if refused in (CHALLENGE, COMPOSE, TREE) else [TREE])
@@ -880,12 +897,12 @@ def test_a_refusal_names_the_field_whose_fetch_was_refused_where_an_earlier_fiel
 
     node.storage.download_many = refusing
     run(node)
-    assert results == [(ORDER, f"[Warn] Order refused by the node: its {field} names content the node refuses")]
+    assert results == [(ORDER, REFUSED + f"its {field} names content the node refuses")]
     assert [event[0] for event in events] == ["download_many"] * fetches
 
 
 def test_an_order_whose_fetch_fails_is_closed_as_an_order_ipfs_did_not_serve(agent, monkeypatch, tmp_path):
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode(), failed=True)
     run(node)
-    assert results == [(ORDER, "Error: cannot download files from IPFS")]
+    assert results == [(ORDER, NOT_FETCHED)]
     assert events == [("download_many", (CHALLENGE,), utils.FILE_KIND, True)]

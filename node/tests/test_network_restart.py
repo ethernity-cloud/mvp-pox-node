@@ -223,26 +223,24 @@ class OnePass(threading.Event):
 
 
 def test_the_idle_loop_runs_the_start_tests_once_the_slot_is_free(agent, monkeypatch):
-    events, ticks = [], []
+    events = []
     node = bare(agent, events)
-    node._EtnyPoXNode__handover_drain = False
     node._EtnyPoXNode__matching = None
     node._EtnyPoXNode__network_config = SimpleNamespace(block_time=5)
     node._EtnyPoXNode__maybe_clear_ipfs_cache = lambda: None
     node._EtnyPoXNode__maybe_sync_ipfs_peers = lambda: None
     node._EtnyPoXNode__maybe_retry_integration_tests = lambda: events.append(("retry",))
-    node._EtnyPoXNode__broker_tick = lambda: ticks.append(agent.get_task_running_on())
     node.storage = SimpleNamespace(connect=lambda attempts: True, connected=False)
     node._EtnyPoXNode__start_tests_pending = True
     # A pass while another network holds the slot runs nothing of the slot's.
     assert agent.try_acquire_task_slot("A")
     monkeypatch.setattr(agent, "stop_of", lambda name: OnePass())
     node.resume_processing()
-    assert events == [] and ticks == [] and node._EtnyPoXNode__start_tests_pending
+    assert events == [] and node._EtnyPoXNode__start_tests_pending
     # Once it is free the next pass runs the start tests, then the retries.
     assert agent.release_task_slot("A")
     node.resume_processing()
-    assert events == [("load", "B"), ("run", "b-tz", "B")] and ticks == [None]
+    assert events == [("load", "B"), ("run", "b-tz", "B")]
     assert not node._EtnyPoXNode__start_tests_pending
     node.resume_processing()
     assert events[-1] == ("retry",)

@@ -1,17 +1,14 @@
-"""The pins of the node's own results and ESR state objects
-(Storage.pin_bytes_deferred, drain_pending_pins): the pin cache names a CID
-once Kubo answered its add with it, the bytes stored and pinned, and not
-before; serve_esr_state_pins leaves that record to the pin. Each add holds
-its CID among the fetches of the process (Storage.fetch_of) until the
-record, so a fetch of the same CID that made its own pin and ends meanwhile
-leaves the release to the add's hold, which spares the pin the cache names
-by then. Driven on Storage and EtnyPoXNode objects built without __init__,
-over a stand-in of Kubo's API; the same on Windows and on POSIX."""
+"""The deferred pins of the node's own objects (Storage.pin_bytes_deferred,
+drain_pending_pins): the pin cache names a CID once Kubo answered its add
+with it, the bytes stored and pinned, and not before. Each add holds its CID
+among the fetches of the process (Storage.fetch_of) until the record, so a
+fetch of the same CID that made its own pin and ends meanwhile leaves the
+release to the add's hold, which spares the pin the cache names by then.
+Driven on Storage objects built without __init__, over a stand-in of Kubo's
+API; the same on Windows and on POSIX."""
 import contextlib
-import importlib.util
 import json
 import logging
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -19,20 +16,9 @@ import pytest
 import utils
 from utils import ListCacheWithTimestamp, Storage
 
-NODE = Path(__file__).resolve().parents[1]
 LOGGER = logging.getLogger("deferred-pins")
 BLOB = b"the encrypted state of a key"
 CID = utils.unixfs_cid(BLOB)
-
-
-@pytest.fixture(scope="module")
-def agent():
-    """etny-node.py as a module, loaded from its path (its name is no
-    identifier); its entry point runs under __main__ alone."""
-    spec = importlib.util.spec_from_file_location("etny_node", NODE / "etny-node.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 class Kubo:
@@ -174,35 +160,3 @@ def test_a_fetch_that_ends_with_no_add_holding_its_cid_releases_its_pin(tmp_path
     with storage.fetch_of(CID) as made:
         made.add(CID)
     assert kubo.calls == ["pin/rm"] and CID not in kubo.pinned
-
-
-class Bucket:
-    """The object store's stand-in: the state object state.k.enc of BLOB and
-    its CID object state.k.cid, which names CID."""
-
-    def list_object_names(self, bucket):
-        return ["state.k.enc", "state.k.cid"]
-
-    def is_object_in_bucket(self, bucket, name):
-        return True, ""
-
-    def read_object(self, bucket, name, max_bytes, path=None):
-        if name == "state.k.cid":
-            return True, CID.encode()
-        with open(path, "wb") as handle:
-            handle.write(BLOB)
-        return True, len(BLOB)
-
-
-def test_serve_esr_state_pins_leaves_the_record_of_the_cid_to_its_pin(agent, tmp_path):
-    node = object.__new__(agent.EtnyPoXNode)
-    node.logger = LOGGER
-    node.swift_stream_service = Bucket()
-    node._EtnyPoXNode__pox_is_20 = True
-    node.storage, queued = storage_on(tmp_path, Kubo())
-    node.ipfs_cache = node.storage.cache
-    assert node.serve_esr_state_pins("bucket", 1e18) == {"state.k.enc": CID}
-    assert len(queued) == 1 and (tmp_path / "pending_pins" / CID).read_bytes() == BLOB
-    assert not node.ipfs_cache.contains(CID)
-    queued[0]()
-    assert node.ipfs_cache.contains(CID) and not (tmp_path / "pending_pins" / CID).exists()

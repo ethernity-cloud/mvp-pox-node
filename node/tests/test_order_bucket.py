@@ -3,18 +3,19 @@
 swift_stream_service.SwiftStreamService.delete_bucket, create_bucket).
 
 Each call of the object store that prepares an order's bucket answers Ok or
-closes the order as one whose environment did not start, before any enclave
+ends the run as one whose environment did not start, before any enclave
 starts and with nothing after it asked of the store: the clean-up of the
 order's bucket and of the integration bucket (the bucket gone, read back),
 the creation of the order's bucket (a bucket that call made), the uploads of
 payload.etny, input.txt and .env. A transaction.txt utils.result_transaction
-does not take closes the order as one whose enclave delivered no result.
-Driven on an EtnyPoXNode built without __init__ (test_order_run's
-order_node) whose object store is the agent's SwiftStreamService over a
-stand-in of the MinIO client, whose restarts of the store answer False (the
-store past the restarts' cap), and whose enclave environment's start writes
-what the enclaves would write. What these tests show is the same on Windows
-and on POSIX."""
+does not take ends the run as one whose enclave delivered no result; one it
+takes, with result.txt copied into the order's folder, ends it with no line
+at ERROR. Driven on an EtnyPoXNode built without __init__ (test_order_run's
+order_node, whose `results` are the run's lines at ERROR) whose object store
+is the agent's SwiftStreamService over a stand-in of the MinIO client, whose
+restarts of the store answer False (the store past the restarts' cap), and
+whose enclave environment's start writes what the enclaves would write. What
+these tests show is the same on Windows and on POSIX."""
 import importlib.util
 import logging
 from pathlib import Path
@@ -26,7 +27,6 @@ from minio.error import S3Error
 from web3 import Web3
 
 import swift_stream_service
-import utils
 from test_order_run import CHALLENGE_TEXT, ORDER, TRUSTEDZONE, order_node, run
 
 NODE = Path(__file__).resolve().parents[1]
@@ -37,15 +37,15 @@ INTEGRATION = "etny-bucket-integration"
 POX = "0x" + "aa" * 20
 OTHER = "0x" + "bb" * 20
 EARLIER = ORDER - 1
-# The result of an order whose environment did not start, or whose enclave
-# delivered no result the node posts: build_result_format_v3("[WARN]",
-# "Task execution failed, <why>").
-NOT_PREPARED = ("v3:Task execution failed, the object store did not prepare the order's bucket ({} did not "
-                "answer Ok):[WARN]")
+# The line at ERROR a run ends with whose environment did not start, or whose
+# enclave delivered no result the node takes: "Order <id>: Task execution
+# failed, <why>".
+NOT_PREPARED = (f"Order {ORDER}: Task execution failed, the object store did not prepare the order's bucket ({{}} "
+                f"did not answer Ok)")
 
 
 def failed(why):
-    return f"v3:Task execution failed, {why}:[WARN]"
+    return f"Order {ORDER}: Task execution failed, {why}"
 
 
 @pytest.fixture(scope="module")
@@ -219,9 +219,8 @@ def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None):
     """(node, events, results): test_order_run's order_node whose object
     store is store_over(`client`) and whose environment's start writes the
     objects `enclave` ({name: bytes}) into the order's bucket, as the
-    enclaves would, and returns; the waits, the result's pin and its post
-    then run as the agent runs them, the session's sweep and the ESR relay
-    standing in."""
+    enclaves would, and returns; the waits and the reads of the enclave's
+    objects then run as the agent runs them."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     node.swift_stream_service = store_over(client)
 
@@ -230,44 +229,38 @@ def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None):
         client.buckets[BUCKET].update(enclave if enclave is not None else written_by_the_enclave())
 
     node._EtnyPoXNode__start_enclave_environment = start
-    node._EtnyPoXNode__esr = None
     node._EtnyPoXNode__contract_abi = ABI
-    node._EtnyPoXNode__serve_session = lambda bucket, order_id: None
-    node._EtnyPoXNode__relay_esr_commits = lambda bucket, order_id: None
-    node._EtnyPoXNode__dprequest = 7
     node._EtnyPoXNode__enclave_up = False
-    node._EtnyPoXNode__handover_exit = False
-    node.storage.pin_bytes_deferred = lambda content, name: utils.unixfs_cid(content)
-    node.storage.pin_file_deferred = lambda path, name: utils.unixfs_file_cid(path)
     return node, events, results
 
 
-def posted(objects):
-    """The result the agent posts for the enclave's objects `objects`: v3,
-    the transaction's text and the result's CID."""
-    return f"v3:{objects['transaction.txt'].decode()}:{utils.unixfs_cid(objects['result.txt'])}"
+def taken(node, results, objects):
+    """Whether the run took the enclave's objects `objects`: it ended with no
+    line at ERROR, and result.txt stands in the order's folder with its
+    bytes."""
+    return results == [] and (Path(node.order_folder) / "result.txt").read_bytes() == objects["result.txt"]
 
 
-def test_this_orders_transaction_from_a_bucket_made_for_it_is_posted(agent, monkeypatch, tmp_path):
+def test_this_orders_transaction_from_a_bucket_made_for_it_is_taken(agent, monkeypatch, tmp_path):
     client = Client()
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
     run(node)
-    assert results == [(ORDER, posted(written_by_the_enclave()))]
+    assert taken(node, results, written_by_the_enclave())
     assert ("make_bucket", BUCKET, None) in client.calls
 
 
 def test_an_order_whose_clean_up_answers_an_error_closes_and_the_next_one_runs(agent, monkeypatch, tmp_path):
     """The store answers the removal of an object of the order's bucket with
-    an error, past its restarts' cap: the order closes before any enclave
+    an error, past its restarts' cap: the run ends before any enclave
     starts. The store then answers again: the next order run on the same
-    store (a node of its own folder) makes the bucket and posts its
+    store (a node of its own folder) makes the bucket and takes its
     transaction."""
     earlier = {**written_by_the_enclave(EARLIER), ".env": f"ETNY_ORDER_ID={EARLIER}\n".encode(), "payload.etny": b"p"}
     client = Client({BUCKET: dict(earlier)})
     client.failing[("remove_object", "payload.etny")] = "InternalError"
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
     run(node)
-    assert results == [(ORDER, NOT_PREPARED.format("the clean-up of the order's bucket"))]
+    assert results[-1] == (ORDER, NOT_PREPARED.format("the clean-up of the order's bucket"))
     assert [event for event in events if event[0] == "start"] == []
     assert not [call for call in client.calls if call[0] in ("get_object", "stat_object", "make_bucket")]
     assert client.buckets[BUCKET]["transaction.txt"] == earlier["transaction.txt"]
@@ -275,7 +268,7 @@ def test_an_order_whose_clean_up_answers_an_error_closes_and_the_next_one_runs(a
     (tmp_path / "next").mkdir()
     node, events, next_results = bucket_node(agent, monkeypatch, tmp_path / "next", client)
     run(node)
-    assert next_results == [(ORDER, posted(written_by_the_enclave()))]
+    assert taken(node, next_results, written_by_the_enclave())
     assert not [result for _, result in results + next_results if earlier["transaction.txt"].decode() in result]
 
 
@@ -287,7 +280,7 @@ def test_a_removal_of_the_bucket_the_store_answers_without_removing_it_closes_th
     client.remove_object = lambda bucket, name: client.calls.append(("remove_object", bucket, name))
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
     run(node)
-    assert results == [(ORDER, NOT_PREPARED.format("the clean-up of the order's bucket"))]
+    assert results[-1] == (ORDER, NOT_PREPARED.format("the clean-up of the order's bucket"))
     assert [event for event in events if event[0] == "start"] == []
 
 
@@ -326,7 +319,7 @@ def test_each_call_of_the_preparation_that_does_not_answer_ok_closes_the_order_b
     fail(client)
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
     run(node)
-    assert results == [(ORDER, NOT_PREPARED.format(step))]
+    assert results[-1] == (ORDER, NOT_PREPARED.format(step))
     assert [event for event in events if event[0] == "start"] == []
     assert ("fput_object", BUCKET, ".env") not in client.calls or step == "the upload of .env"
     assert not [call for call in client.calls if call[0] in ("get_object", "stat_object")]
@@ -340,7 +333,7 @@ def test_an_order_without_an_input_uploads_an_empty_input_and_its_failure_closes
     without_input = (*order_metadata[:3], "v3:", order_metadata[4])
     monkeypatch.setattr(type(node._EtnyPoXNode__etny), "_getDORequestMetadata", lambda chain, request: without_input)
     run(node)
-    assert results == [(ORDER, NOT_PREPARED.format("the upload of input.txt"))]
+    assert results[-1] == (ORDER, NOT_PREPARED.format("the upload of input.txt"))
     assert ("put_object", BUCKET, "input.txt") in client.calls
 
 

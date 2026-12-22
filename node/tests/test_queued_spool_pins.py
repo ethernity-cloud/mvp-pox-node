@@ -1,5 +1,5 @@
-"""The pin a bucket object's read queues (utils.Storage.pin_spooled_read,
-_pin_in_background, drain_pending_pins; etny-node.py __pin_bucket_object).
+"""The pin a read of the spool queues (utils.Storage.pin_spooled_read,
+_pin_in_background, drain_pending_pins).
 The work pin_spooled_read queues reads its spool before each attempt's add
 and after an add that raised: where the spool is gone and a pin cache of the
 process names the CID, a drain added and recorded it, and the work ends with
@@ -25,11 +25,8 @@ import logging
 import os
 from pathlib import Path
 
-import pytest
-
 import utils
-from test_bucket_object_bounds import agent, bucket_reader, spool_storage  # noqa: F401 (agent is a fixture)
-from test_order_bucket import BUCKET
+from test_bucket_object_bounds import spool_storage
 
 LOGGER_NAME = "bucket-object-bounds"
 DELAY = 0.01
@@ -184,18 +181,6 @@ def test_a_read_filed_whose_name_cannot_be_written_is_pinned_and_its_cid_answere
     assert pins == [(NAME, BLOB)] and storage.cache.contains(cid) and failed_attempts(caplog) == []
 
 
-def test_a_bucket_object_filed_whose_name_cannot_be_written_is_counted_and_recorded_once(agent, tmp_path):
-    queued = []
-    cid = utils.unixfs_cid(BLOB)
-    node, client, pins = bucket_reader(agent, {NAME: BLOB, "state.k.cid": cid.encode()}, tmp_path, queued=queued)
-    name_blocked(tmp_path)
-    assert node._EtnyPoXNode__pin_bucket_object(BUCKET, NAME, cid, utils.unixfs_file_cid, NAME) == (True, None)
-    assert node._order_pinned_bytes == [len(BLOB)] and node._order_objects_pinned == {NAME: cid}
-    assert len(queued) == 1
-    assert node.serve_esr_state_pins(BUCKET, 1e18) == {NAME: cid}
-    assert node._order_pinned_bytes == [len(BLOB)] and len(queued) == 1
-
-
 def refused_rename(monkeypatch, tmp_path, blob=BLOB):
     """os.replace stood in for the one call that files the read of `blob`
     under its CID in the spool, which raises an OSError; every other call is
@@ -216,16 +201,4 @@ def test_a_read_whose_rename_raises_is_not_filed_and_queues_nothing(tmp_path, mo
     storage, pins, queued, connects = queued_storage(tmp_path)
     refused_rename(monkeypatch, tmp_path)
     assert spooled(storage) is None
-    assert queued == [] and os.listdir(tmp_path / "pending_pins") == []
-
-
-def test_a_bucket_object_whose_rename_raises_is_answered_not_filed_and_counted_nowhere(agent, tmp_path, monkeypatch):
-    """The answer `was not filed` is given where the read was not filed."""
-    queued = []
-    cid = utils.unixfs_cid(BLOB)
-    node, client, pins = bucket_reader(agent, {NAME: BLOB, "state.k.cid": cid.encode()}, tmp_path, queued=queued)
-    refused_rename(monkeypatch, tmp_path)
-    assert node._EtnyPoXNode__pin_bucket_object(BUCKET, NAME, cid, utils.unixfs_file_cid, NAME) == (
-        False, "was not filed in the spool of pending pins")
-    assert node.__dict__.get("_order_pinned_bytes") == [0] and not node.__dict__.get("_order_objects_pinned")
     assert queued == [] and os.listdir(tmp_path / "pending_pins") == []

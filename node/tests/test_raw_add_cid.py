@@ -36,7 +36,7 @@ def storage_recording():
 def test_content_up_to_one_block_is_named_by_its_raw_cid():
     content = pattern(BLOCK_SIZE)
     assert BLOCK_SIZE == 262144
-    assert unixfs_cid(content) == Storage.cidv1_raw(content) == "bafkreibruh455iawsviqslif5c7uurdcfdemh22mtnytyzvnzn75kpejxy"
+    assert unixfs_cid(content) == "bafkreibruh455iawsviqslif5c7uurdcfdemh22mtnytyzvnzn75kpejxy"
 
 
 def test_content_above_one_block_is_named_by_its_unixfs_root():

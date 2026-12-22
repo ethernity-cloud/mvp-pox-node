@@ -1,23 +1,17 @@
-"""What the agent reads of an order's transaction.txt and result.txt and how
-it posts the result (utils.result_transaction, RESULT_TRANSACTION_REFUSALS;
-SwiftStreamService.read_object; etny-node.py __run_order,
-add_result_to_order; gas_ledger.authorization_number).
+"""What the agent reads of an order's transaction.txt and result.txt
+(utils.result_transaction, RESULT_TRANSACTION_REFUSALS;
+SwiftStreamService.read_object; etny-node.py __run_order).
 
 The cases of result_transaction_cases.json run result_transaction: each
-case posts its 'posted' transaction or is refused by its 'rule', and the
+case takes its 'posted' transaction or is refused by its 'rule', and the
 reader prints nothing. read_object reads an object's size before its body,
 asks for no body past its bound, reads the body in pieces of at most
 OBJECT_READ_BYTES and ends at the first piece past the bound, and removes
-what it wrote of a read that did not end whole. An order posts the checked
-transaction, closes as one whose enclave delivered
-no result where transaction.txt or result.txt is longer than its bound or
-not read, reads transaction.txt once, copies result.txt as bytes, and reads
-a task code only where it is an output row's code. The result goes through
-the agent's add_result_to_order over a chain stand-in: a refusal and a
-failed fetch are sent; a transaction mined with status 0 is a failed send,
-followed by a wait and a read of the order before the next build; an order
-no longer PROCESSING ends the send; the failed sends of one result are
-bounded. Driven on EtnyPoXNode objects built without __init__ (the
+what it wrote of a read that did not end whole. An order's run takes the
+checked transaction, ends as one whose enclave delivered no result where
+transaction.txt or result.txt is longer than its bound or not read, reads
+transaction.txt once and copies result.txt as bytes, whatever its result's
+task code. Driven on EtnyPoXNode objects built without __init__ (the
 harnesses of test_order_run and test_order_bucket); the same on Windows and
 on POSIX."""
 import importlib.util
@@ -28,17 +22,14 @@ from types import SimpleNamespace
 
 import pytest
 
-import gas_ledger
 import swift_stream_service
 import utils
-from models import OrderStatus
-from test_order_bucket import (BUCKET, Client, bucket_node, failed, posted, signed_transaction, store_over,
+from test_order_bucket import (BUCKET, Client, bucket_node, failed, signed_transaction, store_over, taken,
                                written_by_the_enclave)
-from test_order_run import CHALLENGE_TEXT, NOT_BASE64, ORDER, Chain, order_node, run
+from test_order_run import ORDER, run
 
 NODE = Path(__file__).resolve().parents[1]
 TABLE = json.loads((Path(__file__).resolve().parent / "result_transaction_cases.json").read_text(encoding="utf-8"))
-TX_HASH = "0x" + "ab" * 32
 
 
 @pytest.fixture(scope="module")
@@ -167,16 +158,13 @@ def test_an_object_not_there_is_not_read():
     assert store_over(Client({BUCKET: {}})).read_object(BUCKET, "o", 10) == (False, "is not in the bucket")
 
 
-def test_the_pynithy_text_without_0x_is_posted_with_it_and_transaction_txt_is_read_once(
-        agent, monkeypatch, tmp_path):
+def test_the_pynithy_text_without_0x_is_taken_and_transaction_txt_is_read_once(agent, monkeypatch, tmp_path):
     text = signed_transaction(ORDER)
     client = Client()
     enclave = written_by_the_enclave(transaction=text[2:])
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, enclave=enclave)
-    node._EtnyPoXNode__esr = object()
-    node.serve_esr_state_pins = lambda bucket, deadline: {}
     run(node)
-    assert results == [(ORDER, posted(written_by_the_enclave(transaction=text)))]
+    assert taken(node, results, enclave)
     assert [c for c in client.calls if c[2] == "transaction.txt" and c[0] == "get_object"] == [
         ("get_object", BUCKET, "transaction.txt")]
 
@@ -202,24 +190,20 @@ def test_a_result_txt_past_its_bound_closes_the_order_and_leaves_no_file(agent, 
 
 def test_the_intakes_setting_bounds_no_result_txt(agent, monkeypatch, tmp_path):
     """IPFS_INTAKE_MAX_BYTES at 1: the result.txt is read within
-    ORDER_DATA_MAX_BYTES and posted."""
+    ORDER_DATA_MAX_BYTES and taken."""
     monkeypatch.setattr(agent.config, "ipfs_intake_max_bytes", 1)
     client = Client()
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
     run(node)
-    assert results == [(ORDER, posted(written_by_the_enclave()))]
+    assert taken(node, results, written_by_the_enclave())
 
 
-def test_a_result_txt_of_any_bytes_is_copied_and_pinned_from_its_file(agent, monkeypatch, tmp_path):
+def test_a_result_txt_of_any_bytes_is_copied_as_its_bytes(agent, monkeypatch, tmp_path):
     enclave = {**written_by_the_enclave(), "result.txt": b"\xff\xfe not UTF-8"}
     client = Client()
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, enclave=enclave)
-    pinned = []
-    node.storage.pin_file_deferred = lambda path, name: pinned.append(Path(path).read_bytes()) or utils.unixfs_cid(
-        Path(path).read_bytes())
     run(node)
-    assert results == [(ORDER, posted(enclave))]
-    assert pinned == [b"\xff\xfe not UTF-8"]
+    assert taken(node, results, enclave)
 
 
 @pytest.mark.parametrize("code", ["x", "", "-1", "9" * 3000, "+3", "٣"],
@@ -230,121 +214,4 @@ def test_a_task_code_that_is_no_output_rows_code_raises_nothing(agent, monkeypat
     enclave = written_by_the_enclave(transaction=text)
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, enclave=enclave)
     run(node)
-    assert results == [(ORDER, posted(enclave))]
-
-
-class ResultChain(Chain):
-    """Chain with the PoX's result call: _addResultToOrder records (order,
-    result) in `sent`; _getOrder answers the statuses of `statuses` in turn,
-    the last one after them."""
-
-    def __init__(self, statuses=(OrderStatus.PROCESSING,)):
-        self.sent = []
-        self.statuses = list(statuses)
-        self.functions = self
-
-    def _getOrder(self, order_id):
-        status = self.statuses.pop(0) if len(self.statuses) > 1 else self.statuses[0]
-        return (*super()._getOrder(order_id)[:4], status)
-
-    def _addResultToOrder(self, order_id, result):
-        self.sent.append((order_id, result))
-        return SimpleNamespace(build_transaction=lambda transaction: transaction)
-
-
-def sending_node(agent, monkeypatch, tmp_path, receipts=(1,), statuses=(OrderStatus.PROCESSING,), failed=False,
-                 challenge=CHALLENGE_TEXT.encode()):
-    """(node, chain, log): test_order_run's order_node of the stored
-    challenge `challenge` whose results go through the agent's
-    add_result_to_order to a ResultChain; the receipts' statuses are
-    `receipts` in turn (the last one after them); `log` records each send,
-    each order read and each sleep."""
-    node, base, events, results = order_node(agent, monkeypatch, tmp_path, challenge, failed=failed)
-    del node.add_result_to_order
-    chain = ResultChain(statuses)
-    node._EtnyPoXNode__etny = chain
-    log = []
-    receipts = list(receipts)
-    read = chain._getOrder
-
-    def get_order(order_id):
-        log.append("read")
-        return read(order_id)
-
-    chain._getOrder = get_order
-
-    def receipt(tx_hash, timeout):
-        return SimpleNamespace(status=receipts.pop(0) if len(receipts) > 1 else receipts[0])
-
-    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(wait_for_transaction_receipt=receipt))
-    node._order_ledger = None
-    node.get_transaction_build = lambda fee_fields=None: {}
-    node.send_transaction = lambda transaction: log.append("send") or TX_HASH
-    monkeypatch.setattr(agent.time, "sleep", lambda seconds: seconds and log.append(("sleep", seconds)))
-    return node, chain, log
-
-
-def test_a_refusal_is_sent_by_add_result_to_order(agent, monkeypatch, tmp_path):
-    node, chain, log = sending_node(agent, monkeypatch, tmp_path, challenge=b"not base64 !")
-    run(node)
-    assert chain.sent == [(ORDER, NOT_BASE64)]
-    assert log.count("send") == 1
-
-
-def test_a_failed_fetch_is_sent_by_add_result_to_order(agent, monkeypatch, tmp_path):
-    node, chain, log = sending_node(agent, monkeypatch, tmp_path, failed=True)
-    run(node)
-    assert chain.sent == [(ORDER, "Error: cannot download files from IPFS")]
-    assert log.count("send") == 1
-
-
-def test_a_send_mined_with_status_0_is_a_failed_send_followed_by_a_wait_and_a_read_of_the_order(
-        agent, monkeypatch, tmp_path):
-    node, chain, log = sending_node(agent, monkeypatch, tmp_path, receipts=(0, 1))
-    assert node.add_result_to_order(ORDER, "v3:x:y") is True
-    assert log == ["send", ("sleep", agent.RESULT_SEND_RETRY_SECONDS), "read", "send"]
-    assert chain.sent == [(ORDER, "v3:x:y")] * 2
-
-
-@pytest.mark.parametrize("status", [OrderStatus.CLOSED, OrderStatus.CANCELLED])
-def test_an_order_closed_or_cancelled_ends_the_send(agent, monkeypatch, tmp_path, status):
-    node, chain, log = sending_node(agent, monkeypatch, tmp_path, receipts=(0,), statuses=(status,))
-    assert node.add_result_to_order(ORDER, "v3:x:y") is False
-    assert log == ["send", ("sleep", agent.RESULT_SEND_RETRY_SECONDS), "read"]
-
-
-def test_an_order_read_open_after_a_failed_send_lets_the_send_go_on(agent, monkeypatch, tmp_path):
-    """OPEN is what an RPC replica behind the chain answers for an order the
-    node saw PROCESSING."""
-    node, chain, log = sending_node(agent, monkeypatch, tmp_path, receipts=(0, 1), statuses=(OrderStatus.OPEN,))
-    assert node.add_result_to_order(ORDER, "v3:x:y") is True
-    assert log == ["send", ("sleep", agent.RESULT_SEND_RETRY_SECONDS), "read", "send"]
-
-
-def test_the_failed_sends_of_one_result_are_bounded(agent, monkeypatch, tmp_path):
-    node, chain, log = sending_node(agent, monkeypatch, tmp_path, receipts=(0,))
-    with pytest.raises(RuntimeError, match="mined with status 0"):
-        node.add_result_to_order(ORDER, "v3:x:y")
-    assert log.count("send") == agent.RESULT_SEND_ATTEMPTS
-    assert log.count(("sleep", agent.RESULT_SEND_RETRY_SECONDS)) == agent.RESULT_SEND_ATTEMPTS - 1
-
-
-@pytest.mark.parametrize("value, number", [(5, 5), ("5", 5), ("0" * 78, 0), (2**256 - 1, 2**256 - 1)])
-def test_an_authorizations_number_is_a_json_integer_or_ascii_digits(value, number):
-    assert gas_ledger.authorization_number(value) == number
-
-
-@pytest.mark.parametrize("value", [True, 5.0, -1, 2**256, "+5", " 5", "5 ", "1_000", "٥", "1" * 79, "", None])
-def test_any_other_number_of_an_authorization_is_refused(value):
-    with pytest.raises(ValueError):
-        gas_ledger.authorization_number(value)
-    record = {"enclave": "0x" + "11" * 20, "keyHash": "0x" + "22" * 32, "cid": "c", "expectedVersion": value,
-              "relayNonce": 1, "nonce": 1, "signature": "0x" + "33" * 65}
-    with pytest.raises(ValueError):
-        gas_ledger.parse_authorization(json.dumps(record))
-
-
-def test_a_commit_name_whose_relay_nonce_is_no_ascii_digits_sorts_last():
-    assert gas_ledger.commit_file_key("esr.commit.k.7.json") == ("k", 7)
-    assert gas_ledger.commit_file_key("esr.commit.k.+7.json") == ("~", 0)
-    assert gas_ledger.commit_file_key("esr.commit.٧.json") == ("~", 0)
+    assert taken(node, results, enclave)

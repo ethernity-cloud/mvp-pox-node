@@ -1,6 +1,6 @@
 """The bundled ABI files (config.abi_filepath, the image registry's and the
-five Phase E files) carry every function, event and error the agent calls or
-scans, at the signature the agent uses (PHASE-E-PLAN.md E6, E12-E36); the reader's
+files of the contracts the PoX names) carry every function and event the
+agent calls or scans, at the signature the agent uses; the reader's
 _getOrderTerms answers its twenty outputs in IPoxReader.sol's order; the
 resolver's two selectors XOR to broker-interface-id.json's id; and
 utils.result_transaction reads a signed _addResultToOrder encoded under the
@@ -20,7 +20,7 @@ from litvm_spec import spec_json
 from utils import result_transaction
 
 # The contract repository beside this one, and the commit node/matching.abi
-# and node/match_reader.abi are copied from (MATCHING-SYNC-PLAN.md A01).
+# and node/match_reader.abi are copied from.
 SOURCE = Path(__file__).resolve().parents[3] / "pox-smart-contract-litvm"
 SOURCE_COMMIT = "2f600f6"
 # {bundled ABI file: the abi/ file it is a byte copy of}.
@@ -33,21 +33,11 @@ CALLS = {
         "readerAddress()",
         "pricingAddress()",
         "reservationBrokerAddress()",
-        "_getDPRequest(uint256)",
-        "addDPRequestV2(uint8,uint8,uint8,uint8,uint16,uint32,uint256,string,string,string,string)",
-        "addDPRequestV2(uint8,uint8,uint8,uint8,uint16,uint40,uint256,string,string,string,string)",
         "VERSION()",
         "doStamp(uint256)",
         "farmJoinOf(address)",
         "farmApprovalOf(address,address)",
-        "_addMetadataToDPRequest(uint256,string,string)",
-        "_addMetadataToDPRequestBatch(uint256,string[],string[])",
         "orderPlacedAt(uint256)",
-        "orderTerms(uint256)",
-        "orderReport(uint256)",
-        "_addResultToOrder(uint256,string)",
-        "_addResultToOrderV2(uint256,string,uint16,uint256)",
-        "orderResultAt(uint256)",
         "_getOrder(uint256)",
         "setPayoutAddress(address)",
         "payoutAddressOf(address)",
@@ -56,7 +46,6 @@ CALLS = {
         "_getDORequestMetadata(uint256)",
         "_getDORequestsCount()",
         "_getDORequest(uint256)",
-        "_getDPRequestsCount()",
         "_getMetadataCountForRequest(uint256)",
         "_getMetadataValueForRequest(uint256,uint256)",
         "_getMetadataCountForDPRequest(uint256)",
@@ -64,22 +53,14 @@ CALLS = {
     ],
     config.image_registry_abi_filepath: [
         "getLatestTrustedZoneImageCertPublicKey(string,string)",
-        "trustedZoneVersionsHash(string,string,uint256)",
-        "getTrustedZoneImageCertPublicKey(string)",
     ],
     config.esr_abi_filepath: [
-        "commitFor(address,bytes32,string,uint256,uint256,uint256,bytes)",
-        "commitForBatch(address,(bytes32,string,uint256,uint256,uint256,bytes)[])",
-        "commitDigest(address,bytes32,string,uint256,uint256,uint256)",
         "getEntriesFrom(uint256,uint256)",
         "getState(address,bytes32)",
         "entryCount()",
-        "relayNonce(address,bytes32)",
     ],
     config.reader_abi_filepath: [
         "_getDORequestV2(uint256)",
-        "_getOrderTerms(uint256)",
-        "quote()",
         "settlementOf(uint256)",
     ],
     config.pricing_abi_filepath: [
@@ -87,56 +68,20 @@ CALLS = {
         "avgGasPriceWei()",
     ],
     config.broker_abi_filepath: [
-        "token()",
-        "params()",
-        "commitReserved(uint64)",
-        "commitmentOf(address)",
-        "requestHandover(uint256,uint64,uint64,address)",
-        "handoverOf(uint256)",
         "holderOf(uint256)",
-        "acceptHandover(uint256)",
         "farmOf(address)",
-        "farmRewardOf(address)",
         "joinFarm(address,uint64,bytes)",
-        "supervise(uint256)",
-        "superviseWith(uint256,uint256)",
-        "nextDue(uint256)",
-        "orderEndSlot(uint256)",
-        "orderReservation(uint256)",
-        "reservationOf(uint256)",
-        "reservationCount()",
-        "templateOf(uint256)",
         "supportsInterface(bytes4)",
     ],
     config.resolver_abi_filepath: [
         "handoverOf(uint256)",
         "holderOf(uint256)",
     ],
-    config.erc20_abi_filepath: [
-        "approve(address,uint256)",
-        "balanceOf(address)",
-        "allowance(address,address)",
-    ],
 }
 
 # {ABI file: [event signature the agent scans]}
 EVENTS = {
-    config.abi_filepath: [
-        "ChainFeeIncreased(uint256,uint256,uint256,uint256,uint256,uint256,uint256)",
-        "OutputRowAdded(uint256,uint256)",
-    ],
     config.esr_abi_filepath: ["StateCommitted(address,bytes32,string,uint256,uint256,uint256)"],
-    config.broker_abi_filepath: [
-        "HandoverRequested(uint256,uint256,address,uint64,uint64,address,address)",
-        "Unmatched(uint256,uint64)",
-        "StateChanged(uint256,uint8)",
-        "OrderPlaced(uint256,uint256,address,uint256,uint256,uint32,uint16,uint64,uint256)",
-    ],
-}
-
-# {ABI file: [error signature a batch relay decodes]}
-ERRORS = {
-    config.esr_abi_filepath: ["BatchEntryFailed(uint256,bytes)", "BatchEntryOutOfGas(uint256)"],
 }
 
 ORDER_TERMS_OUTPUTS = [
@@ -169,7 +114,7 @@ def cases(table, kind):
 
 
 @pytest.mark.parametrize("path,sig,kind",
-                         cases(CALLS, "function") + cases(EVENTS, "event") + cases(ERRORS, "error"))
+                         cases(CALLS, "function") + cases(EVENTS, "event"))
 def test_the_bundled_abi_carries_the_signature(path, sig, kind):
     width = 32 if kind == "event" else 4
     assert keccak(text=sig)[:width] in selectors(path, kind), f"{Path(path).name} lacks {sig}"

@@ -627,14 +627,13 @@ class MatchingNode:
                 return 'announced'
         return 'idle'
 
-    def hold_reasons(self, slot_elsewhere, handover_accepted, fee, ceiling, fee_percent):
+    def hold_reasons(self, slot_elsewhere, fee, ceiling, fee_percent):
         """The hold reasons of 7.8 and 7.19 as the node's state shows them."""
         below = False
         if self.settings.minimum_score_hold:
             score, _, _ = self.chain.standing()
             below = rules.below_default_minimum(self.chain.minimum_on(), score, True)
-        return rules.hold_reasons(slot_elsewhere, handover_accepted, rules.fee_near_ceiling(fee, ceiling, fee_percent),
-                                  below)
+        return rules.hold_reasons(slot_elsewhere, rules.fee_near_ceiling(fee, ceiling, fee_percent), below)
 
     def standing_claim_or_mandate(self):
         """Whether a claim of the node can still be approved or it holds a

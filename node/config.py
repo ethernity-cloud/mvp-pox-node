@@ -694,12 +694,8 @@ esr_scan_lookback_blocks = int(os.environ.get('ESR_SCAN_LOOKBACK_BLOCKS', 50_000
 # Keep pinning replicated state only while at least this much free disk (in GB)
 # remains, so replication can never fill the disk the node needs to run tasks.
 esr_min_free_storage_gb = float(os.environ.get('ESR_MIN_FREE_STORAGE_GB', 10))
-# Before an order runs, the current state objects not yet pinned here (one
-# committed on another node moments ago) are fetched from the network for at
-# most this many seconds in all, so a CID no node provides cannot stall the order.
-esr_stage_fetch_seconds = float(os.environ.get('ESR_STAGE_FETCH_SECONDS', 120))
-# A session input whose bytes are not on IPFS yet is fetched for at most this
-# many seconds per tick of the enclave wait, and tried again on the next tick.
+# A predecessor's input whose bytes are not on IPFS yet has its pin asked for
+# at most this many seconds a fetch (etny-node.py __session_input_get).
 session_input_fetch_seconds = float(os.environ.get('SESSION_INPUT_FETCH_SECONDS', 30))
 # How often (seconds) the replication thread pins current ESR state and
 # recent protocol-contract result CIDs into the node's IPFS.
@@ -1055,27 +1051,6 @@ def parse_arguments(network_names: list) -> argparse.ArgumentParser:
         help="IPFS timeout",
         type=int,
         default=str(ipfs_timeout_default),
-        required=False
-    )
-    # The handover command (etny-node.py --handover --network <name>
-    # [--appoint <node>]): asks the agent running that network to announce a
-    # handover of the reserved order it runs, through node/<network>/
-    # handover.json, and prints its answer. Parsed by broker.
-    # handover_command_arguments before this parser runs; listed here for
-    # --help.
-    parser.add_argument(
-        "--handover",
-        help="Ask the running agent to announce a handover of the reserved order it runs on --network, and print "
-             "its answer; the agent then serves the order to the announced window, posts the result and adds no "
-             "next DP request",
-        action="store_true",
-        required=False
-    )
-    parser.add_argument(
-        "--appoint",
-        help="With --handover: the committed node appointed as the successor (needed when the node is of no farm)",
-        type=str,
-        default="",
         required=False
     )
     add_network_override_arguments(parser, network_names)
