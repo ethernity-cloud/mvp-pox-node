@@ -269,12 +269,10 @@ def test_the_fill_cuts_the_count_only_for_a_node_mandated_before():
 # --------------------------------------------------------- the full blocks
 
 def test_the_full_window_test_of_the_shared_fixture():
-    for case in spec_json("matching-rank.json")["windows"]:
+    # Kind 4 is no kind of correction: its cases test no window of the agent.
+    for case in (c for c in spec_json("matching-rank.json")["windows"] if c["kind"] != 4):
         p = case["parameters"]
-        if case["kind"] == 4:
-            window = rules.block_window(case["blocks"], case["fromBlock"], case["toBlock"])
-        else:
-            window = rules.time_window(case["blocks"], case["end"], p["fullWindowSeconds"])
+        window = rules.time_window(case["blocks"], case["end"], p["fullWindowSeconds"])
         assert [b["number"] for b in window] == case["expected"]["inWindow"], case["name"]
         assert rules.window_full(window, p["fullBlockPercent"]) is case["expected"]["full"], case["name"]
 
@@ -296,11 +294,13 @@ def test_the_correction_entries_are_the_specs_words():
     assert rules.correction_entry(1, request_id=301, rnd=1, step=3) == (1 << 248) | (301 << 16) | (1 << 8) | 3
     assert rules.correction_entry(6, request_id=301, rnd=0, step=0) == (6 << 248) | (301 << 16)
     assert rules.correction_entry(2, order_id=77) == (2 << 248) | 77
-    assert rules.correction_entry(4, order_id=77) == (4 << 248) | 77
+    assert rules.correction_entry(3, order_id=77) == (3 << 248) | 77
     assert rules.correction_entry(5, slot=41550) == (5 << 248) | 41550
-    with pytest.raises(ValueError):
-        rules.correction_entry(7)
-    assert rules.CORRECTION_OF_FAILURE == {2: 2, 4: 3, 5: 4}
+    # Kind 4 is no kind.
+    for kind in (4, 7):
+        with pytest.raises(ValueError):
+            rules.correction_entry(kind, order_id=77)
+    assert rules.CORRECTION_OF_FAILURE == {2: 2, 4: 3}
 
 
 def test_a_correction_list_goes_at_most_once_an_hour_and_keeps_what_is_left():

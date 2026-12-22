@@ -1,16 +1,14 @@
 """etny-node.py on a network with PoX 2.0 matching (MATCHING-DESIGN.md
 section 7) and without it. __bind_matching binds a MatchingNode on the
-matching contract the PoX names when that contract's reader() names its
-PoxMatchReader; a reader() of zero leaves the network without matching.
-The tick of matching states no offer; no integration test starts while a
-claim can be approved; an order's fetches keep the released sequence,
-and one whose content was not found is made again, the validators' nodes
-read again first, until fetchTrySeconds after the order's approval by the
-chain's time or the order's deadline, whichever comes first, while content
-the node refuses, a bound reached, the deadline and a fetch ended for
-another cause end it at once (the order run of test_order_run with
-stand-ins for the chain's reads); the farm's join waits for the rewards
-wallet's approval."""
+matching contract the PoX names. The tick of matching reads the parameter
+sets, sends the heartbeat and holds, and states no offer; an order's
+fetches keep the released sequence, and one whose content was not found is
+made again, the validators' nodes read again first, until fetchTrySeconds
+after the order's approval by the chain's time or the order's deadline,
+whichever comes first, while content the node refuses, a bound reached, the
+deadline and a fetch ended for another cause end it at once (the order run
+of test_order_run with stand-ins for the chain's reads); the farm's join
+waits for the rewards wallet's approval."""
 import importlib.util
 import logging
 import time
@@ -34,7 +32,6 @@ from test_order_run import CHALLENGE, CHALLENGE_TEXT, CODE, COMPOSE, INPUT, ORDE
 NODE = Path(__file__).resolve().parents[1]
 ADDRESS = Web3.to_checksum_address("0x" + "11" * 20)
 MATCHING = "0x" + "5a" * 20
-READER = "0x" + "5b" * 20
 NETWORK = "polygon_amoy_pox20"
 
 
@@ -61,14 +58,14 @@ def agent():
 class StubMatching:
     """A MatchingNode as etny-node.py drives it: the ticks are recorded."""
 
-    def __init__(self, approvable=False, fetch_seconds=600, farm_ready=(True, None)):
+    def __init__(self, fetch_seconds=600, farm_ready=(True, None), reasons=()):
         self.farm_ready = farm_ready
-        self.approvable = approvable
+        self.reasons = list(reasons)
         self.calls = []
         self.fetch = fetch_seconds
 
-    def follow(self):
-        self.calls.append(('follow',))
+    def read_sets(self):
+        self.calls.append(('sets',))
 
     def heartbeat_tick(self, offer, holding):
         self.calls.append(('heartbeat', offer, holding))
@@ -77,13 +74,7 @@ class StubMatching:
         self.calls.append(('hold', offer, tuple(reasons)))
 
     def hold_reasons(self, *args):
-        return []
-
-    def correction_tick(self):
-        self.calls.append(('correction',))
-
-    def claim_approvable(self):
-        return self.approvable
+        return self.reasons
 
     def params(self):
         return SimpleNamespace(fetchTrySeconds=self.fetch)
@@ -95,76 +86,43 @@ class StubMatching:
 
 # ------------------------------------------------------------ the binding
 
-class View:
-    """A contract at `address` whose view `name` answers `answer`, or raises
-    it when it is an exception."""
-
-    def __init__(self, name, answer, address=None):
-        self.name = name
-        self.answer = answer
-        self.address = address
-
-    @property
-    def functions(self):
-        answer = self.answer
-
-        def call():
-            if isinstance(answer, Exception):
-                raise answer
-            return answer
-        return SimpleNamespace(**{self.name: lambda: SimpleNamespace(call=call)})
-
-
-def bound(agent, monkeypatch, reader=READER):
-    """The MatchingNode __bind_matching binds on the matching contract
-    MATCHING the PoX names, whose reader() answers `reader`."""
+def test_the_poxs_matching_contract_binds_the_standing(agent, monkeypatch):
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
+    contracts = []
 
     def contract(address, abi):
-        if address == MATCHING:
-            return View("reader", reader, address)
-        return SimpleNamespace(address=address, functions=None)
+        contracts.append(address)
+        return SimpleNamespace(address=address)
     node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(contract=contract), to_checksum_address=lambda a: a)
     node._EtnyPoXNode__etny = SimpleNamespace(address="0x" + "21" * 20)
     node._EtnyPoXNode__address = ADDRESS
     node._EtnyPoXNode__network = "polygon_amoy"
     node._EtnyPoXNode__network_config = network_config(monkeypatch)
-    monkeypatch.setattr(agent, "retry", lambda fn, *args, **kwargs: (True, fn(*args)))
     node._EtnyPoXNode__bind_matching(MATCHING)
-    return node._EtnyPoXNode__matching
-
-
-def test_a_matching_contract_whose_reader_is_not_written_is_logged_and_unbound(agent, monkeypatch, caplog):
-    caplog.set_level(logging.WARNING)
-    assert bound(agent, monkeypatch, reader="0x" + "00" * 20) is None
-    assert any("whose reader() names no reader" in m for m in caplog.messages)
-
-
-def test_the_poxs_matching_contract_and_its_reader_bind_matching(agent, monkeypatch):
-    m = bound(agent, monkeypatch)
+    m = node._EtnyPoXNode__matching
     assert isinstance(m, matching_node.MatchingNode)
-    assert m.chain.matching.address == MATCHING and m.chain.reader.address == READER
-    assert "match_reader_address" not in agent.config.NetworkConfig.__dataclass_fields__
-    assert m.settings.claim_spread_nodes == 8 and m.settings.claim_stand_limit == 2
+    assert contracts == [MATCHING] and m.chain.matching.address == MATCHING and m.chain.pox.address == "0x" + "21" * 20
+    assert m.settings == matching_node.Settings(minimum_score_hold=True, beat_gas_allowance=1200000)
 
 
-# ------------------------------------------------- the integration test
+# -------------------------------------------------------------- the tick
 
-def test_no_integration_test_starts_while_a_claim_can_be_approved(agent, monkeypatch):
+@pytest.mark.parametrize("in_order", [False, True], ids=["the idle tick", "in an order"])
+def test_the_tick_reads_the_sets_beats_and_holds_and_in_an_order_beats_alone(agent, in_order):
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
-    node._EtnyPoXNode__last_registry_check_at = agent.time.monotonic()
-    node._EtnyPoXNode__integration_images = ["img"]
-    node._EtnyPoXNode__replication_only = False
-    node._EtnyPoXNode__network_config = SimpleNamespace(name="network", probe_image="")
-    monkeypatch.setattr(agent.config, "skip_integration_test", False)
-    taken = []
-    monkeypatch.setattr(agent, "integration_tests_due", lambda *args: ["img"])
-    monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: taken.append(name) or True)
-    node._EtnyPoXNode__matching = StubMatching(approvable=True)
-    node._EtnyPoXNode__maybe_retry_integration_tests()
-    assert taken == []
+    node._EtnyPoXNode__network = "polygon_amoy"
+    stub = StubMatching(reasons=["the task slot is taken on another network"])
+    node._EtnyPoXNode__matching = stub
+    node._EtnyPoXNode__network_config = SimpleNamespace(eip1559=False, max_fee_per_gas=0,
+                                                        fee_ceiling_pause_percent=80)
+    node._EtnyPoXNode__matching_tick(in_order=in_order)
+    if in_order:
+        assert stub.calls == [('sets',), ('heartbeat', None, False)]
+    else:
+        assert stub.calls == [('sets',), ('heartbeat', None, True),
+                              ('hold', None, ("the task slot is taken on another network",))]
 
 
 # ------------------------------------------------------------ fetching

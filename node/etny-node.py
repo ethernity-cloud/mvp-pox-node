@@ -4166,54 +4166,29 @@ class EtnyPoXNode:
             self.__bind_matching(named['matching'])
 
     def __bind_matching(self, address):
-        """Binds PoX 2.0 matching (MATCHING-DESIGN.md section 7) on the
-        matching contract `address` the PoX names, where that contract's
-        reader() names its PoxMatchReader: a matching_node.MatchingNode over
-        PoxMatching, the reader and the PoX, sending through
-        __matching_transact. A matching contract whose reader() is the zero
-        address (its owner has not written it) is logged and leaves the
-        network without matching. The read is tried ten times, three seconds
-        apart; past that the handle raises."""
-        logger = self.logger
+        """Binds the node's standing in PoX 2.0 matching (MATCHING-DESIGN.md
+        section 7) on the matching contract `address` the PoX names: a
+        matching_node.MatchingNode over PoxMatching and the PoX, sending
+        through __matching_transact."""
         with open(config.matching_abi_filepath) as f:
             matching_abi = f.read()
-        with open(config.match_reader_abi_filepath) as f:
-            reader_abi = f.read()
         matching_contract = self.__w3.eth.contract(address=self.__w3.to_checksum_address(address), abi=matching_abi)
-        answered, reader_address = retry(matching_contract.functions.reader().call, attempts=10, delay=3)
-        if not answered:
-            raise Exception(f"PoxMatching {address}: the reader() read failed on the RPC")
-        if int(reader_address, 16) == 0:
-            logger.warning(f"The PoX names the matching contract {address}, whose reader() names no reader: no "
-                           f"heartbeat is sent to PoxMatching")
-            return
-        chain = matching_node.ChainAdapter(
-            self.__w3, matching_contract,
-            self.__w3.eth.contract(address=self.__w3.to_checksum_address(reader_address), abi=reader_abi),
-            self.__etny, self.__address, self.__matching_transact, self.__network_config.logs_chunk_blocks)
-        settings = matching_node.Settings(
-            self.__network_config.claim_ahead_blocks, self.__network_config.claim_spread_nodes,
-            self.__network_config.claim_stand_limit, self.__network_config.claim_hold_back,
-            self.__network_config.claim_marked_images, self.__network_config.tip_keep_percent,
-            self.__network_config.minimum_score_hold, self.__network_config.beat_gas_allowance,
-            self.__network_config.matching_page_entries, self.__network_config.matching_lag_blocks)
-        self.__matching = matching_node.MatchingNode(
-            chain, self.__address, settings, logger, terms_of=self.__matching_terms,
-            order_end_of=self.__expiry_admitted_at)
-        # When the idle tick last ran the corrections.
-        self.__matching_duties_at = 0.0
-        logger.info(f"Protocol contract {self.__etny.address}: matching={address} match_reader={reader_address}")
+        chain = matching_node.ChainAdapter(self.__w3, matching_contract, self.__etny, self.__address,
+                                           self.__matching_transact)
+        settings = matching_node.Settings(self.__network_config.minimum_score_hold,
+                                          self.__network_config.beat_gas_allowance)
+        self.__matching = matching_node.MatchingNode(chain, self.__address, settings, self.logger)
 
     def __start_matching(self):
         """Starts matching on a network that has it: the slot length, the
-        parameter sets, the template bits of the runnable trustedzones and the
-        copy of the roll (MatchingNode.start), tried ten times three seconds
-        apart; past that the handle raises."""
+        template bits of the runnable trustedzones and the parameter sets
+        (MatchingNode.start), tried ten times three seconds apart; past that
+        the handle raises."""
         if self.__matching is None:
             return
         answered, _ = retry(self.__matching.start, sorted(self.__runnable_trustedzones()), attempts=10, delay=3)
         if not answered:
-            raise Exception("PoX 2.0 matching: the copy of the roll was not built on the RPC")
+            raise Exception("PoX 2.0 matching: the slot and the parameter sets were not read on the RPC")
 
     def __matching_transact(self, fn, label, gas, full_streak):
         """Sends the matching transaction `fn` from this node's wallet
@@ -4249,29 +4224,6 @@ class EtnyPoXNode:
         opts['maxPriorityFeePerGas'] = min(raised, opts['maxPriorityFeePerGas'] * raised // opts['maxFeePerGas'])
         opts['maxFeePerGas'] = raised
 
-    def __matching_terms(self, request_id):
-        """The terms of DO request `request_id` the ranking reads
-        (MatchingNode.request_of): its resources, its duration in seconds,
-        its maxGflops, its metadata1, whether it was added with terms and
-        whether the PoX holds it AVAILABLE."""
-        time.sleep(self.__network_config.rpc_delay / 1000)
-        do_req = DORequest(self.__etny.caller()._getDORequest(int(request_id)))
-        v2 = DORequestV2(self.__reader.caller()._getDORequestV2(int(request_id))) if self.__reader is not None else None
-        metadata = self.__etny.caller()._getDORequestMetadata(int(request_id))
-        return {'cpu': do_req.cpu, 'memory': do_req.memory, 'storage': do_req.storage, 'bandwidth': do_req.bandwidth,
-                'duration': int(do_req.duration) * 3600, 'max_gflops': v2.max_gflops if v2 is not None else 0,
-                'metadata1': metadata[1], 'with_terms': v2 is not None and (v2.max_price or v2.reserved_price) != 0,
-                'available': do_req.status == RequestStatus.AVAILABLE}
-
-    def __expiry_admitted_at(self, order_id, placed_at, terminated_at):
-        """The time from which expireOrder was admitted for `order_id`: one
-        pricing epoch after its termination, or after its end without one
-        (3.16, the window of a correction of kind 3)."""
-        order = Order(self.__etny.caller()._getOrder(int(order_id)))
-        hours = DORequest(self.__etny.caller()._getDORequest(order.do_req)).duration
-        epoch = int(self.__pricing.caller().params().epochSeconds)
-        return (terminated_at if terminated_at else placed_at + int(hours) * 3600) + epoch
-
     def __matching_hold_reasons(self):
         """Why the offer is held (7.8, 7.19): the task slot taken on another
         network, the fee it would offer near the fee ceiling, the score below
@@ -4287,22 +4239,19 @@ class EtnyPoXNode:
                                             self.__network_config.fee_ceiling_pause_percent)
 
     def __matching_tick(self, in_order=False):
-        """The tick of matching (7.2, 7.8, 7.18): the copy follows the logs,
-        the slot's heartbeat, the hold and the correction list; in an
-        order's enclave wait the copy and the heartbeat alone. The node
+        """The tick of matching (7.2, 7.8): the parameter sets read again
+        (MatchingNode.read_sets), the slot's heartbeat and the hold; in an
+        order's enclave wait the sets and the heartbeat alone. The node
         states no offer to MatchingNode (None). A duty that raises is logged
         and the next tick runs it again."""
         matching = self.__matching
         try:
-            matching.follow()
+            matching.read_sets()
             reasons = [] if in_order else self.__matching_hold_reasons()
             matching.heartbeat_tick(None, bool(reasons))
             if in_order:
                 return
             matching.hold_tick(None, reasons)
-            if time.monotonic() - self.__matching_duties_at >= MATCHING_ORDER_TICK_SECONDS:
-                self.__matching_duties_at = time.monotonic()
-                matching.correction_tick()
         except Exception as e:
             self.logger.warning(f"Matching: the tick failed ({e}); next tick")
 
@@ -4964,16 +4913,11 @@ class EtnyPoXNode:
                                         integration_test_retry, now)
         probe = self.__probe_due(time.time(), now)
         # The slot is tried, never waited for: another network may have
-        # taken it during the registry reads, and the next pass tests. On a
-        # network with matching no test starts while a claim of the node can
-        # still be approved: the test holds the task slot for up to 900 s, the
-        # whole of the 15 minutes an approved order has to start (7.7, D81).
-        # The memory probe runs in the same slot after the tests, whose
+        # taken it during the registry reads, and the next pass tests. The
+        # memory probe runs in the same slot after the tests, whose
         # trustedzone record its share check reads (__run_probe_if_due); the
         # tests alone set tests_settled.
         if not due and not probe:
-            return
-        if self.__matching is not None and self.__matching.claim_approvable():
             return
         if not try_acquire_task_slot(self.__network):
             return

@@ -39,7 +39,7 @@ import pytest
 
 import compose_form
 import utils
-from models import OrderStatus, RequestStatus
+from models import OrderStatus
 
 NODE = Path(__file__).resolve().parents[1]
 # The cases of clause 1 of the validators' form of a stored challenge, copied
@@ -118,7 +118,8 @@ class Chain:
         return METADATA
 
     def _getDORequest(self, request):
-        return (CLIENT, 1, 1, 1, 1, 1, 3, RequestStatus.BOOKED)
+        # Its status 1, BOOKED.
+        return (CLIENT, 1, 1, 1, 1, 1, 3, 1)
 
 
 class Store:

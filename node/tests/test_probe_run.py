@@ -194,7 +194,7 @@ def test_the_probe_is_not_due_while_the_stored_record_stands_or_the_backoff_runs
     assert node._EtnyPoXNode__probe_due(1_800_000_000 + 7 * 86400, 599.0) is False
 
 
-def test_no_probe_runs_while_an_order_holds_the_task_slot_or_a_claim_can_be_approved(agent, monkeypatch, tmp_path):
+def test_no_probe_runs_while_an_order_holds_the_task_slot(agent, monkeypatch, tmp_path):
     node = probe_node(agent, monkeypatch, tmp_path)
     ran = []
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe_if_due", lambda self: ran.append(True))
@@ -204,10 +204,6 @@ def test_no_probe_runs_while_an_order_holds_the_task_slot_or_a_claim_can_be_appr
     monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: slots.append(("try", name)) and False)
     node._EtnyPoXNode__maybe_retry_integration_tests()
     assert ran == [] and slots == [("try", "polygon_amoy")]
-    node._EtnyPoXNode__matching = SimpleNamespace(claim_approvable=lambda: True)
-    node._EtnyPoXNode__maybe_retry_integration_tests()
-    assert ran == [] and slots == [("try", "polygon_amoy")]
-    node._EtnyPoXNode__matching = None
     slots.clear()
     monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: slots.append(("try", name)) or True)
     monkeypatch.setattr(agent, "release_task_slot", lambda name: slots.append(("release", name)))

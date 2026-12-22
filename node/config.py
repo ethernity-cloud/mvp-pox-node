@@ -135,10 +135,13 @@ class NetworkConfig:
     # (<NETWORK>_FARM_ACCEPT).
     farm_accept: bool = True
     # PoX 2.0 matching (MATCHING-DESIGN.md section 7), on a network whose
-    # PoX names a matching contract whose reader() names its PoxMatchReader:
-    # the settings below. Those of MATCHING_SETTINGS are
-    # the operator's (matching_setting); beat_gas_allowance,
-    # matching_page_entries and probe_image are of RELEASE_FIELDS.
+    # PoX names a matching contract: the settings below. Those of
+    # MATCHING_SETTINGS are the operator's (matching_setting);
+    # beat_gas_allowance, matching_page_entries and probe_image are of
+    # RELEASE_FIELDS. The node's standing (matching_node.Settings) reads
+    # minimum_score_hold and beat_gas_allowance; the claim settings,
+    # tip_keep_percent, matching_page_entries and matching_lag_blocks are
+    # read by nothing.
     # The wallet the node's earnings are paid to, named once while none is
     # named (<NETWORK>_PAYOUT_ADDRESS; 7.13, D34); empty for none.
     payout_address: str = ''
@@ -173,13 +176,12 @@ class NetworkConfig:
     # release: networks.ini's BEAT_GAS_ALLOWANCE gives the bloxberg testnet
     # pair 690,000, the code every other network 1,200,000.
     beat_gas_allowance: int = 1200000
-    # The roll entries one rollPeriodsOf page of the copy's rebuild reads
-    # (4.7), a value of the release: networks.ini's MATCHING_PAGE_ENTRIES
-    # gives the bloxberg testnet pair 650 and the LiteForge pair 1,450, the
-    # code every other network 800.
+    # The roll entries of one page of a roll's read (4.7), a value of the
+    # release: networks.ini's MATCHING_PAGE_ENTRIES gives the bloxberg
+    # testnet pair 650 and the LiteForge pair 1,450, the code every other
+    # network 800.
     matching_page_entries: int = 800
-    # How many blocks below the head the copy of the roll reads the logs and
-    # the requests, the replica lag of the network's RPC
+    # The replica lag of the network's RPC in blocks
     # (<NETWORK>_MATCHING_LAG_BLOCKS; 1: bloxberg's measured lag, 4.7).
     matching_lag_blocks: int = 1
     # The enclave memory in GiB the operator offers at most; 0: the size the

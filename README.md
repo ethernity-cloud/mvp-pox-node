@@ -199,9 +199,10 @@ value of the setting `<NETWORK>_<KEY>` of that network. A section holds:
   the agent's (`node/config.py` `NetworkConfig`): `BEAT_GAS_ALLOWANCE`, the
   gas a heartbeat is given above its estimate while late claims are pending
   (690000 on the bloxberg testnet pair; the code's 1200000 elsewhere),
-  `MATCHING_PAGE_ENTRIES`, the roll entries one page of the copy's rebuild
-  reads (650 on the bloxberg testnet pair, 1450 on the LiteForge pair; the
-  code's 800 elsewhere), and `PROBE_IMAGE`, the registry name of the memory
+  `MATCHING_PAGE_ENTRIES`, the roll entries of one page of a roll's read
+  (650 on the bloxberg testnet pair, 1450 on the LiteForge pair; the code's
+  800 elsewhere), read and used by nothing on this line, and
+  `PROBE_IMAGE`, the registry name of the memory
   probe of each enclave size with `{size}` for the size in GiB (none on any
   network: the code's empty name, under which no probe runs);
 - the network's defaults of the operator's settings below that the table
@@ -245,16 +246,19 @@ network's section of `networks.ini`, else from the agent's code
 | `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`: the spread and the stand limit of a node that is not mandated | the code: 8, 2 |
 | `CLAIM_HOLD_BACK`, `CLAIM_MARKED_IMAGES` | the code: false, false |
 | `TIP_KEEP_PERCENT`, `FEE_CEILING_PAUSE_PERCENT`, `MINIMUM_SCORE_HOLD` | the code: 10, 80, true |
-| `MATCHING_LAG_BLOCKS`: the blocks below the head the copy of the roll reads | the code: 1 |
+| `MATCHING_LAG_BLOCKS`: the replica lag of the network's RPC, in blocks | the code: 1 |
 | `ENCLAVE_MEMORY_GIB`, `EPC_MIB`: the enclave memory and the EPC the offer states at most; 0 for the bench record's | the code: 0, 0 |
 
 The settings of PoX 2.0 matching, from `PAYOUT_ADDRESS` on, take any text as
 their argument: a value that is not of the setting's type (a whole number,
 or a boolean as `true` or `false`), or a number below 0, is read as the
 setting's default with one warning that names its variable, and the start
-goes on. This line makes no offer and runs no reserved order:
-`TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_ACCEPT`, `TIP_KEEP_PERCENT`,
-`PAYOUT_ADDRESS` and `ENCLAVE_MEMORY_GIB` are read and used by nothing.
+goes on. This line makes no offer, sends no claim and runs no reserved
+order: `TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_ACCEPT`,
+`TIP_KEEP_PERCENT`, `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
+`CLAIM_AHEAD_BLOCKS`, `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`,
+`CLAIM_HOLD_BACK`, `CLAIM_MARKED_IMAGES` and `MATCHING_LAG_BLOCKS` are read
+and used by nothing.
 
 ### The settings of no network
 
@@ -433,19 +437,18 @@ The agent's Python dependencies gain `cryptography` 3.4.8, which
 ## PoX 2.0 matching
 
 A network's matching contract is the one its PoX names (`matchingAddress`);
-where that contract's `reader()` names its PoxMatchReader, the agent ticks
-matching on the network as below (`matching=... match_reader=...` in the
-log), and where `reader()` is the zero address (not written by its owner
-yet) the network has no matching.
+the agent ticks the node's standing there as below.
 
 - The tick of matching states no offer: the node makes none on this line,
-  sends no announce and claims or places no request. It sends one heartbeat
-  per slot of PoxMatching's `slotSeconds` (one an hour on a testnet) at an
-  offset its address gives, to PoxMatching alone, none while the node is
-  banned. It pauses an open period of its own while a hold reason stands:
-  its task slot taken on another network, the fee it would offer at the ceiling's `<NETWORK>_FEE_CEILING_PAUSE_PERCENT`,
-  or the runners' default minimum on and its score below 0.50. No
-  integration test starts while a claim can be approved.
+  sends no announce and claims or places no request. It reads PoxMatching's
+  parameter sets (all of them where their count changed, the last one again
+  while it is not in force yet) and sends one heartbeat per slot of
+  PoxMatching's `slotSeconds` (one an hour on a testnet) at an offset its
+  address gives, to PoxMatching alone, none while the node is banned or no
+  set is in force. It pauses an open period of its own while a hold reason
+  stands: its task slot taken on another network, the fee it would offer at
+  the ceiling's `<NETWORK>_FEE_CEILING_PAUSE_PERCENT`, or the runners'
+  default minimum on and its score below 0.50.
 - An order's files are fetched as section "An
   order's run" states (the challenge, the compose, the tree, the code and the input,
   each with its kind, its bound in bytes and the order's one deadline); a
@@ -461,8 +464,7 @@ yet) the network has no matching.
   the network names a ValidatorRegistry, `PROBE_IMAGE` a probe and the
   node advertises a capability record, while its bench record
   (`node/<network>/bench.json`) is due: in the same task slot after the due
-  integration tests, never while a claim can be approved, and as an
-  integration test runs: its registered compose fetched within 16,385 bytes
+  integration tests, and as an integration test runs: its registered compose fetched within 16,385 bytes
   and held to the compose form (`its registered compose`), its image tree
   within `ORDER_TREE_MAX_BYTES`, both within 3,600 s; the integration bucket
   prepared with the probe's `.env` (`ETNY_NODE_ADDRESS`,
@@ -471,9 +473,6 @@ yet) the network has no matching.
   label; `probe.<g>.etny` and `probe.time.<g>.etny` read within 4,096 and
   1,024 bytes. A run that admits no bench record is tried again after the
   integration test's backoff; its end changes no integration test's pass.
-- It reads the late claims a heartbeat charged and its failed orders, tests
-  their windows' block headers, and asks for the correction of full ones at
-  most once an hour (`askCorrection`).
 - The farm step names no payout: the join sets it, and a node with a named
   wallet joins once that wallet's `approveFarm` names the farm.
 - The memory figure, the host's total less the larger of

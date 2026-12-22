@@ -12,16 +12,16 @@ BEAT_ATTEMPTS_PER_SLOT = 20
 # The runner's default minimum score, 0.50 (3.10 rule 5): a node below it is
 # approved by no default runner once minimumOn() holds (7.19).
 DEFAULT_MIN_SCORE = 5000
-# The kinds of a correction entry (3.12; spec/matching.md section 16 item 27).
+# The kinds of a correction entry (3.12; spec/matching.md section 16 item
+# 27); kind 4 is no kind.
 CORRECTION_CLAIM = 1
 CORRECTION_START = 2
 CORRECTION_RESULT = 3
-CORRECTION_ROWS = 4
 CORRECTION_BEAT = 5
 CORRECTION_RECOUNT = 6
 # The kinds of a failure record (PoxMatchingState.sol FAIL_*) and the
 # correction kind each of an OrderFailed log asks for: never started 2,
-# expired with no result 3, a node fault of code 37 or 39 4.
+# expired with no result 3.
 FAIL_LIVENESS = 1
 FAIL_NEVER_STARTED = 2
 FAIL_BANNED = 3
@@ -29,8 +29,7 @@ FAIL_EXPIRED = 4
 FAIL_NODE_FAULT = 5
 FAIL_NOT_RUN = 6
 FAIL_STRIKE = 7
-CORRECTION_OF_FAILURE = {FAIL_NEVER_STARTED: CORRECTION_START, FAIL_EXPIRED: CORRECTION_RESULT,
-                         FAIL_NODE_FAULT: CORRECTION_ROWS}
+CORRECTION_OF_FAILURE = {FAIL_NEVER_STARTED: CORRECTION_START, FAIL_EXPIRED: CORRECTION_RESULT}
 # The kinds of a charge record (PoxMatchingState.sol CHARGE_*).
 CHARGE_LATE = 1
 CHARGE_MISS = 2
@@ -262,11 +261,6 @@ def time_window(blocks, end, window_seconds):
     return [b for b in blocks if int(end) - int(window_seconds) <= int(b['timestamp']) < int(end)]
 
 
-def block_window(blocks, from_block, to_block):
-    """The blocks of a window of kind 4: numbered `from_block` to `to_block`."""
-    return [b for b in blocks if int(from_block) <= int(b['number']) <= int(to_block)]
-
-
 def full_streak(blocks, percent):
     """How many of the last blocks read, newest last, used at least
     `percent` of their gas limit without a break (7.18)."""
@@ -291,7 +285,7 @@ def full_block_price(price, streak, ceiling):
 def failure_charged(word):
     """Whether a failure record (failureOf's word, PoxMatchingState.Failure:
     `charged` in bits 112 to 119) holds a charge added to its slot's sum,
-    the admission of a correction of kinds 2 to 4 whatever the cap let it
+    the admission of a correction of kinds 2 and 3 whatever the cap let it
     take (4.9; spec/matching.md section 16 item 13)."""
     return (int(word) >> 112) & 255 != 0
 
@@ -315,11 +309,12 @@ def beat_correction_admitted(slot, slot_seconds, banned_until):
 def correction_entry(kind, request_id=0, rnd=0, step=0, order_id=0, slot=0):
     """A correction entry word (spec/matching.md section 16 item 27): kind <<
     248; kinds 1 and 6 | uint48(doRequestId) << 16 | uint8(round) << 8 |
-    uint8(step); kinds 2 to 4 | uint48(orderId); kind 5 | uint32(slot)."""
+    uint8(step); kinds 2 and 3 | uint48(orderId); kind 5 | uint32(slot).
+    Any other kind raises ValueError."""
     word = int(kind) << 248
     if kind in (CORRECTION_CLAIM, CORRECTION_RECOUNT):
         return word | (int(request_id) & (2**48 - 1)) << 16 | (int(rnd) & 255) << 8 | (int(step) & 255)
-    if kind in (CORRECTION_START, CORRECTION_RESULT, CORRECTION_ROWS):
+    if kind in (CORRECTION_START, CORRECTION_RESULT):
         return word | (int(order_id) & (2**48 - 1))
     if kind == CORRECTION_BEAT:
         return word | (int(slot) & matching.UINT32_MAX)

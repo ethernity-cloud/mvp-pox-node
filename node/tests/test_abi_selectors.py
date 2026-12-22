@@ -54,7 +54,6 @@ CALLS = {
         "getState(address,bytes32)",
     ],
     config.reader_abi_filepath: [
-        "_getDORequestV2(uint256)",
         "settlementOf(uint256)",
     ],
     config.pricing_abi_filepath: [
