@@ -532,11 +532,19 @@ the agent ticks the node's standing there as below.
   ended is asked for again after a pause of 5 s that doubles to 60 s, until
   the slot ends, with no count of tries. The heartbeat goes on in an order,
   while the node holds its offer and with a wallet under
-  `MINIMUM_GAS_AT_START`. It pauses an open period of its own while a hold reason
-  stands: its task slot taken on another network, the wallet under
-  `MINIMUM_GAS_AT_START`, the fee it would offer at
-  the ceiling's `<NETWORK>_FEE_CEILING_PAUSE_PERCENT`, or the runners'
-  default minimum on and its score below 0.50.
+  `MINIMUM_GAS_AT_START`.
+- The reasons the node takes no order stand in one list: its task slot
+  taken on another network, docker holding no registry image, the object
+  store's bucket or the enclave environment not prepared, the wallet under
+  `MINIMUM_GAS_AT_START`, the fee it would offer at the ceiling's
+  `<NETWORK>_FEE_CEILING_PAUSE_PERCENT`, and, under a parameter set that
+  serves its requests by claims, the runners' default minimum on and its
+  score below 0.50. Only where others place on the offer (a set with
+  `claims`, an offer that takes reserved orders) a reason also pauses the
+  offer's open period, or cancels the AVAILABLE offer where no listing is
+  open, and no offer is added while it stands; elsewhere the offer stays
+  listed. A set with `claims` is said in one line: the node sends
+  heartbeats there and takes no order.
 - An order's files are fetched as section "An
   order's run" states (the challenge, the compose, the tree, the code and the input,
   each with its kind, its bound in bytes and the order's one deadline); a

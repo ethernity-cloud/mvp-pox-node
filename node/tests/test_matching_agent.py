@@ -71,10 +71,7 @@ class StubMatching:
     def heartbeat_tick(self, offer, holding):
         self.calls.append(('heartbeat', offer, holding))
 
-    def hold_tick(self, offer, reasons):
-        self.calls.append(('hold', offer, tuple(reasons)))
-
-    def hold_reasons(self, *args):
+    def hold_reasons(self, *args, **kwargs):
         return self.reasons
 
     def params(self):
@@ -111,13 +108,29 @@ def test_the_poxs_matching_contract_binds_the_standing(agent, monkeypatch):
 
 # -------------------------------------------------------------- the tick
 
+class StubStanding:
+    """A standing.Standing as the tick drives it: its ticks recorded with
+    the reasons given, its offer announced and its hold."""
+
+    def __init__(self, calls):
+        self.calls = calls
+        self.announcing = matching_node.Offer(7, True, 0)
+        self.pause_held = True
+
+    def tick(self, reasons):
+        self.calls.append(('standing', tuple(reasons)))
+
+
 @pytest.mark.parametrize("in_order", [False, True], ids=["the idle tick", "in an order"])
-def test_the_tick_reads_the_sets_beats_and_holds_and_in_an_order_beats_alone(agent, in_order):
+def test_the_tick_reads_the_sets_ticks_the_standing_with_the_holds_and_beats_and_in_an_order_beats_alone(agent,
+                                                                                                         in_order):
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
     node._EtnyPoXNode__network = "polygon_amoy"
+    node._EtnyPoXNode__runnable_trustedzones = lambda: set()
     stub = StubMatching(reasons=["the task slot is taken on another network"])
     node._EtnyPoXNode__matching = stub
+    node._EtnyPoXNode__standing = StubStanding(stub.calls)
     node._EtnyPoXNode__network_config = SimpleNamespace(eip1559=False, max_fee_per_gas=0,
                                                         fee_ceiling_pause_percent=80, minimum_gas_at_start=10**17)
     node._EtnyPoXNode__address = ADDRESS
@@ -126,8 +139,8 @@ def test_the_tick_reads_the_sets_beats_and_holds_and_in_an_order_beats_alone(age
     if in_order:
         assert stub.calls == [('sets',), ('heartbeat', None, False)]
     else:
-        assert stub.calls == [('sets',), ('heartbeat', None, True),
-                              ('hold', None, ("the task slot is taken on another network",))]
+        assert stub.calls == [('sets',), ('standing', ("the task slot is taken on another network",)),
+                              ('heartbeat', matching_node.Offer(7, True, 0), True)]
 
 
 # ------------------------------------------------------------ fetching

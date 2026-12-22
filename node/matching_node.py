@@ -155,7 +155,6 @@ class MatchingNode:
         self.stale_read = (None, False)
         self.end_logged = None
         self.ban_logged = None
-        self.hold_logged = None
         self.payout_logged = None
         self.no_set_logged = False
 
@@ -364,56 +363,30 @@ class MatchingNode:
         return key, self.chain.want(key, self.chain.function('announce', dp, int(mask)), 'announce', opened,
                                     urgent=urgent, percent=percent)
 
-    def hold_tick(self, offer, reasons):
-        """Pauses while a hold reason stands (7.8, 7.19) and announces when
-        none does, the offer is AVAILABLE and unexpired and the node has no
-        open period, or one at another tip than the offer's (7.3); after a
-        pause the announce waits minPauseSeconds. Nothing while banned, and
-        no announce while no parameter set is in force (set_in_force). The
-        pause is asked of the queue under `pause:<period ordinal>`, the
-        announce as announce gives it. Returns 'paused' or 'announced' once
-        its send is mined, 'sent' while it is waiting or out, else
-        'idle'."""
-        if self.is_banned():
-            return 'idle'
-        period = self.own_period()
-        open_period = period is not None and period.to == 0
-        if reasons:
-            if self.hold_logged != tuple(reasons):
-                self.hold_logged = tuple(reasons)
-                self.logger.info(f"Matching: the offer is held: {'; '.join(reasons)}")
-            if not open_period:
-                return 'idle'
-            ordinal = int(period.ordinal)
+    def pause(self, ordinal):
+        """(key, sends.Status) of the pause of the node's open period of
+        `ordinal`, under `pause:<ordinal>`: its test, that period no longer
+        open at the block."""
+        ordinal = int(ordinal)
 
-            def closed(block):
-                now = self.own_period(block)
-                return now is None or int(now.ordinal) != ordinal or now.to != 0
-            return _answer('paused', self.chain.want(f"pause:{ordinal}", self.chain.function('pause'), 'pause',
-                                                     closed))
-        self.hold_logged = None
-        if offer is None:
-            return 'idle'
-        now = self.now()
-        params = self.set_in_force(now)
-        if params is None:
-            return 'idle'
-        paused_at = period.to if period is not None and period.end_reason == matching.END_PAUSED else None
-        tip_changed = open_period and int(period.tip) != int(offer.tip)
-        if rules.announce_due(offer.available, open_period, False, paused_at, params.minPauseSeconds,
-                              now, tip_changed):
-            _, status = self.announce(offer, percent=params.fullBlockPercent)
-            return _answer('announced', status)
-        return 'idle'
+        def closed(block):
+            now = self.own_period(block)
+            return now is None or int(now.ordinal) != ordinal or now.to != 0
+        key = f"pause:{ordinal}"
+        return key, self.chain.want(key, self.chain.function('pause'), 'pause', closed)
 
-    def hold_reasons(self, slot_elsewhere, fee, ceiling, fee_percent, wallet_short=False):
-        """The hold reasons of 7.8 and 7.19 as the node's state shows them."""
+    def hold_reasons(self, slot_elsewhere, fee, ceiling, fee_percent, wallet_short=False, no_registry_image=False,
+                     store_unprepared=False, environment_unprepared=False, leaving=False):
+        """The reasons the node takes no order (rules.hold_reasons) as its
+        state shows them: the score's only while the parameter set in force
+        serves its requests by claims."""
         below = False
-        if self.settings.minimum_score_hold:
+        params = self.params()
+        if self.settings.minimum_score_hold and params is not None and params.claims:
             score, _, _ = self.chain.standing()
             below = rules.below_default_minimum(self.chain.minimum_on(), score, True)
         return rules.hold_reasons(slot_elsewhere, rules.fee_near_ceiling(fee, ceiling, fee_percent), below,
-                                  wallet_short)
+                                  wallet_short, no_registry_image, store_unprepared, environment_unprepared, leaving)
 
     # --------------------------------------------------- the rewards wallet
 

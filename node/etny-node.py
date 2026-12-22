@@ -4237,10 +4237,15 @@ class EtnyPoXNode:
             raise Exception("PoX 2.0 matching: the slot and the parameter sets were not read on the RPC")
 
     def __matching_hold_reasons(self):
-        """Why the offer is held (7.8, 7.19): the task slot taken on another
-        network, the wallet under MINIMUM_GAS_AT_START, the fee it would
-        offer near the fee ceiling, the score below the runner's default
-        minimum."""
+        """The reasons the node takes no order on this network, one list
+        (MatchingNode.hold_reasons): the task slot taken on another network,
+        docker holding no registry image (held_registry_image's last
+        answer), the object store's bucket of a runnable trustedzone or the
+        integration bucket not prepared (_buckets_unprepared), the enclave
+        environment not prepared (_environment_standing), the wallet under
+        MINIMUM_GAS_AT_START, the fee it would offer near the fee ceiling,
+        and under a set that serves by claims the score below the runners'
+        default minimum."""
         holder = get_task_running_on()
         fee = ceiling = 0
         if self.__network_config.eip1559 and self.__network_config.max_fee_per_gas:
@@ -4249,27 +4254,32 @@ class EtnyPoXNode:
                    + self.__w3.to_wei(self.__network_config.max_priority_fee_per_gas, measure))
             ceiling = self.__w3.to_wei(self.__network_config.max_fee_per_gas, measure)
         wallet_short = self.__w3.eth.get_balance(self.__address) < int(self.__network_config.minimum_gas_at_start)
+        with registry_image_lock:
+            no_image = registry_image['held'] is False
+        buckets = [order_bucket_name(name, 'v3') for name in self.__runnable_trustedzones()] + [INTEGRATION_BUCKET]
+        with _buckets_unprepared_lock:
+            store = any(bucket in _buckets_unprepared for bucket in buckets)
+        with _environment_standing_lock:
+            environment = _environment_standing is not None
         return self.__matching.hold_reasons(holder is not None and holder != self.__network, fee, ceiling,
-                                            self.__network_config.fee_ceiling_pause_percent, wallet_short)
+                                            self.__network_config.fee_ceiling_pause_percent, wallet_short,
+                                            no_registry_image=no_image, store_unprepared=store,
+                                            environment_unprepared=environment)
 
     def __matching_tick(self, in_order=False):
         """The tick of matching (7.2, 7.8): the parameter sets read again
-        (MatchingNode.read_sets), the standing's tick (standing.Standing),
-        the slot's heartbeat and the hold; in an order's enclave wait the
-        sets and the heartbeat alone. A duty that raises is logged and the
-        next tick runs it again."""
+        (MatchingNode.read_sets), the standing's tick (standing.Standing)
+        with the reasons the node takes no order, and the slot's heartbeat;
+        in an order's enclave wait the sets and the heartbeat alone. A duty
+        that raises is logged and the next tick runs it again."""
         matching = self.__matching
         try:
             matching.read_sets()
-            reasons = [] if in_order else self.__matching_hold_reasons()
-            announcing = None
+            announcing, held = None, False
             if not in_order and self.__standing is not None:
-                self.__standing.tick(reasons)
-                announcing = self.__standing.announcing
-            matching.heartbeat_tick(announcing, bool(reasons))
-            if in_order:
-                return
-            matching.hold_tick(None, reasons)
+                self.__standing.tick(self.__matching_hold_reasons())
+                announcing, held = self.__standing.announcing, self.__standing.pause_held
+            matching.heartbeat_tick(announcing, held)
         except Exception as e:
             self.logger.warning(f"Matching: the tick failed ({e}); next tick")
 

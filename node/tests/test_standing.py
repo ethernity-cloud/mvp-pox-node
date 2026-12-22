@@ -358,6 +358,12 @@ def test_a_heartbeat_whose_fee_stands_above_the_ceiling_goes_out_in_the_slots_la
 
 
 def test_a_wallet_under_its_minimum_holds_the_offer_and_its_heartbeat_goes_on(agent):
+    hold_node(agent)
+
+
+def hold_node(agent):
+    """A bare handle whose hold list reads a wallet under its minimum, then
+    at it; the handle."""
     import matching_node
     from test_matching_node import FakeChain
     node = object.__new__(agent.EtnyPoXNode)
@@ -370,9 +376,82 @@ def test_a_wallet_under_its_minimum_holds_the_offer_and_its_heartbeat_goes_on(ag
     chain = FakeChain(NODE, slot_seconds=3600)
     node._EtnyPoXNode__matching = matching_node.MatchingNode(chain, NODE, matching_node.Settings(False, 0),
                                                              logging.getLogger("test"))
+    node._EtnyPoXNode__runnable_trustedzones = lambda: {"etny-nodenithy-testnet-pox20"}
     assert node._EtnyPoXNode__matching_hold_reasons() == ["the wallet holds less than MINIMUM_GAS_AT_START"]
     balance["wei"] = 10**17
     assert node._EtnyPoXNode__matching_hold_reasons() == []
+    return node
+
+
+# ------------------------------------------------------------- the holds
+
+def test_the_hold_list_names_the_registry_image_the_store_and_the_environment(agent, monkeypatch):
+    node = hold_node(agent)
+    monkeypatch.setitem(agent.registry_image, "held", False)
+    monkeypatch.setitem(agent._buckets_unprepared, "etny-nodenithy-testnet-pox20-v3", (None, 0.0, "clean-up"))
+    monkeypatch.setattr(agent, "_environment_standing", ("etny-trustedzone", 0.0))
+    assert node._EtnyPoXNode__matching_hold_reasons() == [
+        "docker holds no registry image", "the object store's bucket is not prepared",
+        "the enclave environment is not prepared"]
+
+
+HOLD = ("the task slot is taken on another network",)
+
+
+def test_with_claims_off_a_hold_pauses_nothing_and_the_offer_is_announced(tmp_path):
+    net = Net(tmp_path)
+    net.holding = HOLD
+    stands(net)
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"] and net.sent("pause") == []
+
+
+def test_with_claims_on_a_hold_pauses_the_open_period_and_cancels_an_offer_with_no_listing(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path, sets=[params(effectAt=0, claims=True)])
+    stands(net)
+    assert sum("serves its requests by claims" in m for m in caplog.messages) == 1
+    net.holding = HOLD
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    # The pause, and then, no listing open, the AVAILABLE offer's cancel;
+    # none is added while the hold stands.
+    assert net.sent()[4:] == ["pause", "_cancelDPRequest"]
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.sent()[4:] == ["pause", "_cancelDPRequest"]
+    assert any("No offer is added while the node holds it" in m for m in caplog.messages)
+    # The hold ends: an offer added, and announced minPauseSeconds after the
+    # pause.
+    net.holding = ()
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.sent()[6:] == ["addDPRequestV2"]
+    assert any("is announced once 3600 s have passed since the pause" in m for m in caplog.messages)
+    net.jump(3600)
+    stands(net)
+    assert net.sent()[6:] == ["addDPRequestV2", "announce"]
+
+
+def test_the_score_is_a_reason_under_claims_alone_and_an_accepted_handover_is_none(tmp_path):
+    from test_matching_node import FakeChain
+    import matching_node
+    chain = FakeChain(NODE, slot_seconds=3600, parameter_sets=[params(claims=False)])
+    chain.score, chain.minimum = 0, True
+    node = matching_node.MatchingNode(chain, NODE, matching_node.Settings(True, 0), logging.getLogger("test"))
+    node.read_sets()
+    assert node.hold_reasons(False, 0, 0, 80) == []
+    chain.sets = [params(claims=True)]
+    node.read_sets()
+    node.sets = list(chain.sets)
+    assert node.hold_reasons(False, 0, 0, 80) == ["its score is below the runner's default minimum"]
+    assert "handover" not in " ".join(standing_rules_reasons())
+
+
+def standing_rules_reasons():
+    import matching_rules
+    return matching_rules.hold_reasons(True, True, True, True, True, True, True, True)
 
 
 # ------------------------------------------------------------ the agent
@@ -447,9 +526,17 @@ def test_decide_gives_one_step_in_the_order_of_the_table():
     none = reading(offers=(), record=reading().record._replace(offerIds=[]))
     resources = standing.offer_resources(WORD)
     assert standing.decide(none, HELD._replace(offer=None))[0] == standing.Step("add", (resources, 0, MASK))
-    # A hold announces nothing; a cancel of the validators under the same
-    # record and templates adds nothing.
-    assert standing.decide(reading(), HELD._replace(holding=("x",)))[0] is None
+    # A hold pauses nothing where only the node places; under claims it
+    # cancels the offer with no listing open, and pauses an open period. A
+    # cancel of the validators under the same record and templates adds
+    # nothing.
+    holding = HELD._replace(holding=("x",))
+    assert standing.decide(reading(), holding)[0] == standing.Step("announce", (7,))
+    claims = reading(params=params(effectAt=0, claims=True))
+    assert standing.decide(claims, holding)[0] == standing.Step("cancel", (7,))
+    import matching
+    period = matching.Period(4, 1, 0, 0, 0, 7, 8, 32, 37, 255, 250, 2, MASK, 0, 0, 16)
+    assert standing.decide(claims._replace(period=period), holding)[0] == standing.Step("pause", (4,))
     refused = HELD._replace(offer=None, refused=(1, DIGEST.hex(), MASK))
     step, lines = standing.decide(none, refused)
     assert step is None and "validators cancelled" in lines[-1].text

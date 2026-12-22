@@ -88,6 +88,7 @@ def test_the_idle_loop_ticks_the_standing_which_ticks_the_record_and_a_tick_that
 
     class Standing:
         announcing = None
+        pause_held = False
 
         def tick(self, holding):
             events.append("standing")
@@ -96,8 +97,7 @@ def test_the_idle_loop_ticks_the_standing_which_ticks_the_record_and_a_tick_that
     node._EtnyPoXNode__record_step = Step()
     node._EtnyPoXNode__standing = Standing()
     node._EtnyPoXNode__matching = SimpleNamespace(read_sets=lambda: events.append("sets"),
-                                                  heartbeat_tick=lambda offer, holding: events.append("heartbeat"),
-                                                  hold_tick=lambda offer, reasons: events.append("hold"))
+                                                  heartbeat_tick=lambda offer, holding: events.append("heartbeat"))
     node._EtnyPoXNode__matching_hold_reasons = lambda: []
     node._EtnyPoXNode__network_config = SimpleNamespace(block_time=5)
     node._EtnyPoXNode__replication_only = False
@@ -111,7 +111,7 @@ def test_the_idle_loop_ticks_the_standing_which_ticks_the_record_and_a_tick_that
     monkeypatch.setattr(agent, "stop_of", lambda name: OnePass())
     caplog.set_level(logging.WARNING)
     node.resume_processing()
-    assert events == ["sets", "standing", "record", "heartbeat", "hold", "cleanup"]
+    assert events == ["sets", "standing", "record", "heartbeat", "cleanup"]
     assert "The record step failed (no answer); next tick" in caplog.messages
 
 

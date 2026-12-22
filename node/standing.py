@@ -9,9 +9,11 @@ while no parameter set is in force, the bond and the record alone; a ban,
 under which the AVAILABLE offer is cancelled and nothing else is sent; the
 bond; the record, whose step is the record step's tick (record_step); the
 one offer, a second AVAILABLE one cancelled and, with none, addDPRequestV2;
-the announce of the offer where no period is open on it. A step with
-nothing to send gives way to the next. The heartbeat is matching_node's and
-waits for no step.
+the announce of the offer where no period is open on it; the holds: where
+others place on the offer (the set's claims, an offer that takes reserved
+orders) a reason to take no order pauses its open period, or cancels it
+where no listing is open. A step with nothing to send gives way to the
+next. The heartbeat is matching_node's and waits for no step.
 
 Standing.tick, one call of the handle's idle loop, reads the node's state
 at a block at or past the node's last send to the PoX, to PoxMatching and
@@ -80,12 +82,13 @@ Reading = namedtuple('Reading', 'head params record offers bond terms ledger all
 # which a cancel of its offer for a reason of the validators holds it back
 # ((version, digest, templates), None for none), the template bits of the
 # trustedzones the node runs that PoxMatching registers, the tip its offer
-# states, the reasons it holds its offer (matching_node hold_reasons), under
-# which it announces nothing, whether it posts a bond (<NETWORK>_POST_BOND)
-# and its bond posts ([time, amount], standing.json).
+# states, the reasons it takes no order (matching_node hold_reasons), under
+# which an offer others place on is held (hold_step) and none is added
+# while the set in force serves by claims, whether it posts a bond
+# (<NETWORK>_POST_BOND) and its bond posts ([time, amount], standing.json).
 Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts')
 # A step: its kind ('cancel', 'approve', 'bond', 'record', 'add',
-# 'announce') and its arguments.
+# 'announce', 'pause') and its arguments.
 Step = namedtuple('Step', 'kind args')
 # A line a decision says: its topic and its text, said where the text is
 # not the topic's last, and again every `every` seconds where that is set.
@@ -150,6 +153,9 @@ def decide(r, held):
         lines.append(Line('set', "No parameter set of PoxMatching is in force: the node holds its bond and its "
                                  "record, and makes no offer and no announce until one is"))
         return None, lines
+    if r.params.claims:
+        lines.append(Line('claims', "The parameter set in force serves its requests by claims, which this agent "
+                                    "sends none of: the node takes no order on this network"))
     kept = kept_offer(r.offers, held.offer)
     for offer_id, offer in r.offers:
         if kept is not None and offer_id != kept[0] and int(offer.status) == AVAILABLE:
@@ -157,9 +163,14 @@ def decide(r, held):
                                         f"cancelled"))
             return Step('cancel', (offer_id,)), lines
     if kept is None:
+        if held.holding and r.params.claims:
+            lines.append(Line('add', f"No offer is added while the node holds it: {'; '.join(held.holding)}"))
+            return None, lines
         return add_step(r, held, lines), lines
     offer_id, offer = kept
-    if int(offer.status) == AVAILABLE and not period_open_on(r.period, offer_id) and not held.holding:
+    if held.holding and others_place(r, offer):
+        return hold_step(r, held, kept, lines), lines
+    if int(offer.status) == AVAILABLE and not period_open_on(r.period, offer_id):
         paused = r.period is not None and int(r.period.end_reason) == matching.END_PAUSED
         paused_at = int(r.period.to) if paused else None
         if paused_at is not None and t < paused_at + int(r.params.minPauseSeconds):
@@ -168,6 +179,26 @@ def decide(r, held):
             return None, lines
         return Step('announce', (offer_id,)), lines
     return None, lines
+
+
+def others_place(r, offer):
+    """Whether others than the node place orders on its offer `offer`
+    (offerOf's answer): the parameter set in force serves its requests by
+    claims, or the offer takes reserved orders."""
+    return bool(r.params.claims) or bool(offer.acceptsReservedOrders)
+
+
+def hold_step(r, held, kept, lines):
+    """The hold of the offer `kept` ((id, offerOf)) others place on, said:
+    the pause of the period open on it, else its cancel where it is
+    AVAILABLE, no listing being open; None where neither stands."""
+    offer_id, offer = kept
+    lines.append(Line('hold', f"The node holds offer {offer_id}: {'; '.join(held.holding)}"))
+    if period_open_on(r.period, offer_id):
+        return Step('pause', (int(r.period.ordinal),))
+    if int(offer.status) == AVAILABLE:
+        return Step('cancel', (offer_id,))
+    return None
 
 
 def top_up_held_back(r, held):
@@ -322,8 +353,10 @@ class Standing:
         self.holding = ()
         # The offer whose announce is the last decision's step
         # (matching_node.Offer), which the heartbeat announces as the slot's
-        # heartbeat in the place of a beat; None for none.
+        # heartbeat in the place of a beat; None for none. Whether the last
+        # decision holds the offer (hold_step).
         self.announcing = None
+        self.pause_held = False
 
     # ------------------------------------------------------------- a tick
 
@@ -372,6 +405,7 @@ class Standing:
             self._say(line.topic, line.text, line.every)
         self.announcing = (matching_node.Offer(step.args[0], True, 0) if step is not None and step.kind == 'announce'
                            else None)
+        self.pause_held = 'hold' in topics
         if step is None:
             return 'idle'
         if step.kind == 'record':
@@ -489,6 +523,8 @@ class Standing:
             templates = next(int(o.templates) for i, o in r.offers if i == offer_id)
             return self.matching.announce(matching_node.Offer(offer_id, True, 0), percent=r.params.fullBlockPercent,
                                           mask=templates & self.held(r).templates)
+        if step.kind == 'pause':
+            return self.matching.pause(step.args[0])
         node, view = self.node, self.client.view
 
         def at(read):

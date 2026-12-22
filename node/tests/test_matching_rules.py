@@ -1,7 +1,7 @@
 """matching_rules (MATCHING-DESIGN.md section 7): the heartbeat once per
 slot at the address's offset at 43,200 and 3,600 seconds and its legs, the
-heartbeat's gas limit for the worst-case settlement, the announce, the
-holds, the claim's statement and when a mandated node sends it ahead, the
+heartbeat's gas limit for the worst-case settlement, its pause after an
+end, the holds, the claim's statement and when a mandated node sends it ahead, the
 rule of 7.6 for a node that is not mandated with its two settings, the
 full-window test on the shared fixture's windows, the correction list sent
 at most once an hour, the higher gas price in full blocks, the rewards
@@ -104,20 +104,9 @@ def test_the_offer_shape_is_the_setting_or_the_hosts_total_less_the_reserve():
     assert rules.offer_shape(0, 2, 4) == 1
 
 
-@pytest.mark.parametrize("state, due", [
-    (dict(), True),
-    (dict(period_open=True), False),
-    (dict(period_open=True, tip_changed=True), True),
-    (dict(available=False), False),
-    (dict(holding=True), False),
-    (dict(paused_at=1000, now=1000 + 3599), False),
-    (dict(paused_at=1000, now=1000 + 3600), True),
-])
-def test_the_announce_after_an_add_a_pause_and_a_tip_change(state, due):
-    full = dict(available=True, period_open=False, holding=False, paused_at=None, min_pause=3600,
-                now=5000, tip_changed=False)
-    full.update(state)
-    assert rules.announce_due(**full) is due
+def test_the_heartbeats_pause_doubles_from_5_s_to_60_s():
+    assert [rules.beat_pause(n) for n in range(1, 8)] == [5, 10, 20, 40, 60, 60, 60]
+    assert rules.BEAT_STALE_SLOTS == 2
 
 
 def test_the_holds():
@@ -129,6 +118,7 @@ def test_the_holds():
     assert not rules.below_default_minimum(True, 0, False)
     assert rules.hold_reasons(False, False, False) == []
     assert len(rules.hold_reasons(True, True, True)) == 3
+    assert len(rules.hold_reasons(True, True, True, True, True, True, True, True)) == 8
 
 
 # --------------------------------------------------------------- claims

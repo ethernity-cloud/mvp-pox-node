@@ -1,10 +1,10 @@
 """matching_node.MatchingNode (MATCHING-DESIGN.md section 7) on a chain that
 FakeChain stands in for: the heartbeat once per slot at the node's offset at
 43,200 and 3,600 seconds, its two legs, the announce as the heartbeat, its
-retries and its gas limit; the parameter sets read at a changed count and
-the last one read again while it is not in force; the announce after a tip
-change and the pause of a hold; the ban; and the rewards wallet and the farm
-join."""
+pause after an end, a stale heartbeat at once and its gas limit; the
+parameter sets read at a changed count and the last one read again while
+it is not in force; the pause and the hold list; the ban; and the rewards
+wallet and the farm join."""
 import logging
 from types import SimpleNamespace
 
@@ -248,7 +248,6 @@ def test_a_counted_slot_and_a_ban_send_nothing():
     assert node.heartbeat_tick(offer(), False) == 'done'
     chain, node = beat_node(banned_until=10**10)
     assert node.heartbeat_tick(offer(), False) == 'banned'
-    assert node.hold_tick(offer(), []) == 'idle'
     assert node.is_banned()
     assert chain.sent == []
 
@@ -389,7 +388,6 @@ def test_nothing_is_sent_before_the_first_sets_effect_at(caplog):
     assert node.params() is None
     for _ in range(3):
         assert node.heartbeat_tick(offer(), False) == 'idle'
-        assert node.hold_tick(offer(), []) == 'idle'
     assert chain.sent == []
     assert sum("no parameter set of PoxMatching is in force" in m for m in caplog.messages) == 1
     chain.t = effect_at
@@ -454,36 +452,39 @@ def test_an_added_set_is_read_at_the_next_read():
     assert node.sets == chain.sets and chain.set_reads == [0, 0, 1]
 
 
-# ------------------------------------------------- announce and holds
+# ------------------------------------------------- the pause and holds
 
-def test_a_hold_pauses_and_the_announce_waits_out_min_pause():
+def test_the_pause_of_an_open_period_is_asked_under_its_ordinal():
     chain, node = beat_node()
-    assert node.hold_tick(offer(), ['the task slot is taken on another network']) == 'paused'
-    chain.leave(ME, matching.END_PAUSED)
-    assert node.hold_tick(offer(), []) == 'idle'
-    chain.t += 3600
-    chain.times[chain.head] = chain.t
-    assert node.hold_tick(offer(), []) == 'announced'
-    assert chain.names() == ['pause', 'announce']
+    key, status = node.pause(0)
+    assert key == "pause:0" and status.state == sends.MINED and chain.names() == ['pause']
 
 
-def test_a_changed_tip_is_announced_again():
-    chain, node = beat_node()
-    assert node.hold_tick(offer(), []) == 'idle'
-    assert node.hold_tick(offer(tip=2 * 10**17), []) == 'announced'
-
-
-def test_the_hold_below_the_runners_default_minimum():
+def test_the_hold_below_the_runners_default_minimum_stands_under_claims_alone():
     chain, node = beat_node(score=4999, minimum=True)
     assert node.hold_reasons(False, 0, 0, 80) == ["its score is below the runner's default minimum"]
     chain.score = 5000
     assert node.hold_reasons(False, 0, 0, 80) == []
     off = node_on(chain, SETTINGS._replace(minimum_score_hold=False))
+    off.read_sets()
     chain.score = 0
     assert off.hold_reasons(False, 0, 0, 80) == []
     chain.score = 5000
     assert node.hold_reasons(False, 80, 100, 80) == ['the fee it would offer is near its fee ceiling']
     assert node.hold_reasons(True, 0, 0, 80) == ['the task slot is taken on another network']
+    # With claims off the score holds nothing.
+    chain, node = beat_node(score=0, minimum=True, sets=[params(claims=False)])
+    assert node.hold_reasons(False, 0, 0, 80) == []
+
+
+def test_the_hold_list_names_every_reason_in_its_order():
+    chain, node = beat_node(score=0, minimum=True)
+    assert node.hold_reasons(True, 80, 100, 80, wallet_short=True, no_registry_image=True, store_unprepared=True,
+                             environment_unprepared=True, leaving=True) == [
+        'the task slot is taken on another network', 'docker holds no registry image',
+        "the object store's bucket is not prepared", 'the enclave environment is not prepared',
+        'the wallet holds less than MINIMUM_GAS_AT_START', 'the fee it would offer is near its fee ceiling',
+        'the node leaves this network', "its score is below the runner's default minimum"]
 
 
 # ------------------------------------------------------------ the wallet

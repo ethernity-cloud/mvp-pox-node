@@ -109,19 +109,6 @@ def offer_shape(setting, total, reserve):
     return max(1, min(255, value))
 
 
-def announce_due(available, period_open, holding, paused_at, min_pause, now, tip_changed):
-    """Whether the node announces now (7.3, 7.10): its offer AVAILABLE, it
-    does not hold, and it has no open period (after an add, a period ended
-    EXPIRED, PAUSED or MISS, a rejected reserved order) or its period's tip
-    is not the offer's; a pause admits a new announce minPauseSeconds after
-    it."""
-    if not available or holding:
-        return False
-    if paused_at is not None and int(now) < int(paused_at) + int(min_pause):
-        return False
-    return (not period_open) or bool(tip_changed)
-
-
 # ------------------------------------------------------------- holding
 
 def fee_near_ceiling(fee, ceiling, percent):
@@ -137,16 +124,29 @@ def below_default_minimum(minimum_on, score, hold_on):
     return bool(hold_on) and bool(minimum_on) and int(score) < DEFAULT_MIN_SCORE
 
 
-def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False):
-    """The reasons the node holds its offer, paused (7.8, 7.19); empty when
-    it announces."""
+def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False, no_registry_image=False,
+                 store_unprepared=False, environment_unprepared=False, leaving=False):
+    """The reasons the node takes no order (7.8, 7.19), in one list: the
+    task slot taken on another network, docker holding no registry image,
+    the object store's bucket or the enclave environment not prepared, the
+    wallet under MINIMUM_GAS_AT_START, the fee it would offer near its
+    ceiling, a leave, and its score below the runners' default minimum;
+    empty where none stands."""
     reasons = []
     if slot_elsewhere:
         reasons.append('the task slot is taken on another network')
+    if no_registry_image:
+        reasons.append('docker holds no registry image')
+    if store_unprepared:
+        reasons.append("the object store's bucket is not prepared")
+    if environment_unprepared:
+        reasons.append('the enclave environment is not prepared')
     if wallet_short:
         reasons.append('the wallet holds less than MINIMUM_GAS_AT_START')
     if near_ceiling:
         reasons.append('the fee it would offer is near its fee ceiling')
+    if leaving:
+        reasons.append('the node leaves this network')
     if below_minimum:
         reasons.append("its score is below the runner's default minimum")
     return reasons
