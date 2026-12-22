@@ -178,7 +178,7 @@ def band_roll(count, band=24, fit_count=0):
     entries = []
     for i in range(count):
         node = "0x%040x" % (i + 1)
-        entries.append(matching.RollEntry(node, band * 1000 + 10, 1000))
+        entries.append(matching.RollEntry(node, band * 1000 + 10))
         mem, gflops = (8, 250) if i < fit_count else (64, 400)
         copy.set_periods(node, [matching.Period(0, 1000, 0, 0, 0, 500 + i, 16, mem, 48, 100, gflops, 64, 1,
                                                 10**17, 0)])

@@ -2,13 +2,13 @@
 (MATCHING-DESIGN.md 4.4, 4.5, 4.7, 7.5, 7.6; pox-smart-contract-litvm
 spec/matching.md sections 3 to 8 and 18; D183).
 
-The agent ranks itself on a copy of the roll it holds in memory and never
-writes to disk (RollCopy): the roll entries of the slots its open rounds
-rank on, every period of their nodes with its end, and the nodes' skips of
-the images it has seen requested. The copy is rebuilt at every start from
-PoxMatching's bulk getters (rollLengths, rollPeriodsOf, periodAt, skipOf)
-and fed from the Beat, Announced, Left and Skipped logs from the block of
-that scan on.
+A node ranks itself on a copy of the roll held in memory and never written
+to disk (RollCopy): the roll entries of the slots its open rounds rank on,
+every period of their nodes with its end, the nodes' orders a round can
+find them busy with, and the nodes' skips of the images seen requested;
+PoxMatching's bulk getters (rollLengths, rollPeriodsOf, periodAt, skipOf),
+the PoX's ordersOfNode and orderLinkOf, and the Beat, Announced, Left and
+Skipped logs answer them (spec/matching.md section 18).
 
 candidates() and turn_of() answer what PoxMatchReader's candidates and
 turnOf answer on the same inputs (PoxMatchReaderBase.sol _scan, _evaluate,
@@ -65,7 +65,11 @@ class UnknownParameters(ValueError):
 Period = namedtuple('Period', 'ordinal start to to_block end_reason dp_request_id cpu mem storage bandwidth gflops '
                               'enclave_memory tz_mask tip chain_first epc_units', defaults=(0,))
 Skip = namedtuple('Skip', 'at until prev_at prev_until')
-RollEntry = namedtuple('RollEntry', 'node score beat_time')
+RollEntry = namedtuple('RollEntry', 'node score')
+# A node's order as the list test reads it (the PoX's orderLinkOf): the time
+# and the block of its placement and the time its end left the node with no
+# live order, 0 while none did (spec/matching.md section 18).
+Order = namedtuple('Order', 'placed_at placed_block freed_at')
 
 # A request as the ranking reads it (spec/matching.md section 4): `need` the
 # GFLOPS it requires, `ceil` its ceiling (0: none), `g` the GFLOPS its escrow
@@ -308,9 +312,9 @@ def decode_skip(word):
 
 
 def decode_roll_entry(word):
-    """A RollEntry from a roll word: node << 96 | score << 80 | beatTime << 40."""
+    """A RollEntry from a roll word: node << 96 | score << 80."""
     word = int(word)
-    return RollEntry('0x' + uint(word >> 96, 20).hex(), (word >> 80) & UINT16_MAX, (word >> 40) & (2**40 - 1))
+    return RollEntry('0x' + uint(word >> 96, 20).hex(), (word >> 80) & UINT16_MAX)
 
 
 # ---------------------------------------------------------------- the copy
@@ -321,7 +325,9 @@ class RollCopy:
 
     `rolls` {slot: [entries of band 0, ..., entries of band 49]};
     `periods` {node: [Period by ordinal]}, every period of the node from its
-    first one the copy holds; `skips` {(node, image key): Skip}; `params`
+    first one the copy holds; `orders` {node: [Order in the order of their
+    placement]}, the node's orders a round can find it busy with;
+    `skips` {(node, image key): Skip}; `params`
     the parameter sets in the array's order, the index requestInfo's
     parameterSet names; `templates` {template key:
     (bit, registeredAt)}. `block` is the last block whose logs the copy has
@@ -332,6 +338,7 @@ class RollCopy:
         self.rolls = {}
         self.periods = {}
         self.first_ordinal = {}
+        self.orders = {}
         self.skips = {}
         self.node_block = {}
         self.params = []
@@ -358,6 +365,10 @@ class RollCopy:
         if at_block is not None:
             self.node_block[node] = max(self.node_block.get(node, 0), at_block)
 
+    def set_orders(self, node, orders):
+        """The orders of `node`, Order in the order of their placement."""
+        self.orders[address_text(node)] = list(orders)
+
     def set_skip(self, node, image, skip):
         self.skips[(address_text(node), bytes(image))] = skip
 
@@ -374,6 +385,8 @@ class RollCopy:
             del self.periods[node]
             self.first_ordinal.pop(node, None)
             self.node_block.pop(node, None)
+        for node in [n for n in self.orders if n not in held]:
+            del self.orders[node]
         for k in [k for k in self.skips if k[0] not in held]:
             del self.skips[k]
 
@@ -382,15 +395,15 @@ class RollCopy:
     def __fresh(self, node, block):
         return block is None or block > self.node_block.get(node, -1)
 
-    def on_beat(self, node, slot, score, band, index, beat_time):
+    def on_beat(self, node, slot, score, band, index):
         """A Beat log: the entry at `index` of `band` in the roll of `slot`,
-        when the copy holds that roll; its beat time is the block's."""
+        when the copy holds that roll."""
         roll = self.rolls.get(int(slot))
         if roll is None:
             return
         entries = roll[int(band)]
         if int(index) == len(entries):
-            entries.append(RollEntry(address_text(node), int(score), int(beat_time)))
+            entries.append(RollEntry(address_text(node), int(score)))
 
     def on_announced(self, node, dp_request_id, start, cpu, mem, storage, bandwidth, gflops, tip, tz_mask,
                      enclave_memory, epc_units, block=None):
@@ -484,18 +497,35 @@ def listed_period(copy, node, t, min_listed):
     return None
 
 
+def free_at(copy, node, start, t, min_listed):
+    """(free, following) of `node`, listed from `start`, at time `t`
+    (PoxMatchReaderBase._freeAt): free where its last order placed at or
+    before `t`, if any, was placed before `start` or its end left the node
+    with no live order `min_listed` seconds or more before `t`; `following`
+    its first order placed after `t`, None for none."""
+    following = None
+    for order in reversed(copy.orders.get(address_text(node), [])):
+        if order.placed_at <= t:
+            return order.placed_at < start or (order.freed_at != 0 and order.freed_at + min_listed <= t), following
+        following = order
+    return True, following
+
+
 def evaluate(copy, request, rnd, node, score, band, index):
     """The entry (node, score) of `band` at `index` on the list of round
     `rnd` (4.4; PoxMatchReaderBase._evaluate): an Eligible when the node's
     listed period is open at T, covers the request with its template,
-    enclave memory and EPC and holds no skip of the request's image in force
-    at T; None otherwise."""
+    enclave memory and EPC, holds no skip of the request's image in force
+    at T and the node is free at T from the period's start (free_at); None
+    otherwise."""
     params = request.params
     t = rnd.time
     period = listed_period(copy, node, t, params.minListedSeconds)
     if period is None or (period.to != 0 and period.to <= t) or not covers(request, period):
         return None
     if skipped(copy.skip(node, request.image), t, params.minListedSeconds):
+        return None
+    if not free_at(copy, node, period.start, t, params.minListedSeconds)[0]:
         return None
     fit = fits(request, period, params)
     match = matches(request, rnd.base + period.tip, period.gflops, rnd.bid)
@@ -589,20 +619,28 @@ def mandated(request, eligible):
     return out
 
 
-def ended_by(copy, node, ordinal, step, round_block, params):
+def ended_by(copy, node, ordinal, step, round_block, params, t):
     """Whether the period in force at `step`, followed from `ordinal` of
     `node` through its replacements in blocks of that step or lower, ended in
-    the step or before it other than by replacement (4.8 `ended`;
-    PoxMatchReaderBase._ended), with the block it ended in."""
+    the step or before it other than by replacement, or the node's first
+    order placed after the round's time `t` (free_at from the start of the
+    period at `ordinal`) was placed in a block of that step or lower (4.8
+    `ended`; PoxMatchReaderBase._ended), with the block it ended or was
+    placed in."""
     p = copy.period(node, ordinal)
+    start = p.start if p is not None else 0
     while (p is not None and p.to != 0 and p.end_reason == END_REPLACED
            and step_at(p.to_block, round_block, params) <= step):
         ordinal += 1
         p = copy.period(node, ordinal)
-    if p is None:
-        return False, 0
-    ended = p.to != 0 and p.end_reason != END_REPLACED and step_at(p.to_block, round_block, params) <= step
-    return ended, p.to_block
+    to_block = p.to_block if p is not None else 0
+    ended = (p is not None and p.to != 0 and p.end_reason != END_REPLACED
+             and step_at(to_block, round_block, params) <= step)
+    if not ended:
+        _, following = free_at(copy, node, start, t, params.minListedSeconds)
+        if following is not None and step_at(following.placed_block, round_block, params) <= step:
+            return True, following.placed_block
+    return ended, to_block
 
 
 def turn_of(copy, request, rnd, slot_seconds, node, band, index, from_band=TOP_BAND, from_index=0, count=None,
@@ -655,7 +693,7 @@ def turn_of(copy, request, rnd, slot_seconds, node, band, index, from_band=TOP_B
         if step > params.maxSteps:
             step = 0
         else:
-            excused, _ = ended_by(copy, node, own.listed_ordinal, step, rnd.block, params)
+            excused, _ = ended_by(copy, node, own.listed_ordinal, step, rnd.block, params, rnd.time)
     carry_out = c[0] | (c[1] << 32) | (c[2] << 48) | (c[3] << 64) | (c[4] << 80)
     return Turn(eligible, fit, match, c[0], c[1], c[2], c[3], c[4], (not eligible) or done or c[0] >= params.maxSteps,
                 step, excused, carry_out, next_band, next_from)

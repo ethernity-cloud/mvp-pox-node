@@ -1,9 +1,11 @@
 """matching (MATCHING-DESIGN.md 4.4, 4.5, 7.5; D183, D191, D198): the ranking
 rule on a copy of the roll, the EPC filter and fit included, against the
-shared fixtures of pox-smart-contract-litvm spec/ at SPEC_COMMIT 2f600f6c
+shared fixtures of pox-smart-contract-litvm spec/ at SPEC_COMMIT
 (tests/litvm_spec.py; the module skips where no checkout holds the commit).
-spec/ranking.json holds, per ranking case, the inputs the
-copy holds and the reader's answers on them (candidates read from the top
+spec/ranking.json holds, per ranking case the PoX takes, the inputs the
+copy holds, the nodes' orders among them (a node busy with an order at T is
+not on the list, and one whose next order is placed by a step is excused
+there), and the reader's answers on them (candidates read from the top
 of the roll and on with `beyond`, each eligible entry with the band and the
 index of its place, and each roll node's turnOf in one page): the port's
 answers on those inputs, rendered as the generator renders the reader's,
@@ -37,10 +39,12 @@ def period_of(p):
 def copy_of(case, image):
     copy = matching.RollCopy()
     copy.set_roll(case["roll"]["slot"], {
-        b["band"]: [matching.RollEntry(e["node"], e["score"], e["beatTime"]) for e in b["entries"]]
+        b["band"]: [matching.RollEntry(e["node"], e["score"]) for e in b["entries"]]
         for b in case["roll"]["bands"]})
     for node, periods in case["periods"].items():
         copy.set_periods(node, [period_of(p) for p in periods])
+    for node, orders in case.get("orders", {}).items():
+        copy.set_orders(node, [matching.Order(o["placedAt"], o["placedBlock"], o["freedAt"]) for o in orders])
     for node, s in case["skips"].items():
         copy.set_skip(node, image, matching.Skip(s["at"], s["until"], s["prevAt"], s["prevUntil"]))
     return copy
@@ -98,10 +102,18 @@ def ranking_case(name):
     return next(c for c in RANKING["cases"] if c["name"] == name)
 
 
-def test_the_vectors_hold_every_ranking_case_of_the_reference():
-    assert CASES == [c["name"] for c in RANK["ranking"]]
-    assert len(CASES) == RANKING["groups"]["cases"] == 41
+# The ranking cases of the reference whose request or offers the PoX does not
+# take, which ranking.json holds no vector of (spec/matching.md section 18).
+NOT_TAKEN = ("legacy-request", "bid-above-u128-and-65535-gflops")
+
+
+def test_the_vectors_hold_every_ranking_case_of_the_reference_the_pox_takes():
+    assert CASES == [c["name"] for c in RANK["ranking"] if c["name"] not in NOT_TAKEN]
+    assert len(CASES) == RANKING["groups"]["cases"] == 39
     assert {"epc-below-at-above", "epc-any", "epc-fit-bound", "epc-fit-any"} <= set(CASES)
+    # Two of them find a node busy with an order: the list test reads the
+    # node's orders.
+    assert [n for n in CASES if ranking_case(n)["orders"]] == ["same-second-settled", "filter-each-test"]
 
 
 @pytest.mark.parametrize("name", CASES)
@@ -252,5 +264,4 @@ def test_the_word_decoders_read_the_contracts_layouts():
     assert matching.decode_skip(0) is None
     assert matching.decode_skip(10 | (20 << 32) | (30 << 64) | (40 << 96)) == matching.Skip(10, 20, 30, 40)
     word = int(RANK["ranking"][0]["roll"]["bands"][0]["entries"][0]["word"], 16)
-    assert matching.decode_roll_entry(word) == matching.RollEntry(
-        "0x98e201ed54a8584f302ab37558743e64d194c6c4", 24600, 1794960624)
+    assert matching.decode_roll_entry(word) == matching.RollEntry("0x98e201ed54a8584f302ab37558743e64d194c6c4", 24600)
