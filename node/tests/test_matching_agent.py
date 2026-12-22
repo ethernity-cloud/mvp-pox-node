@@ -119,7 +119,9 @@ def test_the_tick_reads_the_sets_beats_and_holds_and_in_an_order_beats_alone(age
     stub = StubMatching(reasons=["the task slot is taken on another network"])
     node._EtnyPoXNode__matching = stub
     node._EtnyPoXNode__network_config = SimpleNamespace(eip1559=False, max_fee_per_gas=0,
-                                                        fee_ceiling_pause_percent=80)
+                                                        fee_ceiling_pause_percent=80, minimum_gas_at_start=10**17)
+    node._EtnyPoXNode__address = ADDRESS
+    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(get_balance=lambda address: 10**18))
     node._EtnyPoXNode__matching_tick(in_order=in_order)
     if in_order:
         assert stub.calls == [('sets',), ('heartbeat', None, False)]

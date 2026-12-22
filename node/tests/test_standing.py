@@ -322,6 +322,59 @@ def test_a_bond_the_nodes_own_reading_holds_is_not_posted(tmp_path):
     assert net.sent() == ["addDPRequestV2", "announce"] and net.sent("bond") == []
 
 
+# --------------------------------------------------------- the heartbeat
+
+STANDING_OFFER = {7: dict(status=standing.AVAILABLE, resources=WORD, tip=0, templates=MASK)}
+
+
+def test_a_heartbeat_goes_on_while_no_record_is_in_force_and_no_member_answers(tmp_path):
+    net = Net(tmp_path, bond=BOND_PER_OFFER, record=False, offers=STANDING_OFFER)
+    for slot in range(3):
+        net.jump(SLOT)
+        first_heartbeat(net, passes=400)
+    assert net.sent() == [] and len(net.beat_slots()) == 3 and net.record_ticks >= 3
+
+
+def test_a_heartbeat_whose_fee_stands_above_the_ceiling_goes_out_in_the_slots_last_minute(tmp_path):
+    network = SimpleNamespace(name="local", eip1559=True, gas_price=0, gas_price_measure="wei",
+                              max_fee_per_gas=10**9, max_priority_fee_per_gas=10**6, rpc_delay=0)
+    net = Net(tmp_path, bond=BOND_PER_OFFER, offers=STANDING_OFFER, network=network)
+    net.chain.header_fields["all"] = {"baseFeePerGas": hex(10**7)}
+    stands(net)
+    net.chain.header_fields["all"] = {"baseFeePerGas": hex(10**10)}
+    net.jump(SLOT)
+    slot = net.slot_of(net.chain.head + 1)
+    end = (slot + 1) * SLOT
+    # Up to the slot's last minute the fee stands above the ceiling: nothing
+    # is mined, the heartbeat waits in the queue.
+    while net.chain.time_of(net.chain.head + 1) < end - 60:
+        net.chain.jumps.append((net.chain.head, 55))
+        net.tick()
+    assert slot not in net.beat_slots()
+    net.chain.header_fields["all"] = {"baseFeePerGas": hex(10**7)}
+    for _ in range(5):
+        net.tick()
+    assert slot in net.beat_slots()
+
+
+def test_a_wallet_under_its_minimum_holds_the_offer_and_its_heartbeat_goes_on(agent):
+    import matching_node
+    from test_matching_node import FakeChain
+    node = object.__new__(agent.EtnyPoXNode)
+    node._EtnyPoXNode__network = "bloxberg_testnet_pox20"
+    node._EtnyPoXNode__address = NODE
+    node._EtnyPoXNode__network_config = SimpleNamespace(eip1559=False, max_fee_per_gas=0, minimum_gas_at_start=10**17,
+                                                        fee_ceiling_pause_percent=80)
+    balance = {"wei": 10**16}
+    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(get_balance=lambda address: balance["wei"]))
+    chain = FakeChain(NODE, slot_seconds=3600)
+    node._EtnyPoXNode__matching = matching_node.MatchingNode(chain, NODE, matching_node.Settings(False, 0),
+                                                             logging.getLogger("test"))
+    assert node._EtnyPoXNode__matching_hold_reasons() == ["the wallet holds less than MINIMUM_GAS_AT_START"]
+    balance["wei"] = 10**17
+    assert node._EtnyPoXNode__matching_hold_reasons() == []
+
+
 # ------------------------------------------------------------ the agent
 
 @pytest.fixture(scope="module")

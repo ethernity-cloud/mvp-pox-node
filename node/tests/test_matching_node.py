@@ -278,15 +278,59 @@ def test_the_heartbeats_gas_limit_carries_the_settlement_allowance_while_claims_
     assert chain.sent[0][2] == 80000
 
 
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
 @pytest.mark.parametrize("end", [sends.REVERTED, sends.LOST, sends.REFUSED])
-def test_a_heartbeat_whose_send_ended_is_asked_for_again_at_each_tick_with_no_count(end):
+def test_a_heartbeat_whose_send_ended_is_asked_for_again_after_a_pause_that_grows_to_60_s_with_no_count(end):
     chain, node = beat_node(status=end)
+    node.clock = clock = Clock()
+    assert node.heartbeat_tick(offer(), False) == 'failed'
+    pauses = []
     for _ in range(25):
-        assert node.heartbeat_tick(offer(), False) == 'failed'
-    assert len(chain.sent) == 25
+        waited = 0
+        while node.heartbeat_tick(offer(), False) == 'paused':
+            clock.t += 1
+            waited += 1
+        pauses.append(waited)
+    assert pauses[:6] == [5, 10, 20, 40, 60, 60] and set(pauses[6:]) == {60}
+    assert len(chain.sent) == 26
     chain.status = 1
+    assert node.heartbeat_tick(offer(), False) == 'paused'
+    clock.t += 60
     assert node.heartbeat_tick(offer(), False) == 'beat'
     assert not hasattr(rules, 'BEAT_ATTEMPTS_PER_SLOT')
+    # The next slot starts with no pause.
+    chain.status = end
+    chain.t = 41551 * 3600 + 1799
+    chain.times[chain.head] = chain.t
+    assert node.heartbeat_tick(offer(), False) == 'failed'
+    assert node.heartbeat_tick(offer(), False) == 'paused'
+    clock.t += 5
+    assert node.heartbeat_tick(offer(), False) == 'failed'
+
+
+def test_a_node_whose_last_heartbeat_is_two_slots_old_sends_at_once_before_its_offset():
+    offset = rules.beat_offset(ME, 3600)
+    assert offset > 10
+    chain, node = beat_node(age=2)
+    chain.t = 41550 * 3600 + 1
+    chain.times[chain.head] = chain.t
+    assert node.heartbeat_tick(offer(), False) == 'beat'
+    # One slot old: the next slot's heartbeat waits for the offset, its
+    # standing read once in the slot.
+    chain.age = 1
+    chain.t = 41551 * 3600 + 1
+    chain.times[chain.head] = chain.t
+    reads = len(chain.reads)
+    assert node.heartbeat_tick(offer(), False) == 'idle'
+    assert node.heartbeat_tick(offer(), False) == 'idle'
+    assert len(chain.reads) == reads + 1 and len(chain.sent) == 1
 
 
 def test_a_heartbeat_waits_for_no_receipt_and_is_looked_at_again_at_the_next_tick():

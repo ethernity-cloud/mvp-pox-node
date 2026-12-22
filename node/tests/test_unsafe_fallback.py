@@ -7,11 +7,12 @@ what it names: a twin named alone runs under its own name, named with its
 network it is joined to it. A twin whose chain or protocol contract is not
 its network's stops the start. On a platform that runs the -unsafe
 trustedzones alone (utils.unsafe_only_platform, over the test images of the
-handles past their gas wait) a handle without an -unsafe trustedzone stops:
-no DP request, no integration test, until the decision is made again at the
-next start of the threads. A joined handle waits for its network's minimum
-gas on its network's chain and wallet, and a network that ends its handle is
-restarted on its own thread."""
+handles bound to their PoX, a wallet under its minimum gas among them) a
+handle without an -unsafe trustedzone stops: no DP request, no integration
+test, until the decision is made again at the next start of the threads. A
+joined handle takes its network's minimum gas, chain and wallet; no handle
+waits for gas; and a network that ends its handle is restarted on its own
+thread."""
 import importlib.util
 import logging
 import os
@@ -239,8 +240,8 @@ def fail(state, *images):
 
 
 def counted(agent, networks):
-    """The decision cleared and the handles of `networks` past their gas
-    wait; the images the rule reads."""
+    """The decision cleared and the handles of `networks` bound to their
+    PoX; the images the rule reads."""
     agent.reset_unsafe_only_decision()
     for network in networks:
         agent.count_test_images(network)
@@ -279,20 +280,20 @@ def test_the_decision_is_made_once_and_again_at_each_start_of_the_threads(agent,
     assert agent.platform_is_unsafe_only()
 
 
-def test_the_rule_reads_the_handles_past_their_gas_wait_alone(agent, monkeypatch, platform):
+def test_the_rule_reads_the_handles_counted_alone(agent, monkeypatch, platform):
     selected = handles(monkeypatch, MIXED)
     joined, other = selected["bloxberg_testnet_pox20"], selected["polygon_amoy_pox20"]
     fail(platform, *CAS_BLOXBERG)
     platform.passed[UNSAFE] = "Qm"
-    # Before any handle is past its gas wait the rule reads no image.
+    # Before any handle is bound the rule reads no image.
     counted(agent, [])
     assert agent.platform_test_images == {}
     assert not agent.platform_is_unsafe_only()
-    # The other network waiting for gas: the joined handle decides alone.
+    # The other network not bound: the joined handle decides alone.
     counted(agent, [joined])
     assert agent.platform_is_unsafe_only()
-    # The other network past its gas wait with its test not run yet holds
-    # the decision back; failed, it does not.
+    # The other network bound with its test not run yet holds the decision
+    # back; failed, it does not.
     counted(agent, [joined, other])
     assert not agent.platform_is_unsafe_only()
     fail(platform, CAS_AMOY)
@@ -465,7 +466,7 @@ GAS_FIELDS = ("rpc_url", "chain_id", "contract_address", "minimum_gas_at_start",
 
 
 @pytest.mark.parametrize("name", TWINS)
-def test_a_joined_handle_waits_for_its_networks_gas_on_its_networks_chain(monkeypatch, name):
+def test_a_joined_handle_takes_its_networks_gas_settings_on_its_networks_chain(monkeypatch, name):
     joined = handles(monkeypatch, [name, TWINS[name]])[name]
     alone = handles(monkeypatch, [name])[name]
     for field in GAS_FIELDS:
@@ -477,7 +478,7 @@ def test_a_joined_handle_waits_for_its_networks_gas_on_its_networks_chain(monkey
 
 
 @pytest.mark.parametrize("name", TWINS)
-def test_a_joined_handle_of_every_network_selected_waits_for_its_networks_gas(monkeypatch, name):
+def test_a_joined_handle_of_every_network_selected_takes_its_networks_gas_settings(monkeypatch, name):
     joined = handles(monkeypatch, ["all"])[name]
     alone = handles(monkeypatch, [name])[name]
     for field in GAS_FIELDS:
@@ -485,8 +486,7 @@ def test_a_joined_handle_of_every_network_selected_waits_for_its_networks_gas(mo
 
 
 def test_a_network_that_ends_its_handle_is_restarted_on_its_own_thread(agent, monkeypatch):
-    """process_network ends when the wallet is below the network's minimum
-    (resume_processing's break) or raises; resilient_process restarts it and
+    """process_network ends or raises; resilient_process restarts it and
     never lets it end the agent."""
     network = handles(monkeypatch, ["testnet"])["bloxberg_testnet_pox20"]
     stop = threading.Event()
@@ -509,22 +509,28 @@ def test_a_network_that_ends_its_handle_is_restarted_on_its_own_thread(agent, mo
 
 
 class Built(BaseException):
-    """Raised past the gas wait, where a test ends a handle's construction."""
+    """Raised past the PoX's binding, where a test ends a handle's
+    construction."""
 
 
-def constructing(agent, monkeypatch, balance, after_gas_wait=Built):
+def constructing(agent, monkeypatch, balance, after_binding=Built):
     """Builds EtnyPoXNode with -k TEST_KEY over a web3 whose get_balance is
-    `balance` (a function of the address), its PoX bound without a read
-    (__bind_pox); a gas wait's sleep sets the network's stop (stop_of), and
-    get_node_geo, the first call past the gas wait, raises
-    `after_gas_wait`. The stop."""
+    `balance` (a function of the address, each call recorded in the stop's
+    `balances`), its PoX bound without a read (__bind_pox); a sleep sets
+    the network's stop (stop_of), and get_node_geo, the first call past the
+    binding, raises `after_binding`. The stop."""
     stop = threading.Event()
+    stop.balances = []
+
+    def read_balance(address):
+        stop.balances.append(address)
+        return balance(address)
 
     class FakeWeb3:
         def __init__(self, provider):
             self.middleware_onion = SimpleNamespace(inject=lambda *args, **kwargs: None)
             self.eth = SimpleNamespace(contract=lambda address, abi: SimpleNamespace(address=address),
-                                       get_balance=balance)
+                                       get_balance=read_balance)
 
         @staticmethod
         def HTTPProvider(url, **kwargs):
@@ -535,7 +541,7 @@ def constructing(agent, monkeypatch, balance, after_gas_wait=Built):
             return Web3.to_checksum_address(address)
 
     def geo():
-        raise after_gas_wait("past the gas wait")
+        raise after_binding("past the PoX's binding")
 
     monkeypatch.setattr(sys, "argv", ["etny-node.py", "-k", TEST_KEY])
     monkeypatch.setattr(agent, "stop_of", lambda name: stop)
@@ -552,16 +558,18 @@ def bound(network):
     return replace(network, contract_address=CONTRACT)
 
 
-def test_a_network_waiting_for_gas_does_not_hold_the_decision_back(agent, monkeypatch, platform):
+def test_a_handle_whose_wallet_is_under_its_minimum_waits_for_no_gas_and_counts_in_the_rule(agent, monkeypatch,
+                                                                                             platform):
     selected = handles(monkeypatch, MIXED)
     counted(agent, [selected["bloxberg_testnet_pox20"]])
     fail(platform, *CAS_BLOXBERG)
     platform.passed[UNSAFE] = "Qm"
     stop = constructing(agent, monkeypatch, lambda address: 0)
-    agent.EtnyPoXNode(bound(selected["polygon_amoy_pox20"]))
-    assert stop.is_set()
-    assert list(agent.platform_test_images) == ["bloxberg_testnet_pox20"]
-    assert agent.platform_is_unsafe_only()
+    with pytest.raises(Built):
+        agent.EtnyPoXNode(bound(selected["polygon_amoy_pox20"]))
+    assert not stop.is_set() and stop.balances == []
+    assert agent.platform_test_images["polygon_amoy_pox20"] == [CAS_AMOY]
+    assert not agent.platform_is_unsafe_only()
 
 
 def test_a_funded_network_whose_test_has_not_run_holds_the_decision_back(agent, monkeypatch, platform):
@@ -583,18 +591,10 @@ def test_a_handle_that_fails_to_build_does_not_hold_the_decision_back(agent, mon
     counted(agent, [selected["bloxberg_testnet_pox20"]])
     fail(platform, *CAS_BLOXBERG)
     platform.passed[UNSAFE] = "Qm"
-    # The RPC does not answer the balance read.
-    def unanswered(address):
-        raise ConnectionError("the RPC does not answer")
-
-    constructing(agent, monkeypatch, unanswered)
-    with pytest.raises(Exception, match="the RPC does not answer"):
-        agent.process_network(bound(selected["polygon_amoy_pox20"]))
-    assert list(agent.platform_test_images) == ["bloxberg_testnet_pox20"]
-    # Past the gas wait, a later step raises: process_network removes the
-    # handle's images again.
-    constructing(agent, monkeypatch, lambda address: 10**30, after_gas_wait=RuntimeError)
-    with pytest.raises(RuntimeError, match="past the gas wait"):
+    # Past the PoX's binding a later step raises: process_network removes
+    # the handle's images again.
+    constructing(agent, monkeypatch, lambda address: 10**30, after_binding=RuntimeError)
+    with pytest.raises(RuntimeError, match="past the PoX's binding"):
         agent.process_network(bound(selected["polygon_amoy_pox20"]))
     assert list(agent.platform_test_images) == ["bloxberg_testnet_pox20"]
     assert agent.platform_is_unsafe_only()

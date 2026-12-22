@@ -84,7 +84,7 @@ task_lock = threading.Lock()
 #                             network's test images has run once; read through
 #                             tests_settled().
 #   platform_test_images      {network name: its test images} of the handles
-#                             past their start-up gas wait, which the
+#                             bound to their PoX, which the
 #                             unsafe-only rule reads (platform_is_unsafe_only);
 #                             a handle enters it there (count_test_images) and
 #                             leaves it when its construction raises
@@ -391,8 +391,8 @@ def registry_answers(host, port, seconds):
 
 def reset_unsafe_only_decision():
     """Empties platform_test_images and clears the unsafe-only decision,
-    which platform_is_unsafe_only makes again over the handles that pass
-    their gas wait since. TaskManager.start_threads calls it at the agent's
+    which platform_is_unsafe_only makes again over the handles bound to
+    their PoX since. TaskManager.start_threads calls it at the agent's
     start."""
     with unsafe_only_decision_lock:
         platform_test_images.clear()
@@ -411,7 +411,7 @@ def restart_unsafe_only_decision():
 
 def count_test_images(network):
     """Enters the test images of `network` (a NetworkConfig) into
-    platform_test_images: its handle passed its start-up gas wait."""
+    platform_test_images: its handle is bound to its PoX."""
     with unsafe_only_decision_lock:
         platform_test_images[network.name] = config.integration_test_images(network)
 
@@ -659,7 +659,7 @@ class EtnyPoXNode:
         # Every send of the wallet on this network's chain goes through the
         # queue of the chain and wallet (sends.queue_of), one in the process,
         # which the handles of the chain's networks share; a handle that is
-        # not replication-only attaches its web3 to it past the gas wait.
+        # not replication-only attaches its web3 to it.
         self.__sender = sends.Sender(sends.queue_of(network.chain_id, self.__address, config.logger), network)
 
         # The PoX is bound before anything else is read or sent: a network
@@ -673,27 +673,10 @@ class EtnyPoXNode:
         )
         self.__bind_pox()
 
-        try:
-            balance = self.__w3.eth.get_balance(self.__address)
-
-            # A replication-only handle sends no transactions and does not wait
-            # for gas: it mirrors state on a gas-starved network too.
-            if not self.__replication_only and balance < int(network.minimum_gas_at_start):
-               logger.error(f"Not enough gas at {self.__address} to run node agent, wating until enough balance is set")
-
-               while not stop_of(network.name).is_set() and balance < int(network.minimum_gas_at_start):
-                   balance = self.__w3.eth.get_balance(self.__address)
-                   time.sleep(600)
-
-               if stop_of(network.name).is_set():
-                   return
-
-        except Exception as e:
-            logger.info(f"Error: {e}")
-            raise Exception(e)
-
-        # Past the gas wait, this network's test images count in the
-        # unsafe-only rule (platform_is_unsafe_only).
+        # No handle waits for gas: a wallet under MINIMUM_GAS_AT_START takes
+        # no order (__matching_hold_reasons), and its heartbeats and a
+        # running order go on. Bound to its PoX, this network's test images
+        # count in the unsafe-only rule (platform_is_unsafe_only).
         if not self.__replication_only:
             count_test_images(network)
 
@@ -4255,8 +4238,9 @@ class EtnyPoXNode:
 
     def __matching_hold_reasons(self):
         """Why the offer is held (7.8, 7.19): the task slot taken on another
-        network, the fee it would offer near the fee ceiling, the score below
-        the runner's default minimum."""
+        network, the wallet under MINIMUM_GAS_AT_START, the fee it would
+        offer near the fee ceiling, the score below the runner's default
+        minimum."""
         holder = get_task_running_on()
         fee = ceiling = 0
         if self.__network_config.eip1559 and self.__network_config.max_fee_per_gas:
@@ -4264,8 +4248,9 @@ class EtnyPoXNode:
             fee = (int(self.__w3.eth.get_block('latest').baseFeePerGas * 1.1)
                    + self.__w3.to_wei(self.__network_config.max_priority_fee_per_gas, measure))
             ceiling = self.__w3.to_wei(self.__network_config.max_fee_per_gas, measure)
+        wallet_short = self.__w3.eth.get_balance(self.__address) < int(self.__network_config.minimum_gas_at_start)
         return self.__matching.hold_reasons(holder is not None and holder != self.__network, fee, ceiling,
-                                            self.__network_config.fee_ceiling_pause_percent)
+                                            self.__network_config.fee_ceiling_pause_percent, wallet_short)
 
     def __matching_tick(self, in_order=False):
         """The tick of matching (7.2, 7.8): the parameter sets read again
@@ -5382,7 +5367,7 @@ def process_network(network):
             except Exception:
                 # A handle that could not be built does not count in the
                 # unsafe-only rule; its next construction counts it again once
-                # past the gas wait.
+                # bound to its PoX.
                 forget_test_images(network.name)
                 raise
         say_unbound(network, None)
@@ -5860,7 +5845,7 @@ class TaskManager:
     def start_threads(self, network_configs):
         logger.info("Starting new threads...")
         # The agent's start makes the unsafe-only decision anew, over the
-        # handles that pass their gas wait; the daily restart makes it again
+        # handles bound to their PoX; the daily restart makes it again
         # (initiate_restart).
         reset_unsafe_only_decision()
         # Each resilient_process is an infinite per-network loop that holds

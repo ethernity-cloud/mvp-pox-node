@@ -73,6 +73,21 @@ def beat_action(counts, beat_age_slots, banned, period_open, holding):
     return 'wait'
 
 
+# The pause before a heartbeat whose send ended is asked for again: the
+# first, doubled at each end in the slot, at most the last, in seconds.
+BEAT_PAUSE_FIRST_SECONDS = 5
+BEAT_PAUSE_MAX_SECONDS = 60
+# A node whose last counted heartbeat is this many slots old or more sends
+# the slot's heartbeat at once, not at its offset: from two slots on
+# anybody may drop it (dropNode).
+BEAT_STALE_SLOTS = 2
+
+
+def beat_pause(ends):
+    """The pause after the `ends`-th end of a heartbeat's send in a slot."""
+    return min(BEAT_PAUSE_MAX_SECONDS, BEAT_PAUSE_FIRST_SECONDS * 2 ** (max(1, int(ends)) - 1))
+
+
 def beat_gas_limit(estimate, pending, allowance):
     """The gas limit of a heartbeat (7.2, D176): its estimate, plus the
     allowance for the worst-case settlement of pending late claims while
@@ -122,12 +137,14 @@ def below_default_minimum(minimum_on, score, hold_on):
     return bool(hold_on) and bool(minimum_on) and int(score) < DEFAULT_MIN_SCORE
 
 
-def hold_reasons(slot_elsewhere, near_ceiling, below_minimum):
+def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False):
     """The reasons the node holds its offer, paused (7.8, 7.19); empty when
     it announces."""
     reasons = []
     if slot_elsewhere:
         reasons.append('the task slot is taken on another network')
+    if wallet_short:
+        reasons.append('the wallet holds less than MINIMUM_GAS_AT_START')
     if near_ceiling:
         reasons.append('the fee it would offer is near its fee ceiling')
     if below_minimum:

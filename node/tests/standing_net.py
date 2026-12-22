@@ -89,9 +89,10 @@ class Net:
     test's ({block, kind, ...}), applied in the order of their blocks."""
 
     def __init__(self, folder, bond=0, ledger=0, tokens=10**21, allowance=0, sets=None, record=True,
-                 offers=(), post_bond=True):
+                 offers=(), post_bond=True, network=NETWORK_PRICE):
         self.folder = folder
         self.post_bond = post_bond
+        self.network = network
         self.chain = TimedChain()
         W3.provider = self.chain
         self.chain.deploy(POX, "pox")
@@ -107,8 +108,8 @@ class Net:
         self.clock = Clock()
         self.queue = sends.Sends(CHAIN_ID, NODE, LOG, self.clock)
         self.queue.take_up(str(folder / "sends.json"))
-        self.queue.attach(W3, ACCOUNT, NETWORK_PRICE)
-        self.sender = sends.Sender(self.queue, NETWORK_PRICE)
+        self.queue.attach(W3, ACCOUNT, self.network)
+        self.sender = sends.Sender(self.queue, self.network)
         self.record_ticks = 0
         self.holding = ()
         self.matching = matching_node.MatchingNode(
@@ -130,8 +131,8 @@ class Net:
         self.clock.t += 30
         self.queue = sends.Sends(CHAIN_ID, NODE, LOG, self.clock)
         self.queue.take_up(str(self.folder / "sends.json"))
-        self.queue.attach(W3, ACCOUNT, NETWORK_PRICE)
-        self.sender = sends.Sender(self.queue, NETWORK_PRICE)
+        self.queue.attach(W3, ACCOUNT, self.network)
+        self.sender = sends.Sender(self.queue, self.network)
         self.matching = matching_node.MatchingNode(
             matching_node.ChainAdapter(W3, MATCHING_CONTRACT, POX_SENDS, NODE, self.sender), NODE,
             matching_node.Settings(True, 690000), LOG)

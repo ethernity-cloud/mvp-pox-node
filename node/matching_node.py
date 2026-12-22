@@ -7,6 +7,7 @@ binds PoxMatching and the PoX through web3; MatchingNode decides with
 matching.py and matching_rules.py and asks the handle's sends
 (sends.Sender) for its transactions, whose receipts it never waits for: it
 looks at each send again at its next tick."""
+import time
 from collections import namedtuple
 
 from eth_utils import to_checksum_address
@@ -129,19 +130,29 @@ class ChainAdapter:
 class MatchingNode:
     """The node's standing on one network, in memory only: the parameter
     sets PoxMatching holds, the slot of the last counted heartbeat, the
-    slot and key of the heartbeat asked for, and what was logged once."""
+    slot and key of the heartbeat asked for, the ends of its sends in the
+    slot and when it is asked for again, and what was logged once. `clock`
+    is time.monotonic in the agent."""
 
-    def __init__(self, chain, address, settings, logger):
+    def __init__(self, chain, address, settings, logger, clock=time.monotonic):
         self.chain = chain
         self.address = matching.address_text(address)
         self.settings = settings
         self.logger = logger
+        self.clock = clock
         self.sets = []
         self.slot_seconds = None
         self.offset = None
         self.tz_mask = 0
         self.beat_slot = None
         self.beat_key = None
+        # (slot, ends) of the heartbeat's sends that ended, and the clock's
+        # time before which it is not asked for again.
+        self.beat_ends = (None, 0)
+        self.beat_again_at = None
+        # The slot whose standing was read for a heartbeat before the
+        # node's offset, and whether its last counted one was stale then.
+        self.stale_read = (None, False)
         self.end_logged = None
         self.ban_logged = None
         self.hold_logged = None
@@ -217,11 +228,15 @@ class MatchingNode:
         node has no open period, does not hold and `offer` is AVAILABLE (the
         offer the standing announces, standing.Standing.announcing), else
         the leg beatCounts shows; nothing while no parameter set is in force
-        (set_in_force). The send is asked of the queue, under `beat:<slot>`
-        (an announce under its own key), urgent in the last quarter of the
-        slot, and no receipt is waited for: a send waiting or out is looked
-        at again at the next tick ('sent'), a mined one counts the slot, and
-        after one that ended the tick decides and asks anew, until the slot
+        (set_in_force). Before the offset, once a slot, the node's standing
+        is read: a last counted heartbeat BEAT_STALE_SLOTS old or more makes
+        the slot's due at once. The send is asked of the queue, under
+        `beat:<slot>` (an announce under its own key), urgent in the last
+        quarter of the slot, and no receipt is waited for: a send waiting or
+        out is looked at again at the next tick ('sent'), a mined one counts
+        the slot, and after one that ended the tick asks anew after a pause
+        (rules.beat_pause: 5 s, doubled at each end in the slot, at most
+        60 s; 'paused' meanwhile), with no count of tries, until the slot
         ends. The reads stand at the head, and only once it is at or past
         the block of the node's last send to PoxMatching mined
         (ChainAdapter.seen); below it nothing is read or sent ('wait').
@@ -229,7 +244,9 @@ class MatchingNode:
         head = self.chain.head_number()
         t = self.chain.block(head)['timestamp']
         slot = rules.slot_of(t, self.slot_seconds)
-        if self.beat_slot == slot or not rules.beat_due(t, self.slot_seconds, self.offset):
+        if self.beat_slot == slot:
+            return 'idle'
+        if not rules.beat_due(t, self.slot_seconds, self.offset) and not self._stale(slot, head):
             return 'idle'
         params = self.set_in_force(t)
         if params is None:
@@ -243,8 +260,14 @@ class MatchingNode:
             return self._beat_answer(slot, 'sent', sent)
         if sent is not None and self.end_logged != (key, sent):
             self.end_logged = (key, sent)
+            ends = self.beat_ends[1] + 1 if self.beat_ends[0] == slot else 1
+            self.beat_ends = (slot, ends)
+            pause = rules.beat_pause(ends)
+            self.beat_again_at = self.clock() + pause
             self.logger.warning(f"Matching: the heartbeat of slot {slot} ended {sent.state}"
-                                f"{f' ({sent.reason})' if sent.reason else ''}; it is asked for again")
+                                f"{f' ({sent.reason})' if sent.reason else ''}; it is asked for again in {pause} s")
+        if sent is not None and self.beat_again_at is not None and self.clock() < self.beat_again_at:
+            return 'paused'
         if head < self.chain.seen():
             return 'wait'
         score, age, banned_until = self.chain.standing(head)
@@ -270,8 +293,18 @@ class MatchingNode:
                 key, self.chain.function('beat'), 'beat', self._counted(slot),
                 gas=lambda estimate: rules.beat_gas_limit(estimate, pending, self.settings.beat_gas_allowance),
                 urgent=urgent, percent=params.fullBlockPercent)
+        # An end seen after this ask is the end of this send.
+        self.end_logged = None
         self.beat_key = (slot, key)
         return self._beat_answer(slot, action, status)
+
+    def _stale(self, slot, head):
+        """Whether the node's last counted heartbeat is BEAT_STALE_SLOTS old
+        or more (nodeStanding's age), read once a slot at `head`."""
+        if self.stale_read[0] != slot:
+            _, age, _ = self.chain.standing(head)
+            self.stale_read = (slot, int(age) >= rules.BEAT_STALE_SLOTS)
+        return self.stale_read[1]
 
     def _beat_answer(self, slot, action, status):
         """'sent' for a send waiting or out; `action` once it is mined, the
@@ -373,13 +406,14 @@ class MatchingNode:
             return _answer('announced', status)
         return 'idle'
 
-    def hold_reasons(self, slot_elsewhere, fee, ceiling, fee_percent):
+    def hold_reasons(self, slot_elsewhere, fee, ceiling, fee_percent, wallet_short=False):
         """The hold reasons of 7.8 and 7.19 as the node's state shows them."""
         below = False
         if self.settings.minimum_score_hold:
             score, _, _ = self.chain.standing()
             below = rules.below_default_minimum(self.chain.minimum_on(), score, True)
-        return rules.hold_reasons(slot_elsewhere, rules.fee_near_ceiling(fee, ceiling, fee_percent), below)
+        return rules.hold_reasons(slot_elsewhere, rules.fee_near_ceiling(fee, ceiling, fee_percent), below,
+                                  wallet_short)
 
     # --------------------------------------------------- the rewards wallet
 
