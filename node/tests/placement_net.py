@@ -41,7 +41,7 @@ OTHER_OFFER = 200
 BLOCK_SECONDS = 5
 START = 1_800_000_000
 DAY = 86400
-WORD = node_record.word_of({"cpu": 8, "memGB": 32, "storageGB": 37, "bandwidthMbps": 255, "enclaveGiB": 32,
+WORD = node_record.word_of({"cpu": 8, "memGB": 32, "storageGB": 37, "bandwidthMbps": 255, "enclaveGiB": 16,
                             "epcUnits": 16, "gflops": 250})
 TRUSTEDZONE = "etny-nodenithy-testnet-pox20"
 TREE = utils.unixfs_cid(b"the image tree")
@@ -59,6 +59,7 @@ ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("
 # The release's reads, one client for every net: a net empties the strings
 # it keeps, as a process that starts holds none.
 CLIENT = pox_client.PoxClient(W3, POX, NAMED, ABIS)
+REGISTRY_CONTRACT = W3.eth.contract(address=Web3.to_checksum_address(REGISTRY), abi=abi_of("registry"))
 # The texts of _checkPlacement's and _matchPrice's refusals, in their order.
 RESOURCES = ("cpu core number exceeded", "memory size exceeded", "storage size exceeded", "bandwidth size exceeded")
 
@@ -115,6 +116,11 @@ class Net:
         self.tip = 0
         self.params = params
         self.forced = None
+        # The image registry's records by tree ({tree: {certPublicKey,
+        # dockerComposeHash}}) and what the node answers of a request's
+        # trustedzone (None: it runs it).
+        self.images = {TREE: dict(certPublicKey="certificate", dockerComposeHash=COMPOSE)}
+        self.trustedzone = lambda metadata1: None
         self._answers()
         self.clock = Clock()
         self.queue = sends.Sends(CHAIN_ID, NODE, LOG, self.clock)
@@ -127,7 +133,8 @@ class Net:
     def new_placement(self):
         return placement.Placement(NODE, self.client, self.sender, POX,
                                    placement.PlacementFile(self.folder / "placement.json", POX), LOG, DAY, 9000,
-                                   lambda: self.offer, lambda t: self.params)
+                                   lambda: self.offer, lambda t: self.params,
+                                   lambda metadata1: self.trustedzone(metadata1), REGISTRY_CONTRACT)
 
     def restart(self):
         """The process ended and started again: a new queue taking up its
@@ -315,6 +322,13 @@ class Net:
             "instances": 1, "reserved": r["reserved"], "recorded": True}))
         chain.answer(POX, "doStamp", known(lambda r, s, a, b: {"basePriceWei": self.base_price, "escrowGflops": 0,
                                                                "epcUnits": r["epc"]}))
+        chain.answer(POX, "offerOf", at(lambda s, a, b: {
+            "node": NODE, "resources": WORD, "tipPerCuHourWei": self.tip, "acceptsReservedOrders": False,
+            "status": s["offer"]["status"], "templates": 8}))
+        chain.answer(REGISTRY, "imageDetails", lambda a, b: dict(
+            {"owner": ZERO, "ipfsHash": "", "version": "", "session": "", "fee": 0, "rewardAddress": ZERO,
+             "validated": False, "published": False, "certPublicKey": "", "dockerComposeHash": "", "name": ""},
+            **({} if a[0] not in self.images else dict(self.images[a[0]], owner=OWNER, ipfsHash=a[0]))))
 
         def place(s, a, b):
             refused = self.refusal(s, a[0], NODE, self.chain.time_of(b))

@@ -5,8 +5,12 @@ OrderRejected log names it; every refusal text of the placement
 PlacementRefused) gives its kind, decided by the request's own status
 first; the requests out for good stand in placement.json across a restart,
 read no more, until the age limit; the walk ends at the first request past
-the age limit; a set with claims places nothing; and the agent binds the
-placement and ticks it in its idle loop."""
+the age limit; a set with claims places nothing; each step of the check of
+a request refusing alone (pinned, trustedzone, strings, suite, cover,
+registry, rows, reserved, price) gives its kind and reads nothing after it,
+the steps in their order; a bid too low is taken up once raised; and the
+agent binds the placement, answers the trustedzone and ticks it in its idle
+loop."""
 import importlib.util
 import logging
 import re
@@ -22,7 +26,7 @@ import placement
 from chain_stand_in import CustomError, Revert
 from constants import RPC_REPLICA_LAG_BLOCKS
 from litvm_spec import litvm_checkout, not_held, shown_at
-from placement_net import DAY, NODE, OFFER, OTHER, POX, RESOURCES, Net
+from placement_net import CODE, COMPOSE, DAY, INPUT, NODE, OFFER, OTHER, POX, REGISTRY, RESOURCES, STRINGS, TREE, Net
 from test_matching_node import params
 
 NODE_DIR = Path(__file__).resolve().parents[1]
@@ -256,6 +260,102 @@ def test_with_no_offer_kept_the_pass_reads_nothing(tmp_path, caplog):
     assert sum(m == "No placement: the node keeps no offer" for m in caplog.messages) == 1
 
 
+# ------------------------------------------------- the check of a request
+
+def registry_reads(net):
+    return [p for method, p in net.chain.requests if method == "eth_call"
+            and str(p[0].get("to", "")).lower() == REGISTRY.lower()]
+
+
+OTHER_TRUSTEDZONE = (placement.OUT, "its trustedzone (metadata1 field 2) 'another' is not a trustedzone of this "
+                                    "network")
+UNTESTED = (placement.NOT_NOW, "etny-nodenithy-testnet-pox20 needs dcap and no dcap integration test passed on this "
+                               "platform")
+# Each step refusing alone: (the request's fields, the net's change, the
+# kind, the start of why, whether the registry is read).
+STEPS = {
+    "pinned to another node": (dict(pinned=OTHER), None, placement.OUT, "it is pinned to node", False),
+    "a trustedzone of another network": ({}, ("trustedzone", OTHER_TRUSTEDZONE), placement.OUT,
+                                         OTHER_TRUSTEDZONE[1], False),
+    "a trustedzone whose test has not passed": ({}, ("trustedzone", UNTESTED), placement.NOT_NOW, UNTESTED[1], False),
+    "strings": (dict(strings=(STRINGS[0], "v3", STRINGS[2], "")), None, placement.OUT,
+                "its code metadata (metadata2) has no field 1", False),
+    "suite 3": (dict(strings=(STRINGS[0], STRINGS[1], f"v5:{INPUT}", "")), None, placement.OUT,
+                "its input metadata (metadata3) names suite 3, not suite 2", False),
+    "suite 1": (dict(strings=(STRINGS[0], STRINGS[1], f"v3:{INPUT}", "")), None, placement.OUT,
+                "its input metadata (metadata3) names suite 1, not suite 2", False),
+    "cores": (dict(cpu=9), None, placement.UNCOVERED, f"offer {OFFER} does not cover it", False),
+    "GFLOPS asked": (dict(max_gflops=300 << 16), None, placement.UNCOVERED, f"offer {OFFER} does not cover it", False),
+    "ceiling": (dict(max_gflops=200), None, placement.UNCOVERED, f"offer {OFFER} does not cover it", False),
+    "enclave memory": (dict(mem=20), None, placement.UNCOVERED, f"offer {OFFER} does not cover it", False),
+    "EPC": (dict(epc=17), None, placement.UNCOVERED, f"offer {OFFER} does not cover it", False),
+    "an unregistered image": ({}, ("images", {}), placement.NOT_NOW,
+                              "its image tree (metadata1 field 1) is not registered with a certificate", True),
+    "no certificate": ({}, ("images", {TREE: dict(certPublicKey="", dockerComposeHash=COMPOSE)}), placement.NOT_NOW,
+                       "its image tree (metadata1 field 1) is not registered with a certificate", True),
+    "another compose than the registry's": ({}, ("images", {TREE: dict(certPublicKey="c", dockerComposeHash=CODE)}),
+                                            placement.OUT, "the image registry names another compose", True),
+    "a session": (dict(session=True), None, placement.NOT_NOW, "it buys rows", True),
+    "rows bought": (dict(relays=2), None, placement.NOT_NOW, "it buys rows", True),
+    "reserved": (dict(reserved=True), None, placement.NOT_NOW, "it is reserved", True),
+    "a bid too low": (dict(bid=10**10), None, placement.NOT_NOW,
+                      f"the PoX refuses its placement on offer {OFFER} (bid price too low)", True),
+}
+
+
+@pytest.mark.parametrize("step", list(STEPS))
+def test_each_step_of_the_check_refusing_alone_gives_its_kind_and_reads_nothing_after_it(tmp_path, caplog, step):
+    caplog.set_level(logging.INFO)
+    fields, change, kind, why, registry = STEPS[step]
+    net = Net(tmp_path)
+    if change is not None:
+        setattr(net, change[0], (lambda m, answer=change[1]: answer) if change[0] == "trustedzone" else change[1])
+    request_id = net.add(**fields)
+    net.chain.mine()
+    assert taken(net) == []
+    assert kind_of(net, request_id) == {placement.NOT_NOW: None}.get(kind, kind)
+    said = [m for m in caplog.messages if m.startswith(f"DO request {request_id}: {kind}: ")]
+    assert said and said[-1].split(": ", 2)[2].startswith(why), caplog.messages
+    assert bool(registry_reads(net)) == registry
+    if step != "a bid too low":
+        assert reads(net, "_placeOrder", request_id, OFFER) == []
+
+
+def test_the_steps_are_taken_in_their_order(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    net.images = {}
+    first = net.add(pinned=OTHER, strings=("v3:orders", "v3", "v4", ""))
+    second = net.add(strings=(STRINGS[0], STRINGS[1], f"v5:{INPUT}", ""), cpu=9)
+    third = net.add(cpu=9, relays=2)
+    net.chain.mine()
+    assert taken(net) == []
+    assert net.placement.file.out[first][1].startswith("it is pinned to node")
+    assert net.placement.file.out[second][1] == "its input metadata (metadata3) names suite 3, not suite 2"
+    assert kind_of(net, third) == placement.UNCOVERED and registry_reads(net) == []
+
+
+def test_a_bid_too_low_is_taken_up_once_it_is_raised(tmp_path):
+    net = Net(tmp_path)
+    request_id = net.add(bid=10**10)
+    net.chain.mine()
+    assert taken(net, 2) == [] and kind_of(net, request_id) is None
+    net.at("bid", request=request_id, bid=10**12)
+    assert taken(net, 2) == [request_id]
+
+
+def test_an_offer_the_node_keeps_anew_judges_the_uncovered_requests_again(tmp_path):
+    net = Net(tmp_path)
+    request_id = net.add(cpu=9)
+    net.chain.mine()
+    assert taken(net) == [] and kind_of(net, request_id) == placement.UNCOVERED
+    stamps = len(reads(net, "getDORequestStamp", request_id))
+    assert taken(net) == [] and len(reads(net, "getDORequestStamp", request_id)) == stamps
+    net.offer = net.offer._replace(dp_request_id=OFFER + 1)
+    taken(net)
+    assert len(reads(net, "getDORequestStamp", request_id)) == stamps + 1
+
+
 # ------------------------------------------------------------- the agent
 
 @pytest.fixture(scope="module")
@@ -287,12 +387,25 @@ def test_the_agent_binds_the_placement_and_its_idle_loop_ticks_it_with_the_reaso
     node._EtnyPoXNode__matching = SimpleNamespace(params=lambda t: "set", read_sets=lambda: None,
                                                   heartbeat_tick=lambda offer, holding: None)
     node.cache_config = SimpleNamespace(placement_filepath=tmp_path / "placement.json", base_path=tmp_path)
+    node._EtnyPoXNode__image_registry = "registry"
     bound = node._EtnyPoXNode__bind_placement()
     assert isinstance(bound, placement.Placement)
     assert bound.node == NODE.lower() and bound.client == "client" and bound.sender == "sender"
     assert bound.pox_address == POX and bound.file.path == str(tmp_path / "placement.json") and bound.file.pox == POX
-    assert bound.max_age == DAY and bound.logs_chunk == 3000
+    assert bound.max_age == DAY and bound.logs_chunk == 3000 and bound.registry == "registry"
     assert bound.offer() == "the offer" and bound.params(5) == "set"
+    # The trustedzone: of this network with no passed test not now, of
+    # another network or not v3 out for good.
+    node._EtnyPoXNode__trustedzones = {"etny-nodenithy-testnet-pox20": "dcap"}
+    node._EtnyPoXNode__integration_images = []
+    node._EtnyPoXNode__runnable_trustedzones = lambda: set()
+    tested = bound.trustedzone("v3:tree:etny-nodenithy-testnet-pox20:compose:challenge:cert")
+    assert tested == (placement.NOT_NOW, "etny-nodenithy-testnet-pox20 needs dcap and no dcap integration test "
+                                         "passed on this platform")
+    assert bound.trustedzone("v3:tree:another:compose:challenge:cert")[0] == placement.OUT
+    assert bound.trustedzone("v2:tree") == (placement.OUT, "its image metadata is not v3")
+    node._EtnyPoXNode__runnable_trustedzones = lambda: {"etny-nodenithy-testnet-pox20"}
+    assert bound.trustedzone("v3:tree:etny-nodenithy-testnet-pox20:compose:challenge:cert") is None
     ticks = []
 
     class Ticked:

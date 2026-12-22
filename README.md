@@ -615,6 +615,24 @@ of one of four kinds:
 - taken up: the PoX answers its placement on the node's offer
   (`_placeOrder` by `eth_call` from the node at the pass's block).
 
+An AVAILABLE request is checked in this order, the first step it does not
+pass deciding its kind: pinned to nobody or to this node
+(`getDORequestImages`; another node: out for good); its trustedzone
+(metadata1 field 2) one the node runs (a trustedzone of the network whose
+integration test has not passed: not now; any other: out for good); its
+strings CIDs in canonical text (section "An order's run") and its
+metadata3 naming suite 2 by its prefix (`v4:` or `v4s:`; out for good);
+the offer covering its cores, memory, storage and bandwidth, the GFLOPS it
+asks and its ceiling (`doTerms`' `maxGflops`), the enclave memory its
+memory needs and its minimum EPC (`doStamp`; out while the offer stands);
+the image registry's record of its image tree (`imageDetails`) holding a
+certificate (not now) and naming metadata1 field 3 as its compose (out for
+good); no row bought, neither a session nor `relaysPerHour` above 0 in
+`doTerms`, and not reserved (not now); then the placement's `eth_call`,
+which answers for the price and the escrow. A request's
+`getDORequestImages`, strings, `doTerms` and `doStamp` are read once, its
+stamp at every pass.
+
 A refusal of that `eth_call` is decided by the request's own status at the
 same block first: a CANCELED request is out for good and a BOOKED one waits
 for an `OrderRejected` log, whatever the text. Of an AVAILABLE request

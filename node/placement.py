@@ -20,6 +20,17 @@ At a pass a request is of one of four kinds:
 - TAKEN: the PoX answers a placement of it on the node's offer by eth_call
   from the node at the pass's block.
 
+An AVAILABLE request is checked in this order (Placement._check): pinned to
+nobody or to this node (getDORequestImages); its trustedzone (metadata1
+field 2) one the node runs; its strings CIDs in canonical text
+(utils.request_cids) and its metadata3 naming suite 2 (utils.suite_of); the
+offer covering it (matching.covers without the template: the resources,
+the GFLOPS it asks and its ceiling, the enclave memory and the EPC); the
+image registry's record of its image tree (imageDetails) holding a
+certificate and naming metadata1 field 3 as its compose; no row bought (a
+session, or relaysPerHour above 0 in doTerms) and not reserved; then the
+placement's eth_call, which answers for the price and the escrow.
+
 A refusal of the placement's eth_call is decided by the request's own
 status, read at the same block, and then by its text (refusal_kind): a
 request that is CANCELED is out for good and a BOOKED one waits for an
@@ -31,9 +42,11 @@ refusal without one is not now."""
 import json
 from collections import namedtuple
 
+import matching
+import node_record
 from constants import RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd, Refused
-from utils import block_ranges, request_cids, write_beside
+from utils import block_ranges, request_cids, suite_of, write_beside
 
 # The states of a DO request (getDORequestStamp's status) and of an order
 # (_getOrder's status).
@@ -66,8 +79,32 @@ REFUSAL_KINDS = {
 # judged the requests on and the requests it took up, the newest first.
 Pass = namedtuple('Pass', 'head offer taken')
 # What a request holds that does not change, read once: its getDORequestImages
-# answer and its strings (pox_client.RequestStrings).
-Facts = namedtuple('Facts', 'images strings')
+# answer, its strings (pox_client.RequestStrings), its doTerms and its
+# doStamp.
+Facts = namedtuple('Facts', 'images strings terms stamp')
+# The suite a request's metadata3 names (utils.suite_of) for the members to
+# take it as well formed (spec/verdict-word.json memberRecords.wellFormed).
+SUITE = 2
+
+
+def offer_period(offer_id, offered):
+    """The matching.Period whose fields matching.covers reads of the offer
+    `offer_id` whose offerOf answer is `offered`: its resources word's
+    fields."""
+    fields = node_record.fields_of(offered.resources)
+    return matching.Period(0, 0, 0, 0, 0, int(offer_id), fields['cpu'], fields['memGB'], fields['storageGB'],
+                           fields['bandwidthMbps'], fields['gflops'], fields['enclaveGiB'], int(offered.templates),
+                           int(offered.tipPerCuHourWei), 0, fields['epcUnits'])
+
+
+def request_demand(request_id, stamp, facts):
+    """The matching.Request whose fields matching.covers reads of a request:
+    its stamp's resources, the GFLOPS it asks and its ceiling (doTerms'
+    maxGflops, matching.need_gflops) and its minimum EPC (doStamp)."""
+    need, ceil = matching.need_gflops(facts.terms.maxGflops)
+    return matching.Request(int(request_id), b'', int(stamp.cpuCores), int(stamp.ramMemoryGB), int(stamp.storageGB),
+                            int(stamp.bandwidthMbps), need, ceil, int(stamp.durationSec) // 3600, 0, 0, b'', False,
+                            None, int(facts.stamp.epcUnits))
 
 
 def within_age(created_at, now, max_age):
@@ -132,11 +169,15 @@ class Placement:
     whose last send mined to the PoX at `pox_address` a pass reads at or
     past, placement.json `file` (PlacementFile), `max_age` the network's
     do_request_max_age_seconds, `logs_chunk` its logs_chunk_blocks,
-    `offer()` the offer the node keeps (matching_node.Offer, None for none)
-    and `params(t)` the parameter set in force at time `t`
-    (matching_node.MatchingNode.params)."""
+    `offer()` the offer the node keeps (matching_node.Offer, None for none),
+    `params(t)` the parameter set in force at time `t`
+    (matching_node.MatchingNode.params), `trustedzone(metadata1)` why the
+    node does not run the trustedzone a request names, (kind, why), None
+    where it runs it, and `registry` the image registry (a web3 contract
+    under image_registry.abi)."""
 
-    def __init__(self, node, client, sender, pox_address, file, logger, max_age, logs_chunk, offer, params):
+    def __init__(self, node, client, sender, pox_address, file, logger, max_age, logs_chunk, offer, params,
+                 trustedzone, registry):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
@@ -147,6 +188,8 @@ class Placement:
         self.logs_chunk = int(logs_chunk)
         self.offer = offer
         self.params = params
+        self.trustedzone = trustedzone
+        self.registry = registry
         self.facts = {}
         self.booked = {}
         self.uncovered = {}
@@ -183,6 +226,7 @@ class Placement:
             block = head.number
             self._rejections(block)
             count = int(self.client.view('_getDORequestsCount', block=block))
+            period = offer_period(offer.dp_request_id, self.client.view('offerOf', offer.dp_request_id, block=block))
         except ReadEnd as e:
             self._say('pass', None, f"No placement this pass: a read gave no answer ({e})")
             return None
@@ -215,7 +259,7 @@ class Placement:
             seen_ids.add(request_id)
             if stamp is None:
                 continue
-            kind, why = self._judge(request_id, stamp, offer, block, placing)
+            kind, why = self._judge(request_id, stamp, period, block, placing)
             self._settle(request_id, created, kind, why)
             if kind == TAKEN:
                 taken.append(request_id)
@@ -285,37 +329,87 @@ class Placement:
         if facts is None:
             images = self.client.view('getDORequestImages', request_id, block=block)
             strings = self.client.request_strings(request_id, block)
-            facts = self.facts[request_id] = Facts(images, strings)
+            terms = self.client.view('doTerms', request_id, block=block)
+            stamp = self.client.view('doStamp', request_id, block=block)
+            facts = self.facts[request_id] = Facts(images, strings, terms, stamp)
         return facts
 
-    def _judge(self, request_id, stamp, offer, block, placing):
+    def _judge(self, request_id, stamp, period, block, placing):
         """(kind, why) of an AVAILABLE, CANCELED or BOOKED request whose stamp
-        at `block` is `stamp`, judged on the node's offer `offer`: its
-        status, the node it is pinned to (getDORequestImages), its strings
-        (utils.request_cids), and, where `placing`, the placement's eth_call
-        at `block`. A read that gives no answer is not now."""
+        at `block` is `stamp`, judged on the node's offer `period`
+        (offer_period): its status, its check (_check), and, where
+        `placing`, the placement's eth_call at `block`. A read that gives no
+        answer is not now."""
         status = int(stamp.status)
         if status == CANCELED:
             return OUT, "it is cancelled"
         if status == BOOKED:
             return BOOKED, "it is BOOKED; judged again once an OrderRejected log names it"
+        offer_id = period.dp_request_id
         try:
-            facts = self._facts(request_id, block)
-            pinned = str(facts.images.pinnedNode).lower()
-            if pinned != ZERO_ADDRESS and pinned != self.node:
-                return OUT, f"it is pinned to node {facts.images.pinnedNode}"
-            _, refusal = request_cids(facts.strings)
-            if refusal:
-                return OUT, refusal
-            if not placing:
-                return NOT_NOW, "the node takes no order now"
-            self.client.simulate('_placeOrder', request_id, offer.dp_request_id, sender=self.node, block=block)
-        except Refused as refused:
-            kind = refusal_kind(refused.reason, status)
-            return kind, f"the PoX refuses its placement on offer {offer.dp_request_id} ({refused.reason})"
+            found = self._check(request_id, stamp, period, block)
         except ReadEnd as e:
             return NOT_NOW, f"a read gave no answer ({e})"
-        return TAKEN, f"the PoX takes its placement on offer {offer.dp_request_id}"
+        if found is not None:
+            return found
+        if not placing:
+            return NOT_NOW, "the node takes no order now"
+        try:
+            self.client.simulate('_placeOrder', request_id, offer_id, sender=self.node, block=block)
+        except Refused as refused:
+            kind = refusal_kind(refused.reason, status)
+            return kind, f"the PoX refuses its placement on offer {offer_id} ({refused.reason})"
+        except ReadEnd as e:
+            return NOT_NOW, f"a read gave no answer ({e})"
+        return TAKEN, f"the PoX takes its placement on offer {offer_id}"
+
+    def _check(self, request_id, stamp, period, block):
+        """(kind, why) of the first step an AVAILABLE request does not pass,
+        in this order; None where it passes them all: pinned to nobody or to
+        this node; its trustedzone run here; its strings (request_cids) and
+        its metadata3's suite SUITE; the offer covering it (matching.covers
+        without the template); its image tree registered with a certificate
+        and metadata1 field 3 as its compose; no row bought and not
+        reserved."""
+        facts = self._facts(request_id, block)
+        pinned = str(facts.images.pinnedNode).lower()
+        if pinned != ZERO_ADDRESS and pinned != self.node:
+            return OUT, f"it is pinned to node {facts.images.pinnedNode}"
+        refused = self.trustedzone(facts.strings.metadata1)
+        if refused is not None:
+            return refused
+        cids, refusal = request_cids(facts.strings)
+        if refusal:
+            return OUT, refusal
+        suite, _ = suite_of(facts.strings.metadata3)
+        if suite != SUITE:
+            return OUT, f"its input metadata (metadata3) names suite {suite}, not suite {SUITE}"
+        if not matching.covers(request_demand(request_id, stamp, facts), period, with_template=False):
+            return UNCOVERED, f"offer {period.dp_request_id} does not cover it"
+        record = self._image_record(cids.tree, block)
+        if record is None:
+            return NOT_NOW, "the image registry gave no answer for its image tree"
+        if not record['certPublicKey']:
+            return NOT_NOW, "its image tree (metadata1 field 1) is not registered with a certificate"
+        if record['dockerComposeHash'] != cids.compose:
+            return OUT, "the image registry names another compose of its image tree than metadata1 field 3"
+        if facts.images.session or int(facts.terms.relaysPerHour) > 0:
+            return NOT_NOW, "it buys rows (a session, or a task that saves): this agent places no order on it"
+        if facts.terms.reserved:
+            return NOT_NOW, "it is reserved: the reservation broker places its orders"
+        return None
+
+    def _image_record(self, tree, block):
+        """The image registry's record of the image tree `tree` at `block`
+        (imageDetails), {name: value} by the ABI's output names; None where
+        the registry gave no answer."""
+        call = self.registry.functions.imageDetails(tree)
+        try:
+            answer = call.call(block_identifier=int(block))
+        except Exception as e:
+            self.logger.debug(f"The image registry gave no record of {tree} ({e})")
+            return None
+        return dict(zip([o['name'] for o in call.abi['outputs']], answer))
 
     def _say(self, topic, kind, why):
         """Logs the request's kind and why where they are not the last said

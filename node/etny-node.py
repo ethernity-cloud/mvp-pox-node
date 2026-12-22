@@ -4318,14 +4318,27 @@ class EtnyPoXNode:
         """The node's placement on the network's PoX (placement.Placement):
         the PoX's reads, the handle's sends, placement.json in the network's
         folder, the network's do_request_max_age_seconds and
-        logs_chunk_blocks, the offer the standing keeps and the parameter
-        set in force of the matching standing."""
+        logs_chunk_blocks, the offer the standing keeps, the parameter set in
+        force of the matching standing, the trustedzones the node runs
+        (__placement_trustedzone) and the image registry."""
         network = self.__network_config
         return placement.Placement(
             self.__address, self.__pox_client, self.__sender, self.__etny.address,
             placement.PlacementFile(self.cache_config.placement_filepath, network.contract_address), self.logger,
             network.do_request_max_age_seconds, network.logs_chunk_blocks, lambda: self.__standing.offer,
-            self.__matching.params)
+            self.__matching.params, self.__placement_trustedzone, self.__image_registry)
+
+    def __placement_trustedzone(self, image_metadata):
+        """(kind, why) of a request whose trustedzone (its image metadata's
+        field 2) this node does not run (__trustedzone_refusal): not now for
+        a trustedzone of this network whose integration test has not passed,
+        out for good for any other; None where it runs it."""
+        refusal = self.__trustedzone_refusal(image_metadata)
+        if refusal is None:
+            return None
+        if self.__requested_trustedzone(image_metadata) in self.__trustedzones:
+            return placement.NOT_NOW, refusal
+        return placement.OUT, refusal
 
     def __placement_tick(self):
         """The placement's tick (placement.Placement.tick) with the reasons
