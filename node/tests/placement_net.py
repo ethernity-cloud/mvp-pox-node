@@ -83,6 +83,13 @@ class TimedChain(Chain):
         return START + number * BLOCK_SECONDS + sum(s for after, s in self.jumps if number > after)
 
 
+class Held:
+    """Images that are all held, their compose's values None."""
+
+    def state(self, tree, compose):
+        return placement.HELD, None
+
+
 def request(**values):
     """A DO request's fields: its resources, hours, GFLOPS (maxGflops'
     word), rows bought, EPC units, the node it is pinned to, its strings,
@@ -121,6 +128,8 @@ class Net:
         # trustedzone (None: it runs it).
         self.images = {TREE: dict(certPublicKey="certificate", dockerComposeHash=COMPOSE)}
         self.trustedzone = lambda metadata1: None
+        # The node's images: every image held unless a test gives its own.
+        self.held = Held()
         self._answers()
         self.clock = Clock()
         self.queue = sends.Sends(CHAIN_ID, NODE, LOG, self.clock)
@@ -134,7 +143,7 @@ class Net:
         return placement.Placement(NODE, self.client, self.sender, POX,
                                    placement.PlacementFile(self.folder / "placement.json", POX), LOG, DAY, 9000,
                                    lambda: self.offer, lambda t: self.params,
-                                   lambda metadata1: self.trustedzone(metadata1), REGISTRY_CONTRACT)
+                                   lambda metadata1: self.trustedzone(metadata1), REGISTRY_CONTRACT, self.held)
 
     def restart(self):
         """The process ended and started again: a new queue taking up its

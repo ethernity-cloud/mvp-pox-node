@@ -388,7 +388,10 @@ def test_the_agent_binds_the_placement_and_its_idle_loop_ticks_it_with_the_reaso
                                                   heartbeat_tick=lambda offer, holding: None)
     node.cache_config = SimpleNamespace(placement_filepath=tmp_path / "placement.json", base_path=tmp_path)
     node._EtnyPoXNode__image_registry = "registry"
+    node._EtnyPoXNode__network = "bloxberg_testnet_pox20"
     bound = node._EtnyPoXNode__bind_placement()
+    assert bound.images is placement.images_of("bloxberg_testnet_pox20", node.logger)
+    assert bound.images.tree_held.__name__ == "__placement_tree_held"
     assert isinstance(bound, placement.Placement)
     assert bound.node == NODE.lower() and bound.client == "client" and bound.sender == "sender"
     assert bound.pox_address == POX and bound.file.path == str(tmp_path / "placement.json") and bound.file.pox == POX

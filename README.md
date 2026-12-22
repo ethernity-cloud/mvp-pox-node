@@ -628,10 +628,29 @@ memory needs and its minimum EPC (`doStamp`; out while the offer stands);
 the image registry's record of its image tree (`imageDetails`) holding a
 certificate (not now) and naming metadata1 field 3 as its compose (out for
 good); no row bought, neither a session nor `relaysPerHour` above 0 in
-`doTerms`, and not reserved (not now); then the placement's `eth_call`,
-which answers for the price and the escrow. A request's
-`getDORequestImages`, strings, `doTerms` and `doStamp` are read once, its
-stamp at every pass.
+`doTerms`, and not reserved (not now); its image held (below); then the
+placement's `eth_call`, which answers for the price and the escrow. A
+request's `getDORequestImages`, strings, `doTerms` and `doStamp` are read
+once, its stamp at every pass.
+
+No request goes past its image before the node holds the image: its
+compose (metadata1 field 3) stored under `node/<network>/`, its bytes
+giving its CID and held to the compose form (section "An order's run"),
+and its image tree extracted there. The images are fetched on a thread of
+their own, one at a time, the first asked first, outside the task slot,
+while the passes, the heartbeat and the standing go on, a reason to take
+no order standing or not, and only the images the registry records with a
+certificate and that compose: the compose within 16,385 bytes, then the
+tree within `ORDER_TREE_MAX_BYTES` and the refusals of its unpacking, both
+within 3,600 s (`ORDER_FETCH_SECONDS`) a fetch. A compose outside the form,
+and a compose or tree whose content the node refuses or that passes its
+bound, make the request out for good; an image whose fetch ended without
+it is fetched again 300 s later, the next image fetched meanwhile. A
+request whose image is held is taken up before a newer one whose image is
+not. The line a node needs is therefore one that fetches an image tree by
+its size ahead of the placement, and, within the start time-out after an
+order's approval, the order's challenge, its code and its input, the code
+and the input each up to the parameter set's `fileMaxBytes`.
 
 A refusal of that `eth_call` is decided by the request's own status at the
 same block first: a CANCELED request is out for good and a BOOKED one waits

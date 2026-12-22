@@ -24,7 +24,7 @@ from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
 from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, wallet_covers, block_ranges, retry, pinned_within, order_placed_at, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, remove_other_entry, stored_as_cid, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, order_window, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
-from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside
+from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside, file_gives_cid
 import scone_image
 import compose_form
 import pox20
@@ -4320,13 +4320,50 @@ class EtnyPoXNode:
         folder, the network's do_request_max_age_seconds and
         logs_chunk_blocks, the offer the standing keeps, the parameter set in
         force of the matching standing, the trustedzones the node runs
-        (__placement_trustedzone) and the image registry."""
+        (__placement_trustedzone), the image registry and the network's
+        images (placement.images_of), which fetch and read through this
+        handle."""
         network = self.__network_config
+        images = placement.images_of(self.__network, self.logger)
+        images.attach(self.__placement_fetch_compose, self.__placement_compose, self.__placement_fetch_tree,
+                      self.__placement_tree_held)
         return placement.Placement(
             self.__address, self.__pox_client, self.__sender, self.__etny.address,
             placement.PlacementFile(self.cache_config.placement_filepath, network.contract_address), self.logger,
             network.do_request_max_age_seconds, network.logs_chunk_blocks, lambda: self.__standing.offer,
-            self.__matching.params, self.__placement_trustedzone, self.__image_registry)
+            self.__matching.params, self.__placement_trustedzone, self.__image_registry, images)
+
+    def __placement_fetch_compose(self, cid, deadline):
+        """Fetches the compose `cid` as a file under the network's base path
+        within `deadline` (time.monotonic()) and an order's bound in bytes
+        (__order_limits); whether it was fetched."""
+        return self.storage.download_many([cid], kind=FILE_KIND, attempts=5, delay=3, deadline=deadline,
+                                          limit=self.__order_limits()['compose'])
+
+    def __placement_compose(self, cid):
+        """The compose stored as `cid` under the network's base path, held
+        to the form (__order_compose): (values, None) or (None, why); None
+        where no regular file there gives the CID (utils.file_gives_cid)."""
+        path = os.path.join(str(self.cache_config.base_path), cid)
+        try:
+            if not stat.S_ISREG(os.lstat(path).st_mode) or not file_gives_cid(path, cid):
+                return None
+        except OSError:
+            return None
+        return self.__order_compose(path)
+
+    def __placement_fetch_tree(self, cid, deadline):
+        """Fetches the image tree `cid` (__fetch_image_tree) within `deadline`
+        and an order's bound in bytes; whether it was fetched."""
+        return self.__fetch_image_tree(cid, attempts=5, delay=3, deadline=deadline,
+                                       limit=self.__order_limits()['tree'])
+
+    def __placement_tree_held(self, cid):
+        """Whether the image tree `cid` is held: the agent's file of the trees
+        it extracted names it and its directory stands under the network's
+        base path."""
+        base = str(self.cache_config.base_path)
+        return cid in extracted_image_trees(base) and os.path.isdir(os.path.join(base, cid))
 
     def __placement_trustedzone(self, image_metadata):
         """(kind, why) of a request whose trustedzone (its image metadata's

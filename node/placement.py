@@ -28,8 +28,15 @@ offer covering it (matching.covers without the template: the resources,
 the GFLOPS it asks and its ceiling, the enclave memory and the EPC); the
 image registry's record of its image tree (imageDetails) holding a
 certificate and naming metadata1 field 3 as its compose; no row bought (a
-session, or relaysPerHour above 0 in doTerms) and not reserved; then the
-placement's eth_call, which answers for the price and the escrow.
+session, or relaysPerHour above 0 in doTerms) and not reserved; its image:
+no request goes further before its compose and its image tree are held
+(Images), which a thread of their own fetches outside the task slot, one
+image at a time, while the passes go on, a reason to take no order
+standing or not; a compose outside the form, and a compose or tree whose
+content the node refuses or that passes its bound in bytes, make the
+request out for good; then the placement's eth_call, which answers for the
+price and the escrow. A request whose image is held is taken up before a
+newer one whose image is not.
 
 A refusal of the placement's eth_call is decided by the request's own
 status, read at the same block, and then by its text (refusal_kind): a
@@ -40,13 +47,15 @@ and "node above maxGflops" are out while the offer stands; every other text
 ("status must be available" of the node's own offer among them) and a
 refusal without one is not now."""
 import json
+import threading
+import time
 from collections import namedtuple
 
 import matching
 import node_record
-from constants import RPC_REPLICA_LAG_BLOCKS
+from constants import ORDER_FETCH_SECONDS, RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd, Refused
-from utils import block_ranges, request_cids, suite_of, write_beside
+from utils import ArchiveRefused, BoundReached, DeadlinePassed, block_ranges, request_cids, suite_of, write_beside
 
 # The states of a DO request (getDORequestStamp's status) and of an order
 # (_getOrder's status).
@@ -163,6 +172,144 @@ class PlacementFile:
                                             'out': {str(i): [at, why] for i, (at, why) in self.out.items()}}))
 
 
+# The states of an image (Images.state): its compose and its tree held, the
+# compose in the form; asked for, or being fetched; refused (a compose outside
+# the form, content the node refuses, a bound in bytes passed); and, kept
+# with the time from which it is asked for again, an image whose fetch ended
+# without it.
+HELD = 'held'
+WANTED = 'wanted'
+REFUSED = 'refused'
+AGAIN = 'again'
+# How long after a fetch of an image that ended without it (no answer, its
+# deadline) the image is fetched again, in seconds; a chosen value.
+IMAGE_AGAIN_SECONDS = 300
+
+
+class Images:
+    """The images of one network the node holds before it places: each a
+    request's compose (metadata1 field 3) and image tree (metadata1 field
+    1), fetched one image at a time on a thread of its own, the oldest asked
+    first, each fetch of an image within ORDER_FETCH_SECONDS, through what
+    the newest handle attached (attach). `clock` is time.monotonic in the
+    agent."""
+
+    def __init__(self, logger, clock=time.monotonic):
+        self.logger = logger
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.wanted = []
+        self.known = {}
+        self.thread = None
+        self.fetch_compose = self.read_compose = self.fetch_tree = self.tree_held = None
+
+    def attach(self, fetch_compose, read_compose, fetch_tree, tree_held):
+        """What a handle fetches and reads with: `fetch_compose(cid,
+        deadline)` and `fetch_tree(cid, deadline)` answer whether they
+        fetched it (utils.ArchiveRefused, utils.BoundReached and
+        utils.DeadlinePassed raised through); `read_compose(cid)` the
+        compose stored as `cid`, (compose_form.ComposeValues, None), (None,
+        why) for one outside the form, None where no stored file gives the
+        CID; `tree_held(cid)` whether the tree is held."""
+        with self.lock:
+            self.fetch_compose, self.read_compose = fetch_compose, read_compose
+            self.fetch_tree, self.tree_held = fetch_tree, tree_held
+
+    def state(self, tree, compose):
+        """(state, what) of the image (tree, compose): (HELD, the compose's
+        ComposeValues), (REFUSED, why), else (WANTED, None), the image asked
+        for where it is not: first, again IMAGE_AGAIN_SECONDS after a fetch
+        that ended without it, again where a tree held is no longer. An
+        image not known whose compose is stored and in the form and whose
+        tree is held is held at once."""
+        image = (tree, compose)
+        with self.lock:
+            known = self.known.get(image)
+            if known is not None and known[0] == HELD and not self.tree_held(tree):
+                del self.known[image]
+                known = None
+            if known is None:
+                read = self.read_compose(compose)
+                if read is not None and read[1] is None and self.tree_held(tree):
+                    known = self.known[image] = (HELD, read[0])
+            if known is not None and known[0] in (HELD, REFUSED):
+                return known
+            if known is None or (known[0] == AGAIN and self.clock() >= known[1]):
+                self.known[image] = (WANTED, None)
+                self.wanted.append(image)
+            if self.wanted and (self.thread is None or not self.thread.is_alive()):
+                self.thread = threading.Thread(target=self._work, name='images', daemon=True)
+                self.thread.start()
+            return WANTED, None
+
+    def _work(self):
+        """Fetches the images asked for, the oldest first, until none is."""
+        while True:
+            with self.lock:
+                if not self.wanted:
+                    self.thread = None
+                    return
+                image = self.wanted.pop(0)
+            found = self._fetch(*image)
+            with self.lock:
+                self.known[image] = found
+
+    def _fetch(self, tree, compose):
+        """The image's state after one fetch of it: the compose fetched where
+        no stored file gives its CID, read through the form, then the tree
+        fetched where it is not held."""
+        deadline = self.clock() + ORDER_FETCH_SECONDS
+        field = 'compose'
+        try:
+            read = self.read_compose(compose)
+            if read is None:
+                if not self.fetch_compose(compose, deadline):
+                    return self._again(tree, "its compose was not fetched")
+                read = self.read_compose(compose)
+                if read is None:
+                    return self._again(tree, "the stored compose does not give its CID")
+            values, why = read
+            if why is not None:
+                return self._refused(tree, why)
+            field = 'tree'
+            if not self.tree_held(tree) and not self.fetch_tree(tree, deadline):
+                return self._again(tree, "its image tree was not fetched")
+        except BoundReached as reached:
+            return self._refused(tree, str(reached))
+        except ArchiveRefused:
+            names = {'compose': "compose (metadata1 field 3)", 'tree': "image tree (metadata1 field 1)"}
+            return self._refused(tree, f"its {names[field]} names content the node refuses")
+        except DeadlinePassed as passed:
+            return self._again(tree, str(passed))
+        except Exception as e:
+            return self._again(tree, f"its fetch raised {e!r}")
+        self.logger.info(f"The image {tree} is held: the requests of it are placed")
+        return HELD, values
+
+    def _refused(self, tree, why):
+        self.logger.info(f"The image {tree} is refused: {why}")
+        return REFUSED, why
+
+    def _again(self, tree, why):
+        self.logger.info(f"The image {tree} is not held ({why}); it is fetched again in {IMAGE_AGAIN_SECONDS} s")
+        return AGAIN, self.clock() + IMAGE_AGAIN_SECONDS
+
+
+# The images of each network in the process (images_of).
+_images = {}
+_images_lock = threading.Lock()
+
+
+def images_of(network, logger):
+    """The Images of the network `network`, one in the process, made at its
+    first ask: the handles the network's daily restart builds anew share
+    it, and its thread with it."""
+    with _images_lock:
+        if network not in _images:
+            _images[network] = Images(logger)
+        return _images[network]
+
+
 class Placement:
     """The placement of the node `node` on one network: the reads of
     `client` (pox_client.PoxClient), the sends of `sender` (sends.Sender),
@@ -173,11 +320,11 @@ class Placement:
     `params(t)` the parameter set in force at time `t`
     (matching_node.MatchingNode.params), `trustedzone(metadata1)` why the
     node does not run the trustedzone a request names, (kind, why), None
-    where it runs it, and `registry` the image registry (a web3 contract
-    under image_registry.abi)."""
+    where it runs it, `registry` the image registry (a web3 contract under
+    image_registry.abi) and `images` the images the node holds (Images)."""
 
     def __init__(self, node, client, sender, pox_address, file, logger, max_age, logs_chunk, offer, params,
-                 trustedzone, registry):
+                 trustedzone, registry, images):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
@@ -190,6 +337,7 @@ class Placement:
         self.params = params
         self.trustedzone = trustedzone
         self.registry = registry
+        self.images = images
         self.facts = {}
         self.booked = {}
         self.uncovered = {}
@@ -211,8 +359,9 @@ class Placement:
         """One pass at the newest block at or past the node's last send to
         the PoX mined: the OrderRejected logs since the pass before, then
         the requests from the newest down to the age limit, each judged
-        (_judge) unless it is out or BOOKED; a request is judged up to the
-        placement's eth_call only where `placing` and the parameter set in
+        (_judge) unless it is out or BOOKED; a request whose image is held
+        is judged up to the placement's eth_call only where `placing` and
+        the parameter set in
         force at the block's time serves its requests without claims (a set
         with claims said). Returns the Pass, None where a read of the pass
         gave no answer or the node keeps no offer (said)."""
@@ -337,9 +486,10 @@ class Placement:
     def _judge(self, request_id, stamp, period, block, placing):
         """(kind, why) of an AVAILABLE, CANCELED or BOOKED request whose stamp
         at `block` is `stamp`, judged on the node's offer `period`
-        (offer_period): its status, its check (_check), and, where
-        `placing`, the placement's eth_call at `block`. A read that gives no
-        answer is not now."""
+        (offer_period): its status, its check (_check), its image (Images:
+        out for good where it is refused, not now while it is not held),
+        and, where `placing`, the placement's eth_call at `block`. A read
+        that gives no answer is not now."""
         status = int(stamp.status)
         if status == CANCELED:
             return OUT, "it is cancelled"
@@ -352,6 +502,12 @@ class Placement:
             return NOT_NOW, f"a read gave no answer ({e})"
         if found is not None:
             return found
+        cids, _ = request_cids(self.facts[request_id].strings)
+        state, what = self.images.state(cids.tree, cids.compose)
+        if state == REFUSED:
+            return OUT, what
+        if state != HELD:
+            return NOT_NOW, "its image is not held: it is fetched before the node places"
         if not placing:
             return NOT_NOW, "the node takes no order now"
         try:
