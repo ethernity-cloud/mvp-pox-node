@@ -7,7 +7,7 @@ a handle binds a PoX whose VERSION() answers "2.0" and the six contracts it
   names; any other answer is logged once, nothing is sent on the network and
   its PoX is read again every 10 minutes; the node bonds, offers, announces
   and places its own order, one at a time; the idle loop ticks matching; an
-  order's run sends nothing and logs each of its ends in one line; SIGHUP ends
+  order's run sends its start, and before it the node's closing; SIGHUP ends
   the agent; no network's thread waits for the task slot or another network's
   order: the daily restart starts each network again by itself
 the state in node/<network>/, orders/ with it, is removed when contract.txt

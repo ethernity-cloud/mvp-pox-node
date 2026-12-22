@@ -25,7 +25,7 @@ from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
 from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, wallet_covers, block_ranges, retry, pinned_within, order_placed_at, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, order_window, result_transaction, RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside, file_gives_cid
-from utils import container_look, trustedzone_refused
+from utils import container_look, trustedzone_refused, CollectionHold
 import scone_image
 import compose_form
 import pox20
@@ -1891,7 +1891,9 @@ class EtnyPoXNode:
         """Keep Kubo peered with the configured IPFS_SWARM peers and every
         active validator's IPFS node (Storage.sync_chain_peers) and re-announce
         the blocks pinned in the last hour, at most once per
-        IPFS_PEER_SYNC_SECONDS. The validators' multiaddrs come from the
+        IPFS_PEER_SYNC_SECONDS, and at most once per order_run.PEERS_SECONDS
+        while the placement holds the task slot (a placement or an order of
+        this network). The validators' multiaddrs come from the
         ValidatorIpfsEndpoints contract of this network; a network without one
         peers with the configured IPFS_SWARM peers only. A chain read that
         fails leaves the previous peer set in place.
@@ -1903,6 +1905,9 @@ class EtnyPoXNode:
             interval = int(getattr(config, 'ipfs_peer_sync_seconds', 300))
             if interval <= 0:
                 return
+            held = getattr(self, '_EtnyPoXNode__placement', None)
+            if held is not None and held.slot_taken:
+                interval = min(interval, order_run.PEERS_SECONDS)
             last = getattr(self, '_EtnyPoXNode__last_ipfs_peer_sync_at', 0) or 0
             if (time.time() - last) < interval:
                 return
@@ -2725,7 +2730,8 @@ class EtnyPoXNode:
                                                  order_id, order.do_req),
                             lambda name, bound: self.swift_stream_service.read_object(bucket_name, name, bound),
                             containers, self.__sender, self.__params_in_force(), logger,
-                            heartbeat=None if self.__matching is None else lambda: self.__matching_tick(in_order=True))
+                            heartbeat=None if self.__matching is None else lambda: self.__matching_tick(in_order=True),
+                            peers=self.__dial_validators)
         end = run.tick()
         while end is None:
             time.sleep(order_run.TICK_SECONDS)
@@ -4328,13 +4334,27 @@ class EtnyPoXNode:
         (__placement_trustedzone), the image registry, the network's images
         (placement.images_of), which fetch and read through this handle, the
         task slot of the network (try_acquire_task_slot, release_task_slot)
-        and the run of an approved order (__placement_run)."""
+        and the run of an approved order (__placement_run). From the slot's
+        taking for a placement to its release at the order's end, Kubo's
+        garbage collection of the process, every network's, is held off
+        (utils.CollectionHold)."""
         network = self.__network_config
         images = placement.images_of(self.__network, self.logger)
         images.attach(self.__placement_fetch_compose, self.__placement_compose, self.__placement_fetch_tree,
                       self.__placement_tree_held)
         name = self.__network
-        slot = SimpleNamespace(take=lambda: try_acquire_task_slot(name), free=lambda: release_task_slot(name))
+        hold = CollectionHold()
+
+        def take():
+            taken = try_acquire_task_slot(name)
+            if taken:
+                hold.take()
+            return taken
+
+        def free():
+            release_task_slot(name)
+            hold.give()
+        slot = SimpleNamespace(take=take, free=free)
         return placement.Placement(
             self.__address, self.__pox_client, self.__sender, self.__etny,
             placement.PlacementFile(self.cache_config.placement_filepath, network.contract_address), self.logger,

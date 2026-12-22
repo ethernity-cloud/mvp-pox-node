@@ -224,6 +224,32 @@ def hold_collection():
             _collection_holds[0] -= 1
 
 
+class CollectionHold:
+    """A hold of Kubo's garbage collection of this process, as
+    hold_collection's, that one owner takes (take) and gives back (give)
+    apart: the placement's from the task slot's taking to its release, for
+    every network of the process. A take while it holds, and a give while it
+    does not, change nothing."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.held = False
+
+    def take(self):
+        with self.lock:
+            if not self.held:
+                with _collection_holds_lock:
+                    _collection_holds[0] += 1
+                self.held = True
+
+    def give(self):
+        with self.lock:
+            if self.held:
+                with _collection_holds_lock:
+                    _collection_holds[0] -= 1
+                self.held = False
+
+
 def collection_held():
     """Whether a hold_collection of this process holds collections off."""
     with _collection_holds_lock:

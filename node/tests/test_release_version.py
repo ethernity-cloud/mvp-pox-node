@@ -41,8 +41,8 @@ def test_the_400_entry_names_the_networks_the_binding_the_idle_loop_the_run_the_
                  "another word is passed over with one line", 'a handle binds a PoX whose VERSION() answers "2.0"',
                  "its PoX is read again every 10 minutes",
                  "the node bonds, offers, announces and places its own order, one at a time",
-                 "the idle loop ticks matching", "an order's run sends nothing and logs each of its ends "
-                 "in one line", "SIGHUP ends the agent", "waits for the task slot or another network's order",
+                 "the idle loop ticks matching", "an order's run sends its start, and before it the node's closing",
+                 "SIGHUP ends the agent", "waits for the task slot or another network's order",
                  "the daily restart starts each network again by itself",
                  "the state in node/<network>/, orders/ with it, is removed when contract.txt names another PoX",
                  "the pin cache and the records of the enclave images stay", "HEARTBEAT_CONTRACT_ADDRESS",

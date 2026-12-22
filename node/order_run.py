@@ -11,7 +11,8 @@ next tick. The store's objects every tick; the start object
 (start_object), and the start sent through the wallet's queue
 (sends.Sender) once it is read, held by the order's gas wait alone
 (gas_ledger.gas_wait_active); the order's status, orderTerminatedAt and
-sessionOf every READ_SECONDS; the heartbeat every BEAT_SECONDS. Once the
+sessionOf every READ_SECONDS; the heartbeat every BEAT_SECONDS; the
+validators' IPFS nodes every PEERS_SECONDS. Once the
 start object is read, these ends alone leave the run: transaction.call in
 the bucket, the end of the wait for it, and the order CLOSED or CANCELED on
 the chain. Before it, the trustedzone's container is looked at every
@@ -38,6 +39,7 @@ TICK_SECONDS = 5
 CONTAINER_SECONDS = 10
 READ_SECONDS = 60
 BEAT_SECONDS = 60
+PEERS_SECONDS = 60
 # The objects the run reads and the most bytes it reads of each
 # (agent-objects.json bounds: session.wallet.proof 1,024, transaction.call
 # 256): an object above its bound is one not there.
@@ -184,13 +186,14 @@ class Run:
     the registry's next member, whether it was) and names_cas (whether the
     order's compose names a CAS); `sender` the wallet's queue
     (sends.Sender); `params(t)` the parameter set in force at time `t`;
-    `heartbeat()` the heartbeat's tick; `clock` time.monotonic in the agent.
+    `heartbeat()` the heartbeat's tick; `peers()` the look at the
+    validators' IPFS nodes; `clock` time.monotonic in the agent.
     `state` is the run's data: the order, its bucket, the start object read,
     the restarts for the next member, the node's own closing asked (its
     result) and the end."""
 
     def __init__(self, order_id, bucket, deadline, wait_end, chain, store, containers, sender, params, logger,
-                 heartbeat=None, clock=time.monotonic, state=None):
+                 heartbeat=None, peers=None, clock=time.monotonic, state=None):
         self.chain = chain
         self.store = store
         self.containers = containers
@@ -198,6 +201,8 @@ class Run:
         self.params = params
         self.logger = logger
         self.heartbeat = heartbeat
+        self.peers = peers
+        self.peers_at = None
         self.clock = clock
         self.deadline = deadline
         self.wait_end = wait_end
@@ -243,6 +248,10 @@ class Run:
         if self.end is None and self.heartbeat is not None and now - self.beat_at >= BEAT_SECONDS:
             self.beat_at = now
             self.heartbeat()
+        if self.end is None and self.peers is not None and (self.peers_at is None
+                                                             or now - self.peers_at >= PEERS_SECONDS):
+            self.peers_at = now
+            self.peers()
         if self.end is None and now >= self.wait_end:
             if self.state['start'] is None and self.state['closing'] is None:
                 self.close(f"Order {self.order_id}: Task execution failed, no start object was read by the end of "
