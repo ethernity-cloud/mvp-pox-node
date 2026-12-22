@@ -13,14 +13,29 @@ not found", and a query of logs past it answers none or, with
 `log_lag` blocks further behind, as a replica answering them apart from the
 calls; with `silent` every request ends in a time-out and nothing is
 answered; a query of logs over more than `log_range` blocks is refused.
-Every request is recorded in `requests` as (method, params)."""
+Every request is recorded in `requests` as (method, params).
+
+The wallets' side, as OpenEthereum answers it: a signed transaction handed
+with eth_sendRawTransaction enters the pool under its sender and nonce,
+and bytes of a higher price replace the pool's at that nonce; `mine` makes
+blocks, each taking from the pool every sender's transactions from its
+count on, in order of nonce, with the status `outcome(transaction)` gives
+(1 unless a test sets it); a wallet's count at a block is the number of its
+transactions mined at or below it; a receipt is answered once its block is
+at or below the RPC's head. `estimates` of a contract answer
+eth_estimateGas by the function's name: a figure, Revert, CustomError or a
+callable of the arguments giving one."""
 import json
 from pathlib import Path
 
 import requests
 from eth_abi import decode, encode
+from eth_account import Account
+from eth_account._utils.legacy_transactions import Transaction
+from eth_account.typed_transactions import TypedTransaction
 from eth_utils import keccak
 from eth_utils.abi import collapse_if_tuple
+from hexbytes import HexBytes
 from web3 import Web3
 from web3.providers.base import BaseProvider
 
@@ -81,6 +96,7 @@ class Contract:
         self.address = Web3.to_checksum_address(address)
         self.abi = abi
         self.answers = {}
+        self.estimates = {}
         self.functions = {keccak(text=signature(e))[:4]: e for e in abi if e.get("type") == "function"}
         self.errors = {e["name"]: e for e in abi if e.get("type") == "error"}
         self.events = {e["name"]: e for e in abi if e.get("type") == "event"}
@@ -106,6 +122,12 @@ class Chain(BaseProvider):
         self.log_range = None
         self.logs_past_head = "none"
         self.requests = []
+        self.pool = {}
+        self.mined = []
+        self.receipts = {}
+        self.handed = []
+        self.outcome = lambda transaction: 1
+        self.refuse_sends = None
 
     # ------------------------------------------------------- what a test sets
 
@@ -143,6 +165,50 @@ class Chain(BaseProvider):
     def time_of(self, number):
         return self.times.get(number, self.start_time + number * self.block_seconds)
 
+    def count(self, address, block=None):
+        """The count of `address` at `block` (the chain's head when None)."""
+        block = self.head if block is None else block
+        return sum(1 for t in self.mined if t["from"] == address.lower() and t["block"] <= block)
+
+    def mine(self, blocks=1, take=True, gas_used=None):
+        """`blocks` new blocks; where `take`, each takes the pool's
+        transactions every sender can run from its count on; `gas_used`
+        sets each new block's gasUsed."""
+        for _ in range(blocks):
+            self.head += 1
+            if gas_used is not None:
+                self.header_fields[self.head] = dict(self.header_fields.get(self.head, {}), gasUsed=hex(gas_used))
+            if not take:
+                continue
+            while True:
+                runnable = [t for (sender, nonce), t in self.pool.items() if nonce == self.count(sender)]
+                if not runnable:
+                    break
+                for transaction in runnable:
+                    self._include(transaction, self.outcome(transaction))
+
+    def outside(self, address):
+        """A transaction of `address` at its count, sent from elsewhere and
+        mined in a new block."""
+        self.head += 1
+        nonce = self.count(address)
+        self.pool.pop((address.lower(), nonce), None)
+        self._include({"hash": "0x" + keccak(text=f"outside {address} {nonce}").hex(), "from": address.lower(),
+                       "nonce": nonce, "to": None, "name": None, "data": "0x", "gas": 21000, "price": 0}, 1)
+
+    def unmine(self, tx_hash):
+        """Takes the mined transaction `tx_hash` and its receipt out of the
+        chain (and of the pool)."""
+        transaction = next(t for t in self.mined if t["hash"] == tx_hash)
+        self.mined.remove(transaction)
+        del self.receipts[tx_hash]
+
+    def _include(self, transaction, status):
+        transaction = dict(transaction, block=self.head, status=status)
+        self.pool.pop((transaction["from"], transaction["nonce"]), None)
+        self.mined.append(transaction)
+        self.receipts[transaction["hash"]] = transaction
+
     @property
     def rpc_head(self):
         return self.head - self.lag
@@ -168,6 +234,17 @@ class Chain(BaseProvider):
             return self._call(params[0], self._block(params[1] if len(params) > 1 else "latest"))
         if method == "eth_getLogs":
             return self._get_logs(params[0])
+        if method == "eth_getTransactionCount":
+            number = self._block(params[1] if len(params) > 1 else "latest")
+            if number > self.rpc_head:
+                return self._error(-32000, "header not found")
+            return self._result(hex(self.count(params[0], number)))
+        if method == "eth_getTransactionReceipt":
+            return self._result(self._receipt(params[0]))
+        if method == "eth_sendRawTransaction":
+            return self._send(params[0])
+        if method == "eth_estimateGas":
+            return self._estimate(params[0])
         raise AssertionError(f"the stand-in answers no {method}")
 
     def is_connected(self, show_traceback=False):
@@ -256,3 +333,56 @@ class Chain(BaseProvider):
                           "transactionHash": "0x" + keccak(log["logIndex"].to_bytes(32, "big")).hex(),
                           "transactionIndex": "0x0", "logIndex": hex(log["logIndex"]), "removed": False})
         return self._result(found)
+
+    def _receipt(self, tx_hash):
+        transaction = self.receipts.get(str(tx_hash).lower())
+        if transaction is None or transaction["block"] > self.rpc_head:
+            return None
+        return {"transactionHash": transaction["hash"], "transactionIndex": "0x0",
+                "blockHash": "0x" + keccak(transaction["block"].to_bytes(32, "big")).hex(),
+                "blockNumber": hex(transaction["block"]), "from": transaction["from"], "to": transaction["to"],
+                "cumulativeGasUsed": hex(transaction["gas"]), "gasUsed": hex(transaction["gas"]),
+                "effectiveGasPrice": hex(transaction["price"]), "contractAddress": None, "logs": [],
+                "logsBloom": "0x" + "00" * 256, "status": hex(transaction["status"]), "type": "0x0"}
+
+    def _send(self, raw_text):
+        raw = bytes.fromhex(raw_text[2:])
+        sender = Account.recover_transaction(raw).lower()
+        fields = (TypedTransaction.from_bytes(HexBytes(raw)) if raw[0] == 2 else Transaction.from_bytes(raw)).as_dict()
+        tx_hash = "0x" + keccak(raw).hex()
+        to = fields.get("to")
+        to = Web3.to_checksum_address(to) if to else None
+        contract = self.contracts.get(str(to).lower())
+        data = bytes(fields.get("data") or b"")
+        entry = contract.functions.get(data[:4]) if contract is not None else None
+        transaction = {"hash": tx_hash, "from": sender, "nonce": int(fields["nonce"]), "to": to,
+                       "name": entry["name"] if entry else None, "data": "0x" + data.hex(), "gas": int(fields["gas"]),
+                       "price": int(fields.get("maxFeePerGas", fields.get("gasPrice", 0)))}
+        self.handed.append(transaction)
+        if self.refuse_sends is not None:
+            return self._error(-32010, self.refuse_sends)
+        if tx_hash in self.receipts or transaction["nonce"] < self.count(sender):
+            return self._error(-32010, "Transaction nonce is too low. Try incrementing the nonce.")
+        held = self.pool.get((sender, transaction["nonce"]))
+        if held is not None and held["hash"] == tx_hash:
+            return self._error(-32010, "Transaction with the same hash was already imported.")
+        if held is not None and held["price"] >= transaction["price"]:
+            return self._error(-32010, f"Transaction gas price {transaction['price']}wei is too low. There is "
+                                       f"another transaction with same nonce in the queue. Try increasing the gas "
+                                       f"price or incrementing the nonce.")
+        self.pool[(sender, transaction["nonce"])] = transaction
+        return self._result(tx_hash)
+
+    def _estimate(self, transaction):
+        contract = self.contracts.get(str(transaction.get("to", "")).lower())
+        data = bytes.fromhex(transaction["data"][2:])
+        entry = contract.functions.get(data[:4]) if contract is not None else None
+        answer = contract.estimates.get(entry["name"], 50_000) if entry is not None else 21_000
+        if callable(answer):
+            answer = answer(decode([collapse_if_tuple(i) for i in entry["inputs"]], data[4:]))
+        if isinstance(answer, Revert):
+            if answer.reason is None:
+                return self._error(3, "execution reverted", "0x")
+            return self._error(3, f"execution reverted: {answer.reason}",
+                               "0x08c379a0" + encode(["string"], [answer.reason]).hex())
+        return self._result(hex(int(answer)))

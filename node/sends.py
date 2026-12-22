@@ -1,0 +1,453 @@
+"""The sends of one wallet on one chain: Sends, one queue a chain and wallet
+in the process (queue_of), which every handle of the chain's networks
+shares and which outlives them. Every transaction the agent sends goes
+through it.
+
+A caller asks for a send by a key of its own (want: `beat:<slot>`,
+`row:<order>:<position>`), with the bound contract call, its kind and a
+test that reads at a block whether the chain holds what the send carries.
+It is answered at once with the send's Status and looks again at its next
+tick; a key that is waiting or out is never sent twice. The queue alone
+reads the wallet's count, picks the nonce, signs, hands the bytes to the
+RPC, hands them again and settles them (step, which the queue's thread
+runs every PASS_SECONDS while a send is held)."""
+import threading
+import time
+from collections import OrderedDict, namedtuple
+
+from web3 import Web3, exceptions
+
+from constants import RPC_REPLICA_LAG_BLOCKS
+from utils import revert_reason, transaction_known, transaction_refused
+
+# The states of a send. WAITING: asked for, not yet signed. OUT: signed
+# and handed, its outcome not known. MINED: its receipt read with status 1,
+# or the wallet's count read past its nonce while its test held; it stays
+# until the head is RPC_REPLICA_LAG_BLOCKS past its block. The ends:
+# REVERTED, its receipt read with status 0; REFUSED, the contract refused it
+# at its estimate and nothing was sent; LOST, another transaction of the
+# wallet took its nonce and what it carries is not on chain.
+WAITING = 'waiting'
+OUT = 'out'
+MINED = 'mined'
+REVERTED = 'reverted'
+REFUSED = 'refused'
+LOST = 'lost'
+HELD = (WAITING, OUT, MINED)
+ENDS = (REVERTED, REFUSED, LOST)
+# How often the bytes of a send whose nonce the wallet's count has not
+# passed are handed to the RPC again, and how often at most a held send is
+# logged between its first line and its end, in seconds.
+HAND_AGAIN_SECONDS = 30
+LOG_SECONDS = 60
+# The pause between two passes of the queue's thread, in seconds.
+PASS_SECONDS = 2
+# How long an ended send is kept for its caller's look, in seconds.
+ENDED_KEEP_SECONDS = 3600
+# The headers a queue keeps, the newest kept.
+HEADERS_KEPT = 64
+
+# What a caller is answered: the send's state, its nonce and the hash of
+# its newest bytes once signed, the block it was mined in, its receipt
+# (None where it was found mined by the wallet's count and its test), and
+# the contract's reason of a refusal.
+Status = namedtuple('Status', 'state nonce tx_hash block receipt reason')
+
+
+class _Send:
+    """One send of the queue: what its caller gave and what the queue holds
+    of it. `versions` are its signed bytes at its nonce, (raw, hash), the
+    newest last."""
+
+    def __init__(self, key, kind, call, test, network, fees, seq, now):
+        self.key = key
+        self.kind = kind
+        self.call = call
+        self.test = test
+        self.network = network
+        self.fees = fees
+        self.seq = seq
+        self.state = WAITING
+        self.nonce = None
+        self.versions = []
+        self.gas = None
+        self.to = getattr(call, 'address', None)
+        self.block = None
+        self.receipt = None
+        self.reason = None
+        self.note = None
+        self.wanted_at = now
+        self.handed_at = now
+        self.logged_at = now
+        self.ended_at = None
+
+    def status(self):
+        return Status(self.state, self.nonce, self.versions[-1][1] if self.versions else None, self.block,
+                      self.receipt, self.reason)
+
+    def label(self):
+        return f"send {self.key} ({self.kind})"
+
+
+class Sends:
+    """The queue of the wallet `address` on chain `chain_id`. The handles
+    of the chain's networks attach their web3, their account and their
+    network (attach); the newest attached is the one the queue reads, signs
+    and sends with. `clock` is time.monotonic in the agent."""
+
+    def __init__(self, chain_id, address, logger, clock=time.monotonic):
+        self.chain_id = int(chain_id)
+        self.address = address
+        self.logger = logger
+        self.clock = clock
+        self.lock = threading.Lock()
+        self.stepping = threading.Lock()
+        self.sends = OrderedDict()
+        self.floor = 0
+        self.seq = 0
+        self.w3 = None
+        self.account = None
+        self.network = None
+        self.on_mined = None
+        self.headers = OrderedDict()
+        self.thread = None
+
+    # ------------------------------------------------------------ callers
+
+    def attach(self, w3, account, network, on_mined=None):
+        """The web3, the account and the network (config.NetworkConfig) of a
+        handle of the chain; `on_mined(kind, receipt)` is called for each
+        send mined with a receipt."""
+        with self.lock:
+            self.w3, self.account, self.network, self.on_mined = w3, account, network, on_mined
+
+    def want(self, key, call, kind, test, network=None, fees=None):
+        """The Status of the send `key`: of the one the queue holds under it
+        while it is waiting, out or mined, which is never sent twice; else a
+        new send of the bound call `call`, WAITING. `test(block)` answers
+        whether the chain holds at `block` what the send carries (True,
+        False, None for not known). `network` is the caller's
+        config.NetworkConfig, whose price the send takes, and `fees` the
+        fee fields of an order's send (gas_ledger.capped_fee_fields), which
+        take the place of that price."""
+        now = self.clock()
+        with self.lock:
+            self._forget_ended(now)
+            send = self.sends.get(key)
+            if send is not None and send.state in HELD:
+                return send.status()
+            self.seq += 1
+            send = _Send(key, kind, call, test, network, fees, self.seq, now)
+            self.sends.pop(key, None)
+            self.sends[key] = send
+            return send.status()
+
+    def status(self, key):
+        """The Status of the send `key`, None where the queue holds none."""
+        with self.lock:
+            send = self.sends.get(key)
+            return None if send is None else send.status()
+
+    def start(self):
+        """Starts the queue's thread, which runs step every PASS_SECONDS."""
+        if self.thread is not None:
+            return
+        self.thread = threading.Thread(target=self._run, name=f"sends-{self.chain_id}", daemon=True)
+        self.thread.start()
+
+    # --------------------------------------------------------------- a pass
+
+    def step(self):
+        """One pass: nothing while no send is held or no handle is attached.
+        Else the head and the wallet's count at it are read; each send out
+        or mined is settled (_settle), and the waiting sends are handed
+        (_hand_waiting). A read that fails decides nothing; it is named in
+        the sends' next minute lines."""
+        with self.stepping:
+            with self.lock:
+                held = [send for send in self.sends.values() if send.state in HELD]
+            if not held or self.w3 is None:
+                return
+            try:
+                head = int(self._ask(lambda: self.w3.eth.block_number))
+            except Exception as e:
+                self._note(held, f"the head was not read ({e})")
+                self._log_held(held)
+                return
+            try:
+                count = int(self._ask(lambda: self.w3.eth.get_transaction_count(self.address, head)))
+            except Exception as e:
+                count = None
+                self._note(held, f"the wallet's count was not read ({e})")
+            for send in held:
+                if send.state in (OUT, MINED):
+                    self._settle(send, head, count)
+            if count is not None:
+                self._hand_waiting(head, count)
+            self._log_held(held)
+
+    def _settle(self, send, head, count):
+        """Settles a send out or mined at `head`, where the wallet's count is
+        `count` (None: not read). A mined send leaves once the head is
+        RPC_REPLICA_LAG_BLOCKS past its block; until then its receipt is
+        read again, and one whose receipt is gone is OUT again and handed at
+        once. A send out: the receipt of any of its bytes decides first,
+        status 1 MINED, else REVERTED. Without one, a count not above its
+        nonce keeps it out, its newest bytes handed again every
+        HAND_AGAIN_SECONDS; a count above its nonce gives what its test
+        answers at `head`: True MINED, False LOST, None kept. A read that
+        raises decides nothing."""
+        try:
+            if send.state == MINED:
+                if head >= send.block + RPC_REPLICA_LAG_BLOCKS:
+                    with self.lock:
+                        if self.sends.get(send.key) is send:
+                            del self.sends[send.key]
+                    return
+                if send.receipt is None:
+                    return
+                if self._receipt(send.receipt['transactionHash']) is None:
+                    send.state, send.block, send.receipt = OUT, None, None
+                    self.logger.warning(f"{send.label()}: the receipt of transaction {send.versions[-1][1]} "
+                                        f"(nonce {send.nonce}) is gone before block "
+                                        f"{head + RPC_REPLICA_LAG_BLOCKS}; handed again")
+                    self._hand(send)
+                return
+            for _, tx_hash in reversed(send.versions):
+                receipt = self._receipt(tx_hash)
+                if receipt is not None:
+                    if int(receipt['status']) == 1:
+                        self._mined(send, int(receipt['blockNumber']), receipt)
+                    else:
+                        send.receipt, send.block = receipt, int(receipt['blockNumber'])
+                        self._end(send, REVERTED, f"reverted in block {send.block}, transaction {tx_hash}")
+                    return
+            if count is None:
+                return
+            if count <= send.nonce:
+                if self.clock() - send.handed_at >= HAND_AGAIN_SECONDS:
+                    self._hand(send)
+                return
+            holds = send.test(head) if send.test is not None else None
+            if holds is True:
+                self._mined(send, head, None)
+            elif holds is False:
+                self._end(send, LOST, f"the wallet's count passed its nonce {send.nonce} at block {head} and what "
+                                      f"it carries is not on chain")
+        except Exception as e:
+            send.note = f"a read failed ({e})"
+
+    def _hand_waiting(self, head, count):
+        """Hands the waiting sends in the order they were asked for. Each is
+        priced (_price; one whose price stands above the ceiling waits) and
+        estimated: a refusal is its end, REFUSED, where no send is out, and
+        it waits where one is; an estimate that gives no answer ends the
+        pass's hands. Its gas limit is its estimate and a quarter, its nonce
+        the higher of the wallet's count and the last one signed plus one."""
+        with self.lock:
+            waiting = sorted((s for s in self.sends.values() if s.state == WAITING), key=lambda s: s.seq)
+        for send in waiting:
+            try:
+                fields = self._price(send, head)
+            except Exception as e:
+                send.note = f"the header of block {head} was not read ({e})"
+                return
+            if fields is None:
+                continue
+            try:
+                estimate = int(self._ask(lambda: send.call.estimate_gas({'from': self.address})))
+            except exceptions.ContractLogicError as e:
+                if self._out():
+                    send.note = f"its estimate is refused behind a send still out ({revert_reason(e)})"
+                    continue
+                send.reason = revert_reason(e)
+                self._end(send, REFUSED, f"refused at its estimate ({send.reason}); nothing is sent")
+                continue
+            except Exception as e:
+                send.note = f"its estimate was not read ({e})"
+                return
+            send.gas = estimate + estimate // 4
+            nonce = max(int(count), self.floor)
+            try:
+                raw, tx_hash = self._sign(send, nonce, fields)
+            except Exception as e:
+                send.note = f"it was not signed ({e})"
+                return
+            send.nonce = nonce
+            send.versions.append((raw, tx_hash))
+            send.state = OUT
+            self.floor = nonce + 1
+            send.logged_at = self.clock()
+            self.logger.info(f"{send.label()}: transaction {tx_hash}, nonce {nonce}, gas {send.gas}, "
+                             f"{_price_text(fields)}")
+            self._hand(send)
+
+    # --------------------------------------------------------------- inside
+
+    def _run(self):
+        while True:
+            try:
+                self.step()
+            except Exception as e:
+                self.logger.warning(f"The sends of chain {self.chain_id}: a pass failed ({e}); the next pass "
+                                    f"in {PASS_SECONDS} s")
+            time.sleep(PASS_SECONDS)
+
+    def _ask(self, read):
+        delay = getattr(self.network, 'rpc_delay', 0) or 0
+        if delay > 0:
+            time.sleep(delay / 1000)
+        return read()
+
+    def _out(self):
+        with self.lock:
+            return any(send.state == OUT for send in self.sends.values())
+
+    def _receipt(self, tx_hash):
+        """The receipt of `tx_hash`, None where the RPC holds none."""
+        try:
+            return self._ask(lambda: self.w3.eth.get_transaction_receipt(tx_hash))
+        except (exceptions.TransactionNotFound, exceptions.TransactionIndexingInProgress):
+            return None
+
+    def header(self, number):
+        """(gasUsed, gasLimit, baseFeePerGas or None) of block `number`,
+        kept once read."""
+        number = int(number)
+        if number not in self.headers:
+            block = self._ask(lambda: self.w3.eth.get_block(number))
+            self.headers[number] = (int(block['gasUsed']), int(block['gasLimit']),
+                                    None if block.get('baseFeePerGas') is None else int(block['baseFeePerGas']))
+            while len(self.headers) > HEADERS_KEPT:
+                self.headers.popitem(last=False)
+        return self.headers[number]
+
+    def _price(self, send, head):
+        """The fee fields of `send`: its own (an order's), else its
+        network's (network_price at the base fee of `head`); None, noted,
+        where that price stands above the network's ceiling."""
+        if send.fees is not None:
+            return _typed(dict(send.fees))
+        network = send.network or self.network
+        base_fee = self.header(head)[2] if network.eip1559 else None
+        fields = network_price(network, base_fee)
+        if fields is None:
+            send.note = f"the base fee of block {head} sets a price above the ceiling; the send waits"
+        return fields
+
+    def _sign(self, send, nonce, fields):
+        transaction = dict(fields, **{'from': self.address, 'nonce': int(nonce), 'chainId': self.chain_id,
+                                      'gas': int(send.gas)})
+        built = send.call.build_transaction(transaction)
+        raw = bytes(self.w3.eth.account.sign_transaction(built, private_key=self.account.key).raw_transaction)
+        return raw, self.w3.to_hex(self.w3.keccak(raw))
+
+    def _hand(self, send):
+        """Hands the newest bytes of `send` to the RPC. A pool that holds
+        them already is no error; any other answer is noted and decides
+        nothing: the bytes are handed again."""
+        send.handed_at = self.clock()
+        raw, tx_hash = send.versions[-1]
+        try:
+            self._ask(lambda: self.w3.eth.send_raw_transaction(raw))
+        except Exception as e:
+            if transaction_known(e):
+                return
+            send.note = (f"the RPC did not take transaction {tx_hash} ({e})" if transaction_refused(e)
+                         else f"the hand of transaction {tx_hash} gave no answer ({e})")
+
+    def _mined(self, send, block, receipt):
+        send.state, send.block, send.receipt, send.note = MINED, int(block), receipt, None
+        tx_hash = receipt['transactionHash'] if receipt is not None else send.versions[-1][1]
+        if not isinstance(tx_hash, str):
+            tx_hash = self.w3.to_hex(tx_hash)
+        where = (f"in block {block}" if receipt is not None
+                 else f"by block {block} (no receipt read: the wallet's count passed its nonce and what it carries "
+                      f"is on chain)")
+        self.logger.info(f"{send.label()}: transaction {tx_hash} (nonce {send.nonce}) mined {where}")
+        if receipt is not None and self.on_mined is not None:
+            try:
+                self.on_mined(send.kind, receipt)
+            except Exception as e:
+                self.logger.debug(f"{send.label()}: its receipt was not recorded ({e})")
+
+    def _end(self, send, state, text):
+        send.state, send.ended_at = state, self.clock()
+        line = f"{send.label()}: {text}"
+        if state == REVERTED:
+            self.logger.error(line)
+        else:
+            self.logger.warning(line)
+
+    def _forget_ended(self, now):
+        for key in [k for k, s in self.sends.items()
+                    if s.state in ENDS and now - s.ended_at >= ENDED_KEEP_SECONDS]:
+            del self.sends[key]
+
+    @staticmethod
+    def _note(sends, text):
+        for send in sends:
+            send.note = text
+
+    def _log_held(self, sends):
+        """One line a minute at most for each send still held: its state,
+        how long since it was asked for and what was noted at the pass."""
+        now = self.clock()
+        for send in sends:
+            if send.state not in (WAITING, OUT) or now - send.logged_at < LOG_SECONDS:
+                continue
+            send.logged_at = now
+            where = (f"out, transaction {send.versions[-1][1]} (nonce {send.nonce})" if send.state == OUT
+                     else "waiting")
+            note = f"; {send.note}" if send.note else ""
+            self.logger.info(f"{send.label()}: {where}, {int(now - send.wanted_at)} s since it was asked for{note}")
+
+
+def network_price(network, base_fee):
+    """The fee fields of a send at the price of `network`
+    (config.NetworkConfig): on an EIP-1559 network maxFeePerGas the base
+    fee `base_fee` and a tenth plus the network's priority fee, which is
+    maxPriorityFeePerGas, None where that stands above the network's
+    max_fee_per_gas; else gasPrice the network's gas_price."""
+    measure = network.gas_price_measure
+    if network.eip1559:
+        priority = _wei(network.max_priority_fee_per_gas, measure)
+        max_fee = int(base_fee * 1.1) + priority
+        if max_fee > _wei(network.max_fee_per_gas, measure):
+            return None
+        return {'type': '0x2', 'maxFeePerGas': max_fee, 'maxPriorityFeePerGas': priority}
+    return {'gasPrice': _wei(network.gas_price, measure)}
+
+
+def _wei(value, measure):
+    return int(Web3.to_wei(value, measure))
+
+
+def _typed(fields):
+    """`fields` with the type of an EIP-1559 transaction as the hex string
+    "0x2": build_transaction passes the field to eth_estimateGas as given,
+    and Tenderly's Sepolia gateway answers a numeric 2 with -32602
+    "invalid params"; eth_account signs either form."""
+    if 'maxFeePerGas' in fields:
+        fields['type'] = '0x2'
+    return fields
+
+
+def _price_text(fields):
+    if 'gasPrice' in fields:
+        return f"gas price {fields['gasPrice']} wei"
+    return f"max fee {fields['maxFeePerGas']} wei, priority fee {fields['maxPriorityFeePerGas']} wei"
+
+
+_queues = {}
+_queues_lock = threading.Lock()
+
+
+def queue_of(chain_id, address, logger):
+    """The queue of the wallet `address` on chain `chain_id`, one in the
+    process, made at its first ask."""
+    key = (int(chain_id), str(address).lower())
+    with _queues_lock:
+        if key not in _queues:
+            _queues[key] = Sends(chain_id, address, logger)
+        return _queues[key]
