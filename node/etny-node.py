@@ -40,6 +40,9 @@ import replay
 import matching_node
 import matching_rules
 import offer_shape
+import node_record
+import record_request
+import record_step
 from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN
 from models import *
 from error_messages import errorMessages
@@ -809,6 +812,10 @@ class EtnyPoXNode:
         # The bench record of this network's memory probe, kept across
         # process starts (bench_record.BenchStore).
         self.__bench_store = bench_record.BenchStore(self.cache_config.bench_filepath)
+        # The node's record on the network's PoX (record_step.RecordStep),
+        # asked for in the idle loop (__record_tick); none on a
+        # replication-only handle.
+        self.__record_step = None if self.__replication_only else self.__bind_record()
         # The probe runs that admitted no record in a row and when the next
         # may run (time.monotonic), on the integration test's backoff
         # (__run_probe_if_due; OD22 A).
@@ -4272,9 +4279,72 @@ class EtnyPoXNode:
         except Exception as e:
             self.logger.warning(f"Matching: the tick failed ({e}); next tick")
 
+    def __bind_record(self):
+        """The record step of the network's PoX (record_step.RecordStep):
+        the PoX's reads (pox_client.PoxClient), the members of the approvals
+        contract the PoX names (record_request.Members, under
+        node/approvals.abi), the handle's sends, the wallet's key and
+        record.json in the network's folder."""
+        with open(config.approvals_abi_filepath) as f:
+            approvals = pox20.bind(self.__w3, self.__approvals_address, f.read())
+        return record_step.RecordStep(
+            self.__address, self.__etny, self.__network_config.chain_id, self.__approvals_address, self.__pox_client,
+            record_request.Members(self.__w3, approvals), self.__sender, bytes(self.__acct.key),
+            record_step.RecordFile(self.cache_config.record_filepath, self.__network_config.contract_address),
+            self.__record_held, self.__measure_again, self.logger)
+
+    def __record_held(self):
+        """What the node holds for its record (record_step.Held): the
+        trustedzones it runs, its Kubo peer id (None where Kubo does not
+        answer), its geography, its readings (its cores; the memory and
+        storage of __offer_figures; its bandwidth; the operator's
+        ENCLAVE_MEMORY_GIB and EPC_MIB; for -unsafe trustedzones alone the
+        EPC claim of epc_claim.read_claim), its trustedzone record and its
+        bench record."""
+        names = self.__runnable_trustedzones()
+        try:
+            peer_id = self.storage.peer_id()
+        except Exception as e:
+            self.logger.debug(f"The record: Kubo gave no peer id ({e})")
+            peer_id = None
+        shape = self.__offer_figures()
+        claim = epc_claim.read_claim(self.__network_config.epc_mib)[0] if node_record.unsafe_only(names) else None
+        readings = node_record.Readings(int(HardwareInfoProvider.get_number_of_cpus()), shape.memory_gib,
+                                        shape.storage_gib, int(self.__bandwidth or 0),
+                                        self.__network_config.enclave_memory_gib, self.__network_config.epc_mib, claim)
+        return record_step.Held(names, peer_id, self.__node_geo, readings, self.__advertised_record(),
+                                self.__bench_store.record(time.time()))
+
+    def __measure_again(self, kind, image):
+        """Measures again the proof the record step names: the bench record
+        ('bench'), dropped so that the memory probe runs again, or the
+        trustedzone record of `image` ('trustedzone'), dropped with its test
+        marked to run again (capability.RecordStore.drop_for_retest) at once."""
+        if kind == 'bench':
+            self.__bench_store.drop()
+            self.__probe_retry = (0, 0.0)
+            self.logger.info("The bench record is dropped: the memory probe runs again")
+            return
+        if image is None:
+            return
+        self.__record_store.drop_for_retest(image)
+        with integration_test_lock:
+            integration_test_remeasure.add(image)
+            integration_test_retry[image] = (0, 0.0)
+        self.logger.info(f"The capability record of {image} is dropped: its integration test runs again")
+
+    def __record_tick(self):
+        """The tick of the node's record (record_step.RecordStep.tick); a tick
+        that raises is logged and the next runs again."""
+        try:
+            self.__record_step.tick()
+        except Exception as e:
+            self.logger.warning(f"The record step failed ({e}); next tick")
+
     def resume_processing(self):
         """The handle's idle loop, a pass every block time until the
-        network's stop (stop_of): the tick of matching (__matching_tick),
+        network's stop (stop_of): the tick of the node's record
+        (__record_tick), the tick of matching (__matching_tick),
         the IPFS cleanup and peering, the storage's connection state and,
         while no task runs, the start's integration tests where the slot
         held them back (__run_start_integration_tests), else those that are
@@ -4292,6 +4362,8 @@ class EtnyPoXNode:
                 continue
 
             try:
+                if self.__record_step is not None:
+                    self.__record_tick()
                 if self.__matching is not None:
                     self.__matching_tick()
                 # Reclaim expired pins, at most once per

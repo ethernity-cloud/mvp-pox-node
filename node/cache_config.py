@@ -67,13 +67,15 @@ class CacheConfig:
         self.farm_refusal_filepath = base_path / 'farm.json'
         # The orders' folders (ORDERS_DIR).
         self.orders_path = base_path / ORDERS_DIR
+        # The node's record request and its signatures (record_step.RecordFile).
+        self.record_filepath = base_path / 'record.json'
 
         # The files and folders of state under the base path that belong to
         # the PoX POX_FILE names, beside the tested LAS files
         # (pox_state_paths). The pin cache is not among them.
         self.pox_state = (self.process_orders_cache_filepath, self.esr_progress_filepath, self.capability_filepath,
                           self.bench_filepath, self.gas_profile_filepath, self.farm_refusal_filepath,
-                          self.orders_path)
+                          self.orders_path, self.record_filepath)
 
         # Define all cache limits
         self.ipfs_version_cache_limit = 10_000

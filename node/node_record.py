@@ -100,9 +100,18 @@ def ordered_names(names, first=None):
     return [first] + rest if first is not None else rest
 
 
-def _without_prefix(text):
+def der_hex(text):
+    """A DER signature's hex as a record carries it: lower case, without
+    0x."""
     text = str(text)
     return (text[2:] if text.lower().startswith('0x') else text).lower()
+
+
+def first_line_keys(data):
+    """{key: value} of the entries of the record `data`'s first line, the
+    metadata4 form, `trustedzones` among them."""
+    first = bytes(data).decode('utf-8', 'replace').split('\n', 1)[0]
+    return dict(entry.split('=', 1) for entry in first.split(';') if '=' in entry)
 
 
 def metadata4(names, peer_id, trustedzone=None, bench=None):
@@ -117,7 +126,7 @@ def metadata4(names, peer_id, trustedzone=None, bench=None):
     if trustedzone is None:
         return ';'.join(entries)
     entries += [f"cugflops={trustedzone['gflops']}", f"cuv={trustedzone['cuv']}", f"cuat={trustedzone['t1']}",
-                f"cusig={_without_prefix(trustedzone['sig_der_hex'])}"]
+                f"cusig={der_hex(trustedzone['sig_der_hex'])}"]
     tag = tag_of(trustedzone.get('capability_etny'))
     if tag is not None:
         entries.append(f"cutag={tag}")

@@ -198,6 +198,21 @@ def test_the_re_test_stays_pending_across_a_reload_until_a_put(tmp_path):
                                     "probe_first_pending": True}
 
 
+def test_a_record_dropped_for_its_re_test_keeps_the_pass_and_the_re_test_in_the_file(tmp_path):
+    path = tmp_path / "capability.json"
+    store = capability.RecordStore(path)
+    store.put("a-tz", HASH_A, NOW, record(NOW))
+    store.drop_for_retest("a-tz")
+    store.drop_for_retest("unknown")
+    reloaded = capability.RecordStore(path)
+    assert reloaded.get("a-tz") == {"image_hash": HASH_A, "passed_at": NOW, "record": None,
+                                    "probe_first_pending": False, "retest_pending": True}
+    assert reloaded.retest_pending("a-tz") and reloaded.advertised({"a-tz"}, NOW) is None
+    assert "unknown" not in reloaded.entries
+    reloaded.put("a-tz", HASH_A, NOW + 900, record(NOW + 890))
+    assert not capability.RecordStore(path).retest_pending("a-tz")
+
+
 def test_a_store_of_current_records_drops_nothing_at_load(tmp_path):
     path = tmp_path / "capability.json"
     capability.RecordStore(path).put("a-tz", HASH_A, NOW, record(NOW))

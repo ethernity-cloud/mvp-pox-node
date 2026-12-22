@@ -93,6 +93,9 @@ CALLS = {
         "settlementOutcome(uint256)",
         "gasTableCount()",
         "gasTableOf(uint256)",
+        # record_step.RecordStep's sends.
+        "setRecord(bytes,uint128,uint40,bytes)",
+        "cancelRecord(address,uint8)",
     ],
     config.image_registry_abi_filepath: [
         "getLatestTrustedZoneImageCertPublicKey(string,string)",

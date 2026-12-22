@@ -435,6 +435,15 @@ class RecordStore:
                 del self.entries[image]
                 self._write()
 
+    def drop_for_retest(self, image):
+        """Keeps the passed test, drops its record and marks the test to run
+        again (retest_pending, held in the file) until the next put."""
+        with self._lock:
+            entry = self.entries.get(image)
+            if entry is not None:
+                entry.update(record=None, probe_first_pending=False, retest_pending=True)
+                self._write()
+
     def drop_record(self, image):
         """Keeps the passed test, drops its record."""
         with self._lock:

@@ -194,6 +194,7 @@ def bare(agent, events):
     node._EtnyPoXNode__trustedzones = {"b-tz": "sgx"}
     node._EtnyPoXNode__integration_images = ["b-tz"]
     node._EtnyPoXNode__unsafe_only_stop_logged = False
+    node._EtnyPoXNode__record_step = None
     node._EtnyPoXNode__load_passed_integration_tests = lambda: events.append(("load", agent.get_task_running_on()))
     node._EtnyPoXNode__run_integration_test_if_due = (
         lambda image: events.append(("run", image, agent.get_task_running_on())) or True)
