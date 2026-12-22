@@ -4288,17 +4288,22 @@ class EtnyPoXNode:
         PoX and the token, the PoX's reads, the handle's sends, the matching
         standing, the record step's tick, standing.json in the network's
         folder, the runnable trustedzones and the network's
-        <NETWORK>_TIP_PER_CU_HOUR_WEI and <NETWORK>_POST_BOND. A network whose
+        <NETWORK>_TIP_PER_CU_HOUR_WEI and <NETWORK>_POST_BOND; for a renewal
+        the word the record step states, the task slot held (an order or a
+        test runs) and the settings a record's word is made of (the
+        bandwidth, ENCLAVE_MEMORY_GIB, EPC_MIB). A network whose
         <NETWORK>_ACCEPT_RESERVED is true is told once that its offer accepts
         no reserved order."""
         if self.__network_config.accept_reserved:
             self.logger.info("ACCEPT_RESERVED is read by nothing: the node's offer accepts no reserved order")
+        network = self.__network_config
         return standing.Standing(
             self.__address, self.__etny, self.__token, self.__pox_client, self.__sender, self.__matching,
-            self.__record_tick, standing.StandingFile(self.cache_config.standing_filepath,
-                                                      self.__network_config.contract_address),
-            self.__runnable_trustedzones, self.__network_config.tip_per_cu_hour_wei, self.logger,
-            post_bond=self.__network_config.post_bond)
+            self.__record_tick, standing.StandingFile(self.cache_config.standing_filepath, network.contract_address),
+            self.__runnable_trustedzones, network.tip_per_cu_hour_wei, self.logger, post_bond=network.post_bond,
+            stated=None if self.__record_step is None else self.__record_step.stated_word,
+            busy=lambda: get_task_running_on() is not None,
+            settings=lambda: (int(self.__bandwidth or 0), int(network.enclave_memory_gib), int(network.epc_mib)))
 
     def __bind_record(self):
         """The record step of the network's PoX (record_step.RecordStep):
@@ -4354,11 +4359,11 @@ class EtnyPoXNode:
             integration_test_retry[image] = (0, 0.0)
         self.logger.info(f"The capability record of {image} is dropped: its integration test runs again")
 
-    def __record_tick(self):
-        """The tick of the node's record (record_step.RecordStep.tick); a tick
-        that raises is logged and the next runs again."""
+    def __record_tick(self, renew=False):
+        """The tick of the node's record (record_step.RecordStep.tick, with
+        `renew`); a tick that raises is logged and the next runs again."""
         try:
-            self.__record_step.tick()
+            self.__record_step.tick(renew)
         except Exception as e:
             self.logger.warning(f"The record step failed ({e}); next tick")
 

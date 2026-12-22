@@ -620,6 +620,28 @@ def test_a_record_in_force_with_more_than_72_hours_left_asks_nothing_and_its_ren
     assert stand.members.asked == [] and "waits for proofs that expire after" in stand.step.said
 
 
+def test_a_renewal_the_standing_asks_for_is_asked_with_more_than_72_hours_left_on_the_proofs_held(tmp_path):
+    """tick(renew=True), the standing's renewal of a changed setting: the
+    next version is asked for while the record in force has more than 72
+    hours left, its expiry the proofs' that the record in force holds."""
+    left = CU_REMEASURE_MARGIN_SECONDS + 60
+    stand = Stand(tmp_path, version=1, admitted=True, expiry=VECTORS["latest"])
+    stand.chain.start_time = VECTORS["latest"] - left - HEAD * BLOCK_SECONDS
+    stand.step.tick(renew=True)
+    for thread in stand.step.round.threads:
+        thread.join(5)
+    assert [body["version"] for body in stand.bodies()] == [2] * len(stand.bodies()) and stand.bodies()
+    assert stand.file.load()["version"] == 2
+
+
+def test_the_word_the_node_states_is_its_requests(tmp_path):
+    stand = Stand(tmp_path)
+    request, _ = node_record.request_of(*stand.holding, BASE["headTime"])
+    assert stand.step.stated_word(BASE["headTime"]) == request.word
+    stand.holding = stand.holding._replace(peer_id=None)
+    assert stand.step.stated_word(BASE["headTime"]) is None
+
+
 def test_nothing_is_asked_where_the_word_does_not_cover_the_standing_offers(tmp_path):
     big = node_record.word_of({"cpu": 8, "memGB": 32, "storageGB": 38, "bandwidthMbps": 1, "enclaveGiB": 1,
                                "epcUnits": 1, "gflops": 100})

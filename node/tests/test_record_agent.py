@@ -82,7 +82,7 @@ def test_the_idle_loop_ticks_the_standing_which_ticks_the_record_and_a_tick_that
     events = []
 
     class Step:
-        def tick(self):
+        def tick(self, renew=False):
             events.append("record")
             raise RuntimeError("no answer")
 

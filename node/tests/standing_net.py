@@ -111,7 +111,13 @@ class Net:
         self.queue.attach(W3, ACCOUNT, self.network)
         self.sender = sends.Sender(self.queue, self.network)
         self.record_ticks = 0
+        self.renews = []
         self.holding = ()
+        # The word the node states, whether a task runs, the settings a
+        # record's word is made of.
+        self.stated = WORD
+        self.busy = False
+        self.settings = (255, 0, 0)
         self.matching = matching_node.MatchingNode(
             matching_node.ChainAdapter(W3, MATCHING_CONTRACT, POX_SENDS, NODE, self.sender), NODE,
             matching_node.Settings(True, 690000), LOG)
@@ -121,7 +127,8 @@ class Net:
     def new_standing(self):
         return standing.Standing(NODE, POX_SENDS, TOKEN_SENDS, CLIENT, self.sender, self.matching, self.record_tick,
                                  standing.StandingFile(self.folder / "standing.json", POX), lambda: set(NAMES), 0,
-                                 LOG, self.clock, post_bond=self.post_bond)
+                                 LOG, self.clock, post_bond=self.post_bond, stated=lambda t: self.stated,
+                                 busy=lambda: self.busy, settings=lambda: self.settings)
 
     def restart(self):
         """The process ended and started again: a new queue taking up its
@@ -139,8 +146,9 @@ class Net:
         self.matching.start(NAMES)
         self.standing = self.new_standing()
 
-    def record_tick(self):
+    def record_tick(self, renew=False):
         self.record_ticks += 1
+        self.renews.append(renew)
 
     # ------------------------------------------------------------- passes
 
@@ -305,9 +313,14 @@ class Net:
         chain.answer(MATCHING, "slotSeconds", SLOT)
         chain.answer(MATCHING, "parameterSetCount", lambda a, b: len(self.sets))
         chain.answer(MATCHING, "parameterSet", lambda a, b: self.sets[a[0]]._asdict())
-        names = {keccak(text=n): TEMPLATE_BIT for n in NAMES}
-        chain.answer(MATCHING, "templateOf", lambda a, b: {
-            "word": (names[a[0]] | (1 << 8) | (1 << 48)) if a[0] in names else 0, "provider": ""})
+        # The template bit PoxMatching registers for each name (a test may
+        # register another).
+        self.template_bits = {name: TEMPLATE_BIT for name in NAMES}
+
+        def template(a, b):
+            bits = {keccak(text=n): bit for n, bit in self.template_bits.items()}
+            return {"word": (bits[a[0]] | (1 << 8) | (1 << 48)) if a[0] in bits else 0, "provider": ""}
+        chain.answer(MATCHING, "templateOf", template)
 
         def period(s, a, b):
             p = s["period"]

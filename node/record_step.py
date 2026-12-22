@@ -190,11 +190,13 @@ class RecordStep:
 
     # --------------------------------------------------------------- a tick
 
-    def tick(self):
+    def tick(self, renew=False):
         """One call of the idle loop: the answers of a round that ended are
         taken, else nothing before the next look; then a look at the chain
-        (_look). A look that fails is said and the next look made after
-        LOOK_SECONDS."""
+        (_look), which with `renew` asks for the next version also while
+        the record in force has more than CU_REMEASURE_MARGIN_SECONDS left
+        (the standing's renewal of a changed setting). A look that fails is
+        said and the next look made after LOOK_SECONDS."""
         now = self.clock()
         if self.round is not None:
             if not self.round.done():
@@ -205,9 +207,15 @@ class RecordStep:
             return
         self.look_at = now + LOOK_SECONDS
         try:
-            self._look(now)
+            self._look(now, renew)
         except Exception as e:
             self._say(f"The record step waits: a read failed ({e})")
+
+    def stated_word(self, t):
+        """The word the node states at time `t` of what it holds
+        (node_record.request_of), None where it states none."""
+        request, _ = node_record.request_of(*self.held(), t)
+        return None if request is None else request.word
 
     def _say(self, line, warning=False):
         """Logs `line` where it differs from the last line said."""
@@ -224,13 +232,13 @@ class RecordStep:
 
     # --------------------------------------------------------------- a look
 
-    def _look(self, now):
+    def _look(self, now, renew=False):
         head = self._head()
         block = head.number
         record = self._view('recordOf', self.node, block=block)
         stored = self.file.load()
         in_force = record.admitted and record.expiresAt > head.timestamp
-        if in_force and record.expiresAt - head.timestamp > CU_REMEASURE_MARGIN_SECONDS:
+        if in_force and record.expiresAt - head.timestamp > CU_REMEASURE_MARGIN_SECONDS and not renew:
             self._say(f"Record version {record.version} is in force until {record.expiresAt}")
             return
         if not record.admitted and record.reason != 0 and (stored is None or stored['version'] <= record.version):
@@ -260,7 +268,7 @@ class RecordStep:
             return
         offers = [self._view('offerOf', offer, block=block).resources for offer in record.offerIds]
         if pending is None:
-            pending = self._new(record, head, in_force, offers)
+            pending = self._new(record, head, in_force, offers, renew)
             if pending is None:
                 return
         elif not node_record.covers_together(pending['word'], offers):
@@ -269,9 +277,11 @@ class RecordStep:
             return
         self._pursue(pending, record, head, in_force, found, now)
 
-    def _new(self, record, head, in_force, offers):
+    def _new(self, record, head, in_force, offers, renew=False):
         """The request of the next version made of what the node holds and
-        written to record.json, None where none is made (said)."""
+        written to record.json, None where none is made (said); a renewal
+        `renew` asks for takes the expiry of the proofs it holds, the record
+        in force's among them."""
         request, why = node_record.request_of(*self.held(), head.timestamp)
         if request is None:
             self._say(f"No record is asked for: {why}")
@@ -279,7 +289,7 @@ class RecordStep:
         if not node_record.covers_together(request.word, offers):
             self._say("No record is asked for: the word the node can state does not cover its standing offers")
             return None
-        if in_force and request.expiry <= record.expiresAt:
+        if in_force and request.expiry <= record.expiresAt and not renew:
             self._say(f"The renewal of record version {record.version} waits for proofs that expire after "
                       f"{record.expiresAt}")
             return None

@@ -17,7 +17,7 @@ import pytest
 
 import sends
 import standing
-from standing_net import BOND_PER_OFFER, DIGEST, NODE, POX, SLOT, TEMPLATE_BIT, WORD, Net
+from standing_net import BOND_PER_OFFER, DIGEST, NAMES, NODE, POX, SLOT, TEMPLATE_BIT, WORD, Net
 from test_matching_node import params
 
 MASK = 1 << TEMPLATE_BIT
@@ -452,6 +452,122 @@ def test_the_score_is_a_reason_under_claims_alone_and_an_accepted_handover_is_no
 def standing_rules_reasons():
     import matching_rules
     return matching_rules.hold_reasons(True, True, True, True, True, True, True, True)
+
+
+# ----------------------------------------------------------- the renewal
+
+LOWER = standing.node_record.word_of({"cpu": 8, "memGB": 30, "storageGB": 37, "bandwidthMbps": 255, "enclaveGiB": 2,
+                                      "epcUnits": 16, "gflops": 250})
+
+
+def renewal_net(tmp_path, **changes):
+    """A node standing, its record in force with 72 hours or less left."""
+    net = Net(tmp_path, **changes)
+    stands(net)
+    net.at("record", expiresAt=net.chain.time_of(net.chain.head) + 3 * 86400 - 60)
+    net.chain.mine()
+    net.clock.t += standing.LOOK_SECONDS
+    return net
+
+
+def test_a_renewal_whose_word_covers_the_offer_is_set_record_alone(tmp_path):
+    net = renewal_net(tmp_path)
+    ticks = net.record_ticks
+    net.run(5)
+    assert net.record_ticks > ticks and net.renews[-1] is False
+    assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"]
+
+
+def test_a_renewal_whose_word_does_not_cover_the_offer_cancels_sets_adds_and_announces_in_turn(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = renewal_net(tmp_path)
+    net.stated = LOWER
+    net.run(10)
+    assert net.sent()[4:] == ["_cancelDPRequest"]
+    assert any("does not cover offer 100, which is cancelled" in m for m in caplog.messages)
+    # No add while the old version stands; the record step is asked to renew.
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.sent()[4:] == ["_cancelDPRequest"] and net.renews[-1] is True
+    # The members admit version 2 with the lower word: the offer is added
+    # under it and announced.
+    net.at("record", version=2, word=LOWER, digest=b"\x02" * 32, expiresAt=net.chain.time_of(net.chain.head) + 10**6)
+    net.chain.mine()
+    net.clock.t += standing.LOOK_SECONDS
+    stands(net)
+    assert net.sent()[4:] == ["_cancelDPRequest", "addDPRequestV2", "announce"]
+    s = net.state(net.chain.head)
+    assert s["offers"][101]["resources"] == LOWER
+
+
+@pytest.mark.parametrize("busy", ["order", "test"])
+def test_a_renewal_waits_for_the_order_and_the_test_and_a_booked_offer_is_renewed_after_its_order(tmp_path, busy,
+                                                                                               caplog):
+    caplog.set_level(logging.INFO)
+    net = renewal_net(tmp_path)
+    net.stated = LOWER
+    if busy == "order":
+        net.at("book", offer=100)
+        net.chain.mine()
+    else:
+        net.busy = True
+    ticks = net.record_ticks
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.sent()[4:] == [] and net.record_ticks == ticks
+    assert any("waits until no order and no test runs" in m for m in caplog.messages)
+    if busy == "order":
+        net.at("free", offer=100)
+        net.chain.mine()
+    else:
+        net.busy = False
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.sent()[4:] == ["_cancelDPRequest"]
+
+
+def test_a_changed_template_replaces_the_offer_and_free_memory_or_disk_replaces_nothing(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    stands(net)
+    # The word the node states drops (less free memory) outside the margin:
+    # nothing.
+    net.stated = LOWER
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.sent()[4:] == [] and net.renews == []
+    # PoxMatching registers another bit of the node's trustedzone: the offer
+    # is cancelled, added with the new templates and announced.
+    net.template_bits[NAMES[0]] = 5
+    net.clock.t += standing.TEMPLATES_READ_SECONDS
+    stands(net)
+    assert net.sent()[4:] == ["_cancelDPRequest", "addDPRequestV2", "announce"]
+    assert net.state(net.chain.head)["offers"][101]["templates"] == 1 << 5
+
+
+def test_a_changed_setting_renews_the_record_at_once(tmp_path):
+    net = Net(tmp_path)
+    stands(net)
+    net.settings = (100, 0, 0)
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(5)
+    assert net.renews and net.renews[-1] is True
+    # The word it states with the setting does not cover the offer: the
+    # offer is cancelled first.
+    net.stated = standing.node_record.word_of({"cpu": 8, "memGB": 32, "storageGB": 37, "bandwidthMbps": 100,
+                                                "enclaveGiB": 2, "epcUnits": 16, "gflops": 250})
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.sent()[4:] == ["_cancelDPRequest"]
+    # A new version read in force ends the renewal: its settings are kept.
+    net.at("record", version=2, word=net.stated, digest=b"\x03" * 32)
+    net.chain.mine()
+    net.clock.t += standing.LOOK_SECONDS
+    stands(net)
+    renews = len(net.renews)
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(5)
+    assert len(net.renews) == renews
 
 
 # ------------------------------------------------------------ the agent

@@ -515,7 +515,15 @@ the agent ticks the node's standing there as below.
   `addDPRequestV2` with the record's word (the cores, memory, storage and
   bandwidth each at most 255), the tip, the templates of the node's
   trustedzones that PoxMatching registers and no reserved orders, a second
-  AVAILABLE offer cancelled; and `announce` where no period is open on it,
+  AVAILABLE offer cancelled; the record's renewal from 72 hours before its
+  end, and at once after a change of the bandwidth, `ENCLAVE_MEMORY_GIB` or
+  `EPC_MIB`, with no order and no test running: `setRecord` alone where the
+  word the node states covers the offer, else the offer cancelled, the
+  record set, the offer added and announced, each once the chain shows the
+  one before (a BOOKED offer after its order); free memory or disk replaces
+  no offer; an offer whose templates are not those PoxMatching registers
+  of the node's trustedzones (read every hour) is cancelled, added and
+  announced again; and `announce` where no period is open on it,
   after a pause not before `minPauseSeconds`. An offer the validators
   cancelled is not added again under the same record and templates (one
   line says so); after a drop (`dropNode`) the node posts its bond, adds and

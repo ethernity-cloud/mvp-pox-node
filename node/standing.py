@@ -9,7 +9,13 @@ while no parameter set is in force, the bond and the record alone; a ban,
 under which the AVAILABLE offer is cancelled and nothing else is sent; the
 bond; the record, whose step is the record step's tick (record_step); the
 one offer, a second AVAILABLE one cancelled and, with none, addDPRequestV2;
-the announce of the offer where no period is open on it; the holds: where
+the renewal of the record from CU_REMEASURE_MARGIN_SECONDS before its end
+or after a changed setting, with no order and no test running (setRecord
+alone where the word the node states covers the offer, else the offer's
+cancel, setRecord, the add and the announce, each on the state of the one
+before; a BOOKED offer's after its order) and the offer replaced where the
+templates PoxMatching registers are not its own; the announce of the offer
+where no period is open on it; the holds: where
 others place on the offer (the set's claims, an offer that takes reserved
 orders) a reason to take no order pauses its open period, or cancels it
 where no listing is open. A step with nothing to send gives way to the
@@ -66,6 +72,9 @@ TOP_UP_ORDERS_READ = 32
 TOKENS_LINE_SECONDS = 600
 # settlementOutcome's answer for an order a verdict paid.
 OUTCOME_PAID = 1
+# How often the template bits of the node's trustedzones are read again,
+# in seconds, beside a new record version.
+TEMPLATES_READ_SECONDS = 3600
 
 # What the node's state is at one block: the block's header
 # (pox_client.Header), the parameter set in force at its time (None for
@@ -85,10 +94,15 @@ Reading = namedtuple('Reading', 'head params record offers bond terms ledger all
 # states, the reasons it takes no order (matching_node hold_reasons), under
 # which an offer others place on is held (hold_step) and none is added
 # while the set in force serves by claims, whether it posts a bond
-# (<NETWORK>_POST_BOND) and its bond posts ([time, amount], standing.json).
-Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts')
+# (<NETWORK>_POST_BOND), its bond posts ([time, amount], standing.json), and
+# for a renewal: whether one is due (renewal_due), whether no order and no
+# test runs, the word the node states now (None for none) and the record
+# version whose renewal cancelled its offer (standing.json, None for none).
+Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts due free stated renewing',
+                  defaults=(False, True, None, None))
 # A step: its kind ('cancel', 'approve', 'bond', 'record', 'add',
-# 'announce', 'pause') and its arguments.
+# 'announce', 'pause', 'renew': the cancel of the offer a renewal's word
+# does not cover) and its arguments.
 Step = namedtuple('Step', 'kind args')
 # A line a decision says: its topic and its text, said where the text is
 # not the topic's last, and again every `every` seconds where that is set.
@@ -163,10 +177,17 @@ def decide(r, held):
                                         f"cancelled"))
             return Step('cancel', (offer_id,)), lines
     if kept is None:
+        if held.renewing is not None and int(r.record.version) <= int(held.renewing):
+            lines.append(Line('renewal', f"No offer is added until a record version after {held.renewing} is in "
+                                         f"force"))
+            return None, lines
         if held.holding and r.params.claims:
             lines.append(Line('add', f"No offer is added while the node holds it: {'; '.join(held.holding)}"))
             return None, lines
         return add_step(r, held, lines), lines
+    step = renewal_step(r, held, kept, lines)
+    if step is not None:
+        return step, lines
     offer_id, offer = kept
     if held.holding and others_place(r, offer):
         return hold_step(r, held, kept, lines), lines
@@ -179,6 +200,52 @@ def decide(r, held):
             return None, lines
         return Step('announce', (offer_id,)), lines
     return None, lines
+
+
+def renewal_due(r, changed, renewing):
+    """Whether the record's renewal is due at the reading `r`: the record in
+    force with CU_REMEASURE_MARGIN_SECONDS or less left, a setting its word
+    is made of changed since it was first read in force (`changed`), or a
+    renewal under way (`renewing`, the version whose renewal cancelled the
+    offer)."""
+    t = int(r.head.timestamp)
+    if renewing is not None:
+        return True
+    return in_force(r.record, t) and (int(r.record.expiresAt) - t <= CU_REMEASURE_MARGIN_SECONDS or bool(changed))
+
+
+def renewal_step(r, held, kept, lines):
+    """The step of a renewal or a replacement of the offer `kept` ((id,
+    offerOf)), with no order and no test running: where the word the node
+    states does not cover the offer, its cancel ('renew', the record set and
+    the offer added and announced after it, each on the state of the one
+    before), a BOOKED one after its order; where the templates PoxMatching
+    registers of the node's trustedzones are not the offer's, its cancel,
+    then the add and the announce. None where neither stands (said where
+    the renewal waits)."""
+    offer_id, offer = kept
+    available = int(offer.status) == AVAILABLE
+    if held.due and not held.free:
+        lines.append(Line('renewal', f"The renewal of record version {r.record.version} waits until no order and "
+                                     f"no test runs"))
+        return None
+    if not held.free:
+        return None
+    if held.due and held.stated is not None and not node_record.covers_together(held.stated, [offer.resources]):
+        if available:
+            lines.append(Line('renewal', f"Record version {r.record.version} is renewed: the word the node states "
+                                         f"does not cover offer {offer_id}, which is cancelled; the record is set, "
+                                         f"the offer added and announced, each in turn"))
+            return Step('renew', (offer_id,))
+        lines.append(Line('renewal', f"Record version {r.record.version} is renewed after the order of offer "
+                                     f"{offer_id}"))
+        return None
+    if available and held.templates and int(offer.templates) != int(held.templates):
+        lines.append(Line('replace', f"Offer {offer_id} serves templates {offer.templates} and PoxMatching registers "
+                                     f"{held.templates} of the node's trustedzones: it is cancelled, added and "
+                                     f"announced again"))
+        return Step('cancel', (offer_id,))
+    return None
 
 
 def others_place(r, offer):
@@ -280,15 +347,19 @@ def add_step(r, held, lines):
 
 class StandingFile:
     """standing.json of the PoX `pox`: {pox, offer, adds, posts, cancels,
-    refused, block}: the id of the offer the node holds (None for none), how
-    many adds of the node were mined, its bond posts mined ([time, amount],
-    the time of the block the post was decided at), the offers it cancelled
-    itself, the (version, digest, templates) a cancel of the validators
-    holds back (None for none), and the newest block of a mined send of the
-    standing. An absent file, one that does not read or one of another PoX
-    is a file of none."""
+    refused, block, renewing, settings}: the id of the offer the node holds
+    (None for none), how many adds of the node were mined, its bond posts
+    mined ([time, amount], the time of the block the post was decided at),
+    the offers it cancelled itself, the (version, digest, templates) a
+    cancel of the validators holds back (None for none), the newest block of
+    a mined send of the standing, the record version whose renewal
+    cancelled the offer (None for none), and [version, settings]: the
+    settings a record's word is made of as they stood when that version was
+    first read in force. An absent file, one that does not read or one of
+    another PoX is a file of none."""
 
-    FIELDS = {'offer': None, 'adds': 0, 'posts': [], 'cancels': [], 'refused': None, 'block': 0}
+    FIELDS = {'offer': None, 'adds': 0, 'posts': [], 'cancels': [], 'refused': None, 'block': 0, 'renewing': None,
+              'settings': None}
 
     def __init__(self, path, pox):
         self.path = str(path)
@@ -327,11 +398,14 @@ class Standing:
     (matching_node.MatchingNode, whose parameter sets the idle loop reads),
     the record step's tick `record_tick`, standing.json `file`
     (StandingFile), `names()` the trustedzones the node runs, `tip` its
-    offer's tip and `post_bond` <NETWORK>_POST_BOND. `clock` is
-    time.monotonic in the agent."""
+    offer's tip and `post_bond` <NETWORK>_POST_BOND; for a renewal
+    `stated(t)` the word the node states at time `t` (None for none),
+    `busy()` whether a task runs (an order or a test) and `settings()` the
+    settings a record's word is made of. `clock` is time.monotonic in the
+    agent."""
 
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
-                 clock=time.monotonic, post_bond=True):
+                 clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -343,6 +417,9 @@ class Standing:
         self.names = names
         self.tip = int(tip)
         self.post_bond = bool(post_bond)
+        self.stated = stated
+        self.busy = busy
+        self.settings = settings
         self.logger = logger
         self.clock = clock
         self.out = None
@@ -361,13 +438,14 @@ class Standing:
     # ------------------------------------------------------------- a tick
 
     def tick(self, holding=()):
-        """One call of the idle loop, `holding` the reasons the node holds
-        its offer: the send still out is looked at ('sent' while it is
+        """One call of the idle loop, `holding` the reasons the node takes
+        no order: the send still out is looked at ('sent' while it is
         waiting or out); else, at its time, a look: the reading (read), its
         step (decide) and the step's send asked for, or the record step's
-        tick, which a record in force with CU_REMEASURE_MARGIN_SECONDS or
-        less left also gets before the decision. Returns the step's kind,
-        'sent', 'idle' or 'wait' (a read failed, said)."""
+        tick, which a record in force whose renewal is due also gets with no
+        order and no test running, asked to renew where a setting changed or
+        the offer was cancelled for it. Returns the step's kind, 'sent',
+        'idle' or 'wait' (a read failed, said)."""
         self.holding = tuple(holding)
         now = self.clock()
         if self.out is not None:
@@ -390,14 +468,14 @@ class Standing:
         try:
             reading = self.read()
             self._follow(reading)
-            step, lines = decide(reading, self.held(reading))
+            held = self.held(reading)
+            step, lines = decide(reading, held)
         except Exception as e:
             self._say('read', f"The standing waits: a read failed ({e})")
             return 'wait'
         self.said.pop('read', None)
-        t = int(reading.head.timestamp)
-        if in_force(reading.record, t) and int(reading.record.expiresAt) - t <= CU_REMEASURE_MARGIN_SECONDS:
-            self.record_tick()
+        if held.due and held.free and in_force(reading.record, reading.head.timestamp):
+            self.record_tick(renew=self._changed(reading) or held.renewing is not None)
         topics = {line.topic for line in lines}
         for topic in [t for t in self.said if t not in topics and t not in ('send', 'read')]:
             del self.said[topic]
@@ -479,15 +557,30 @@ class Standing:
         return False
 
     def held(self, r):
-        """The Held of the reading `r`: standing.json's offer, refusal and
-        posts, the template bits of the trustedzones the node runs (read once
-        a record version), the tip, the hold reasons and POST_BOND."""
-        version = int(r.record.version)
-        if self.templates is None or self.templates[0] != version:
-            self.templates = (version, self.matching.template_mask(sorted(self.names())))
+        """The Held of the reading `r`: standing.json's offer, refusal,
+        posts and renewal, the template bits of the trustedzones the node
+        runs (read again at a new record version and every
+        TEMPLATES_READ_SECONDS), the tip, the hold reasons, POST_BOND, and
+        whether a renewal is due (renewal_due), whether no order and no test
+        runs, and the word the node states."""
+        version, now = int(r.record.version), self.clock()
+        if self.templates is None or self.templates[0] != version or now - self.templates[2] >= TEMPLATES_READ_SECONDS:
+            self.templates = (version, self.matching.template_mask(sorted(self.names())), now)
         refused = self.file['refused']
+        renewing = self.file['renewing']
+        due = renewal_due(r, self._changed(r), renewing)
+        free = int(r.orders.liveOrders) == 0 and not self.busy()
+        stated = self.stated(int(r.head.timestamp)) if due and free and self.stated is not None else None
         return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], self.tip,
-                    self.holding, self.post_bond, tuple(tuple(post) for post in self.file['posts']))
+                    self.holding, self.post_bond, tuple(tuple(post) for post in self.file['posts']), due, free,
+                    stated, renewing)
+
+    def _changed(self, r):
+        """Whether a setting a record's word is made of changed since the
+        record in force was first read in force (standing.json settings)."""
+        kept = self.file['settings']
+        return (kept is not None and int(kept[0]) == int(r.record.version)
+                and list(kept[1]) != list(self.settings()))
 
     def _follow(self, r):
         """standing.json after the reading `r`: the offer it holds, where
@@ -495,7 +588,9 @@ class Standing:
         cancelled by others: a drop (dropNode) where the node's last
         heartbeat is two slots old or more, said, else the validators'
         cancel, which holds back an add under the same record and templates;
-        then the offer kept (kept_offer) is the one held."""
+        then the offer kept (kept_offer) is the one held; with a record in
+        force, a renewal whose version is passed ends, and the settings of a
+        version first read in force are kept."""
         held = self.file['offer']
         listed = [i for i, _ in r.offers]
         if held is not None and int(held) not in listed and int(held) not in self.file['cancels']:
@@ -511,6 +606,14 @@ class Standing:
         kept = kept_offer(r.offers, self.file['offer'])
         if kept is not None and self.file['offer'] != kept[0]:
             self.file.update(offer=kept[0])
+        version = int(r.record.version)
+        if in_force(r.record, r.head.timestamp):
+            renewing = self.file['renewing']
+            if renewing is not None and version > int(renewing):
+                self.file.update(renewing=None)
+            settings = self.file['settings']
+            if settings is None or int(settings[0]) != version:
+                self.file.update(settings=[version, list(self.settings())])
         self.offer = None if kept is None else matching_node.Offer(kept[0], int(kept[1].status) == AVAILABLE,
                                                                    int(kept[1].tipPerCuHourWei))
 
@@ -534,7 +637,9 @@ class Standing:
                 except ReadEnd:
                     return None
             return test
-        if step.kind == 'cancel':
+        if step.kind == 'renew':
+            self.file.update(renewing=int(r.record.version))
+        if step.kind in ('cancel', 'renew'):
             offer_id = step.args[0]
             if offer_id not in self.file['cancels']:
                 self.file.update(cancels=(list(self.file['cancels']) + [offer_id])[-CANCELS_KEPT:])
