@@ -562,13 +562,11 @@ gas_profile_seed_filepath = base_path / 'gas_profile_seed.json'
 esr_abi_filepath = base_path / 'esr.abi'
 # The registry of each network whose section of networks.ini holds
 # ESR_CONTRACT_ADDRESS, keyed by network; on a network without one, state
-# replication is skipped. Each registry offers the commitFor relay, the
-# enumeration API (entryCount/getEntriesFrom) and a public per-(enclave, key)
-# nonce that advances by exactly 1 on every commit: a wire nonce of 0 is
-# assigned by the registry, any other value must be the stored nonce + 1.
+# replication is skipped. The agent reads a registry's StateCommitted events
+# and its getState.
 esr_contract_addresses = table_addresses("ESR_CONTRACT_ADDRESS")
 # ethernity-cas SessionRegistry (CAS sessions, distinct from the ESR
-# interactive-session rows replicated above) of each network whose section of
+# interactive sessions) of each network whose section of
 # networks.ini holds CAS_SESSION_REGISTRY_ADDRESS: CAS sessions registered on
 # chain, bodies on IPFS as CIDv1/raw/sha2-256 (the ESR blob recipe). The
 # replication loop pins every registered session body, so a session a
@@ -648,8 +646,7 @@ ipfs_intake_retention_seconds = int(os.environ.get('IPFS_INTAKE_RETENTION_SECOND
 ipfs_intake_max_bodies = int(os.environ.get('IPFS_INTAKE_MAX_BODIES', 4))
 # The chain reads the intake makes at once: 32, a chosen value. A request
 # holds a permit for one read alone (its owner's or its metadata's before
-# its body; the count and each row of its rows after it) and gives it back
-# before any wait. The permits are handed over in the order of the wait. A
+# its body) and gives it back before any wait. The permits are handed over in the order of the wait. A
 # permit is waited for at most what is left of the request's
 # chain wait (60 s), 503 where none comes, and no read of the request's own
 # is begun once the chain wait has passed; where its last read raised, one
@@ -666,22 +663,6 @@ ipfs_intake_header_seconds = int(os.environ.get('IPFS_INTAKE_HEADER_SECONDS', 30
 # times the seconds since then, less IPFS_INTAKE_READ_SECONDS, is ended at
 # its next piece and answered 408.
 ipfs_intake_body_bytes_per_second = int(os.environ.get('IPFS_INTAKE_BODY_BYTES_PER_SECOND', 64 * 1024))
-# An upload without its owner's signature is taken only while fewer than this
-# many payloads of its request, signed or not, are lodged or counted in
-# flight: 300, the count the owner-signed road takes
-# (OWNER_SIGNED_PAYLOADS_PER_REQUEST: a session's 256 inputs and a task's
-# artefacts, with room).
-ipfs_intake_unsigned_per_request = int(os.environ.get('IPFS_INTAKE_UNSIGNED_PER_REQUEST', 300))
-# The key/value rows of a request read for one upload without a signature
-# whose metadata does not name its CID, its last ones from the newest back,
-# ended at the row that names it, after the body gave the URL's CID: 1024,
-# four times a session's 256 inputs; each row is one chain read. The rows'
-# read ends at the chain wait (60 s from its first read) whatever its reads
-# answer (503, or where a read still raised, the answer of one read of the
-# PoX's count of DO requests, as for the reads that precede the body), and
-# `does not name this cid` (403) is answered only where every row of the
-# bound was read.
-ipfs_intake_max_rows = int(os.environ.get('IPFS_INTAKE_MAX_ROWS', 1024))
 # How long the intake waits for one read of a connection, in seconds: 30, a
 # chosen value; a read that waits longer ends the request with no answer.
 ipfs_intake_read_seconds = int(os.environ.get('IPFS_INTAKE_READ_SECONDS', 30))
@@ -703,9 +684,6 @@ esr_replication_interval_seconds = int(os.environ.get('ESR_REPLICATION_INTERVAL_
 # How many of the most recent protocol orders the replication thread scans for
 # result CIDs each round.
 esr_result_scan_orders = int(os.environ.get('ESR_RESULT_SCAN_ORDERS', 200))
-# How many of the most recent DO requests the replication thread scans for
-# payload/input/challenge/image CIDs to pin network-wide (0 disables).
-do_request_scan_requests = int(os.environ.get('DO_REQUEST_SCAN_REQUESTS', 200))
 # An ESR state CID that is not fetchable yet is tried up to
 # ESR_PIN_ATTEMPTS_PER_CYCLE times per replication cycle; the attempt count
 # persists across cycles, and after ESR_PIN_MAX_ATTEMPTS in all the CID is

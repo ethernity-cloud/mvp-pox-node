@@ -899,60 +899,19 @@ class EtnyPoXNode:
 
     def __esr_current_state_cids(self):
         """The CIDs that are the current state of some enclave/key in the
-        registry: StateCommitted events are scanned and each (enclave, key)
-        confirmed against the contract's getState, since the newest event in
-        the scan window is not necessarily the newest commit. Empty when the
-        ESR is unavailable; an empty set protects nothing extra and unpins
-        nothing.
+        registry (__esr_records_via_log_scan): StateCommitted events are
+        scanned and each (enclave, key) confirmed against the contract's
+        getState, since the newest event in the scan window is not
+        necessarily the newest commit. Records for every enclave/key in the
+        registry, not only the enclaves whose tasks run on this node:
+        {enclave, key, cid, version}; enclave is the ESR identity address the
+        enclave signs its commits with, so (enclave, key) identifies the
+        progress (last pinned version). Empty when the ESR is unavailable;
+        an empty set protects nothing extra and unpins nothing.
         """
-        # Records for every enclave/key in the registry, not only the enclaves
-        # whose tasks run on this node: {enclave, key, cid, version}. enclave
-        # is the ESR identity address the enclave signs its commits with, so
-        # (enclave, key) identifies the progress (last pinned version).
         if self.__esr is None:
             return []
-        # The registry is enumerated (entryCount/getEntriesFrom), one batched
-        # call per page; a contract without the enumeration API is read from
-        # its events.
-        records = self.__esr_records_via_enumeration()
-        if records is not None:
-            return records
         return self.__esr_records_via_log_scan()
-
-    def __esr_records_via_enumeration(self):
-        """Full registry via entryCount()/getEntriesFrom(). None if unsupported."""
-        try:
-            total = int(self.__esr.caller().entryCount())
-        except Exception:
-            return None  # old contract: no enumeration API -> caller falls back
-        records = []
-        page = 200
-        start = 0
-        while start < total:
-            try:
-                time.sleep(self.__network_config.rpc_delay / 1000)
-                enclaves, keys, cids, versions, updated_ats, _tot = \
-                    self.__esr.caller().getEntriesFrom(start, page)
-            except Exception as e:
-                self.logger.warning(f"ESR getEntriesFrom({start}) failed: {e}")
-                break
-            got = len(enclaves)
-            if got == 0:
-                break
-            for i in range(got):
-                cid = cids[i]
-                version = int(versions[i])
-                key = keys[i]
-                key = key.hex() if hasattr(key, 'hex') else str(key)
-                if version and self.__esr_record_cid(enclaves[i], key, cid):
-                    records.append({
-                        'enclave': enclaves[i],
-                        'key': key,
-                        'cid': cid,
-                        'version': version,
-                    })
-            start += got
-        return records
 
     def __esr_record_cid(self, enclave, key, cid):
         """Whether the ESR record of (`enclave`, `key`) names a CID in
@@ -981,7 +940,10 @@ class EtnyPoXNode:
         return False
 
     def __esr_records_via_log_scan(self):
-        """Fallback for pre-enumeration contracts: reconstruct from events."""
+        """The registry's current records, from its StateCommitted events
+        since the last block scanned (the first scan reaches back
+        esr_scan_lookback_blocks), each (enclave, key) read with getState;
+        [] where the scan fails."""
         records = []
         try:
             latest_block = self.__w3.eth.block_number
@@ -1025,19 +987,13 @@ class EtnyPoXNode:
                 from_block=start, to_block=stop))
         return out
 
-    # Pin bookkeeping shared by the result, DO input, ESR session row and CAS
-    # session replicators: esr_pin_max_attempts attempts across rounds, then
-    # a persisted give-up set. The set is reset when the validator set
-    # changes: a new validator is a new potential provider.
-
-    def __repl_log_kept(self, kept, label):
-        if kept:
-            self.logger.info(f"Replicated {len(kept)} {label} object(s)")
+    # Pin bookkeeping shared by the result and CAS session replicators:
+    # esr_pin_max_attempts attempts across rounds, then a persisted give-up
+    # set.
 
     def __order_status(self, order_id):
-        """OrderStatus for order_id, or None on any failure. Replication is
-        scoped to live work by it: inputs and sessions while the task is open,
-        results while validation is pending.
+        """OrderStatus for order_id, or None on any failure. The result
+        replication is scoped by it to results whose validation is pending.
         """
         try:
             time.sleep(self.__network_config.rpc_delay / 1000)
@@ -1058,8 +1014,7 @@ class EtnyPoXNode:
         pin_add that made no call (no IPFS connection) gives False and counts
         no attempt. The attempt and give-up state is read from and persisted
         in esr_progress. A CID past its budget (esr_pin_max_attempts) lands in
-        the give-up set and is skipped until a validator-set change resets
-        it.
+        the give-up set and is skipped from then on.
         """
         with self.storage.fetch_of(cid):
             pinned = self.__repl_pin_attempt(cid, label)
@@ -1112,44 +1067,6 @@ class EtnyPoXNode:
         except Exception as e:
             self.logger.debug(f"{label}: pin bookkeeping failed for {cid} ({e})")
             return False
-
-    def __validator_set_fingerprint(self):
-        """The fingerprint of the active CAS validator set, or None: the set
-        is not read, so the give-up sets are never reset
-        (__reset_giveups_if_validator_set_changed).
-        """
-        try:
-            addr = (getattr(config, 'cas_validator_registry_addresses', {}) or {}).get(
-                (self.__network_config.name or "").upper())
-            if not addr:
-                return None
-            return None
-        except Exception:
-            return None
-
-    def __reset_giveups_on_validator_change(self):
-        """Clear every give-up set when the validator set changes.
-
-        A new validator mirrors sessions and state, so CIDs that were
-        unfetchable may now have a provider; keeping the old give-up
-        decisions would ignore that new capacity forever.
-        """
-        try:
-            fp = self.__validator_set_fingerprint()
-            if fp is None:
-                return
-            if self.esr_progress.get('pin_failed_validator_fp') == fp:
-                return
-            self.logger.info(
-                "[replication] validator set changed; resetting all pin "
-                "give-up bookkeeping so new providers get a chance")
-            self.esr_progress.add('repl_pin_attempts', {})
-            self.esr_progress.add('repl_pin_failed', [])
-            self.esr_progress.add('pin_attempts', {})
-            self.esr_progress.add('pin_failed', [])
-            self.esr_progress.add('pin_failed_validator_fp', fp)
-        except Exception as e:
-            self.logger.debug(f"validator-set reset check failed ({e})")
 
     def __replicate_esr_state(self):
         """Pin the current ESR state of every enclave, while disk allows.
@@ -1335,205 +1252,6 @@ class EtnyPoXNode:
             return kept
         except Exception as e:
             self.logger.warning(f"Protocol result replication skipped: {e}")
-            return kept
-
-    def __replicate_do_request_inputs(self, scan_limit=None):
-        """Pin the IPFS objects referenced by recent DO requests.
-
-        Every DO request carries colon-separated metadata whose fields
-        reference the enclave image, docker-compose, encrypted challenge,
-        encrypted payload and encrypted input CIDs. Only the wallet that
-        created the request is guaranteed to have pinned them; if that
-        runner's IPFS endpoint disappears, the task can no longer be
-        reproduced or verified. Replicating recent requests keeps their
-        objects available network-wide. All content is ciphertext and its
-        integrity is bound by on-chain checksums, so pinning blindly is safe.
-
-        Best-effort and bounded (scan_limit recent requests, free-disk
-        gated). Returns the set of CIDs it kept so the caller can protect
-        them from the retention sweep. Never raises.
-        """
-        kept = set()
-        if self.__etny is None:
-            return kept
-
-        def pin_request_inputs(req_id):
-            # (downer, metadata1..metadata4): every colon-separated token,
-            # stripped, that is a CID in canonical text is an IPFS object the
-            # request needs; no other token is pinned or recorded.
-            try:
-                meta = self.__etny.caller()._getDORequestMetadata(req_id)
-            except Exception:
-                return
-            for field in meta[1:]:
-                for token in str(field or '').split(':'):
-                    cid = token.strip()
-                    if not canonical_cid(cid) or cid in kept:
-                        continue
-                    try:
-                        if self.__repl_pin(cid, "DO input"):
-                            kept.add(cid)
-                    except Exception as e:
-                        self.logger.debug(f"Could not pin do-request object {cid}: {e}")
-
-        try:
-            # 1. AVAILABLE requests, from the request scan. A request that is
-            #    not yet booked has no order, but its inputs must already be
-            #    replicated so ANY node can pick the task up. BOOKED requests
-            #    are deliberately skipped here: they have an order, and the
-            #    order scan below decides by ORDER STATUS -- the authoritative
-            #    lifecycle -- instead of the request's stale BOOKED flag (which
-            #    stays BOOKED forever after the order closes). CANCELED is
-            #    finished work.
-            try:
-                total = self.__etny.caller()._getDORequestsCount()
-                total = total.toNumber() if hasattr(total, 'toNumber') else int(total)
-            except Exception as e:
-                self.logger.debug(f"do-request replication: _getDORequestsCount failed ({e})")
-                return kept
-
-            limit = scan_limit if scan_limit is not None else int(
-                getattr(config, 'do_request_scan_requests', 200))
-            start = max(0, total - limit)
-            for req_id in range(total - 1, start - 1, -1):
-                free_gb = HardwareInfoProvider.get_free_storage()
-                if free_gb < config.esr_min_free_storage_gb:
-                    self.logger.warning(
-                        f"Free storage {free_gb}GB below ESR_MIN_FREE_STORAGE_GB; "
-                        f"stopping do-request replication for this round")
-                    break
-                try:
-                    time.sleep(self.__network_config.rpc_delay / 1000)
-                    dreq = DORequest(self.__etny.caller()._getDORequest(req_id))
-                except Exception:
-                    continue
-                if dreq.status != RequestStatus.AVAILABLE:
-                    continue
-                pin_request_inputs(req_id)
-
-            # 2. BOOKED work, from the ORDER scan: the order links to its
-            #    do_req and carries the real lifecycle. Inputs are refreshed
-            #    only while the order is OPEN or PROCESSING; CLOSED/CANCELLED
-            #    is finished work whose inputs no longer need a fresh replica.
-            try:
-                ototal = self.__etny.caller()._getOrdersCount()
-                ototal = ototal.toNumber() if hasattr(ototal, 'toNumber') else int(ototal)
-            except Exception as e:
-                self.logger.debug(f"do-request replication: _getOrdersCount failed ({e})")
-                self.__repl_log_kept(kept, "DO-request")
-                return kept
-            ostart = max(0, ototal - limit)
-            for order_id in range(ototal - 1, ostart - 1, -1):
-                free_gb = HardwareInfoProvider.get_free_storage()
-                if free_gb < config.esr_min_free_storage_gb:
-                    self.logger.warning(
-                        f"Free storage {free_gb}GB below ESR_MIN_FREE_STORAGE_GB; "
-                        f"stopping do-request order scan for this round")
-                    break
-                try:
-                    time.sleep(self.__network_config.rpc_delay / 1000)
-                    order = Order(self.__etny.caller()._getOrder(order_id))
-                except Exception:
-                    continue
-                if order.status not in (OrderStatus.OPEN, OrderStatus.PROCESSING):
-                    continue
-                pin_request_inputs(order.do_req)
-
-            self.__repl_log_kept(kept, "DO-request")
-            return kept
-        except Exception as e:
-            self.logger.warning(f"DO-request replication skipped: {e}")
-            return kept
-
-    def __replicate_session_rows(self, scan_limit=None):
-        """Pin the IPFS objects referenced by recent interactive sessions.
-
-        For every session-flagged order in the scan window, pin the input
-        ciphertext CIDs from its DO request's etny-si rows and the output
-        ciphertext CIDs from its DP request's etny-so rows, so a session
-        transcript's data plane survives both the data owner's IPFS endpoint
-        and the operator node that produced it. Everything is chain-anchored
-        ciphertext with an on-chain digest, so pinning blindly is safe.
-        Bounded: <=256 rows x 2 channels per session inside the window.
-        Never raises.
-        """
-        kept = set()
-        if self.__etny is None:
-            return kept
-        try:
-            try:
-                total = self.__etny.caller()._getOrdersCount()
-                total = total.toNumber() if hasattr(total, 'toNumber') else int(total)
-            except Exception as e:
-                self.logger.debug(f"session replication: _getOrdersCount failed ({e})")
-                return kept
-
-            limit = scan_limit if scan_limit is not None else int(
-                getattr(config, 'esr_result_scan_orders', 200))
-            start = max(0, total - limit)
-
-            def pin(cid):
-                # A row's CID is pinned and recorded only in canonical text.
-                if not canonical_cid(cid) or cid in kept:
-                    return
-                try:
-                    if self.__repl_pin(cid, "ESR session object"):
-                        kept.add(cid)
-                except Exception as e:
-                    self.logger.debug(f"Could not pin session object {cid}: {e}")
-
-            for order_id in range(total - 1, start - 1, -1):
-                free_gb = HardwareInfoProvider.get_free_storage()
-                if free_gb < config.esr_min_free_storage_gb:
-                    self.logger.warning(
-                        f"Free storage {free_gb}GB below ESR_MIN_FREE_STORAGE_GB; "
-                        f"stopping session replication for this round")
-                    break
-                try:
-                    time.sleep(self.__network_config.rpc_delay / 1000)
-                    order = Order(self.__etny.caller()._getOrder(order_id))
-                    meta = self.__etny.caller()._getDORequestMetadata(order.do_req)
-                except Exception:
-                    continue
-                if str(meta[3] or '').split(':')[0] != 'v3s':
-                    continue
-                # OPEN-SESSION ONLY: a session transcript's data plane needs a
-                # replica while the session/task is live. A CLOSED or CANCELLED
-                # order is a finished session -- its rows no longer need
-                # refreshing.
-                if order.status in (OrderStatus.CLOSED, OrderStatus.CANCELLED):
-                    continue
-                # Input rows: v1:<seq>:<orderId>:<cid>:<sha256>
-                try:
-                    count = int(self.__etny.caller()._getMetadataCountForRequest(order.do_req))
-                    for i in range(count):
-                        key, value = self.__etny.caller()._getMetadataValueForRequest(order.do_req, i)
-                        if key != 'etny-si':
-                            continue
-                        parts = str(value or '').split(':')
-                        if len(parts) == 5 and parts[0] == 'v1':
-                            pin(parts[3].strip())
-                except Exception as e:
-                    self.logger.debug(f"session replication: input rows for order {order_id} failed: {e}")
-                # Output rows: v1:<seq>:<orderId>:<ack>:<status>:<code>:<cid>:<sha256>:<sig>
-                # -- 'ok' and 'error' rows both carry a payload CID (reply or
-                # encrypted explanation); 'late' rows have none.
-                try:
-                    count = int(self.__etny.caller()._getMetadataCountForDPRequest(order.dp_req))
-                    for i in range(count):
-                        key, value = self.__etny.caller()._getMetadataValueForDPRequest(order.dp_req, i)
-                        if key != 'etny-so':
-                            continue
-                        parts = str(value or '').split(':')
-                        if len(parts) == 9 and parts[0] == 'v1' and parts[6].strip():
-                            pin(parts[6].strip())
-                except Exception as e:
-                    self.logger.debug(f"session replication: output rows for order {order_id} failed: {e}")
-            if kept:
-                self.logger.info(f"Replicated {len(kept)} session object(s)")
-            return kept
-        except Exception as e:
-            self.logger.warning(f"Session replication skipped: {e}")
             return kept
 
     def __replicate_cas_session_registry(self):
@@ -2131,12 +1849,9 @@ class EtnyPoXNode:
                     self.logger.info("[esr-replication] no IPFS connection; this round asks Kubo nothing")
                 else:
                     with self.ipfs_cache.batch():
-                        self.__reset_giveups_on_validator_change()
                         if self.__esr is not None:
                             self.__replicate_esr_state()
                         self.__replicate_protocol_results()
-                        self.__replicate_do_request_inputs()
-                        self.__replicate_session_rows()
                         self.__replicate_cas_session_registry()
                         self.__replicate_registered_images()
                         # A replication-only process has no order loop, so
@@ -6376,8 +6091,6 @@ if __name__ == '__main__':
                     max_bytes=config.ipfs_intake_max_bytes,
                     retention_seconds=config.ipfs_intake_retention_seconds,
                     max_bodies=config.ipfs_intake_max_bodies,
-                    unsigned_per_request=config.ipfs_intake_unsigned_per_request,
-                    max_rows=config.ipfs_intake_max_rows,
                     read_seconds=config.ipfs_intake_read_seconds,
                     max_chain_reads=config.ipfs_intake_max_chain_reads,
                     header_seconds=config.ipfs_intake_header_seconds,

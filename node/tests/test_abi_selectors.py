@@ -46,18 +46,12 @@ CALLS = {
         "_getDORequestMetadata(uint256)",
         "_getDORequestsCount()",
         "_getDORequest(uint256)",
-        "_getMetadataCountForRequest(uint256)",
-        "_getMetadataValueForRequest(uint256,uint256)",
-        "_getMetadataCountForDPRequest(uint256)",
-        "_getMetadataValueForDPRequest(uint256,uint256)",
     ],
     config.image_registry_abi_filepath: [
         "getLatestTrustedZoneImageCertPublicKey(string,string)",
     ],
     config.esr_abi_filepath: [
-        "getEntriesFrom(uint256,uint256)",
         "getState(address,bytes32)",
-        "entryCount()",
     ],
     config.reader_abi_filepath: [
         "_getDORequestV2(uint256)",

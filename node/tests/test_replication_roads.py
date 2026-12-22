@@ -1,8 +1,8 @@
 """The roads into the pin cache hand Kubo, and the cache, a string only as a
 CID in canonical text, and the cleanup (__clear_ipfs_cache) removes only
-what the cache names after Kubo took its unpin: the replication of DO
-request inputs, protocol results, session rows and ESR state, and of the
-latest CAS session bodies, pins and records a token
+what the cache names after Kubo took its unpin: the replication of protocol
+results and ESR state, and of the latest CAS session bodies, pins and
+records a token
 only where it passes canonical_cid; a pin asked of a Storage
 with no IPFS connection is not
 recorded; an entry whose unpin made no call keeps its files and its entry
@@ -24,7 +24,7 @@ from types import SimpleNamespace
 import pytest
 
 import utils
-from models import OrderStatus, RequestStatus
+from models import OrderStatus
 from utils import Cache, ListCacheWithTimestamp, Storage
 
 NODE = Path(__file__).resolve().parents[1]
@@ -33,7 +33,6 @@ LOGGER = logging.getLogger("replication-roads")
 TOKEN = "Qm" + "0" * 44
 CID = utils.unixfs_cid(b"an object a request names")
 OLD_CID = utils.unixfs_cid(b"an object recorded eight days ago")
-SHA = "0" * 64
 CLIENT = "0x" + "22" * 20
 ENCLAVE = "0x" + "33" * 20
 KEY = b"\x01" * 32
@@ -116,10 +115,8 @@ class Kubo:
 
 
 class Chain:
-    """One DO request, AVAILABLE, and one order of it, of status
-    `order_status`, on the PoX: every CID a road reads is `token`. Its
-    metadata3 opens a session; its etny-si row, its etny-so row and the
-    order's result name `token`."""
+    """One order, of status `order_status`, on the PoX, whose result names
+    `token`."""
 
     def __init__(self, token, order_status=OrderStatus.PROCESSING):
         self.token = token
@@ -127,16 +124,6 @@ class Chain:
 
     def caller(self, **kwargs):
         return self
-
-    def _getDORequestsCount(self):
-        return 1
-
-    def _getDORequest(self, request):
-        return (CLIENT, 1, 1, 1, 1, 1, 1, RequestStatus.AVAILABLE)
-
-    def _getDORequestMetadata(self, request):
-        t = self.token
-        return (CLIENT, f"v3:{t}:etny-pynithy-testnet:{t}:{t}:cert", f"v3:{t}", f"v3s:{t}", "0x" + "00" * 20)
 
     def _getOrdersCount(self):
         return 1
@@ -146,18 +133,6 @@ class Chain:
 
     def _getResultFromOrder(self, order_id):
         return f"v3:0xdead:{self.token}"
-
-    def _getMetadataCountForRequest(self, request):
-        return 1
-
-    def _getMetadataValueForRequest(self, request, index):
-        return "etny-si", f"v1:0:0:{self.token}:{SHA}"
-
-    def _getMetadataCountForDPRequest(self, request):
-        return 1
-
-    def _getMetadataValueForDPRequest(self, request, index):
-        return "etny-so", f"v1:0:0:0:ok:0:{self.token}:{SHA}:0xsig"
 
 
 def cas_session_registry_of(token):
@@ -173,10 +148,12 @@ def cas_session_registry_of(token):
 
 
 def esr_of(token):
-    """An Enclave State Registry of one record, version 1, naming `token`."""
-    caller = SimpleNamespace(entryCount=lambda: 1,
-                             getEntriesFrom=lambda start, page: ([ENCLAVE], [KEY], [token], [1], [0], 1))
-    return SimpleNamespace(caller=lambda: caller)
+    """(Enclave State Registry, w3): a registry whose StateCommitted logs
+    name one (enclave, key), whose record is version 1 naming `token`."""
+    caller = SimpleNamespace(getState=lambda enclave, key: (token, 1, 0))
+    committed = SimpleNamespace(get_logs=lambda from_block, to_block: [{"args": {"enclave": ENCLAVE, "key": KEY}}])
+    registry = SimpleNamespace(caller=lambda: caller, events=SimpleNamespace(StateCommitted=lambda: committed))
+    return registry, SimpleNamespace(eth=SimpleNamespace(block_number=100))
 
 
 def storage_on(base, cache, kubo, connected):
@@ -213,6 +190,7 @@ def node_on(agent, monkeypatch, tmp_path, base, chain, connected=True, kubo=None
     node.logger = LOGGER
     node._EtnyPoXNode__etny = chain
     node._EtnyPoXNode__esr = None
+    node._EtnyPoXNode__esr_last_block = 0
     node._EtnyPoXNode__cas_session_registry = None
     node._EtnyPoXNode__cas_sessreg_last_block = 0
     node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", rpc_delay=0, logs_chunk_blocks=1000)
@@ -232,7 +210,7 @@ def node_on(agent, monkeypatch, tmp_path, base, chain, connected=True, kubo=None
     monkeypatch.setattr(agent.HardwareInfoProvider, "get_free_storage", staticmethod(lambda: 1000))
     monkeypatch.setattr(agent, "collect_garbage", lambda storage, logger: None)
     for name, value in (("esr_min_free_storage_gb", 10), ("ipfs_pin_retention_days_default", 7),
-                        ("image_tree_retention_days_default", 2), ("do_request_scan_requests", 200),
+                        ("image_tree_retention_days_default", 2),
                         ("esr_result_scan_orders", 200), ("esr_pin_max_attempts", 10),
                         ("esr_pin_attempts_per_cycle", 2)):
         monkeypatch.setattr(agent.config, name, value, raising=False)
@@ -241,22 +219,18 @@ def node_on(agent, monkeypatch, tmp_path, base, chain, connected=True, kubo=None
 
 def replicate(node, road, token):
     """Runs the replication road `road` once, its source naming `token`."""
-    if road == "DO input":
-        node._EtnyPoXNode__replicate_do_request_inputs()
-    elif road == "protocol result":
+    if road == "protocol result":
         node._EtnyPoXNode__replicate_protocol_results()
-    elif road == "session object":
-        node._EtnyPoXNode__replicate_session_rows()
     elif road == "CAS session body":
         node._EtnyPoXNode__cas_session_registry, node._EtnyPoXNode__w3 = cas_session_registry_of(token)
         node._EtnyPoXNode__replicate_cas_session_registry()
     elif road == "ESR state":
-        node._EtnyPoXNode__esr = esr_of(token)
+        node._EtnyPoXNode__esr, node._EtnyPoXNode__w3 = esr_of(token)
         node._EtnyPoXNode__replicate_esr_state()
         node._EtnyPoXNode__esr = None
 
 
-ROADS = ["DO input", "protocol result", "session object", "CAS session body", "ESR state"]
+ROADS = ["protocol result", "CAS session body", "ESR state"]
 # The roads that record what they pin in the pin cache: every one.
 RECORDING = ROADS
 

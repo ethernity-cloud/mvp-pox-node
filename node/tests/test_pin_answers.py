@@ -121,10 +121,10 @@ def test_a_replicated_pin_not_asked_of_kubo_is_not_pinned_and_counts_no_attempt(
     s, calls = storage(connected=False)
     node = replicating_node(agent, tmp_path, s)
     node.esr_progress.add("repl_pin_attempts", {CID: 2})
-    assert node._EtnyPoXNode__repl_pin(CID, "DO input") is False
+    assert node._EtnyPoXNode__repl_pin(CID, "protocol result") is False
     assert calls == [] and node.esr_progress.get("repl_pin_attempts") == {CID: 2}
     other = utils.unixfs_cid(b"another object")
-    assert node._EtnyPoXNode__repl_pin(other, "DO input") is False
+    assert node._EtnyPoXNode__repl_pin(other, "protocol result") is False
     assert node.esr_progress.get("repl_pin_attempts") == {CID: 2}
     s.connected = True
 
@@ -135,7 +135,7 @@ def test_a_replicated_pin_not_asked_of_kubo_is_not_pinned_and_counts_no_attempt(
         return {}
 
     s._api_call = kubo
-    assert node._EtnyPoXNode__repl_pin(CID, "DO input") is True
+    assert node._EtnyPoXNode__repl_pin(CID, "protocol result") is True
     assert calls == [("pin/ls", {"arg": CID, "type": "recursive"}), ("pin/add", {"arg": CID})]
     assert node.esr_progress.get("repl_pin_attempts") == {}
     assert node.ipfs_cache.get_values == [CID]

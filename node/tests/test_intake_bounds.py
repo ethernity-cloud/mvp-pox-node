@@ -2,8 +2,8 @@
 (ipfs_intake.PayloadIntake.upload, the function the handler calls, and the
 handler; config.py IPFS_INTAKE_MAX_BODIES, IPFS_INTAKE_MAX_CHAIN_READS,
 IPFS_INTAKE_HEADER_SECONDS, IPFS_INTAKE_BODY_BYTES_PER_SECOND,
-IPFS_INTAKE_UNSIGNED_PER_REQUEST, IPFS_INTAKE_MAX_ROWS,
-IPFS_INTAKE_READ_SECONDS); the queue the server's socket listens with
+IPFS_INTAKE_READ_SECONDS; OWNER_SIGNED_PAYLOADS_PER_REQUEST, the bound of
+every upload); the queue the server's socket listens with
 (INTAKE_LISTEN_QUEUE); the answer to a request whose chain read still
 raised at the end of its chain wait, which one read of the PoX's count of
 DO requests decides; and the answer to a network of the process that is
@@ -103,11 +103,11 @@ def logged(caplog):
 
 
 def test_the_settings_defaults():
-    assert (config.ipfs_intake_max_bodies, config.ipfs_intake_unsigned_per_request, config.ipfs_intake_max_rows,
-            config.ipfs_intake_read_seconds, config.ipfs_intake_max_chain_reads, config.ipfs_intake_header_seconds,
-            config.ipfs_intake_body_bytes_per_second) == (4, 300, 1024, 30, 32, 30, 65_536)
+    assert (config.ipfs_intake_max_bodies, config.ipfs_intake_read_seconds, config.ipfs_intake_max_chain_reads,
+            config.ipfs_intake_header_seconds, config.ipfs_intake_body_bytes_per_second) == (4, 30, 32, 30, 65_536)
     assert not hasattr(config, "ipfs_intake_request_seconds") and not hasattr(config, "ipfs_intake_max_waiting")
-    assert PayloadIntake.CHAIN_RETRY_SECONDS == 5
+    assert not hasattr(config, "ipfs_intake_unsigned_per_request") and not hasattr(config, "ipfs_intake_max_rows")
+    assert PayloadIntake.CHAIN_RETRY_SECONDS == 5 and ipfs_intake.OWNER_SIGNED_PAYLOADS_PER_REQUEST == 300
 
 
 def test_the_server_start_makes_listens_with_a_queue_of_intake_listen_queue_connections(tmp_path, monkeypatch):
@@ -265,9 +265,6 @@ class Unmined(Contract):
                     contract.unmined += 1
                     raise contract.error
                 return base._getDORequest(do_req)
-
-            def _getMetadataCountForRequest(self, do_req):
-                return base._getMetadataCountForRequest(do_req)
 
             def _getDORequestsCount(self):
                 contract.counted += 1
@@ -447,9 +444,28 @@ class Paced(io.RawIOBase):
         return piece
 
 
+class NamingTwo(Contract):
+    """test_intake_cid's PoX whose request REQUEST names CID and `other`."""
+
+    def __init__(self, other):
+        super().__init__()
+        self.other = other
+
+    def caller(self):
+        contract = self
+
+        class Caller:
+            def _getDORequestMetadata(self, do_req):
+                contract.reads.append("_getDORequestMetadata")
+                return ("0x", "v3:tree:etny-pynithy-testnet:compose:challenge:cert", f"v3:{CID}:{contract.other}",
+                        "v3:", "")
+        return Caller()
+
+
 def test_a_body_slower_than_the_least_rate_is_answered_408(tmp_path):
-    one, storage = started(tmp_path, max_bodies=2, max_bytes=1_000, read_seconds=0.5, body_bytes_per_second=100)
     other = utils.unixfs_cid(b"x" * 1_000)
+    one, storage = started(tmp_path, NamingTwo(other), max_bodies=2, max_bytes=1_000, read_seconds=0.5,
+                           body_bytes_per_second=100)
     try:
         slow = []
         for _ in range(2):
@@ -499,9 +515,6 @@ class Naming(Contract):
                 contract.reads.append("_getDORequestMetadata")
                 return ("0x", "v3:tree:etny-pynithy-testnet:compose:challenge:cert", "v3:" + ":".join(CIDS), "v3:",
                         "")
-
-            def _getMetadataCountForRequest(self, do_req):
-                return base._getMetadataCountForRequest(do_req)
         return Caller()
 
 
@@ -546,10 +559,11 @@ def test_the_body_bytes_held_stay_within_their_count_until_the_adds_end(tmp_path
         stop(one)
 
 
-def test_the_uploads_of_a_request_in_flight_count_against_its_bound(tmp_path):
+def test_the_uploads_of_a_request_in_flight_count_against_its_bound(tmp_path, monkeypatch):
+    monkeypatch.setattr(ipfs_intake, "OWNER_SIGNED_PAYLOADS_PER_REQUEST", 1)
     gates = {CIDS[0]: threading.Event()}
     storage = Holding(gates)
-    one, _ = started(tmp_path, Naming(), storage, unsigned_per_request=1)
+    one, _ = started(tmp_path, Naming(), storage)
     try:
         first = in_thread(post, one, NETWORK, REQUEST, CIDS[0], BODIES[0])
         wait_for(lambda: storage.waiting == 1)
@@ -694,9 +708,11 @@ def test_the_shutdown_ends_a_read_of_a_real_socket(tmp_path):
         stop(one)
 
 
-def test_an_unsigned_upload_past_the_payloads_of_one_request_is_refused_before_the_chain_is_read(tmp_path):
+def test_an_unsigned_upload_past_the_payloads_of_one_request_is_refused_before_the_chain_is_read(tmp_path,
+                                                                                                 monkeypatch):
+    monkeypatch.setattr(ipfs_intake, "OWNER_SIGNED_PAYLOADS_PER_REQUEST", 1)
     contract = Contract()
-    one, storage = started(tmp_path, contract, unsigned_per_request=1)
+    one, storage = started(tmp_path, contract)
     try:
         one.ledger.add(NETWORK, REQUEST, utils.unixfs_cid(b"an earlier payload"))
         assert post(one, NETWORK, REQUEST, CID, BODY) == (429, {"error": "the request has 1 payloads lodged already"})
@@ -718,13 +734,9 @@ def test_a_signature_that_is_no_65_bytes_of_hex_is_refused_before_any_chain_read
         stop(one)
 
 
-class RowsContract(Contract):
-    """A request of ten key/value rows whose metadata names no payload, row
-    `named` naming CID; the count read and each row read are recorded."""
-
-    def __init__(self, named):
-        super().__init__()
-        self.named = named
+class Unnamed(Contract):
+    """A request whose metadata names no payload; its metadata reads are
+    recorded."""
 
     def caller(self):
         contract = self
@@ -733,40 +745,18 @@ class RowsContract(Contract):
             def _getDORequestMetadata(self, do_req):
                 contract.reads.append("_getDORequestMetadata")
                 return ("0x", "v3:tree:etny-pynithy-testnet:compose:challenge:cert", "v3:", "v3:", "")
-
-            def _getMetadataCountForRequest(self, do_req):
-                contract.reads.append("count")
-                return 10
-
-            def _getMetadataValueForRequest(self, do_req, index):
-                contract.reads.append(index)
-                return "etny-si", f"v1:{index}:{CID if index == contract.named else 'x'}"
         return Caller()
 
 
-@pytest.mark.parametrize("named, answer, rows", [(9, PINNED, ["count", 9]), (8, PINNED, ["count", 9, 8]),
-                                                 (0, (403, {"error": "the DO request does not name this cid"}),
-                                                  ["count", 9, 8, 7])],
-                         ids=["the newest row", "the row before it", "a row past the bound"])
-def test_the_rows_are_read_after_the_body_from_the_newest_back_within_their_bound(tmp_path, named, answer, rows):
-    contract = RowsContract(named)
-    one, storage = started(tmp_path, contract, max_rows=3)
+def test_an_unsigned_upload_the_metadata_does_not_name_is_refused_after_that_read_alone_before_its_body(tmp_path):
+    contract = Unnamed()
+    one, storage = started(tmp_path, contract)
     try:
-        assert post(one, NETWORK, REQUEST, CID, BODY) == answer
-        assert contract.reads == ["_getDORequestMetadata"] + rows
-    finally:
-        stop(one)
-
-
-@pytest.mark.parametrize("body", [b"other bytes than the request names", BODY[:-1]],
-                         ids=["a body of another CID", "a body shorter than its length"])
-def test_no_row_is_read_before_the_body_gave_the_urls_cid(tmp_path, body):
-    contract = RowsContract(9)
-    one, storage = started(tmp_path, contract, max_rows=3)
-    try:
-        reader = io.BytesIO(body)
-        status, answer = post(one, NETWORK, REQUEST, CID, BODY, reader=reader)
-        assert status == 400 and contract.reads == ["_getDORequestMetadata"] and storage.calls == []
+        reader = io.BytesIO(BODY)
+        assert post(one, NETWORK, REQUEST, CID, BODY, reader=reader) == (
+            403, {"error": "the DO request does not name this cid"})
+        assert contract.reads == ["_getDORequestMetadata"] and reader.tell() == 0 and storage.calls == []
+        assert one._in_flight == set() and one._counted == set() and one._body_bytes == 0
     finally:
         stop(one)
 

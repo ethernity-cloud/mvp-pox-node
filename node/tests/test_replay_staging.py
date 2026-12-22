@@ -1,4 +1,4 @@
-"""replay (PHASE-E-PLAN.md E34): the successor's spool path of a
+"""replay: the successor's spool path of a
 predecessor's input and the check of a file's bytes against a row's digest,
 read in blocks; and capability.verify_p384 over the fixture fence
 signatures of pox-smart-contract-litvm spec/session-fence.json under the

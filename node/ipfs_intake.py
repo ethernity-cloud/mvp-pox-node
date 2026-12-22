@@ -11,16 +11,16 @@ log line of its own; it computes the CID of the body from its bytes, as
 Kubo's add with the runners' parameters names them (utils.unixfs_cid), and
 refuses a body whose CID is not the URL's before anything of it is added or
 pinned. It accepts the bytes only when the DO request on chain names that
-CID (in any of its four metadata fields or its key/value rows). It then adds
-and pins them into this host's Kubo, where validators and nodes fetch them
-over bitswap. Nothing a runner sends reaches a validator directly.
+CID (in any of its four metadata fields). It then adds and pins them into
+this host's Kubo, where validators and nodes fetch them over bitswap.
+Nothing a runner sends reaches a validator directly.
 A payload the request does not name yet is taken too when the upload carries
 the request owner's signature (OWNER_SIGNATURE_HEADER: an EIP-191 signature
 of owner_signature_message(network, doRequestId), the same for every payload
-of the request), up to OWNER_SIGNED_PAYLOADS_PER_REQUEST per request: a
-session's runner lodges each input's bytes before it commits the row that
-names them, so a runner that stops between the two leaves no row without
-bytes, and the node reads the bytes the moment it reads the row. The owner
+of the request): a session's runner lodges each input's bytes before it
+commits the row that names them, so a runner that stops between the two
+leaves no row without bytes. A request takes up to
+OWNER_SIGNED_PAYLOADS_PER_REQUEST payloads, signed or not. The owner
 is the request's downer, or, when the downer is a contract that answers
 ERC-165 for IReservationResolver (the reservation broker, which places a
 reservation's requests), the holder its holderOf(doRequestId) names; a
@@ -45,8 +45,8 @@ The road of one upload (PayloadIntake.upload, which the handler calls):
    the ledger holds (200, `already`, the body
    not read), a signature header that is not 65 bytes of hex, with or
    without 0x (403, as a signature that is not the owner's), and the count
-   lodged for the request below its bound (429): with a signature
-   OWNER_SIGNED_PAYLOADS_PER_REQUEST, without one `unsigned_per_request`.
+   lodged for the request below OWNER_SIGNED_PAYLOADS_PER_REQUEST, with a
+   signature or without (429).
 3. The chain reads before the body, a stated few: with a signature the
    request's owner (_request_owner: the request, the code at its owner's
    address and its answer to ERC-165, and, where that is a resolver, its
@@ -71,9 +71,10 @@ The road of one upload (PayloadIntake.upload, which the handler calls):
    raises and where no permit comes, 503 `the chain did not answer; try
    again`; the log line says which. The runners end a delivery at a 404
    and deliver it again after a 503. A request makes that read once at
-   most (here or in 7), so it adds one permit wait of CHAIN_RETRY_SECONDS
-   and one read to the request's time at most. The owner's signature is
-   checked then (403).
+   most, so it adds one permit wait of CHAIN_RETRY_SECONDS and one read to
+   the request's time at most. The owner's signature is checked then
+   (403); without a signature, a CID the metadata does not name is
+   answered 403 `the DO request does not name this cid`.
 4. The body, read in pieces of at most BODY_PIECE_BYTES, each with one read
    of the connection. The intake keeps one count of the body bytes it holds,
    at most `max_bodies` x `max_bytes`; each piece enters it as it arrives,
@@ -93,37 +94,18 @@ The road of one upload (PayloadIntake.upload, which the handler calls):
    of another CID answered 400; then the mark of an upload in flight is
    taken for (network, request, CID), for every upload: where another
    holds it, 409, and where the ledger holds the upload by then, 200
-   `already`. With the mark, under the same lock, an upload the chain or
-   the owner has named (one with the owner's signature, or one the
-   request's metadata names) is counted against the request's bound: the
-   payloads lodged for the request and its uploads in flight counted
-   already are held below it (429, `lodged or in flight`).
-7. Without a signature, where the metadata did not name the CID: the
-   request's rows are read only now, the body having given the URL's CID:
-   the count, then its last `max_rows` rows from the newest back, the read
-   ended at the row that names the CID, each chain call under a permit for
-   that call alone, as in 3. The rows' read ends at its chain wait
-   (`chain_wait_seconds` from its first read) whatever its reads answer:
-   no read of the rows is begun once that has passed, and the upload is
-   answered 503 with the text of a chain read that found no permit, or,
-   where a read still raised at the end, as one read of the PoX's count of
-   DO requests decides, as in 3 (404 or 503 `the chain did not answer;
-   try again`). Not named: 403 with the text `the DO request
-   does not name this cid`, answered only where the count and every row
-   from the newest back to the last of `max_rows`, or to the request's
-   first row, were read. Named: the upload is counted against the
-   request's bound then, under the lock, as in 6 (429 past it), before its
-   add.
-8. The add into the network's Kubo (Storage.add_bytes_raw), the body's
+   `already`. With the mark, under the same lock, the upload is counted
+   against the request's bound: the payloads lodged for the request and
+   its uploads in flight counted already are held below it (429, `lodged
+   or in flight`).
+7. The add into the network's Kubo (Storage.add_bytes_raw), the body's
    bytes held in the count until it ends: each socket operation of it is
    bounded by the Storage's time-out (IPFS_TIMEOUT). A Storage marked not
    connected is connected again, once and with no restart, before the
    upload is answered 503. Then 200, `pinned`.
 
-One accepted upload per
-(network, request, cid); an accepted block stays pinned until the request's
-order has closed or for `retention_seconds` (24 h) after acceptance,
-whichever comes first.
+One accepted upload per (network, request, cid); an accepted block stays
+pinned for `retention_seconds` (24 h) after acceptance.
 
 The server is http.server's ThreadingHTTPServer on the address
 IPFS_INTAKE_BIND names, its socket listening with a queue of
@@ -162,7 +144,6 @@ from eth_account.messages import encode_defunct
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 import config
-from models import Order, OrderStatus
 from utils import canonical_cid, unixfs_cid
 
 # The path of an upload: the network (lower-case letters, digits and '_'),
@@ -222,8 +203,9 @@ OWNER_SIGNATURE_HEADER = 'X-Etny-Owner-Signature'
 # The form of that header the intake reads the chain for: 65 bytes of hex
 # (r, s and v), with or without 0x.
 _SIGNATURE = re.compile(r'(0x)?[0-9a-fA-F]{130}')
-# How many payloads of one request are taken on its owner's signature: a
-# session's inputs (256 at most) and a task's artefacts, with room.
+# How many payloads of one request are taken, on its owner's signature or
+# named by its metadata: a session's inputs (256 at most) and a task's
+# artefacts, with room.
 OWNER_SIGNED_PAYLOADS_PER_REQUEST = 300
 
 # The intake's answer to a browser's CORS preflight (OPTIONS): any origin, the
@@ -258,9 +240,8 @@ def signed_by(message, signature, address):
 
 
 def names_cid(text, cid):
-    """Whether the request's text `text` (a metadata field or a key/value
-    row's value) names `cid`, a CID in canonical text, as one of its
-    ':'-separated fields."""
+    """Whether the request's text `text` (a metadata field) names `cid`, a
+    CID in canonical text, as one of its ':'-separated fields."""
     return cid in str(text).split(':')
 
 
@@ -389,7 +370,6 @@ class NetworkBackend:
         self.contract = contract
         self.storage = storage
         self.logger = logger
-        self.orders_scanned = 0
 
     def resolver(self, address):
         """The IReservationResolver at `address`: the contract there, under
@@ -418,8 +398,7 @@ class PayloadIntake:
 
     def __init__(self, ledger_path, bind, logger, max_bytes=100 * 1024 * 1024,
                  retention_seconds=24 * 3600, chain_wait_seconds=60,
-                 retention_interval=600, order_scan_batch=500, max_bodies=4,
-                 unsigned_per_request=OWNER_SIGNED_PAYLOADS_PER_REQUEST, max_rows=1024, read_seconds=30,
+                 retention_interval=600, max_bodies=4, read_seconds=30,
                  max_chain_reads=32, header_seconds=30, body_bytes_per_second=64 * 1024, networks=()):
         self.logger = logger
         self.max_bytes = max_bytes
@@ -428,8 +407,7 @@ class PayloadIntake:
         # without a backend 404 (_upload).
         self.networks = frozenset(name.lower() for name in networks)
         # The bounds of config.py's IPFS_INTAKE_MAX_BODIES,
-        # IPFS_INTAKE_MAX_CHAIN_READS, IPFS_INTAKE_UNSIGNED_PER_REQUEST,
-        # IPFS_INTAKE_MAX_ROWS, IPFS_INTAKE_READ_SECONDS,
+        # IPFS_INTAKE_MAX_CHAIN_READS, IPFS_INTAKE_READ_SECONDS,
         # IPFS_INTAKE_HEADER_SECONDS and IPFS_INTAKE_BODY_BYTES_PER_SECOND
         # (the module text, the road of an upload).
         self.body_bytes_max = max_bodies * max_bytes
@@ -437,13 +415,10 @@ class PayloadIntake:
         self._chain_reads = _Permits(max_chain_reads)
         self.header_seconds = header_seconds
         self.body_bytes_per_second = body_bytes_per_second
-        self.unsigned_per_request = unsigned_per_request
-        self.max_rows = max_rows
         self.read_seconds = read_seconds
         self.retention_seconds = retention_seconds
         self.chain_wait_seconds = chain_wait_seconds
         self.retention_interval = retention_interval
-        self.order_scan_batch = order_scan_batch
         self.ledger = IntakeLedger(ledger_path)
         self.backends = {}
         # The uploads in flight (their marks), by IntakeLedger.key; those of
@@ -557,7 +532,7 @@ class PayloadIntake:
         """(http status, json body) of one POST to `path` with `headers`
         (anything whose get(name) gives a header's value), its body read from
         `body` (the handler's rfile: read1 makes at most one read of the
-        connection): the road the module text states, steps 2 to 8. (None,
+        connection): the road the module text states, steps 2 to 7. (None,
         None) where the body ended on its connection (a read that waited
         longer than read_seconds, a connection shut down or reset): no one is
         answered. The body bytes the request held in the count, its mark of
@@ -611,7 +586,7 @@ class PayloadIntake:
             log.info(f"[intake] {network} request {do_req}: the signature lodging {cid} is no 65 bytes of hex; "
                      f"refusing")
             return 403, {'error': "the signature is not the request owner's"}
-        bound = OWNER_SIGNED_PAYLOADS_PER_REQUEST if signature else self.unsigned_per_request
+        bound = OWNER_SIGNED_PAYLOADS_PER_REQUEST
         lodged = self.ledger.count(network, do_req)
         if lodged >= bound:
             log.info(f"[intake] {network} request {do_req}: {lodged} payloads lodged already; refusing {cid}")
@@ -619,7 +594,6 @@ class PayloadIntake:
 
         # The chain reads before the body: the owner's with a signature, the
         # metadata alone without one.
-        named = True
         try:
             ends = time.monotonic() + self.chain_wait_seconds
             if signature:
@@ -627,11 +601,13 @@ class PayloadIntake:
             else:
                 metadata = self._chain_read(backend, lambda: backend.contract.caller()._getDORequestMetadata(do_req),
                                             ends)
-                named = any(names_cid(text, cid) for text in metadata[1:5])
         except _ChainBusy:
             return self._chain_busy(log, network, do_req, cid)
         except _ChainNotRead:
             return self._not_on_chain(backend, network, do_req, cid)
+        if not signature and not any(names_cid(text, cid) for text in metadata[1:5]):
+            log.info(f"[intake] {network} request {do_req} does not name {cid}; refusing")
+            return 403, {'error': 'the DO request does not name this cid'}
         if signature:
             if owner == NO_HOLDER:
                 log.info(f"[intake] {network} request {do_req}: its owner is a resolver that finds no holder "
@@ -687,37 +663,19 @@ class PayloadIntake:
         if computed != cid:
             log.warning(f"[intake] {network} request {do_req}: bytes hash to {computed}, not {cid}; refused")
             return 400, {'error': 'the bytes do not hash to the cid', 'computed': computed}
-        # The mark of an upload in flight, for every upload; the count
-        # against the request's bound, for an upload the owner signed or the
-        # metadata names, here, and for one without a signature that the
-        # metadata does not name once a row names it.
+        # The mark of an upload in flight and the count against the
+        # request's bound.
         key = self.ledger.key(network, do_req, cid)
         with self._lock:
             if key in self._in_flight:
                 return 409, {'error': 'this upload is already being processed'}
             if self.ledger.has(network, do_req, cid):
                 return 200, {'status': 'already', 'cid': cid}
-            if named:
-                refused = self._count_against_bound(log, network, do_req, cid, key, bound)
-                if refused is not None:
-                    return refused
-            self._in_flight.add(key)
-            marked.append(key)
-
-        if not named:
-            try:
-                named = self._rows_name(backend, do_req, cid, time.monotonic() + self.chain_wait_seconds)
-            except _ChainBusy:
-                return self._chain_busy(log, network, do_req, cid)
-            except _ChainNotRead:
-                return self._not_on_chain(backend, network, do_req, cid)
-            if not named:
-                log.info(f"[intake] {network} request {do_req} does not name {cid}; refusing")
-                return 403, {'error': 'the DO request does not name this cid'}
-            with self._lock:
-                refused = self._count_against_bound(log, network, do_req, cid, key, bound)
+            refused = self._count_against_bound(log, network, do_req, cid, key, bound)
             if refused is not None:
                 return refused
+            self._in_flight.add(key)
+            marked.append(key)
 
         # A Storage marked not connected makes no call: it is connected again
         # first, with one try and no restart (Storage.connect).
@@ -827,24 +785,6 @@ class PayloadIntake:
         found, holder = self._chain_read(backend, lambda: resolver.caller().holderOf(int(do_req)), ends)
         return str(holder) if found else NO_HOLDER
 
-    def _rows_name(self, backend, do_req, cid, ends):
-        """Whether one of the last max_rows key/value rows of DO request
-        `do_req` (the rows a session appends its inputs in) names `cid`: the
-        count of its rows, then each row from the newest back, the read
-        ended at the row that names it; each a chain read of one call made
-        by _chain_read up to `ends`, which begins no read past it, so that
-        the rows' read ends by `ends` and one read's time whatever its reads
-        answer (_ChainBusy, or _ChainNotRead where a read still raised).
-        False only where the count and every row from the newest back to
-        the last of max_rows, or to the request's first row, were read."""
-        caller = backend.contract.caller()
-        count = int(self._chain_read(backend, lambda: caller._getMetadataCountForRequest(do_req), ends))
-        for index in range(count - 1, max(0, count - self.max_rows) - 1, -1):
-            key, value = self._chain_read(backend, lambda: caller._getMetadataValueForRequest(do_req, index), ends)
-            if names_cid(value, cid):
-                return True
-        return False
-
     @staticmethod
     def _discard(backend, cid):
         """Unpin a block that was added but is not the one requested; the
@@ -869,24 +809,18 @@ class PayloadIntake:
                 self.logger.warning(f"[intake] retention pass failed: {e}")
 
     def _release_expired(self):
-        """Unpin what is older than retention_seconds, and what belongs to a DO
-        request whose order has closed. An entry leaves the ledger once its
-        pin_rm answered True; one whose pin_rm made no call (no IPFS
-        connection) or raised stays for the next pass."""
-        closed = {}
-        for network, backend in list(self.backends.items()):
-            closed[network] = self._closed_requests(backend)
+        """Unpin what is older than retention_seconds. An entry leaves the
+        ledger once its pin_rm answered True; one whose pin_rm made no call
+        (no IPFS connection) or raised stays for the next pass."""
         now = time.time()
         for key, entry in self.ledger.items():
             network, do_req, cid = entry['network'], entry['do_req'], entry['cid']
             backend = self.backends.get(network)
             if backend is None:
                 continue
-            aged = now - float(entry.get('accepted', 0)) > self.retention_seconds
-            done = do_req in closed.get(network, set())
-            if not aged and not done:
+            if now - float(entry.get('accepted', 0)) <= self.retention_seconds:
                 continue
-            reason = 'order closed' if done else f'older than {self.retention_seconds}s'
+            reason = f'older than {self.retention_seconds}s'
             try:
                 unpinned = backend.storage.pin_rm(cid)
             except Exception as e:
@@ -898,38 +832,3 @@ class PayloadIntake:
                 continue
             self.ledger.remove(key)
             backend.logger.info(f"[intake] {network} request {do_req}: released {cid} ({reason})")
-
-    def _closed_requests(self, backend):
-        """DO request ids whose order has CLOSED, from the orders not yet
-        scanned (at most order_scan_batch per pass; the cursor persists in
-        the backend). Orders are scanned from the newest ones backwards on
-        the first pass, so a fresh intake does not read the whole history."""
-        found = set()
-        try:
-            total = int(backend.contract.caller()._getOrdersCount())
-        except Exception as e:
-            backend.logger.debug(f"[intake] _getOrdersCount: {e}")
-            return found
-        if backend.orders_scanned == 0:
-            backend.orders_scanned = max(0, total - self.order_scan_batch)
-        end = min(total, backend.orders_scanned + self.order_scan_batch)
-        # The cursor advances past the leading run of finished orders only;
-        # an order still open, and every order after it, is re-read next pass.
-        cursor = backend.orders_scanned
-        cursor_open = False
-        for order_id in range(backend.orders_scanned, end):
-            try:
-                order = Order(backend.contract.caller()._getOrder(order_id))
-            except Exception as e:
-                backend.logger.debug(f"[intake] _getOrder({order_id}): {e}")
-                break
-            finished = order.status in (OrderStatus.CLOSED, OrderStatus.CANCELLED)
-            if finished:
-                found.add(int(order.do_req))
-            if not cursor_open:
-                if finished:
-                    cursor = order_id + 1
-                else:
-                    cursor_open = True
-        backend.orders_scanned = cursor
-        return found

@@ -2,8 +2,8 @@
 before the body is read and before any chain read or log line of the
 intake; the body's CID is computed from its bytes (utils.unixfs_cid) and
 compared with the URL's after the chain reads that come before the body and
-before the request's rows are read and anything is added or pinned, on the
-request's road and on the owner's signature alike; a body of another CID is
+before anything is added or pinned, on the request's road and on the
+owner's signature alike; a body of another CID is
 refused and nothing of it is stored. The request id is 1 to 78 ASCII digits
 and the Content-Length ASCII digits within the bound, each read before
 int(); the log line of a request carries its path only where the intake
@@ -51,10 +51,6 @@ class Contract:
                 contract.reads.append("_getDORequestMetadata")
                 contract.requests.append(do_req)
                 return ("0x", "v3:tree:etny-pynithy-testnet:compose:challenge:cert", f"v3:{CID}", "v3:", "")
-
-            def _getMetadataCountForRequest(self, do_req):
-                contract.reads.append("_getMetadataCountForRequest")
-                return 0
 
             def _getDORequest(self, do_req):
                 contract.reads.append("_getDORequest")

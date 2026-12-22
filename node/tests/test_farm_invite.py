@@ -1,4 +1,4 @@
-"""broker (PHASE-E-PLAN.md E30, F.3): the farm invitation of
+"""broker: the farm invitation of
 pox-smart-contract-litvm spec/farm-invite.json at SPEC_COMMIT
 (tests/litvm_spec.py; the module skips where no checkout holds the commit)
 parsed from its configuration string and its signer recovered with
