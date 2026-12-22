@@ -486,6 +486,12 @@ and never waits for a receipt.
   its slot, the starts, rows and results, a heartbeat, the rest.
 - The log names each send once when it is handed, once at its end and once
   a minute between.
+- The sends out and mined stand in `node/sends_<chain id>.json`, written
+  before a send's bytes are first handed; at the agent's start they are
+  taken up before any network is started, and their bytes handed again. A
+  caller that asks for its key again is answered by the send taken up; one
+  no caller asks for is settled by its receipt, else lost 8 blocks after
+  the wallet's count passed its nonce.
 
 ## PoX 2.0 matching
 

@@ -5897,6 +5897,13 @@ if __name__ == '__main__':
 
         install_sighup_handler()
 
+        # The wallet's sends out and mined on each chain of the networks are
+        # taken up from node/sends_<chain id>.json before any handle is built,
+        # and each chain's queue runs from here on (sends.take_up).
+        for queue in sends.take_up(config.base_path, [network.chain_id for network in network_configs],
+                                   Account.from_key(args.privatekey).address, config.logger):
+            queue.start()
+
         # Create a TaskManager to hold executor/futures
         task_manager = TaskManager()
 

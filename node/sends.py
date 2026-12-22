@@ -10,7 +10,12 @@ It is answered at once with the send's Status and looks again at its next
 tick; a key that is waiting or out is never sent twice. The queue alone
 reads the wallet's count, picks the nonce, signs, hands the bytes to the
 RPC, hands them again and settles them (step, which the queue's thread
-runs every PASS_SECONDS while a send is held)."""
+runs every PASS_SECONDS while a send is held). The sends out and mined
+stand in the file node/sends_<chain id>.json, written before a send's
+bytes are first handed and taken up at the process's start, before any
+handle (take_up)."""
+import json
+import os
 import threading
 import time
 from collections import OrderedDict, namedtuple
@@ -19,7 +24,7 @@ from web3 import Web3, exceptions
 
 import matching_rules
 from constants import RPC_REPLICA_LAG_BLOCKS
-from utils import revert_reason, transaction_known, transaction_refused
+from utils import nonce_held, revert_reason, transaction_known, transaction_refused, write_beside
 
 # The states of a send. WAITING: asked for, not yet signed. OUT: signed
 # and handed, its outcome not known. MINED: its receipt read with status 1,
@@ -112,6 +117,7 @@ class _Send:
         self.gas = None
         self.fields = None
         self.signed_head = None
+        self.passed_head = None
         self.to = getattr(call, 'address', None)
         self.block = None
         self.receipt = None
@@ -161,7 +167,9 @@ class Sends:
     """The queue of the wallet `address` on chain `chain_id`. The handles
     of the chain's networks attach their web3, their account and their
     network (attach); the newest attached is the one the queue reads, signs
-    and sends with. `clock` is time.monotonic in the agent."""
+    and sends with. `clock` is time.monotonic in the agent. Where the queue
+    has its file (take_up), the sends out and mined stand in it, written
+    before a send's bytes are handed (_keep_file)."""
 
     def __init__(self, chain_id, address, logger, clock=time.monotonic):
         self.chain_id = int(chain_id)
@@ -180,6 +188,9 @@ class Sends:
         self.headers = OrderedDict()
         self.mined_blocks = {}
         self.thread = None
+        self.path = None
+        self.dirty = False
+        self.file_logged_at = None
 
     # ------------------------------------------------------------ callers
 
@@ -202,7 +213,9 @@ class Sends:
         `gas` sets its gas limit (_Send.limit): a Table, a callable of the
         estimate, or None. `urgent` marks a heartbeat in the last quarter of
         its slot; `percent` is fullBlockPercent of the parameter set in
-        force (0: no block counts as full)."""
+        force (0: no block counts as full). A send taken up from the
+        queue's file takes the call, the test and the rest of its first
+        want."""
         now = self.clock()
         with self.lock:
             self._forget_ended(now)
@@ -210,6 +223,9 @@ class Sends:
             if send is not None and send.state in HELD:
                 if urgent:
                     send.urgent = True
+                if send.call is None:
+                    send.call, send.test, send.network, send.fees = call, test, network, fees
+                    send.gas_rule, send.percent = gas, int(percent or 0)
                 return send.status()
             self.seq += 1
             send = _Send(key, kind, call, test, network, fees, gas, urgent, percent, self.seq, now)
@@ -271,6 +287,7 @@ class Sends:
                     self._raise(send, head)
             if count is not None:
                 self._hand_waiting(head, count)
+            self._keep_file()
             self._log_held(held)
 
     def _settle(self, send, head, count):
@@ -282,22 +299,27 @@ class Sends:
         status 1 MINED, else REVERTED. Without one, a count not above its
         nonce keeps it out, its newest bytes handed again every
         HAND_AGAIN_SECONDS; a count above its nonce gives what its test
-        answers at `head`: True MINED, False LOST, None kept. A read that
-        raises decides nothing."""
+        answers at `head`: True MINED, False LOST, None kept. A send taken
+        up from the file and asked for by no caller has no test: it is LOST
+        once the head is RPC_REPLICA_LAG_BLOCKS past the first block at
+        which its nonce was read passed with no receipt of its bytes. A read
+        that raises decides nothing."""
         try:
             if send.state == MINED:
                 if head >= send.block + RPC_REPLICA_LAG_BLOCKS:
                     with self.lock:
                         if self.sends.get(send.key) is send:
                             del self.sends[send.key]
+                            self.dirty = True
                     return
                 if send.receipt is None:
                     return
                 if self._receipt(send.receipt['transactionHash']) is None:
+                    self.logger.warning(f"{send.label()}: the receipt of transaction "
+                                        f"{_hex(send.receipt['transactionHash'])} (nonce {send.nonce}) is gone before "
+                                        f"block {send.block + RPC_REPLICA_LAG_BLOCKS}; handed again")
                     send.state, send.block, send.receipt = OUT, None, None
-                    self.logger.warning(f"{send.label()}: the receipt of transaction {send.versions[-1][1]} "
-                                        f"(nonce {send.nonce}) is gone before block "
-                                        f"{head + RPC_REPLICA_LAG_BLOCKS}; handed again")
+                    self.dirty = True
                     self._hand(send)
                 return
             for _, tx_hash in reversed(send.versions):
@@ -315,7 +337,14 @@ class Sends:
                 if self.clock() - send.handed_at >= HAND_AGAIN_SECONDS:
                     self._hand(send)
                 return
-            holds = send.test(head) if send.test is not None else None
+            if send.test is None:
+                if send.passed_head is None:
+                    send.passed_head = head
+                elif head >= send.passed_head + RPC_REPLICA_LAG_BLOCKS:
+                    self._end(send, LOST, f"the wallet's count passed its nonce {send.nonce} by block "
+                                          f"{send.passed_head} and no receipt of its bytes is read")
+                return
+            holds = send.test(head)
             if holds is True:
                 self._mined(send, head, None)
             elif holds is False:
@@ -390,6 +419,7 @@ class Sends:
             send.versions.append((raw, tx_hash))
             send.state = OUT
             self.floor = nonce + 1
+            self.dirty = True
             send.logged_at = self.clock()
             self.logger.info(f"{send.label()}: transaction {tx_hash}, nonce {nonce}, gas {send.gas}, "
                              f"{_price_text(fields)}")
@@ -402,7 +432,7 @@ class Sends:
         bytes; its older bytes stay its own, and whichever is mined ends it.
         Nothing where the price is at the ceiling or the ceiling is 0, or
         where a header was not read."""
-        if not send.percent or send.signed_head is None or head <= send.signed_head:
+        if not send.percent or send.call is None or send.signed_head is None or head <= send.signed_head:
             return
         try:
             full = sum(1 for n in range(send.signed_head + 1, head + 1)
@@ -424,6 +454,7 @@ class Sends:
         signed = send.signed_head
         send.fields, send.signed_head = fields, head
         send.versions.append((raw, tx_hash))
+        self.dirty = True
         self.logger.info(f"{send.label()}: {full} full blocks since it was signed at block {signed}; signed again "
                          f"at nonce {send.nonce} as transaction {tx_hash}, {_price_text(fields)}")
         self._hand(send)
@@ -504,28 +535,37 @@ class Sends:
         return raw, self.w3.to_hex(self.w3.keccak(raw))
 
     def _hand(self, send):
-        """Hands the newest bytes of `send` to the RPC. A pool that holds
-        them already is no error; any other answer is noted and decides
-        nothing: the bytes are handed again."""
+        """Hands the newest bytes of `send` to the RPC once the queue's file
+        holds them (_keep_file; bytes the file does not hold are not
+        handed). A pool that holds them already is no error; any other
+        answer is noted and decides nothing (a pool that holds other bytes
+        at the nonce, utils.nonce_held, a refusal, utils.transaction_refused,
+        an answer that tells nothing): the bytes are handed again."""
         send.handed_at = self.clock()
+        if not self._keep_file():
+            send.note = "the queue's file was not written; its bytes are not handed"
+            return
         raw, tx_hash = send.versions[-1]
         try:
             self._ask(lambda: self.w3.eth.send_raw_transaction(raw))
         except Exception as e:
             if transaction_known(e):
                 return
-            send.note = (f"the RPC did not take transaction {tx_hash} ({e})" if transaction_refused(e)
-                         else f"the hand of transaction {tx_hash} gave no answer ({e})")
+            if nonce_held(e):
+                send.note = f"the pool holds other bytes at nonce {send.nonce}, not transaction {tx_hash} ({e})"
+            elif transaction_refused(e):
+                send.note = f"the RPC did not take transaction {tx_hash} ({e})"
+            else:
+                send.note = f"the hand of transaction {tx_hash} gave no answer ({e})"
 
     def _mined(self, send, block, receipt):
         send.state, send.block, send.receipt, send.note = MINED, int(block), receipt, None
+        self.dirty = True
         if send.to is not None:
             with self.lock:
                 to = str(send.to).lower()
                 self.mined_blocks[to] = max(int(block), self.mined_blocks.get(to, 0))
-        tx_hash = receipt['transactionHash'] if receipt is not None else send.versions[-1][1]
-        if not isinstance(tx_hash, str):
-            tx_hash = self.w3.to_hex(tx_hash)
+        tx_hash = _hex(receipt['transactionHash']) if receipt is not None else send.versions[-1][1]
         where = (f"in block {block}" if receipt is not None
                  else f"by block {block} (no receipt read: the wallet's count passed its nonce and what it carries "
                       f"is on chain)")
@@ -538,11 +578,86 @@ class Sends:
 
     def _end(self, send, state, text):
         send.state, send.ended_at = state, self.clock()
+        self.dirty = True
         line = f"{send.label()}: {text}"
         if state == REVERTED:
             self.logger.error(line)
         else:
             self.logger.warning(line)
+
+    # ---------------------------------------------------------- the file
+
+    def take_up(self, path):
+        """Takes the queue's file `path` (file_of) and the sends out and
+        mined it holds, of this wallet, before any handle attaches: each
+        with its nonce, its bytes, its gas limit and price and its block,
+        and no call or test until a caller asks for its key (want). A file
+        that does not read, or that holds another wallet's sends, is logged
+        and none of it is taken up. The bytes of a send out are handed again
+        at the first pass."""
+        self.path = path
+        try:
+            with open(path, encoding='utf-8') as f:
+                held = json.load(f)
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError) as e:
+            self.logger.warning(f"The sends of chain {self.chain_id}: {path} does not read ({e}); none is taken up")
+            return
+        if str(held.get('wallet', '')).lower() != str(self.address).lower():
+            self.logger.warning(f"The sends of chain {self.chain_id}: {path} holds the sends of wallet "
+                                f"{held.get('wallet')}; none is taken up")
+            return
+        now = self.clock()
+        with self.lock:
+            self.floor = max(self.floor, int(held.get('floor', 0)))
+            for item in held.get('sends', []):
+                self.seq += 1
+                send = _Send(item['key'], item['kind'], None, None, None, None, None, False, item['percent'],
+                             self.seq, now)
+                send.state, send.nonce, send.gas, send.to = item['state'], int(item['nonce']), item['gas'], item['to']
+                send.fields, send.signed_head = item['fields'], item['signedHead']
+                send.versions = [(bytes.fromhex(raw[2:]), tx_hash) for raw, tx_hash in item['versions']]
+                # Its bytes are handed again at the first pass.
+                send.handed_at = now - HAND_AGAIN_SECONDS
+                if send.state == MINED:
+                    send.block = int(item['block'])
+                    if item.get('minedHash'):
+                        send.receipt = {'transactionHash': item['minedHash'], 'blockNumber': send.block,
+                                        'status': 1}
+                    if send.to:
+                        to = str(send.to).lower()
+                        self.mined_blocks[to] = max(send.block, self.mined_blocks.get(to, 0))
+                self.sends[send.key] = send
+                self.floor = max(self.floor, send.nonce + 1)
+        self.logger.info(f"The sends of chain {self.chain_id}: {len(held.get('sends', []))} taken up from {path}")
+
+    def _keep_file(self):
+        """Writes the queue's file where it has one and its sends out and
+        mined changed (utils.write_beside); whether the file holds them. A
+        write that fails is logged once a minute at most."""
+        if self.path is None or not self.dirty:
+            return True
+        with self.lock:
+            held = [s for s in self.sends.values() if s.state in (OUT, MINED)]
+            text = json.dumps({
+                'chainId': self.chain_id, 'wallet': self.address, 'floor': self.floor,
+                'sends': [{'key': s.key, 'kind': s.kind, 'to': s.to, 'state': s.state, 'nonce': s.nonce,
+                           'gas': s.gas, 'fields': s.fields, 'signedHead': s.signed_head, 'percent': s.percent,
+                           'block': s.block,
+                           'minedHash': _hex(s.receipt['transactionHash']) if s.receipt is not None else None,
+                           'versions': [['0x' + raw.hex(), tx_hash] for raw, tx_hash in s.versions]}
+                          for s in held]})
+        try:
+            write_beside(self.path, text)
+        except OSError as e:
+            now = self.clock()
+            if self.file_logged_at is None or now - self.file_logged_at >= LOG_SECONDS:
+                self.file_logged_at = now
+                self.logger.warning(f"The sends of chain {self.chain_id}: {self.path} was not written ({e})")
+            return False
+        self.dirty = False
+        return True
 
     def _forget_ended(self, now):
         for key in [k for k, s in self.sends.items()
@@ -618,6 +733,11 @@ def _typed(fields):
     return fields
 
 
+def _hex(value):
+    """A hash as 0x hex text, from the text or the bytes web3 answers."""
+    return value if isinstance(value, str) else '0x' + bytes(value).hex()
+
+
 def _fee(fields):
     return int(fields['gasPrice'] if 'gasPrice' in fields else fields['maxFeePerGas'])
 
@@ -656,3 +776,21 @@ def queue_of(chain_id, address, logger):
         if key not in _queues:
             _queues[key] = Sends(chain_id, address, logger)
         return _queues[key]
+
+
+def file_of(base_path, chain_id):
+    """The file of the queue of chain `chain_id` under `base_path` (node/):
+    sends_<chain id>.json."""
+    return os.path.join(str(base_path), f"sends_{int(chain_id)}.json")
+
+
+def take_up(base_path, chain_ids, address, logger):
+    """The queues of the wallet `address` on the chains `chain_ids` at the
+    process's start, before any handle: each takes up its file under
+    `base_path` (Sends.take_up). Returns them, for the agent to start."""
+    queues = []
+    for chain_id in sorted({int(c) for c in chain_ids}):
+        queue = queue_of(chain_id, address, logger)
+        queue.take_up(file_of(base_path, chain_id))
+        queues.append(queue)
+    return queues

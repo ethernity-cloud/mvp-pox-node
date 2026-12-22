@@ -246,6 +246,16 @@ def test_the_bytes_are_handed_again_every_30_seconds_while_the_count_is_not_past
     assert state(rig, "beat:41550") == sends.MINED
 
 
+def test_a_pool_holding_other_bytes_at_the_nonce_is_noted_and_decides_nothing():
+    rig = Rig()
+    rig.chain.pool[(WALLET.lower(), 0)] = {"hash": "0x" + "77" * 32, "from": WALLET.lower(), "nonce": 0, "to": None,
+                                           "name": None, "data": "0x", "gas": 21000, "price": 10 ** 12}
+    rig.want("beat:41550", rig.beat(), "beat")
+    rig.step()
+    send = rig.queue.sends["beat:41550"]
+    assert send.state == sends.OUT and "the pool holds other bytes at nonce 0" in send.note
+
+
 def test_a_mined_send_stays_until_the_lag_and_one_whose_receipt_is_gone_is_handed_again():
     rig = Rig()
     rig.want("beat:41550", rig.beat(), "beat")
@@ -590,3 +600,121 @@ def test_a_heartbeat_waits_behind_the_rows_until_the_last_quarter_of_its_slot():
     rig.step()
     assert rig.queue.status("beat:41550").nonce == 16 and rig.queue.status("row:4101:16").nonce == 17
     assert state(rig, "row:4101:23") == sends.WAITING
+
+
+# --------------------------------------------------------------- a restart
+
+class Ended(BaseException):
+    """The process ended at a step of a pass."""
+
+
+def restarted(rig, monkeypatch, base):
+    """The rig's queue after the process ended: a new process's queue of
+    the wallet, taken up from the file under `base` (sends.take_up) before
+    any handle, then attached as a handle attaches."""
+    made = sends.Sends(8995, WALLET, LOG, rig.clock)
+    monkeypatch.setattr(sends, "_queues", {(8995, WALLET.lower()): made})
+    (queue,) = sends.take_up(base, [8995], WALLET, LOG)
+    assert queue is made is sends.queue_of(8995, WALLET, LOG) and queue.w3 is None
+    queue.attach(rig.w3, ACCOUNT, rig.network)
+    rig.queue = queue
+    return queue
+
+
+def file_rig(monkeypatch, tmp_path):
+    rig = Rig()
+    restarted(rig, monkeypatch, tmp_path)
+    return rig
+
+
+@pytest.mark.parametrize("step", ["asked for", "signed and written", "handed", "mined"])
+def test_the_process_ended_at_each_step_sends_each_nonce_once(monkeypatch, tmp_path, step):
+    rig = file_rig(monkeypatch, tmp_path)
+    path = tmp_path / "sends_8995.json"
+    rig.want("row:4101:0", rig.row(0), "row")
+    if step == "signed and written":
+        def ended(send):
+            assert rig.queue._keep_file() and send.key in path.read_text()
+            raise Ended()
+        rig.queue._hand = ended
+        with pytest.raises(Ended):
+            rig.step()
+        assert rig.chain.handed == []
+    elif step in ("handed", "mined"):
+        rig.step()
+        if step == "mined":
+            rig.chain.mine()
+            rig.step()
+            assert state(rig, "row:4101:0") == sends.MINED
+    restarted(rig, monkeypatch, tmp_path)
+    held = rig.queue.status("row:4101:0")
+    assert (held is None) == (step == "asked for")
+    # Its caller asks for its key again after the restart: the send the
+    # file held answers, and none is made anew.
+    again = rig.want("row:4101:0", rig.row(0), "row")
+    if held is not None:
+        assert again.state == held.state and again.nonce == 0
+    rig.step()
+    rig.chain.mine()
+    rig.step()
+    assert state(rig, "row:4101:0") == sends.MINED and rig.nonces() == [0]
+    assert len({t["hash"] for t in rig.chain.handed}) == 1
+    rig.chain.mine(RPC_REPLICA_LAG_BLOCKS)
+    rig.step()
+    assert rig.queue.status("row:4101:0") is None
+    assert json.loads(path.read_text())["sends"] == []
+
+
+def test_a_send_taken_up_that_no_caller_asks_for_is_settled_by_its_receipt_or_lost_without_one(monkeypatch,
+                                                                                                tmp_path):
+    rig = file_rig(monkeypatch, tmp_path)
+    rig.want("row:4101:0", rig.row(0), "row")
+    rig.want("row:4101:1", rig.row(1), "row")
+    rig.step()
+    rig.chain.mine()
+    mined_hash = rig.queue.status("row:4101:0").tx_hash
+    # The bytes of the second are mined from elsewhere at their nonce; the
+    # first's are mined as they are.
+    lost = rig.queue.status("row:4101:1")
+    rig.chain.unmine(next(t["hash"] for t in rig.chain.mined if t["hash"] == lost.tx_hash))
+    rig.chain.outside(WALLET)
+    restarted(rig, monkeypatch, tmp_path)
+    rig.step()
+    assert state(rig, "row:4101:0") == sends.MINED and rig.queue.status("row:4101:0").tx_hash == mined_hash
+    assert state(rig, "row:4101:1") == sends.OUT
+    rig.chain.mine(RPC_REPLICA_LAG_BLOCKS)
+    rig.step()
+    assert state(rig, "row:4101:1") == sends.LOST
+    # The next send takes the nonce after the file's floor and the count.
+    rig.want("row:4101:2", rig.row(2), "row")
+    rig.step()
+    assert rig.queue.status("row:4101:2").nonce == 2
+
+
+def test_a_file_of_another_wallet_or_that_does_not_read_is_taken_up_as_none(monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.WARNING, logger=LOG.name)
+    path = tmp_path / "sends_8995.json"
+    path.write_text(json.dumps({"chainId": 8995, "wallet": "0x" + "99" * 20, "floor": 7, "sends": [
+        {"key": "row:1:0", "kind": "row", "to": POX, "state": "out", "nonce": 6, "gas": 1, "fields": {},
+         "signedHead": 1, "percent": 0, "block": None, "minedHash": None, "versions": [["0x00", "0x01"]]}]}))
+    monkeypatch.setattr(sends, "_queues", {})
+    (queue,) = sends.take_up(tmp_path, [8995], WALLET, LOG)
+    assert queue.sends == {} and queue.floor == 0
+    path.write_text("{")
+    monkeypatch.setattr(sends, "_queues", {})
+    (queue,) = sends.take_up(tmp_path, [8995], WALLET, LOG)
+    assert queue.sends == {}
+    assert sum("none is taken up" in r.getMessage() for r in caplog.records) == 2
+
+
+def test_bytes_the_file_does_not_hold_are_not_handed(monkeypatch, tmp_path):
+    rig = file_rig(monkeypatch, tmp_path)
+    monkeypatch.setattr(sends, "write_beside", lambda path, text: (_ for _ in ()).throw(OSError("disk full")))
+    rig.want("row:4101:0", rig.row(0), "row")
+    rig.step()
+    assert state(rig, "row:4101:0") == sends.OUT and rig.chain.handed == []
+    monkeypatch.undo()
+    monkeypatch.setattr(sends, "_queues", {})
+    rig.clock.t += sends.HAND_AGAIN_SECONDS
+    rig.step()
+    assert len(rig.chain.handed) == 1 and "row:4101:0" in (tmp_path / "sends_8995.json").read_text()
