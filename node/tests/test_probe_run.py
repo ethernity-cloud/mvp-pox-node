@@ -199,19 +199,20 @@ def test_no_probe_runs_while_an_order_holds_the_task_slot_or_a_claim_can_be_appr
     ran = []
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe_if_due", lambda self: ran.append(True))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__mark_stale_integration_tests", lambda self, images: set())
-    monkeypatch.setattr(agent, "get_task_running_on", lambda: "bloxberg_testnet")
+    # The slot held by another network's order: tried, not waited for.
+    slots = []
+    monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: slots.append(("try", name)) and False)
     node._EtnyPoXNode__maybe_retry_integration_tests()
-    assert ran == []
-    monkeypatch.setattr(agent, "get_task_running_on", lambda: None)
+    assert ran == [] and slots == [("try", "polygon_amoy")]
     node._EtnyPoXNode__matching = SimpleNamespace(claim_approvable=lambda: True)
     node._EtnyPoXNode__maybe_retry_integration_tests()
-    assert ran == []
+    assert ran == [] and slots == [("try", "polygon_amoy")]
     node._EtnyPoXNode__matching = None
-    slots = []
-    monkeypatch.setattr(agent, "acquire_task_slot", lambda name: slots.append(("acquire", name)))
+    slots.clear()
+    monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: slots.append(("try", name)) or True)
     monkeypatch.setattr(agent, "release_task_slot", lambda name: slots.append(("release", name)))
     node._EtnyPoXNode__maybe_retry_integration_tests()
-    assert ran == [True] and slots == [("acquire", "polygon_amoy"), ("release", "polygon_amoy")]
+    assert ran == [True] and slots == [("try", "polygon_amoy"), ("release", "polygon_amoy")]
 
 
 def test_an_admitted_record_is_stored_and_a_run_admitting_none_backs_off_on_the_same_claim(agent, monkeypatch,
@@ -447,8 +448,7 @@ def test_the_probe_alone_leaves_tests_settled_as_it_stands(agent, monkeypatch, t
     ran = []
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe_if_due", lambda self: ran.append(True))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__mark_stale_integration_tests", lambda self, images: set())
-    monkeypatch.setattr(agent, "get_task_running_on", lambda: None)
-    monkeypatch.setattr(agent, "acquire_task_slot", lambda name: None)
+    monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: True)
     monkeypatch.setattr(agent, "release_task_slot", lambda name: None)
     monkeypatch.setattr(agent, "integration_tests_settled", {})
     node._EtnyPoXNode__maybe_retry_integration_tests()

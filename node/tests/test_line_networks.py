@@ -143,7 +143,7 @@ def test_process_network_says_the_answer_once_sends_nothing_and_reads_again_ever
         return len(waits) == 4
 
     monkeypatch.setattr(agent, "EtnyPoXNode", handle)
-    monkeypatch.setattr(agent.stop_event, "wait", wait)
+    monkeypatch.setattr(agent.stop_of("polygon_amoy"), "wait", wait)
     caplog.set_level(logging.WARNING)
     net = network(name="polygon_amoy")
     agent.process_network(net)
@@ -172,7 +172,7 @@ def test_a_network_without_its_pox_leaves_the_other_networks_going(agent, monkey
             pass
 
     monkeypatch.setattr(agent, "EtnyPoXNode", Handle)
-    monkeypatch.setattr(agent.stop_event, "wait", lambda seconds: released.wait(5))
+    monkeypatch.setattr(agent.stop_of("unbound"), "wait", lambda seconds: released.wait(5))
     unbound = threading.Thread(target=agent.process_network, args=(network(name="unbound"),), daemon=True)
     unbound.start()
     agent.process_network(network(name="bound"))

@@ -161,14 +161,29 @@ def test_no_integration_test_starts_while_a_claim_can_be_approved(agent, monkeyp
     monkeypatch.setattr(agent.config, "skip_integration_test", False)
     taken = []
     monkeypatch.setattr(agent, "integration_tests_due", lambda *args: ["img"])
-    monkeypatch.setattr(agent, "get_task_running_on", lambda: None)
-    monkeypatch.setattr(agent, "acquire_task_slot", lambda name: taken.append(name))
+    monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: taken.append(name) or True)
     node._EtnyPoXNode__matching = StubMatching(approvable=True)
     node._EtnyPoXNode__maybe_retry_integration_tests()
     assert taken == []
 
 
 # ------------------------------------------------------------ fetching
+
+class Clock:
+    """The time module as etny-node.py reads it, each sleep of more than
+    0 s recorded in `waits` and none slept (the order's reads sleep the
+    network's rpc_delay, 0 here)."""
+
+    def __init__(self, waits):
+        self.waits = waits
+
+    def sleep(self, seconds):
+        if seconds > 0:
+            self.waits.append(seconds)
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
 
 def matching_fetch(agent, monkeypatch, tmp_path, tree_answers, matching=True, fetch_seconds=600,
                    heads=(100, 300, 599, 600)):
@@ -191,7 +206,7 @@ def matching_fetch(agent, monkeypatch, tmp_path, tree_answers, matching=True, fe
     tree_fetches, synced, waits = [], [], []
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__maybe_sync_ipfs_peers",
                         lambda self: synced.append(len(tree_fetches)))
-    monkeypatch.setattr(agent, "stop_event", SimpleNamespace(wait=lambda seconds: waits.append(seconds) or False))
+    monkeypatch.setattr(agent, "time", Clock(waits))
     fetch = node.storage.download_many
 
     def answering(hashes, kind, attempts, delay, artefacts=False, deadline=None, limit=None):
@@ -244,7 +259,7 @@ def test_a_fetch_is_given_up_at_the_orders_deadline_where_that_is_earlier(agent,
     deadline = agent.EtnyPoXNode._EtnyPoXNode__fetch_deadline
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__fetch_deadline",
                         lambda self, begun: deadline(self, begun - agent.ORDER_START_SECONDS + 0.5))
-    monkeypatch.setattr(agent, "stop_event", SimpleNamespace(wait=lambda seconds: time.sleep(seconds) or False))
+    monkeypatch.setattr(agent, "time", time)
     run(node)
     assert results == [(ORDER, failed(f"the enclave environment did not start within {agent.ORDER_START_SECONDS} s"))]
     assert len(tree_fetches) == 1 and synced == []

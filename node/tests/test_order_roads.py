@@ -29,11 +29,13 @@ def agent():
 
 
 def test_the_slot_is_taken_only_where_it_is_free(agent):
-    agent.reset_task_running_on()
+    assert agent.get_task_running_on() is None
     assert agent.try_acquire_task_slot("one") and not agent.try_acquire_task_slot("two")
     assert agent.get_task_running_on() == "one"
+    # A release by a network that does not hold the slot leaves it.
+    assert not agent.release_task_slot("two") and agent.get_task_running_on() == "one"
     assert agent.release_task_slot("one") and agent.try_acquire_task_slot("two")
-    agent.reset_task_running_on()
+    assert agent.release_task_slot("two") and agent.get_task_running_on() is None
 
 
 @pytest.mark.parametrize("text, count", [("1", 1), ("5", 5), ("12", 12)])

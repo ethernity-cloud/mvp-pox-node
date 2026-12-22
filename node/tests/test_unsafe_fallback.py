@@ -329,8 +329,8 @@ def test_start_threads_makes_the_decision_again(agent, monkeypatch, platform):
 # --- handles on an unsafe-only platform -----------------------------------
 
 class StopOnWait(threading.Event):
-    """A stop_event whose wait() records the wait and sets it, as the
-    scheduler's restart does."""
+    """A network's stop (stop_of) whose wait() records the wait and sets
+    it, as the scheduler's restart does."""
 
     def __init__(self):
         super().__init__()
@@ -398,11 +398,11 @@ def test_no_handle_stops_until_the_platform_is_unsafe_only(agent, monkeypatch, p
 
 
 def resume(agent, monkeypatch, node):
-    """resume_processing of `node` under a StopOnWait stop_event; its first
-    duty past the stop, the IPFS cleanup, raises Proceeded. The
-    stop_event."""
+    """resume_processing of `node` under a StopOnWait stop of its network;
+    its first duty past the stop, the IPFS cleanup, raises Proceeded. The
+    stop."""
     stop = StopOnWait()
-    monkeypatch.setattr(agent, "stop_event", stop)
+    monkeypatch.setattr(agent, "stop_of", lambda name: stop)
 
     def proceeded(*args, **kwargs):
         raise Proceeded
@@ -499,7 +499,7 @@ def test_a_network_that_ends_its_handle_is_restarted_on_its_own_thread(agent, mo
         if len(calls) == 3:
             stop.set()
 
-    monkeypatch.setattr(agent, "stop_event", stop)
+    monkeypatch.setattr(agent, "stop_of", lambda name: stop)
     monkeypatch.setattr(agent, "process_network", process)
     monkeypatch.setattr(agent, "start_esr_replication_for_network", lambda selected: None)
     monkeypatch.setattr(agent, "time", SimpleNamespace(sleep=lambda seconds: None, time=time.time,
@@ -515,9 +515,9 @@ class Built(BaseException):
 def constructing(agent, monkeypatch, balance, after_gas_wait=Built):
     """Builds EtnyPoXNode with -k TEST_KEY over a web3 whose get_balance is
     `balance` (a function of the address), its PoX bound without a read
-    (__bind_pox); a gas wait's sleep sets stop_event, and get_node_geo, the
-    first call past the gas wait, raises `after_gas_wait`. The
-    stop_event."""
+    (__bind_pox); a gas wait's sleep sets the network's stop (stop_of), and
+    get_node_geo, the first call past the gas wait, raises
+    `after_gas_wait`. The stop."""
     stop = threading.Event()
 
     class FakeWeb3:
@@ -538,7 +538,7 @@ def constructing(agent, monkeypatch, balance, after_gas_wait=Built):
         raise after_gas_wait("past the gas wait")
 
     monkeypatch.setattr(sys, "argv", ["etny-node.py", "-k", TEST_KEY])
-    monkeypatch.setattr(agent, "stop_event", stop)
+    monkeypatch.setattr(agent, "stop_of", lambda name: stop)
     monkeypatch.setattr(agent, "Web3", FakeWeb3)
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__bind_pox", lambda node: None)
     monkeypatch.setattr(agent, "get_node_geo", geo)

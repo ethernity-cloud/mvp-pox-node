@@ -47,12 +47,11 @@ from swift_stream_service import SwiftStreamService, object_store_up, OBJECT_STO
 from cache_config import CacheConfig
 
 logger = config.logger 
+# The task slot: the network whose order, integration test or probe runs,
+# None while none does; read and changed under task_lock
+# (get_task_running_on, try_acquire_task_slot, release_task_slot).
 task_running_on = None
 task_lock = threading.Lock()
-# Wraps task_lock so acquire_task_slot can wait for a release instead of
-# polling. Sharing the lock keeps get_task_running_on and the acquire/release
-# pair mutually exclusive.
-task_cond = threading.Condition(task_lock)
 # SGX integration tests, per trustedzone image. A network runs a trustedzone of
 # its TRUSTEDZONE_IMAGES that is one of its INTEGRATION_TEST_IMAGES once that
 # image's test passed on the registry's latest image of that name, and any
@@ -85,11 +84,14 @@ task_cond = threading.Condition(task_lock)
 #                             unsafe-only rule reads (platform_is_unsafe_only);
 #                             a handle enters it there (count_test_images) and
 #                             leaves it when its construction raises
-#                             (process_network); emptied by
+#                             (process_network) and when the daily restart
+#                             starts its network's thread again
+#                             (initiate_restart); emptied by
 #                             reset_unsafe_only_decision.
 #   unsafe_only_decided       Set once the unsafe-only rule holds; cleared by
 #                             reset_unsafe_only_decision at the agent's start
-#                             and at each scheduler restart.
+#                             and by restart_unsafe_only_decision at each
+#                             scheduler restart.
 integration_test_lock = threading.RLock()
 integration_test_passed = {}
 integration_test_retry = {}
@@ -427,9 +429,19 @@ def reset_unsafe_only_decision():
     """Empties platform_test_images and clears the unsafe-only decision,
     which platform_is_unsafe_only makes again over the handles that pass
     their gas wait since. TaskManager.start_threads calls it at the agent's
-    start and at each scheduler restart."""
+    start."""
     with unsafe_only_decision_lock:
         platform_test_images.clear()
+        unsafe_only_decided.clear()
+
+
+def restart_unsafe_only_decision():
+    """Clears the unsafe-only decision, which platform_is_unsafe_only makes
+    again over platform_test_images: the daily restart's (initiate_restart),
+    which takes a network's test images out of it as it starts that
+    network's thread again (forget_test_images) and leaves those of the
+    networks still running."""
+    with unsafe_only_decision_lock:
         unsafe_only_decided.clear()
 
 
@@ -442,7 +454,8 @@ def count_test_images(network):
 
 def forget_test_images(network_name):
     """Removes the test images of `network_name` from platform_test_images:
-    its handle's construction raised."""
+    its handle's construction raised, or the daily restart starts its
+    thread again."""
     with unsafe_only_decision_lock:
         platform_test_images.pop(network_name, None)
 
@@ -451,7 +464,8 @@ def platform_is_unsafe_only():
     """Whether the platform runs the -unsafe trustedzones alone
     (utils.unsafe_only_platform over the images of platform_test_images and
     the tests' state): True from the first call at which the rule holds
-    until reset_unsafe_only_decision runs again; never under
+    until reset_unsafe_only_decision or restart_unsafe_only_decision runs
+    again; never under
     SKIP_INTEGRATION_TEST, which runs no test. The decision is logged when
     it is made."""
     if unsafe_only_decided.is_set():
@@ -487,7 +501,19 @@ def _esr_replication_stagger_slot(step_seconds=8):
         _esr_replication_slots[0] += 1
     return slot * step_seconds
 
-stop_event = threading.Event()
+# Each network's stop (stop_of): set by the daily restart (initiate_restart)
+# and cleared before the network's next thread starts. A network's thread
+# reads its own in its handle's construction and in its idle loop
+# (process_network, resume_processing); the run of an order reads none, so a
+# network with a running order stops after that order and no network waits
+# for another.
+network_stops = {}
+
+
+def stop_of(network_name):
+    """The Event that stops the thread of `network_name`. dict.setdefault
+    is atomic, so every thread gets the same Event."""
+    return network_stops.setdefault(network_name, threading.Event())
 
 # What the registered-image replication reads from an ECImageRegistryV2: the
 # two registration events and the two per-hash records (both tables share the
@@ -619,7 +645,7 @@ class EtnyPoXNode:
         self.logger = NetworkLoggerAdapter(config.logger, self.__network)
         logger = self.logger
 
-        if stop_event.is_set():
+        if stop_of(network.name).is_set():
             return
 
 
@@ -677,11 +703,11 @@ class EtnyPoXNode:
             if not self.__replication_only and balance < int(network.minimum_gas_at_start):
                logger.error(f"Not enough gas at {self.__address} to run node agent, wating until enough balance is set")
 
-               while not stop_event.is_set() and balance < int(network.minimum_gas_at_start):
+               while not stop_of(network.name).is_set() and balance < int(network.minimum_gas_at_start):
                    balance = self.__w3.eth.get_balance(self.__address)
                    time.sleep(600)
 
-               if stop_event.is_set():
+               if stop_of(network.name).is_set():
                    return
 
         except Exception as e:
@@ -853,12 +879,11 @@ class EtnyPoXNode:
             gas_profile.load_seed(config.gas_profile_seed_filepath, network.name))
         self.ipfs_version_cache = Cache(self.cache_config.ipfs_version_cache_limit, self.cache_config.ipfs_version_filepath)
 
-        # task_running_on is the process-wide mutex of the task-executing
-        # instance; a replication-only handle executes no task and does not
-        # take it.
-        if not self.__replication_only:
-            acquire_task_slot(self.__network)
-
+        # A handle is built without the task slot (task_running_on, the
+        # process-wide mutex of the task-executing instance): another
+        # network's order does not hold its construction. Its start's
+        # integration tests take the slot where it is free
+        # (__run_start_integration_tests).
         os.chdir(self.cache_config.base_path)
 
 
@@ -896,16 +921,21 @@ class EtnyPoXNode:
 
         # The platform is classified by what its integration tests show it
         # runs, not by its driver: each of this network's test images runs
-        # here, under the task slot taken above, unless it passed already or
-        # its retry is not yet due (__run_start_integration_tests). A
-        # replication-only handle executes no task and runs no test.
+        # here, under the task slot where it is free, unless it passed
+        # already or its retry is not yet due (__run_start_integration_tests);
+        # where the slot is held the idle loop runs them once it is free
+        # (__start_tests_pending). A replication-only handle executes no task
+        # and runs no test.
         self.__last_registry_check_at = time.monotonic()
+        self.__start_tests_pending = False
         if self.__replication_only:
             pass
         elif config.skip_integration_test:
             logger.warning('Agent skipped SGX integration test, SGX capabilitties overwritten by configuration')
-        else:
-            self.__run_start_integration_tests()
+        elif not self.__run_start_integration_tests():
+            self.__start_tests_pending = True
+            logger.info(f"The task slot is held by {get_task_running_on() or 'another network'}: this network's "
+                        f"start integration tests run once it is free")
 
         # The broker's start calls (the commitment, the farm) on a 2.0
         # contract with a reservation broker; a replication-only handle sends
@@ -925,7 +955,6 @@ class EtnyPoXNode:
             # the replication) so construction stays fast and never blocks on an
             # IPFS download during startup.
             self.__clear_ipfs_cache()
-            release_task_slot(self.__network)
 
     def orders_dir(self):
         """The folder of this network's orders, ORDERS_DIR under its base
@@ -2216,7 +2245,7 @@ class EtnyPoXNode:
 
         Best-effort: any error is logged and the loop waits for the next tick.
         It runs for the life of the process: the daily restart of the
-        order-processing threads (stop_event) does not stop it, and
+        order-processing threads (stop_of) does not stop it, and
         start_esr_replication_for_network starts it once per network. A
         round runs in one batch of the pin cache
         (ListCacheWithTimestamp.batch): the records it makes ask for no
@@ -3113,7 +3142,8 @@ class EtnyPoXNode:
         the wait take what is left of `deadline` (time.monotonic();
         utils.read_within, time_left), and utils.DeadlinePassed is raised
         once it has passed; a read that fails answers False, logged. False on
-        every other network and once the process stops."""
+        every other network. The wait reads no stop of the network
+        (stop_of): the daily restart stops a network after its order."""
         if self.__matching is None or any(limit.ended for limit in (limits or {}).values() if limit is not None):
             return False
         step = "the fetch's try again"
@@ -3134,8 +3164,7 @@ class EtnyPoXNode:
             self.logger.info(f"Order {order_id}: its files were not fetched {params.fetchTrySeconds} s after its "
                              f"approval")
             return False
-        if stop_event.wait(min(FETCH_AGAIN_SECONDS, time_left(deadline, step))):
-            return False
+        time.sleep(min(FETCH_AGAIN_SECONDS, time_left(deadline, step)))
         time_left(deadline, step)
         self.__last_ipfs_peer_sync_at = 0
         self.__maybe_sync_ipfs_peers()
@@ -7262,14 +7291,17 @@ class EtnyPoXNode:
         return _hash
 
     def resume_processing(self):
-        """The handle's idle loop, a pass every block time until stop_event:
-        the tick of matching (__matching_tick), the IPFS cleanup and
-        peering, the storage's connection state and, while no task runs,
-        the integration tests that are due (__maybe_retry_integration_tests)
-        and the broker's tick (__broker_tick). A duty that raises is logged
-        and the next pass runs it again."""
+        """The handle's idle loop, a pass every block time until the
+        network's stop (stop_of): the tick of matching (__matching_tick),
+        the IPFS cleanup and peering, the storage's connection state and,
+        while no task runs, the start's integration tests where the slot
+        held them back (__run_start_integration_tests), else those that are
+        due (__maybe_retry_integration_tests), and the broker's tick
+        (__broker_tick). No duty waits for the task slot. A duty that raises
+        is logged and the next pass runs it again."""
         drain_logged = False
-        while not stop_event.is_set():
+        stop = stop_of(self.__network)
+        while not stop.is_set():
 
             # After a handover announced on this network the agent idles
             # until the operator stops it. The exit SIGHUP asked for happens
@@ -7288,9 +7320,9 @@ class EtnyPoXNode:
 
             # A network without an -unsafe trustedzone on a platform that runs
             # those alone does nothing until the restart that makes the
-            # decision again sets stop_event.
+            # decision again sets its stop.
             if self.__stopped_on_unsafe_only_platform():
-                stop_event.wait()
+                stop.wait()
                 continue
 
             try:
@@ -7304,11 +7336,14 @@ class EtnyPoXNode:
                 # The Storage's connection state follows the daemon's answer.
                 self.storage.connected = self.storage.connect(1)
                 if not get_task_running_on():
-                    self.__maybe_retry_integration_tests()
+                    if self.__start_tests_pending:
+                        self.__start_tests_pending = not self.__run_start_integration_tests()
+                    else:
+                        self.__maybe_retry_integration_tests()
                     self.__broker_tick()
             except Exception as e:
                 self.logger.warning(f"An idle duty failed ({e}); next pass")
-            stop_event.wait(int(self.__network_config.block_time))
+            stop.wait(int(self.__network_config.block_time))
 
     def get_env_for_integration_test(self):
         """The integration test's .env (utils.integration_env): the
@@ -7736,19 +7771,20 @@ class EtnyPoXNode:
             due = integration_tests_due(self.__integration_images, integration_test_passed, integration_test_remeasure,
                                         integration_test_retry, now)
         probe = self.__probe_due(time.time(), now)
-        # Another network may have taken the slot during the registry reads;
-        # the loop does not wait on its order here, the next pass tests. On a
+        # The slot is tried, never waited for: another network may have
+        # taken it during the registry reads, and the next pass tests. On a
         # network with matching no test starts while a claim of the node can
         # still be approved: the test holds the task slot for up to 900 s, the
         # whole of the 15 minutes an approved order has to start (7.7, D81).
         # The memory probe runs in the same slot after the tests, whose
         # trustedzone record its share check reads (__run_probe_if_due); the
         # tests alone set tests_settled.
-        if (not due and not probe) or get_task_running_on():
+        if not due and not probe:
             return
         if self.__matching is not None and self.__matching.claim_approvable():
             return
-        acquire_task_slot(self.__network)
+        if not try_acquire_task_slot(self.__network):
+            return
         try:
             ran = [self.__run_integration_test_if_due(image) for image in due]
             if probe:
@@ -8067,28 +8103,38 @@ class EtnyPoXNode:
         return runnable_trustedzones(self.__trustedzones, self.__integration_images, integration_test_passed)
 
     def __run_start_integration_tests(self):
-        """The integration tests of the handle's start: the passed ones
-        loaded (__load_passed_integration_tests), then each test image's run
-        when due, none on a handle that stops on an unsafe-only platform
-        (__stopped_on_unsafe_only_platform); then the network's tests are
-        settled (tests_settled) where each test ran or was not due, not
-        where the registry image held one back (__maybe_retry_integration_tests
-        settles them once it ran), and its runnable trustedzones logged. The
-        caller holds the task slot."""
-        self.__load_passed_integration_tests()
-        ran = []
-        if not self.__stopped_on_unsafe_only_platform():
-            ran = [self.__run_integration_test_if_due(image) for image in self.__integration_images]
+        """The integration tests of the handle's start, under the task slot
+        where it is free (try_acquire_task_slot), released after them: the
+        passed ones loaded (__load_passed_integration_tests), then each test
+        image's run when due, none on a handle that stops on an unsafe-only
+        platform (__stopped_on_unsafe_only_platform); then the network's
+        tests are settled (tests_settled) where each test ran or was not
+        due, not where the registry image held one back
+        (__maybe_retry_integration_tests settles them once it ran), and its
+        runnable trustedzones logged. Whether the slot was free: where it is
+        held, by another network's order or test, nothing is loaded or run
+        and the idle loop calls this again (resume_processing)."""
+        if not try_acquire_task_slot(self.__network):
+            return False
+        try:
+            self.__load_passed_integration_tests()
+            ran = []
+            if not self.__stopped_on_unsafe_only_platform():
+                ran = [self.__run_integration_test_if_due(image) for image in self.__integration_images]
+        finally:
+            release_task_slot(self.__network)
         if all(ran):
             tests_settled(self.__network).set()
         self.__log_runnable_trustedzones()
+        return True
 
     def __stopped_on_unsafe_only_platform(self):
         """Whether this handle stops: the platform runs the -unsafe
         trustedzones alone (platform_is_unsafe_only) and none of this
         network's trustedzones is an -unsafe one. A stopped handle runs no
         tick of matching or of the broker and no integration test until the
-        decision is made again (reset_unsafe_only_decision). The stop is
+        decision is made again (restart_unsafe_only_decision at the daily
+        restart, which sets the network's stop). The stop is
         logged once per handle; a replication-only handle never stops."""
         if self.__replication_only:
             return False
@@ -8269,7 +8315,8 @@ def process_network(network):
         Exception: Propagates exceptions after logging.
     """
 
-    if stop_event.is_set():
+    stop = stop_of(network.name)
+    if stop.is_set():
         config.logger.warning(f"[{network.name}] Stopping network processing due to interrupt.")
         return
 
@@ -8278,7 +8325,7 @@ def process_network(network):
         # (the daily restart rebuilds the handles): no handle and no
         # integration test; idle until the operator stops the process.
         logger.info(f"[{network.name}] A handover was announced on this network; idle until the agent is stopped")
-        while not stop_event.is_set():
+        while not stop.is_set():
             answer_drained_handover_request(network.name)
             time.sleep(5)
         return
@@ -8292,7 +8339,7 @@ def process_network(network):
                 # A PoX that is not the release's: nothing is sent on the
                 # network, and its PoX is read again.
                 say_unbound(network, str(answer))
-                if stop_event.wait(UNBOUND_READ_SECONDS):
+                if stop.wait(UNBOUND_READ_SECONDS):
                     return
             except Exception:
                 # A handle that could not be built does not count in the
@@ -8324,48 +8371,13 @@ def get_task_running_on():
     with task_lock:
         return task_running_on 
 
-def reset_task_running_on():
-    """
-    Clears the task slot regardless of who holds it.
-
-    Only for the restart path, which runs after executor.shutdown(wait=True)
-    when no thread holds the slot. Everything else must use release_task_slot
-    so it cannot clear another network's ownership.
-
-    notify_all, not notify: this drops ownership without handing off to a
-    specific waiter, and a waiter parked in acquire_task_slot is only woken by
-    a notify on task_cond.
-    """
-    global task_running_on
-    with task_cond:
-        task_running_on = None
-        task_cond.notify_all()
-
-
-def acquire_task_slot(name):
-    """
-    Blocks until the task slot is free, then takes it for `name`.
-
-    The test and the take happen under a single hold of task_lock. Testing in
-    a polling loop and then taking the slot in a second call releases the lock
-    in between, so two networks can both observe None and both take the slot --
-    and the second one's release then clears the first one's ownership.
-
-    task_cond is notified by release_task_slot, so a waiter wakes on release
-    rather than polling.
-    """
-    global task_running_on
-    with task_cond:
-        while task_running_on is not None:
-            task_cond.wait()
-        task_running_on = name
-
-
 def try_acquire_task_slot(name):
     """Takes the task slot for `name` where it is free, tested and taken
-    under one hold of task_lock; whether it was taken. Never waits."""
+    under one hold of task_lock, so two networks never both take it;
+    whether it was taken. Never waits: no thread of a network waits for the
+    slot."""
     global task_running_on
-    with task_cond:
+    with task_lock:
         if task_running_on is not None:
             return False
         task_running_on = name
@@ -8380,11 +8392,10 @@ def release_task_slot(name):
     network has since taken. Returns True when this caller released it.
     """
     global task_running_on
-    with task_cond:
+    with task_lock:
         if task_running_on != name:
             return False
         task_running_on = None
-        task_cond.notify()
         return True
 
 # A container's or a network's ID as `docker ps -q` and `docker network ls
@@ -8805,7 +8816,7 @@ class TaskManager:
         # cycle and blocks on the gas-wait / integration test before it could
         # launch anything). Daemon so it never blocks shutdown.
         start_esr_replication_for_network(network)
-        while not stop_event.is_set():
+        while not stop_of(network.name).is_set():
             try:
                 process_network(network)
             except Exception as e:
@@ -8819,8 +8830,9 @@ class TaskManager:
 
     def start_threads(self, network_configs):
         logger.info("Starting new threads...")
-        # The agent's start and each scheduler restart make the unsafe-only
-        # decision again, over the handles that pass their gas wait.
+        # The agent's start makes the unsafe-only decision anew, over the
+        # handles that pass their gas wait; the daily restart makes it again
+        # (initiate_restart).
         reset_unsafe_only_decision()
         # Each resilient_process is an infinite per-network loop that holds
         # its worker for the life of the process, so the pool has one worker
@@ -8831,37 +8843,46 @@ class TaskManager:
             self.executor.submit(self.resilient_process, net) for net in network_configs
         ]
 
+# How often the daily restart looks for a network whose thread has ended, in
+# seconds.
+RESTART_POLL_SECONDS = 2
+
+
 def initiate_restart(network_configs, task_manager):
-    """
-    1) Signal the old tasks to stop.
-    2) Wait for them to finish.
-    3) Shutdown the old executor.
-    4) Clear stop_event and start fresh tasks in the same TaskManager.
-    """
-    logger.info("Initiating restart...")
-
-    # 1) Tell current tasks to stop
-    stop_event.set()
-
-    # 2) Wait until all futures are done
-    while not all(f.done() for f in task_manager.futures):
-        logger.info("Waiting for current tasks to finish...")
-        time.sleep(2)
-
-    logger.info("All current tasks have stopped.")
-
-    # 3) Shut down the old executor
-    task_manager.executor.shutdown(wait=True)
-    logger.info("Old executor shut down.")
-
-    # 4) Clear the stop flag
-    stop_event.clear()
-
-    reset_task_running_on()
-
-    # 5) Start fresh threads (re-using the same TaskManager object)
-    task_manager.start_threads(network_configs)
-    logger.info("New threads started after restart.")
+    """The daily restart (run_scheduler): each network's thread is stopped
+    and started again by itself, and no network waits for another. The
+    unsafe-only decision is cleared (restart_unsafe_only_decision) and
+    every network's stop (stop_of) set; each network whose thread has
+    ended, an idle one at its loop's next pass and one with a running order
+    after that order (whose run reads no stop), has its test images taken
+    out of the rule (forget_test_images), its stop cleared and its thread
+    started again on the pool at once, while the others go on. The task
+    slot stays with the network that holds it. `network_configs` is the
+    list TaskManager.start_threads was given, in its order. Returns once
+    every network's thread is started again."""
+    logger.info("Initiating restart: each network's thread is started again as it ends")
+    restart_unsafe_only_decision()
+    for network in network_configs:
+        stop_of(network.name).set()
+    waiting = list(range(len(network_configs)))
+    logged = False
+    while waiting:
+        for index in list(waiting):
+            if not task_manager.futures[index].done():
+                continue
+            network = network_configs[index]
+            forget_test_images(network.name)
+            stop_of(network.name).clear()
+            task_manager.futures[index] = task_manager.executor.submit(task_manager.resilient_process, network)
+            logger.info(f"[{network.name}] Its thread is started again")
+            waiting.remove(index)
+        if waiting:
+            if not logged:
+                logged = True
+                logger.info(f"The restart waits for {', '.join(network_configs[i].name for i in waiting)} to end "
+                            f"the run in progress; the other networks go on")
+            time.sleep(RESTART_POLL_SECONDS)
+    logger.info("Every network's thread is started again after the restart")
 
 def run_scheduler(interval, network_configs, task_manager):
     """
