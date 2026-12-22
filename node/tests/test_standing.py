@@ -221,6 +221,107 @@ def test_a_record_in_force_inside_the_margin_is_ticked_beside_the_steps(tmp_path
     assert net.record_ticks >= 1
 
 
+# ------------------------------------------------------------- the bond
+
+def test_with_post_bond_false_no_bond_is_posted_and_the_node_serves_nothing(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path, post_bond=False)
+    net.run(20)
+    assert net.sent() == [] and net.record_ticks == 0
+    assert sum("POST_BOND is false: no bond is posted and the node serves nothing on this network" in m
+               for m in caplog.messages) == 1
+
+
+def test_too_few_tokens_say_what_lacks_every_ten_minutes_and_the_bond_follows_them(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path, tokens=BOND_PER_OFFER // 2, ledger=BOND_PER_OFFER // 4)
+    lacking = BOND_PER_OFFER * 3 // 4 - BOND_PER_OFFER // 2
+    said = (f"The bond lacks {BOND_PER_OFFER}: the ledger balance covers {BOND_PER_OFFER // 4} and the wallet holds "
+            f"{BOND_PER_OFFER // 2} of the token, {lacking} fewer than the rest")
+    for _ in range(10):
+        net.tick()
+        net.clock.t += standing.LOOK_SECONDS
+    assert net.sent() == [] and caplog.messages.count(said) == 1
+    net.clock.t += standing.TOKENS_LINE_SECONDS
+    net.tick()
+    assert caplog.messages.count(said) == 2
+    net.at("tokens", amount=BOND_PER_OFFER)
+    net.clock.t += standing.LOOK_SECONDS
+    stands(net)
+    assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"]
+
+
+def draw_and_look(net, amount):
+    """A draw of `amount` in the next block, and the passes of a look after
+    it."""
+    net.at("draw", amount=amount)
+    net.chain.mine()
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(12)
+
+
+def test_draws_past_one_top_up_in_seven_days_take_the_offer_back_until_the_week_has_passed(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    stands(net)
+    # The first draw: one top-up of what lacks.
+    draw_and_look(net, BOND_PER_OFFER // 10)
+    assert net.sent()[4:] == ["approve", "bond"]
+    # A second draw in the week: no bond, the offer taken back.
+    draw_and_look(net, BOND_PER_OFFER // 10)
+    assert net.sent()[6:] == ["_cancelDPRequest"]
+    assert any("tops it up once in 604800 s without an order paid between" in m for m in caplog.messages)
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(10)
+    assert net.sent()[7:] == []
+    # The week has passed: a top-up, the offer added and announced again.
+    net.jump(standing.TOP_UP_SECONDS)
+    stands(net)
+    assert net.sent()[7:] == ["approve", "bond", "addDPRequestV2", "announce"]
+    posts = standing.StandingFile(tmp_path / "standing.json", POX).state["posts"]
+    assert [amount for _, amount in posts] == [BOND_PER_OFFER, BOND_PER_OFFER // 10, BOND_PER_OFFER // 10]
+
+
+def test_an_order_paid_since_the_last_top_up_admits_the_next(tmp_path):
+    net = Net(tmp_path)
+    stands(net)
+    draw_and_look(net, BOND_PER_OFFER // 10)
+    assert net.sent()[4:] == ["approve", "bond"]
+    # An order placed before the top-up and paid does not count; one placed
+    # after it and paid does.
+    net.at("order", id=5, outcome=standing.OUTCOME_PAID)
+    net.chain.mine()
+    net.at("order", id=6, outcome=3)
+    draw_and_look(net, BOND_PER_OFFER // 10)
+    assert net.sent()[6:] == ["approve", "bond"]
+    net.at("order", id=7, outcome=4)
+    draw_and_look(net, BOND_PER_OFFER // 10)
+    assert net.sent()[8:] == ["_cancelDPRequest"]
+    net.at("order", id=8, outcome=standing.OUTCOME_PAID)
+    net.clock.t += standing.LOOK_SECONDS
+    stands(net)
+    assert net.sent()[9:] == ["approve", "bond", "addDPRequestV2", "announce"]
+
+
+def test_a_top_up_posts_at_most_one_offers_bond():
+    posts = ((1, BOND_PER_OFFER),)
+    drawn = reading(bond=reading().bond._replace(amount=0), terms=reading().terms._replace(
+        bondPerOffer=BOND_PER_OFFER), offers=(), allowance=10**30, tokens=10**30)
+    drawn = drawn._replace(record=drawn.record._replace(offerIds=[]))
+    assert standing.decide(drawn, HELD._replace(posts=posts))[0] == standing.Step("bond", (BOND_PER_OFFER,))
+    two = reading(bond=reading().bond._replace(amount=0), allowance=10**30, tokens=10**30, offers=(
+        (7, reading().offers[0][1]), (8, reading().offers[0][1]._replace(status=standing.BOOKED))))
+    assert standing.decide(two, HELD)[0] == standing.Step("bond", (2 * BOND_PER_OFFER,))
+    assert standing.decide(two, HELD._replace(posts=posts))[0] == standing.Step("bond", (BOND_PER_OFFER,))
+
+
+def test_a_bond_the_nodes_own_reading_holds_is_not_posted(tmp_path):
+    """The standing posts only where its own reading of bondOf lacks."""
+    net = Net(tmp_path, bond=BOND_PER_OFFER)
+    stands(net)
+    assert net.sent() == ["addDPRequestV2", "announce"] and net.sent("bond") == []
+
+
 # ------------------------------------------------------------ the agent
 
 @pytest.fixture(scope="module")
@@ -245,12 +346,13 @@ def test_a_handle_binds_its_standing_and_says_once_that_its_offer_accepts_no_res
     node._EtnyPoXNode__matching = "matching"
     node._EtnyPoXNode__record_step = None
     node._EtnyPoXNode__network_config = SimpleNamespace(accept_reserved=accept, contract_address=POX,
-                                                        tip_per_cu_hour_wei=25)
+                                                        tip_per_cu_hour_wei=25, post_bond=not accept)
     node.cache_config = SimpleNamespace(standing_filepath=tmp_path / "standing.json")
     bound = node._EtnyPoXNode__bind_standing()
     assert isinstance(bound, standing.Standing)
     assert bound.pox.address == POX and bound.client == "client" and bound.sender == "sender"
     assert bound.matching == "matching" and bound.tip == 25 and bound.file.path == str(tmp_path / "standing.json")
+    assert bound.post_bond is (not accept)
     said = "ACCEPT_RESERVED is read by nothing: the node's offer accepts no reserved order"
     assert (said in caplog.messages) == accept
 
@@ -271,12 +373,12 @@ def reading(**changes):
                 record=Record(WORD, 1_800_010_000 + 10**6, 0, 1, True, 0, DIGEST, [i for i, _ in offers]),
                 offers=offers, bond=Bond(BOND_PER_OFFER, 0, 0), terms=Terms(BOND_PER_OFFER, 0, 0, 0, 0), ledger=0,
                 allowance=None, tokens=None, standing=Standing(5000, 0, 0), period=None,
-                orders=Orders(0, False, 0))
+                orders=Orders(0, False, 0), paid=None)
     base.update(changes)
     return standing.Reading(**base)
 
 
-HELD = standing.Held(7, None, MASK, 0, ())
+HELD = standing.Held(7, None, MASK, 0, (), True, ())
 
 
 def test_decide_gives_one_step_in_the_order_of_the_table():

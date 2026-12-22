@@ -52,28 +52,44 @@ RESOURCE_FIELDS = ('cpu', 'memGB', 'storageGB', 'bandwidthMbps', 'enclaveGiB', '
 OFFER_FIELDS = node_record.OFFER_FIELDS
 # The offers the node cancelled itself that standing.json keeps, the newest.
 CANCELS_KEPT = 16
+# A bond post after the node's first is a top-up, of at most one offer's
+# bond: one after another only TOP_UP_SECONDS after the last one or once an
+# order placed since was paid (settlementOutcome 1).
+TOP_UP_SECONDS = 7 * 86400
+# The orders read back from the node's last order (orderLinkOf) for one
+# paid since the last post.
+TOP_UP_ORDERS_READ = 32
+# How often the line of a bond the wallet's tokens do not cover is said
+# again, in seconds.
+TOKENS_LINE_SECONDS = 600
+# settlementOutcome's answer for an order a verdict paid.
+OUTCOME_PAID = 1
 
 # What the node's state is at one block: the block's header
 # (pox_client.Header), the parameter set in force at its time (None for
 # none), recordOf, the standing offers it lists as (id, offerOf), bondOf,
 # endTerms, balanceOfLedger, the token's allowance of the PoX and balance
 # (None where the bond is held), nodeStanding, the node's current period
-# (matching.Period, None for none) and ordersOfNode.
-Reading = namedtuple('Reading', 'head params record offers bond terms ledger allowance tokens standing period orders')
+# (matching.Period, None for none), ordersOfNode, and whether an order of
+# the node placed at or after its last top-up was paid (None where the bond
+# is held or no top-up stands).
+Reading = namedtuple('Reading', 'head params record offers bond terms ledger allowance tokens standing period orders '
+                                'paid')
 # What the node holds beside the chain for a decision: the id of the offer
 # it holds (standing.json, None for none), the record and templates under
 # which a cancel of its offer for a reason of the validators holds it back
 # ((version, digest, templates), None for none), the template bits of the
 # trustedzones the node runs that PoxMatching registers, the tip its offer
-# states and the reasons it holds its offer (matching_node hold_reasons),
-# under which it announces nothing.
-Held = namedtuple('Held', 'offer refused templates tip holding')
+# states, the reasons it holds its offer (matching_node hold_reasons), under
+# which it announces nothing, whether it posts a bond (<NETWORK>_POST_BOND)
+# and its bond posts ([time, amount], standing.json).
+Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts')
 # A step: its kind ('cancel', 'approve', 'bond', 'record', 'add',
 # 'announce') and its arguments.
 Step = namedtuple('Step', 'kind args')
 # A line a decision says: its topic and its text, said where the text is
-# not the topic's last.
-Line = namedtuple('Line', 'topic text')
+# not the topic's last, and again every `every` seconds where that is set.
+Line = namedtuple('Line', 'topic text every', defaults=(None,))
 
 
 def in_force(record, t):
@@ -125,8 +141,8 @@ def decide(r, held):
             if int(offer.status) == AVAILABLE:
                 return Step('cancel', (offer_id,)), lines
         return None, lines
-    step = bond_step(r, lines)
-    if step is not None:
+    step, stop = bond_step(r, held, lines)
+    if step is not None or stop:
         return step, lines
     if not in_force(r.record, t):
         return Step('record', ()), lines
@@ -154,18 +170,55 @@ def decide(r, held):
     return None, lines
 
 
-def bond_step(r, lines):
-    """The bond's step: where the bonded amount is below bond_needed, the
-    token's approve of the PoX for what the ledger balance does not cover
-    of what lacks, while the allowance is below it, else bond of what
-    lacks; None where the bond is held."""
-    lacking = bond_needed(r.terms, r.offers) - int(r.bond.amount)
+def top_up_held_back(r, held):
+    """Whether a top-up waits: a top-up stands (a post after the first of
+    held.posts), the last one less than TOP_UP_SECONDS before the reading's
+    time, and no order placed since was paid (r.paid)."""
+    if len(held.posts) < 2:
+        return False
+    return int(r.head.timestamp) - int(held.posts[-1][0]) < TOP_UP_SECONDS and not r.paid
+
+
+def bond_step(r, held, lines):
+    """(step, stop) of the bond, where the bonded amount is below
+    bond_needed (None and False where it is held): with POST_BOND false
+    nothing, said, and no later step; a top-up held back
+    (top_up_held_back) said and the AVAILABLE offer cancelled, no later
+    step; else the token's approve of the PoX for what the ledger balance
+    does not cover of what lacks, a top-up at most one offer's bond, while
+    the allowance is below it, said every TOKENS_LINE_SECONDS where the
+    wallet's tokens do not cover it and the next step given way to; else
+    bond of what lacks."""
+    needed = bond_needed(r.terms, r.offers)
+    lacking = needed - int(r.bond.amount)
     if lacking <= 0:
-        return None
+        return None, False
+    if not held.post_bond:
+        lines.append(Line('bond', f"The bond holds {r.bond.amount}, below the {needed} its offer needs, and "
+                                  f"POST_BOND is false: no bond is posted and the node serves nothing on this "
+                                  f"network"))
+        return None, True
+    if top_up_held_back(r, held):
+        until = int(held.posts[-1][0]) + TOP_UP_SECONDS
+        lines.append(Line('bond', f"The bond holds {r.bond.amount}, below the {needed} its offer needs: the node "
+                                  f"tops it up once in {TOP_UP_SECONDS} s without an order paid between, and "
+                                  f"posted last at {held.posts[-1][0]}; it takes its offer back and posts again "
+                                  f"from {until} or after an order paid"))
+        for offer_id, offer in r.offers:
+            if int(offer.status) == AVAILABLE:
+                return Step('cancel', (offer_id,)), True
+        return None, True
+    if held.posts:
+        lacking = min(lacking, int(r.terms.bondPerOffer))
     cover = max(0, lacking - int(r.ledger))
     if cover > 0 and int(r.allowance) < cover:
-        return Step('approve', (cover,))
-    return Step('bond', (lacking,))
+        if int(r.tokens) < cover:
+            lines.append(Line('tokens', f"The bond lacks {lacking}: the ledger balance covers {lacking - cover} and "
+                                        f"the wallet holds {r.tokens} of the token, {cover - int(r.tokens)} fewer "
+                                        f"than the rest", TOKENS_LINE_SECONDS))
+            return None, False
+        return Step('approve', (cover,)), False
+    return Step('bond', (lacking,)), False
 
 
 def add_step(r, held, lines):
@@ -197,13 +250,14 @@ def add_step(r, held, lines):
 class StandingFile:
     """standing.json of the PoX `pox`: {pox, offer, adds, posts, cancels,
     refused, block}: the id of the offer the node holds (None for none), how
-    many adds and bond posts of the node were mined, the offers it cancelled
+    many adds of the node were mined, its bond posts mined ([time, amount],
+    the time of the block the post was decided at), the offers it cancelled
     itself, the (version, digest, templates) a cancel of the validators
     holds back (None for none), and the newest block of a mined send of the
     standing. An absent file, one that does not read or one of another PoX
     is a file of none."""
 
-    FIELDS = {'offer': None, 'adds': 0, 'posts': 0, 'cancels': [], 'refused': None, 'block': 0}
+    FIELDS = {'offer': None, 'adds': 0, 'posts': [], 'cancels': [], 'refused': None, 'block': 0}
 
     def __init__(self, path, pox):
         self.path = str(path)
@@ -241,11 +295,12 @@ class Standing:
     `sender` (sends.Sender), the node's standing in PoxMatching `matching`
     (matching_node.MatchingNode, whose parameter sets the idle loop reads),
     the record step's tick `record_tick`, standing.json `file`
-    (StandingFile), `names()` the trustedzones the node runs and `tip` its
-    offer's tip. `clock` is time.monotonic in the agent."""
+    (StandingFile), `names()` the trustedzones the node runs, `tip` its
+    offer's tip and `post_bond` <NETWORK>_POST_BOND. `clock` is
+    time.monotonic in the agent."""
 
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
-                 clock=time.monotonic):
+                 clock=time.monotonic, post_bond=True):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -256,6 +311,7 @@ class Standing:
         self.file = file
         self.names = names
         self.tip = int(tip)
+        self.post_bond = bool(post_bond)
         self.logger = logger
         self.clock = clock
         self.out = None
@@ -313,7 +369,7 @@ class Standing:
         for topic in [t for t in self.said if t not in topics and t not in ('send', 'read')]:
             del self.said[topic]
         for line in lines:
-            self._say(line.topic, line.text)
+            self._say(line.topic, line.text, line.every)
         self.announcing = (matching_node.Offer(step.args[0], True, 0) if step is not None and step.kind == 'announce'
                            else None)
         if step is None:
@@ -328,9 +384,13 @@ class Standing:
             self._mined(Out(step, key, reading), status)
         return step.kind
 
-    def _say(self, topic, text):
-        if self.said.get(topic) != text:
-            self.said[topic] = text
+    def _say(self, topic, text, every=None):
+        """Logs `text` where it is not the last said of `topic`, or where
+        `every` seconds have passed since that was said."""
+        now = self.clock()
+        last = self.said.get(topic)
+        if last is None or last[0] != text or (every is not None and now - last[1] >= every):
+            self.said[topic] = (text, now)
             self.logger.info(text)
 
     # ------------------------------------------------------------ the reads
@@ -354,24 +414,46 @@ class Standing:
         offers = tuple((int(i), view('offerOf', int(i), block=block)) for i in record.offerIds)
         bond, terms = view('bondOf', self.node, block=block), view('endTerms', block=block)
         ledger = view('balanceOfLedger', self.node, block=block)
-        allowance = tokens = None
+        orders = view('ordersOfNode', self.node, block=block)
+        allowance = tokens = paid = None
         if int(bond.amount) < bond_needed(terms, offers):
             allowance = view('allowance', self.node, self.pox.address, block=block)
             tokens = view('balanceOf', self.node, block=block)
+            if len(self.file['posts']) > 1:
+                paid = self._paid_since(int(self.file['posts'][-1][0]), orders, block)
         return Reading(head, self.matching.params(head.timestamp), record, offers, bond, terms, ledger, allowance,
                        tokens, view('nodeStanding', self.node, block=block), self.matching.own_period(block),
-                       view('ordersOfNode', self.node, block=block))
+                       orders, paid)
+
+    def _paid_since(self, since, orders, block):
+        """Whether an order of the node placed at or after time `since` was
+        paid (settlementOutcome OUTCOME_PAID): its last order (ordersOfNode)
+        and those before it (orderLinkOf's previousOrderId), at most
+        TOP_UP_ORDERS_READ, while their placement is at or after `since`."""
+        if not orders.found:
+            return False
+        order = int(orders.lastOrderId)
+        for _ in range(TOP_UP_ORDERS_READ):
+            link = self.client.view('orderLinkOf', order, block=block)
+            if int(link.placedAt) < since:
+                return False
+            if int(self.client.view('settlementOutcome', order, block=block)) == OUTCOME_PAID:
+                return True
+            if not link.hasPrevious:
+                return False
+            order = int(link.previousOrderId)
+        return False
 
     def held(self, r):
-        """The Held of the reading `r`: standing.json's offer and refusal,
-        the template bits of the trustedzones the node runs (read once a
-        record version) and the tip."""
+        """The Held of the reading `r`: standing.json's offer, refusal and
+        posts, the template bits of the trustedzones the node runs (read once
+        a record version), the tip, the hold reasons and POST_BOND."""
         version = int(r.record.version)
         if self.templates is None or self.templates[0] != version:
             self.templates = (version, self.matching.template_mask(sorted(self.names())))
         refused = self.file['refused']
         return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], self.tip,
-                    self.holding)
+                    self.holding, self.post_bond, tuple(tuple(post) for post in self.file['posts']))
 
     def _follow(self, r):
         """standing.json after the reading `r`: the offer it holds, where
@@ -424,11 +506,11 @@ class Standing:
                               at(lambda b: int(view('offerOf', offer_id, block=b).status) == CANCELED))
         if step.kind == 'approve':
             amount, pox = step.args[0], self.pox.address
-            return self._want(f"approve:{self.file['posts']}", self.token.functions.approve(pox, amount), 'approve',
-                              at(lambda b: int(view('allowance', node, pox, block=b)) >= amount))
+            return self._want(f"approve:{len(self.file['posts'])}", self.token.functions.approve(pox, amount),
+                              'approve', at(lambda b: int(view('allowance', node, pox, block=b)) >= amount))
         if step.kind == 'bond':
             wanted = int(r.bond.amount) + step.args[0]
-            return self._want(f"bond:{self.file['posts']}", self.pox.functions.bond(step.args[0]), 'bond',
+            return self._want(f"bond:{len(self.file['posts'])}", self.pox.functions.bond(step.args[0]), 'bond',
                               at(lambda b: int(view('bondOf', node, block=b).amount) >= wanted))
         resources, tip, templates = step.args
         before = {i for i, _ in r.offers}
@@ -441,12 +523,13 @@ class Standing:
 
     def _mined(self, out, status):
         """What a send of the standing mined leaves in standing.json: its
-        block, and the count of adds or bond posts, or the offer cancelled;
-        the next look is made at once."""
+        block, and an add counted or a bond post recorded; the next look is
+        made at once."""
         block = max(int(self.file['block']), int(status.block or 0))
         kind = out.step.kind
         if kind == 'bond':
-            self.file.update(block=block, posts=int(self.file['posts']) + 1)
+            post = [int(out.reading.head.timestamp), int(out.step.args[0])]
+            self.file.update(block=block, posts=list(self.file['posts']) + [post])
         elif kind == 'add':
             self.file.update(block=block, adds=int(self.file['adds']) + 1)
         else:

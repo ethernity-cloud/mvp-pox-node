@@ -4293,7 +4293,7 @@ class EtnyPoXNode:
         PoX and the token, the PoX's reads, the handle's sends, the matching
         standing, the record step's tick, standing.json in the network's
         folder, the runnable trustedzones and the network's
-        <NETWORK>_TIP_PER_CU_HOUR_WEI. A network whose
+        <NETWORK>_TIP_PER_CU_HOUR_WEI and <NETWORK>_POST_BOND. A network whose
         <NETWORK>_ACCEPT_RESERVED is true is told once that its offer accepts
         no reserved order."""
         if self.__network_config.accept_reserved:
@@ -4302,7 +4302,8 @@ class EtnyPoXNode:
             self.__address, self.__etny, self.__token, self.__pox_client, self.__sender, self.__matching,
             self.__record_tick, standing.StandingFile(self.cache_config.standing_filepath,
                                                       self.__network_config.contract_address),
-            self.__runnable_trustedzones, self.__network_config.tip_per_cu_hour_wei, self.logger)
+            self.__runnable_trustedzones, self.__network_config.tip_per_cu_hour_wei, self.logger,
+            post_bond=self.__network_config.post_bond)
 
     def __bind_record(self):
         """The record step of the network's PoX (record_step.RecordStep):

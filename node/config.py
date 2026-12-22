@@ -132,6 +132,10 @@ class NetworkConfig:
     # Whether the node's 2.0 DP request accepts reserved orders placed by the
     # reservation broker (<NETWORK>_ACCEPT_RESERVED).
     accept_reserved: bool = True
+    # Whether the node posts the bond its offer needs on the network's PoX
+    # (<NETWORK>_POST_BOND); false: it posts none and, while its bond lacks,
+    # serves nothing there.
+    post_bond: bool = True
     # A farm invitation "<farm>:<expiresAt>:<signature>" the node joins on a
     # broker network (<NETWORK>_FARM_INVITE); empty for none.
     farm_invite: str = ''

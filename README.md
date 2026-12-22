@@ -244,6 +244,7 @@ network's section of `networks.ini`, else from the agent's code
 | `LOGS_CHUNK_BLOCKS`: the blocks one `eth_getLogs` call reads | the table where it sets one, else 9000 |
 | `DO_REQUEST_MAX_AGE_SECONDS`: the age past which a DO request takes no order | `DO_REQUEST_MAX_AGE_SECONDS` (86400) |
 | `TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_INVITE`, `FARM_ACCEPT` | the code: 0, true, empty, true |
+| `POST_BOND`: whether the node posts the bond its offer needs; false: none, and while the bond lacks the node serves nothing on the network | the code: true |
 | `PAYOUT_ADDRESS`: the rewards wallet named on a network with PoX 2.0 matching | the code: empty |
 | `CLAIM_AHEAD_BLOCKS`: the blocks before its step a mandated node claims | the table where it sets one (2 on the bloxberg testnet pair), else 0 |
 | `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`: the spread and the stand limit of a node that is not mandated | the code: 8, 2 |
@@ -506,7 +507,11 @@ the agent ticks the node's standing there as below.
   a ban the AVAILABLE offer is cancelled and nothing else is sent until its
   end; the bond of one offer (`endTerms`' `bondPerOffer`), the token's
   `approve` of the PoX for exactly what the ledger balance does not cover,
-  then `bond`; the record (section "The 2.0 PoX"); one offer,
+  then `bond` (a line every 10 minutes says what lacks where the wallet's
+  tokens do not cover it); after a draw a top-up of at most one offer's
+  bond, one in 7 days unless an order placed since the last one was paid
+  (`settlementOutcome` 1), and past that one line and the AVAILABLE offer
+  taken back; the record (section "The 2.0 PoX"); one offer,
   `addDPRequestV2` with the record's word (the cores, memory, storage and
   bandwidth each at most 255), the tip, the templates of the node's
   trustedzones that PoxMatching registers and no reserved orders, a second
@@ -515,7 +520,7 @@ the agent ticks the node's standing there as below.
   cancelled is not added again under the same record and templates (one
   line says so); after a drop (`dropNode`) the node posts its bond, adds and
   announces again. `node/<network>/standing.json`, a file of the PoX,
-  holds its offer, its sends' counts and its cancels. The tick claims or
+  holds its offer, its adds' count, its bond posts and its cancels. The tick claims or
   places no request.
 - The tick reads PoxMatching's
   parameter sets (all of them where their count changed, the last one again

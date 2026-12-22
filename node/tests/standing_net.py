@@ -89,8 +89,9 @@ class Net:
     test's ({block, kind, ...}), applied in the order of their blocks."""
 
     def __init__(self, folder, bond=0, ledger=0, tokens=10**21, allowance=0, sets=None, record=True,
-                 offers=()):
+                 offers=(), post_bond=True):
         self.folder = folder
+        self.post_bond = post_bond
         self.chain = TimedChain()
         W3.provider = self.chain
         self.chain.deploy(POX, "pox")
@@ -119,7 +120,7 @@ class Net:
     def new_standing(self):
         return standing.Standing(NODE, POX_SENDS, TOKEN_SENDS, CLIENT, self.sender, self.matching, self.record_tick,
                                  standing.StandingFile(self.folder / "standing.json", POX), lambda: set(NAMES), 0,
-                                 LOG, self.clock)
+                                 LOG, self.clock, post_bond=self.post_bond)
 
     def restart(self):
         """The process ended and started again: a new queue taking up its
@@ -190,7 +191,7 @@ class Net:
         allowance, offers, period, last heartbeat's slot, ban's end, record
         and live orders."""
         s = dict(self.start, offers={i: dict(o) for i, o in self.start["offers"].items()}, period=None, beat=None,
-                 banned=0, record=dict(self.record), live=0, next=100)
+                 banned=0, record=dict(self.record), live=0, next=100, orders=[])
         happenings = [(t["block"], 0, t) for t in self.chain.mined if t["status"] == 1 and t["to"]]
         happenings += [(e["block"], 1, e) for e in self.events]
         for at, _, h in sorted(happenings, key=lambda x: (x[0], x[1])):
@@ -261,6 +262,12 @@ class Net:
         elif kind == "free":
             s["offers"][e["offer"]]["status"] = standing.AVAILABLE
             s["live"] = 0
+        elif kind == "tokens":
+            s["tokens"] = e["amount"]
+        elif kind == "order":
+            # An order of the node placed at the event's block, ended with
+            # settlementOutcome `outcome`.
+            s["orders"].append(dict(id=e["id"], placedAt=self.chain.time_of(at), outcome=e["outcome"]))
 
     def _answers(self):
         chain = self.chain
@@ -280,8 +287,18 @@ class Net:
         chain.answer(POX, "endTerms", {"bondPerOffer": BOND_PER_OFFER, "noticeSeconds": 0, "judgingSeconds": 0,
                                        "unbondSeconds": 0, "graceSeconds": 0})
         chain.answer(POX, "balanceOfLedger", at(lambda s, a, b: s["ledger"]))
-        chain.answer(POX, "ordersOfNode", at(lambda s, a, b: {"liveOrders": s["live"], "found": False,
-                                                               "lastOrderId": 0}))
+        chain.answer(POX, "ordersOfNode", at(lambda s, a, b: {
+            "liveOrders": s["live"], "found": bool(s["orders"]),
+            "lastOrderId": s["orders"][-1]["id"] if s["orders"] else 0}))
+
+        def link(s, a, b):
+            ids = [o["id"] for o in s["orders"]]
+            place = ids.index(a[0])
+            return {"node": NODE, "dpRequestId": 100, "placedAt": s["orders"][place]["placedAt"], "placedBlock": 0,
+                    "hasPrevious": place > 0, "previousOrderId": ids[place - 1] if place > 0 else 0, "freedAt": 0}
+        chain.answer(POX, "orderLinkOf", at(link))
+        chain.answer(POX, "settlementOutcome", at(lambda s, a, b: next(o["outcome"] for o in s["orders"]
+                                                                       if o["id"] == a[0])))
         chain.answer(TOKEN, "allowance", at(lambda s, a, b: s["allowance"]))
         chain.answer(TOKEN, "balanceOf", at(lambda s, a, b: s["tokens"]))
         chain.answer(MATCHING, "slotSeconds", SLOT)
