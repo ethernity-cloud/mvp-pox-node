@@ -1889,6 +1889,22 @@ def request_cids(metadata):
     return cids, None
 
 
+def suite_of(string):
+    """(suite, session) a DO request's string names by its first bytes
+    (pox-smart-contract-litvm spec/reserved-prefixes.json `suitePrefix`):
+    `v`, a digit 3 to 9, then `:` or `s:` name the suite of the digit less
+    2, a session with `s:`; any other first bytes suite 1 and no session.
+    The bytes (a text's in UTF-8) are compared as they are: case-sensitive,
+    nothing trimmed or decoded."""
+    data = string.encode('utf-8') if isinstance(string, str) else bytes(string)
+    if len(data) >= 3 and data[:1] == b'v' and 0x33 <= data[1] <= 0x39:
+        if data[2:3] == b':':
+            return data[1] - 0x32, False
+        if data[2:4] == b's:':
+            return data[1] - 0x32, True
+    return 1, False
+
+
 def refused_content(cids, cid, fetched):
     """The reason an order of the request whose CIDs are `cids` (RequestCids)
     is refused when the node refuses the content of `cid` in the fetch of
