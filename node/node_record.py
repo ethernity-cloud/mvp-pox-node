@@ -20,9 +20,24 @@ node's readings. Its expiry is the earlier of the proofs' t1 plus
 CU_TTL_SECONDS (attested_expiry), or the newest block's time plus
 CU_TTL_SECONDS less UNSAFE_EXPIRY_MARGIN_SECONDS (unsafe_expiry).
 request_of makes the record, its word and its expiry from what the node
-holds, or says why it makes none."""
+holds, or says why it makes none.
+
+A member signs the typed digest of approvals.json (typed_digest) for the
+request's fields; the node's request carries its own signature over the
+same digest (sign_digest: no message prefix, v 27 or 28, s at most half the
+order), and a member's answer counts where it has exactly ANSWER_KEYS, the
+request's fields and a signature that recovers to the seat that was asked
+(answer_signature). T = seats / 2 + 1 signatures over one digest, the
+first T by ascending address, make the certificate setRecord takes
+(certificate)."""
+import json
 import re
 from collections import namedtuple
+
+from eth_abi import encode
+from eth_keys import keys
+from eth_keys.exceptions import BadSignature
+from eth_utils import keccak, to_checksum_address
 
 import bench_record
 import capability
@@ -304,3 +319,117 @@ def request_of(names, peer_id, geography, readings, advertised, bench, newest_ti
     except ValueError as e:
         return None, str(e)
     return Request(data, word_of(fields), expiry), None
+
+
+# ---------------------------------------------------------- the signatures
+
+# The kind of a record's admission in the typed digest (approvals.json
+# kinds.record).
+RECORD_KIND = 1
+# The order of secp256k1 and its half, the largest s a signature may carry
+# (approvals.json rule.halfOrder).
+CURVE_ORDER = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141
+HALF_ORDER = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0
+ZERO_ADDRESS = '0x' + '00' * 20
+# The keys of a member's answer (record-request.json answer.keys).
+ANSWER_KEYS = ('validator', 'pox', 'node', 'version', 'setEpoch', 'sig')
+SIGNATURE_RE = re.compile(r'0x[0-9a-fA-F]{130}')
+ADDRESS_RE = re.compile(r'0x[0-9a-f]{40}')
+
+
+def typed_digest(chain_id, approvals, pox, node, version, set_epoch, record, word, expiry):
+    """The typed digest of approvals.json kind 1 the members sign for node
+    `node`'s record `record` (bytes) at `version` and `set_epoch`:
+    keccak256(0x19 || 0x00 || approvals || keccak256(abi.encode(chainId,
+    1, pox, uint256(node), word | expiry << 128, version, keccak256(record),
+    setEpoch, 0, the zero address)))."""
+    inner = keccak(encode(
+        ['uint256', 'uint8', 'address', 'uint256', 'uint256', 'uint256', 'bytes32', 'uint64', 'uint256', 'address'],
+        [int(chain_id), RECORD_KIND, to_checksum_address(pox), int(str(node), 16), int(word) | (int(expiry) << 128),
+         int(version), keccak(bytes(record)), int(set_epoch), 0, ZERO_ADDRESS]))
+    return keccak(b'\x19\x00' + bytes.fromhex(str(approvals)[2:]) + inner)
+
+
+def sign_digest(private_key, digest):
+    """The 65-byte signature r, s, v of `digest` itself under
+    `private_key` (bytes), no message prefix: v 27 or 28, s at most
+    HALF_ORDER."""
+    signature = keys.PrivateKey(bytes(private_key)).sign_msg_hash(bytes(digest))
+    v, r, s = signature.v, signature.r, signature.s
+    if s > HALF_ORDER:
+        s, v = CURVE_ORDER - s, v ^ 1
+    return r.to_bytes(32, 'big') + s.to_bytes(32, 'big') + bytes([v + 27])
+
+
+def recover(digest, signature):
+    """The lower-case address the 65-byte `signature` recovers to over
+    `digest`; None for v other than 27 or 28, an r or s outside the curve's
+    order, s above HALF_ORDER, or no recovery."""
+    signature = bytes(signature)
+    if len(signature) != 65:
+        return None
+    r, s, v = int.from_bytes(signature[:32], 'big'), int.from_bytes(signature[32:64], 'big'), signature[64]
+    if v not in (27, 28) or not 0 < r < CURVE_ORDER or not 0 < s <= HALF_ORDER:
+        return None
+    try:
+        return keys.Signature(vrs=(v - 27, r, s)).recover_public_key_from_msg_hash(bytes(digest)).to_address().lower()
+    except (BadSignature, ValueError):
+        return None
+
+
+def request_body(pox, node, version, set_epoch, record, word, expiry, sig):
+    """The request's JSON object of the eight keys (record-request.json
+    request.keys): the addresses lower-case, the record, the word (32 hex
+    digits) and the signature as 0x hex, the numbers as numbers."""
+    return {'pox': str(pox).lower(), 'node': str(node).lower(), 'version': int(version), 'setEpoch': int(set_epoch),
+            'record': '0x' + bytes(record).hex(), 'word': '0x%032x' % int(word), 'expiry': int(expiry),
+            'sig': '0x' + bytes(sig).hex()}
+
+
+def body_text(body):
+    """The request's text: the compact JSON of `body`."""
+    return json.dumps(body, separators=(',', ':'))
+
+
+def _number(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def answer_signature(answer, body, seat, digest):
+    """The member's signature of the answer `answer` to the request `body`
+    asked of `seat`, as bytes, where it counts: exactly ANSWER_KEYS, the
+    validator the seat, pox and node the request's (lower-case 0x hex),
+    version and setEpoch the request's numbers, sig 0x and 130 hex digits
+    that recover (recover) over `digest` to the seat. None otherwise."""
+    if not isinstance(answer, dict) or set(answer) != set(ANSWER_KEYS):
+        return None
+    seat = str(seat).lower()
+    for key, wanted in (('validator', seat), ('pox', body['pox']), ('node', body['node'])):
+        if not isinstance(answer[key], str) or not ADDRESS_RE.fullmatch(answer[key]) or answer[key] != wanted:
+            return None
+    for key in ('version', 'setEpoch'):
+        if not _number(answer[key]) or answer[key] != body[key]:
+            return None
+    if not isinstance(answer['sig'], str) or not SIGNATURE_RE.fullmatch(answer['sig']):
+        return None
+    signature = bytes.fromhex(answer['sig'][2:])
+    return signature if recover(digest, signature) == seat else None
+
+
+def threshold(seats):
+    """T of `seats` seats: seats / 2 + 1, rounded down (approvals.json
+    rule.threshold)."""
+    return int(seats) // 2 + 1
+
+
+def certificate(signatures, seats):
+    """The certificate of `signatures` ({signer: 65-byte signature over one
+    digest}) under the seats `seats`: the signatures of the first T seated
+    signers in ascending order of their addresses, concatenated, no more;
+    None for fewer than T."""
+    seated = {str(seat).lower() for seat in seats}
+    signers = sorted((signer for signer in signatures if str(signer).lower() in seated), key=lambda a: int(a, 16))
+    needed = threshold(len(seated))
+    if len(signers) < needed:
+        return None
+    return b''.join(bytes(signatures[signer]) for signer in signers[:needed])

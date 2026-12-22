@@ -2,9 +2,11 @@
 (scone_image._manifest), from an object of an enclave's bucket (an
 integration test's capability time statements,
 capability.parse_capability_time_etny), from the pin cache's file
-(utils.ListCacheWithTimestamp, by `load`), and from the answers of a CAS's
+(utils.ListCacheWithTimestamp, by `load`), from the answers of a CAS's
 REST port (cas_resolver._fetch_identity) and of ipinfo.io
-(utils.get_node_geo), each by `load_answer`.
+(utils.get_node_geo), each by `load_answer`, and from a member's answer to
+the node's record request (record_request.exchange, by `read_bounded` and
+`loads`).
 
 `loads` refuses a text whose arrays and objects nest deeper than
 JSON_MAX_DEPTH outside its strings, found by one scan of the text before
@@ -28,7 +30,9 @@ their object's bound (utils.CAPABILITY_TIME_OBJECT_MAX_BYTES, 1,024); a
 CAS's answer at most cas_resolver.CAS_IDENTITY_MAX_BYTES (65,536)
 within the resolver's probe time-out, and ipinfo.io's at most
 utils.NODE_GEO_MAX_BYTES (16,384) within utils.NODE_GEO_SECONDS (10), each
-read by load_answer."""
+read by load_answer; a member's answer at most
+record_request.ANSWER_MAX_BYTES (4,096) within
+record_request.EXCHANGE_SECONDS (20), read by read_bounded."""
 import json
 import re
 import time
@@ -89,26 +93,34 @@ def load(stream):
 _ANSWER_PIECE_BYTES = 65536
 
 
+def read_bounded(answer, url, most, seconds, begun):
+    """The body of the open answer `answer` of `url`, read in pieces, each
+    one read of its socket at most (read1): ValueError once more than
+    `most` bytes came, at most `most` and one byte read; TimeoutError once
+    `seconds` have passed since `begun` (time.monotonic()), with no further
+    read."""
+    body = bytearray()
+    while True:
+        if time.monotonic() - begun > seconds:
+            raise TimeoutError(f"{url}: the answer was not read within {seconds} s")
+        piece = answer.read1(min(_ANSWER_PIECE_BYTES, most + 1 - len(body)))
+        if not piece:
+            break
+        body += piece
+        if len(body) > most:
+            raise ValueError(f"{url}: the answer holds more than {most} bytes")
+    return bytes(body)
+
+
 def load_answer(url, most, seconds):
     """loads of the answer of `url`, asked with urllib.request.urlopen and
-    the time-out `seconds`, read in pieces, each one read of its socket at
-    most (read1), and handed to loads as the bytes that came: ValueError
-    once more than `most` bytes came, at most `most` and one byte read;
-    TimeoutError once `seconds` have passed since the request began, with
-    no further read. Each socket operation has the time-out the request was
+    the time-out `seconds`, read by read_bounded within `most` bytes and
+    `seconds` from the request's start and handed to loads as the bytes
+    that came. Each socket operation has the time-out the request was
     opened with, so the call ends at most `seconds` and one operation's
     time-out after it began. Raises what urlopen, the read and loads
     raise."""
     begun = time.monotonic()
     with urllib.request.urlopen(url, timeout=seconds) as answer:
-        body = bytearray()
-        while True:
-            if time.monotonic() - begun > seconds:
-                raise TimeoutError(f"{url}: the answer was not read within {seconds} s")
-            piece = answer.read1(min(_ANSWER_PIECE_BYTES, most + 1 - len(body)))
-            if not piece:
-                break
-            body += piece
-            if len(body) > most:
-                raise ValueError(f"{url}: the answer holds more than {most} bytes")
-    return loads(bytes(body))
+        body = read_bounded(answer, url, most, seconds, begun)
+    return loads(body)

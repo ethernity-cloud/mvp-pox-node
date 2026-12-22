@@ -126,6 +126,11 @@ CALLS = {
         "announce(uint256,uint16)",
         "pause()",
     ],
+    # record_request.Members.
+    config.approvals_abi_filepath: [
+        "seats()",
+        "registry()",
+    ],
 }
 
 # {ABI file: [event signature the agent scans]}
