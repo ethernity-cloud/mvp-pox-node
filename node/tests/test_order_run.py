@@ -42,6 +42,7 @@ import pytest
 from web3 import Web3
 
 import compose_form
+import order_run
 import pox_client
 import sends
 import utils
@@ -174,17 +175,23 @@ class Chain:
 class Closings:
     """The wallet's queue as an order's closing asks it: each send recorded
     in `wanted` as (key, the result's text, the cover, its kind, its gas
-    limit's figure)."""
+    limit's figure) and mined at once, the chain `chain` then holding the
+    order CLOSED."""
 
-    def __init__(self):
+    def __init__(self, chain=None):
+        self.chain = chain
         self.wanted = []
+        self.statuses = {}
 
     def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0):
         self.wanted.append((key, call.args[1], call.args[2], kind, gas.figure))
-        return sends.Status(sends.WAITING, None, None, None, None, None)
+        self.statuses[key] = sends.Status(sends.MINED, len(self.wanted), "0x01", 1000, None, None)
+        if self.chain is not None:
+            self.chain.status = OrderStatus.CLOSED
+        return self.statuses[key]
 
     def status(self, key):
-        return None
+        return self.statuses.get(key)
 
 
 # The PoX's pricing as the run reads it (its params by name).
@@ -193,11 +200,14 @@ PRICING = SimpleNamespace(functions=SimpleNamespace(
 ZERO_COVER = (0, 0, bytes(32), bytes(32))
 
 
-def closing_stand_ins(node):
+def closing_stand_ins(node, monkeypatch):
     """The reads and the queue the node's own closing of an order takes:
-    the pricing (PRICING) and the queue (Closings), on `node`."""
+    the pricing (PRICING) and the queue (Closings over the node's PoX
+    client), on `node`; the closing's ticks follow each other with no
+    pause."""
     node._EtnyPoXNode__pricing = PRICING
-    node._EtnyPoXNode__sender = Closings()
+    node._EtnyPoXNode__sender = Closings(node._EtnyPoXNode__pox_client)
+    monkeypatch.setattr(order_run, "TICK_SECONDS", 0)
 
 
 class Store:
@@ -300,9 +310,9 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     node.logger = RunLogger(results)
     node.cache_config = SimpleNamespace(base_path=base)
     node._EtnyPoXNode__matching = None
-    closing_stand_ins(node)
     node._EtnyPoXNode__etny = Chain()
     node._EtnyPoXNode__pox_client = node._EtnyPoXNode__etny
+    closing_stand_ins(node, monkeypatch)
     node._EtnyPoXNode__network = "bloxberg_testnet"
     node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", rpc_delay=0, block_time=5,
                                                         chain_id=8995, contract_address="0x" + "aa" * 20,

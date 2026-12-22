@@ -125,7 +125,7 @@ def order_node(agent, monkeypatch, tmp_path, base):
     node._EtnyPoXNode__pox_client = node._EtnyPoXNode__etny = Chain()
     node._EtnyPoXNode__matching = None
     node._EtnyPoXNode__network_config = SimpleNamespace(block_time=5)
-    closing_stand_ins(node)
+    closing_stand_ins(node, monkeypatch)
     node.storage = Recorder(storage_calls)
     node._EtnyPoXNode__trustedzones = {TRUSTEDZONE: "dcap"}
     node._EtnyPoXNode__integration_images = [TRUSTEDZONE]

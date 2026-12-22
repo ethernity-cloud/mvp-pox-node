@@ -78,7 +78,7 @@ def test_all_members_refuse_restarts_until_the_window_ends_and_the_node_closes_t
         ("close:7", ("close", "v3:" + UNSTARTED, (0, 0, bytes(32), bytes(32))), "result")]
     sender.statuses["close:7"] = sends.Status(sends.MINED, 4, "0xab", 1000, None, None)
     chain.status = order_run.CLOSED
-    assert ticks(run, clock, 60).kind == order_run.CLOSED_BY_CHAIN
+    assert ticks(run, clock, 60).kind == order_run.CLOSED_OWN
     assert len(sender.wanted) == 1
 
 

@@ -48,6 +48,9 @@ def calldata(stored, cover):
 
 
 def written(store, transaction, call, result=None):
+    """The enclave's objects in the bucket: the vectors' start object,
+    transaction.txt, transaction.call and, where given, result.txt."""
+    store.objects["session.wallet.proof"] = vectors()["start"]["object"].encode()
     store.objects["transaction.txt"] = transaction.encode()
     store.objects["transaction.call"] = call.encode()
     if result is not None:
@@ -199,6 +202,7 @@ def test_an_object_written_late_is_taken_at_the_next_look(late, tmp_path):
 def test_a_call_written_twice_keeps_the_first_read():
     v = vectors()["result"]
     run, chain, store, sender, clock = run_on()
+    store.objects["session.wallet.proof"] = vectors()["start"]["object"].encode()
     store.objects["transaction.call"] = v["plain"]["call"].encode()
     run.tick()
     store.objects["transaction.call"] = v["session"]["call"].encode()

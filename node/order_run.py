@@ -103,10 +103,6 @@ TASK_CODE = re.compile(r'[^:]*:([0-9]{1,20}):')
 # The most bytes of a stored result the PoX takes (result-fields.json
 # storedGrammar.pox.maxStoredBytes), which bound the node's own text.
 STORED_MAX_BYTES = 2768
-# How often the reads of a closing before the enclaves are up are tried, and
-# how far apart (close_order), chosen values.
-CLOSE_TRIES = 10
-CLOSE_TRY_SECONDS = 3
 # The seconds before the order's result deadline at which the wait for
 # transaction.call ends (agent-objects.json result.agent.wait: no sooner).
 WAIT_BEFORE_DEADLINE_SECONDS = 300
@@ -130,10 +126,11 @@ CANCELED = 3
 STATUS_NAMES = {0: 'OPEN', PROCESSING: 'PROCESSING', CLOSED: 'CLOSED', CANCELED: 'CANCELED'}
 
 # How a run ended, once the chain holds the order CLOSED or CANCELED: `kind`
-# one of POSTED (the enclave's result mined), CLOSED_BY_CHAIN (otherwise);
-# `text` its line.
+# one of POSTED (the enclave's result mined), CLOSED_OWN (the node's own
+# closing mined), CLOSED_BY_CHAIN (neither); `text` its line.
 End = namedtuple('End', 'kind text')
 POSTED = 'posted'
+CLOSED_OWN = 'own'
 CLOSED_BY_CHAIN = 'closed'
 # transaction.call as read: the cover (outputs, inputs, outputHead,
 # inputHead, the heads as bytes) and the pointer of result.txt (kind, digest
@@ -367,7 +364,7 @@ class Run:
         self.wait_end = None
         self.state = state if state is not None else {
             'order': int(order_id), 'bucket': bucket, 'start': None, 'restarts': 0, 'call': None, 'result': None,
-            'receipt': None, 'posted': None, 'posted_at': None, 'closing': None, 'end': None}
+            'receipt': None, 'posted': None, 'posted_at': None, 'closing': None, 'closed': None, 'end': None}
         self.order_id = self.state['order']
         self.facts = None
         self.pricing = None
@@ -494,6 +491,11 @@ class Run:
                 self.state['posted_at'] = int(head.timestamp)
             self._ended(POSTED, f"Order {self.order_id}: its result is posted in block {self.state['posted']}; the "
                                 f"order is {STATUS_NAMES[status]} on the chain (outcome {outcome})")
+            return
+        if self.state['closed'] is not None:
+            self._ended(CLOSED_OWN, f"Order {self.order_id}: the node's closing is posted in block "
+                                    f"{self.state['closed']}; the order is {STATUS_NAMES[status]} on the chain "
+                                    f"(outcome {outcome})")
             return
         self._ended(CLOSED_BY_CHAIN, f"Order {self.order_id}: the order is {STATUS_NAMES[status]} on the chain "
                                      f"(outcome {outcome}); its run ends and nothing is sent")
@@ -663,6 +665,10 @@ class Run:
         status = self.sender.status(self.start_key)
         if start.get('block') is not None or (status is not None and status.state == sends.MINED):
             return
+        if status is not None and status.state == sends.REFUSED and self._terminated_unstarted():
+            self.close(f"Order {self.order_id}: Task execution failed, its start was refused ({status.reason}): the "
+                       f"order was terminated before its start landed")
+            return
         if status is not None and status.state in sends.ENDS:
             self._say('start send', f"Order {self.order_id}: its start ended {status.state}"
                                     f"{f' ({status.reason})' if status.reason else ''}; it is sent again")
@@ -694,6 +700,8 @@ class Run:
         read as _refuted reads it, contradicts the call; the node then
         closes the order."""
         result = self.state['result']
+        if self.state['posted'] is not None:
+            return
         if result['cid'] is not None and self.pin is not None:
             self.pin.ask(self.result_path, result['cid'], now)
             if self.pin_from is None:
@@ -704,14 +712,11 @@ class Run:
         if not self._start_recorded():
             if self.state['start'] is not None:
                 self._want_start()
+            else:
+                self.close(f"Order {self.order_id}: Task execution failed, its {CALL_OBJECT} is read with no "
+                           f"{START_OBJECT} of the grammar and no start recorded")
             return
         status = self.sender.status(self.result_key)
-        if status is not None and status.state == sends.MINED:
-            if self.state['posted'] is None:
-                self.state['posted'] = status.block
-                self.read_at = None
-                self.logger.info(f"Order {self.order_id}: its result is mined in block {status.block}")
-            return
         if status is not None and status.state in sends.HELD:
             return
         if status is not None and status.state in (sends.REFUSED, sends.REVERTED):
@@ -761,16 +766,43 @@ class Run:
                     f"0x{cover[3].hex()}, not the cover of its {CALL_OBJECT}")
         return None
 
+    def _terminated_unstarted(self):
+        """Whether the order was terminated before any start landed, read at
+        the newest header once it is at least RPC_REPLICA_LAG_BLOCKS past the
+        last receipt of the order's own sends: sessionOf holds no start and
+        orderTerminatedAt is not 0."""
+        try:
+            head = self.chain.head()
+            if int(head.number) < int(self.state['receipt'] or 0) + RPC_REPLICA_LAG_BLOCKS:
+                return False
+            session = self.chain.view('sessionOf', head.number)
+            terminated = int(self.chain.view('orderTerminatedAt', head.number))
+        except ReadEnd as e:
+            self._say('refusal', f"Order {self.order_id}: sessionOf was not read ({e}); next tick")
+            return False
+        return not int(session.startedAt) and terminated != 0
+
     def _note_receipts(self):
         """The highest block of a receipt of the order's own sends (mined or
-        reverted) kept in the state, and the block of the run's own start
-        mined in its start object's state."""
+        reverted) kept in the state; the block of the run's own start mined
+        in its start object's state, of its result mined as `posted` and of
+        its closing mined as `closed`, the chain read at the next tick once
+        either is."""
         for key in (self.start_key, self.result_key, self.close_key):
             status = self.sender.status(key)
-            if status is not None and status.block is not None and status.state in (sends.MINED, sends.REVERTED):
-                self.state['receipt'] = max(int(self.state['receipt'] or 0), int(status.block))
-                if key == self.start_key and status.state == sends.MINED and self.state['start'] is not None:
-                    self.state['start']['block'] = int(status.block)
+            if status is None or status.block is None or status.state not in (sends.MINED, sends.REVERTED):
+                continue
+            self.state['receipt'] = max(int(self.state['receipt'] or 0), int(status.block))
+            if status.state != sends.MINED:
+                continue
+            if key == self.start_key and self.state['start'] is not None:
+                self.state['start']['block'] = int(status.block)
+            for name, of in (('posted', self.result_key), ('closed', self.close_key)):
+                if key == of and self.state[name] is None:
+                    self.state[name] = int(status.block)
+                    self.read_at = None
+                    self.logger.info(f"Order {self.order_id}: its {'result' if name == 'posted' else 'closing'} is "
+                                     f"mined in block {status.block}")
 
     def _state_of(self, key):
         status = self.sender.status(key)
@@ -818,7 +850,7 @@ class Run:
         status read yet counts as PROCESSING), the cover sessionOf answers at
         the newest header; its Status, None where a read gave no answer, the
         gas wait holds it or the chain holds the order otherwise."""
-        if self.status is not None and self.status != PROCESSING:
+        if (self.status is not None and self.status != PROCESSING) or self.state['closed'] is not None:
             return None
         status = self.sender.status(self.close_key)
         if status is not None and status.state in sends.HELD:
@@ -850,25 +882,21 @@ class Run:
             self.logger.warning(text)
 
 
-def close_order(order_id, text, chain, sender, params, logger, sleep=time.sleep):
+def close_order(order_id, text, chain, sender, params, logger, heartbeat=None, peers=None, sleep=time.sleep,
+                clock=time.monotonic):
     """The node's own closing of order `order_id` before its enclaves are
-    up (Run.close): `text` logged at ERROR, the order's status read at the
-    newest header and, where it is PROCESSING, the closing asked of the queue
-    `sender`, the reads tried CLOSE_TRIES times CLOSE_TRY_SECONDS apart;
-    whether the send was asked. The queue carries the send from there."""
-    run = Run(order_id, None, 0, None, chain, None, None, sender, params, logger)
+    up: a Run whose closing is `text` (Run.close, logged at ERROR), its
+    closing asked of the queue `sender` while the order is PROCESSING and
+    looked at every TICK_SECONDS, the heartbeat and the validators' IPFS
+    nodes ticked meanwhile, until the chain holds the order CLOSED or
+    CANCELED; the run's End."""
+    run = Run(order_id, None, 0, None, chain, None, None, sender, params, logger, heartbeat=heartbeat, peers=peers,
+              clock=clock)
     logger.error(text)
     run.state['closing'] = close_text(text)
-    for attempt in range(CLOSE_TRIES):
-        if attempt:
-            sleep(CLOSE_TRY_SECONDS)
-        run.read_at = None
-        run._read_chain(0)
-        if run.status is not None and run.status != PROCESSING:
-            logger.info(f"Order {order_id}: the order is {STATUS_NAMES.get(run.status, run.status)} on the chain; "
-                        f"the node sends no closing")
-            return False
-        if run.status is not None and run._want_closing() is not None:
-            return True
-    logger.warning(f"Order {order_id}: its closing was not asked within {CLOSE_TRIES} tries")
-    return False
+    end = run.tick()
+    while end is None:
+        sleep(TICK_SECONDS)
+        end = run.tick()
+    logger.info(end.text)
+    return end

@@ -6,7 +6,9 @@ stored bound (result-fields.json storedGrammar); it goes through
 _addResultToOrderV2 with the cover sessionOf answers, zeros with no start,
 asked of the wallet's queue under close:<order>, its gas limit the gas
 table's gResult; nothing is sent on an order the chain holds otherwise than
-PROCESSING. Driven on test_order_run's order, its queue a stand-in."""
+PROCESSING; the closing is followed, asked again where it ended, the
+heartbeat ticking meanwhile, until the chain holds the order CLOSED or
+CANCELED. Driven on test_order_run's order, its queue a stand-in."""
 import logging
 import re
 from types import SimpleNamespace
@@ -15,6 +17,7 @@ import pytest
 
 import order_run
 import pox_client
+import sends
 import utils
 from litvm_spec import spec_json
 from models import OrderStatus
@@ -115,7 +118,33 @@ def test_nothing_is_sent_on_an_order_the_chain_holds_closed(agent, monkeypatch, 
     assert closings(node) == []
 
 
-def test_the_closings_reads_are_tried_again_and_its_send_asked_once_they_answer():
+class Refusing:
+    """The wallet's queue as a closing asks it: the first want refused at
+    its estimate, the second mined, the chain `chain` then holding the order
+    CLOSED; each want in `wanted`."""
+
+    def __init__(self, chain):
+        self.chain = chain
+        self.wanted = []
+        self.statuses = {}
+
+    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0):
+        self.wanted.append(key)
+        if len(self.wanted) == 1:
+            self.statuses[key] = sends.Status(sends.REFUSED, None, None, None, None, "result does not cover the outputs")
+        else:
+            self.statuses[key] = sends.Status(sends.MINED, 3, "0x01", 1003, None, None)
+            self.chain.status = OrderStatus.CLOSED
+        return self.statuses[key]
+
+    def status(self, key):
+        return self.statuses.get(key)
+
+
+def test_the_closing_is_followed_until_the_chain_holds_the_order_closed_the_heartbeat_ticking_meanwhile():
+    """The reads not answered for three ticks, the closing refused at its
+    estimate once and asked again, then mined: close_order returns once the
+    chain holds the order CLOSED, its heartbeat ticked every 60 s."""
     answers = iter([pox_client.NoAnswer("the RPC: Connection refused")] * 3)
 
     class Away(Chain):
@@ -125,12 +154,29 @@ def test_the_closings_reads_are_tried_again_and_its_send_asked_once_they_answer(
                 raise answer
             return super().header(block)
 
-    from test_order_run import Closings, PRICING
-    chain = order_run.OrderChain(Away(), Chain(), PRICING, SimpleNamespace(), ORDER)
-    sender, slept = Closings(), []
-    assert order_run.close_order(ORDER, f"Order {ORDER}: Task execution failed, x", chain, sender, lambda t: None,
-                                 logging.getLogger("closing"), sleep=slept.append) is True
-    assert slept == [order_run.CLOSE_TRY_SECONDS] * 3 and len(sender.wanted) == 1
+    from test_order_run import PRICING
+    reads = Away()
+    chain = order_run.OrderChain(reads, Chain(), PRICING, SimpleNamespace(), ORDER)
+    sender, clock, beats = Refusing(reads), [0.0], []
+
+    def sleep(seconds):
+        clock[0] += 30
+    end = order_run.close_order(ORDER, f"Order {ORDER}: Task execution failed, x", chain, sender, lambda t: None,
+                                logging.getLogger("closing"), heartbeat=lambda: beats.append(clock[0]), sleep=sleep,
+                                clock=lambda: clock[0])
+    assert end.kind == order_run.CLOSED_OWN and sender.wanted == [f"close:{ORDER}", f"close:{ORDER}"]
+    assert end.text.startswith(f"Order {ORDER}: the node's closing is posted in block 1003")
+    assert beats == [60.0]
+
+
+def test_a_closing_asked_where_the_chain_holds_the_order_otherwise_sends_nothing_and_returns():
+    from test_order_run import PRICING
+    reads = Chain()
+    reads.status = order_run.CANCELED
+    sender = Refusing(reads)
+    end = order_run.close_order(ORDER, "x", order_run.OrderChain(reads, Chain(), PRICING, SimpleNamespace(), ORDER),
+                                sender, lambda t: None, logging.getLogger("closing"), sleep=lambda s: None)
+    assert end.kind == order_run.CLOSED_BY_CHAIN and sender.wanted == []
 
 
 def test_the_cover_is_the_sessions_once_a_start_is_recorded_and_zeros_without_one():

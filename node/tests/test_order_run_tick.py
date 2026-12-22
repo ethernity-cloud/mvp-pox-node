@@ -54,8 +54,9 @@ EPOCH = 3600
 class Chain:
     """The order's chain as the run reads it: its status, its termination
     (0 for none), its session, the newest block's base fee and the newest
-    header, whose time is TIME0 and the run's clock (`clock`, a list the
-    test moves); `away` while the RPC gives no answer."""
+    header, block 1000 and one more every 5 s of the run's clock (`clock`,
+    a list the test moves), its time TIME0 and the clock; `away` while the
+    RPC gives no answer."""
 
     def __init__(self, clock=None):
         self.clock = clock or [0.0]
@@ -75,7 +76,7 @@ class Chain:
 
     def head(self):
         self._answer()
-        return pox_client.Header(1000, TIME0 + int(self.clock[0]))
+        return pox_client.Header(1000 + int(self.clock[0]) // 5, TIME0 + int(self.clock[0]))
 
     def view(self, name, block, *args):
         self._answer()

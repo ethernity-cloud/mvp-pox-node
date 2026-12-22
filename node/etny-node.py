@@ -2490,10 +2490,13 @@ class EtnyPoXNode:
         """The node's own closing of order `order_id` before its enclaves are
         up (order_run.close_order): `text` its line, logged at ERROR, and the
         node's result asked of the wallet's queue with the cover sessionOf
-        answers, where the order is PROCESSING."""
+        answers, where the order is PROCESSING, and looked at with the
+        heartbeat beside it until the chain holds the order CLOSED or
+        CANCELED."""
         order_run.close_order(order_id, text, order_run.OrderChain(
             self.__pox_client, self.__etny, self.__pricing, self.__network_config, order_id), self.__sender,
-            self.__params_in_force(), self.logger)
+            self.__params_in_force(), self.logger,
+            heartbeat=None if self.__matching is None else lambda: self.__matching_tick(in_order=True))
 
     def __run_order(self, order_id, metadata=None):
         logger = self.logger
