@@ -36,8 +36,8 @@ ADDRESS = "0x" + "11" * 20
 CEILINGS = {
     "polygon_amoy_pox20": 500,
     "polygon_amoy_unsafe_pox20": 500,
-    "bloxberg_testnet_pox20": 0,
-    "bloxberg_testnet_unsafe_pox20": 0,
+    "bloxberg_testnet_pox20": 128_000_000,
+    "bloxberg_testnet_unsafe_pox20": 128_000_000,
     "litvm_liteforge_pox20": 2,
     "litvm_liteforge_unsafe_pox20": 2,
 }
@@ -119,6 +119,15 @@ def test_the_releases_file_gives_each_network_its_ceiling(monkeypatch):
     assert ceilings == CEILINGS
 
 
+def test_the_bloxberg_testnet_pairs_ceiling_is_64_times_its_price(monkeypatch):
+    # Without EIP-1559 the ceiling is the most a raised send pays: six
+    # doublings of the price.
+    for name in ("bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20"):
+        network = load(monkeypatch, name)
+        assert (network.eip1559, network.gas_price_measure) == (False, "wei")
+        assert network.max_fee_per_gas == 64 * network.gas_price == 128_000_000
+
+
 def test_polygon_amoys_ceiling_is_500_gwei_over_a_priority_fee_of_32(monkeypatch):
     network = load(monkeypatch, NETWORK)
     assert (network.eip1559, network.gas_price_measure) == (True, "gwei")
@@ -171,6 +180,6 @@ def test_the_ceiling_refuses_a_fee_above_it_on_an_eip1559_network_alone(agent, m
     with pytest.raises(Exception, match="Network base fee is too high!"):
         node_at(agent, polygon, 425_454_545_456).get_transaction_build()
     bloxberg = load(monkeypatch, "bloxberg_testnet_pox20")
-    assert (bloxberg.eip1559, bloxberg.max_fee_per_gas) == (False, 0)
+    assert (bloxberg.eip1559, bloxberg.max_fee_per_gas) == (False, 128_000_000)
     assert node_at(agent, bloxberg, None).get_transaction_build() == {
         "nonce": 7, "chainId": 8995, "from": ADDRESS, "gasPrice": 2_000_000, "gas": 2_000_000}

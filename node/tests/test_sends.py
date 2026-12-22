@@ -5,7 +5,18 @@ out is never sent twice, the bytes are handed again every 30 s while the
 count has not passed their nonce, a send is settled by its receipt, else by
 the count and its test at one block, a read that fails decides nothing, a
 mined send stays until the head is RPC_REPLICA_LAG_BLOCKS past it, and the
-log holds one line at a send, one at its end and one a minute between."""
+log holds one line at a send, one at its end and one a minute between.
+
+The gas limit: a start's, a row's and a result's the larger of the gas
+table's figure and the estimate, the figure alone where the estimate is
+refused behind a send still out (agent-objects.json output.gasLimit and its
+vector withCommits, over gas-table.json's tables); a heartbeat's
+beat_gas_limit; any other the estimate and a quarter. The price: the
+network's, an order's fee fields where given, a wait where the base fee
+sets it above the ceiling; a send with a deadline starts at
+full_block_price, and a send still out after two full blocks is signed
+again at its nonce at twice its price, up to the ceiling."""
+import json
 import logging
 from types import SimpleNamespace
 
@@ -13,9 +24,12 @@ import pytest
 from eth_account import Account
 from web3 import Web3
 
+import matching_rules
+import pox_client
 import sends
 from chain_stand_in import Chain, Revert, abi_of
 from constants import RPC_REPLICA_LAG_BLOCKS
+from litvm_spec import spec_json
 
 # A key of the tests alone.
 ACCOUNT = Account.from_key("0x" + "01" * 32)
@@ -310,3 +324,159 @@ def test_one_line_at_a_send_at_its_end_and_one_a_minute_between(caplog):
     # Out from 0 s to 180 s: the minute lines at 60 s and 120 s; at 180 s it
     # is mined.
     assert len(lines) == 4 and all("out, transaction" in line for line in lines[1:3])
+
+
+# --------------------------------------------------------------- the gas
+
+def gas_table(network):
+    """The GasTable of gas-table.json's table of `network` ("any": the
+    placeholder), from its three words."""
+    found = next(t for t in spec_json("gas-table.json")["tables"] if t["network"] == network)
+    return pox_client.gas_table_of(1, int(found["first"], 16), int(found["second"], 16), int(found["third"], 16))
+
+
+def handed_gas(rig, key):
+    tx_hash = rig.queue.status(key).tx_hash
+    return next(t["gas"] for t in rig.chain.handed if t["hash"] == tx_hash)
+
+
+@pytest.mark.parametrize("estimate, limit", [(300_000, 500_000), (600_000, 600_000)])
+def test_a_row_with_records_takes_the_larger_of_the_tables_figure_and_its_estimate(estimate, limit):
+    vector = spec_json("agent-objects.json")["vectors"]["withCommits"]
+    records = json.loads(vector["commitsObject"])
+    figure = sends.table_figure(gas_table("any"), "row", records=records)
+    assert figure == int(vector["tableGas"])
+    rig = Rig()
+    rig.chain.contracts[POX.lower()].estimates["addOutput"] = estimate
+    rig.want("row:4101:5", rig.row(5), "row", gas=sends.Table(figure))
+    rig.step()
+    assert handed_gas(rig, "row:4101:5") == limit
+
+
+def test_the_figures_of_a_start_a_result_and_a_row_of_sixteen_first_records():
+    table = gas_table("bloxberg_testnet")
+    c = next(t for t in spec_json("gas-table.json")["tables"] if t["network"] == "bloxberg_testnet")["constants"]
+    assert sends.table_figure(table, "start") == int(c["gStart"])
+    assert sends.table_figure(table, "start", session=True) == int(c["gStartSession"])
+    assert sends.table_figure(table, "result") == int(c["gResult"])
+    assert sends.table_figure(table, "result", session=True) == int(c["gResultSession"])
+    first = [{"expectedVersion": 0}] * 16
+    assert sends.table_figure(table, "row", records=first) == (
+        int(c["gRow"]) + 16 * int(c["gCommitInRow"]) + 16 * int(c["gKeyFirst"]))
+    assert sends.table_figure(table, "row") == int(c["gRow"])
+    with pytest.raises(ValueError):
+        sends.table_figure(table, "beat")
+
+
+def test_an_estimate_refused_behind_an_open_send_takes_the_tables_figure_or_waits():
+    rig = Rig()
+    rig.want("row:4101:0", rig.row(0), "row", gas=sends.Table(200_000))
+    rig.step()
+    pox = rig.chain.contracts[POX.lower()]
+    matching = rig.chain.contracts[MATCHING.lower()]
+    pox.estimates["addOutput"] = Revert("position not reached")
+    matching.estimates["beat"] = Revert("not yet")
+    rig.want("row:4101:1", rig.row(1), "row", gas=sends.Table(200_000))
+    rig.want("beat:41550", rig.beat(), "beat")
+    rig.step()
+    assert state(rig, "row:4101:1") == sends.OUT and handed_gas(rig, "row:4101:1") == 200_000
+    assert state(rig, "beat:41550") == sends.WAITING
+    # Once no send is out a refusal is the send's end.
+    rig.chain.mine()
+    rig.step()
+    rig.step()
+    assert state(rig, "beat:41550") == sends.REFUSED and rig.queue.status("beat:41550").reason == "not yet"
+
+
+def test_a_heartbeat_takes_beat_gas_limit_and_any_other_send_its_estimate_and_a_quarter():
+    rig = Rig()
+    rig.want("beat:41550", rig.beat(), "beat", gas=lambda e: matching_rules.beat_gas_limit(e, 3, 690_000))
+    rig.want("pause:3", rig.matching.functions.pause(), "pause")
+    rig.step()
+    assert handed_gas(rig, "beat:41550") == 50_000 + 690_000
+    assert handed_gas(rig, "pause:3") == 62_500
+
+
+# ------------------------------------------------------------- the price
+
+AMOY = network(name="polygon_amoy_pox20", eip1559=True, gas_price=0, gas_price_measure="gwei", max_fee_per_gas=500,
+               max_priority_fee_per_gas=32)
+GWEI = 10 ** 9
+
+
+def test_a_base_fee_above_the_ceiling_makes_a_send_wait_and_raises_nothing():
+    rig = Rig(AMOY)
+    rig.chain.header_fields["all"] = {"baseFeePerGas": hex(425_500 * 10 ** 6)}
+    rig.want("beat:41550", rig.beat(), "beat")
+    rig.step()
+    rig.step()
+    assert state(rig, "beat:41550") == sends.WAITING and rig.chain.handed == []
+    rig.chain.header_fields["all"] = {"baseFeePerGas": hex(251 * GWEI)}
+    rig.chain.mine()
+    rig.step()
+    assert rig.chain.handed[0]["price"] == 308_100_000_000
+    assert sends.network_price(AMOY, 251 * GWEI) == {"type": "0x2", "maxFeePerGas": 308_100_000_000,
+                                                     "maxPriorityFeePerGas": 32 * GWEI}
+    assert sends.network_price(AMOY, 425_454_545_455)["maxFeePerGas"] == 500 * GWEI
+    assert sends.network_price(AMOY, 425_454_545_456) is None
+    assert sends.network_price(network(), None) == {"gasPrice": 2_000_000}
+
+
+def test_an_orders_fee_fields_take_the_place_of_the_networks_price():
+    rig = Rig(AMOY)
+    rig.chain.header_fields["all"] = {"baseFeePerGas": hex(10 * GWEI)}
+    rig.want("row:4101:0", rig.row(0), "row", fees={"type": 2, "maxFeePerGas": 90 * GWEI,
+                                                    "maxPriorityFeePerGas": 30 * GWEI})
+    rig.step()
+    assert rig.chain.handed[0]["price"] == 90 * GWEI
+
+
+def full(rig, blocks):
+    rig.chain.mine(blocks, take=False, gas_used=9_500_000)
+
+
+def test_a_send_with_a_deadline_starts_at_the_full_block_price():
+    rig = Rig()
+    full(rig, 3)
+    rig.want("row:4101:0", rig.row(0), "row", percent=90)
+    rig.want("beat:41550", rig.beat(), "beat", percent=90)
+    rig.want("beat:41551", rig.beat(), "beat", percent=90, urgent=True)
+    rig.step()
+    prices = {k: next(t["price"] for t in rig.chain.handed if t["hash"] == rig.queue.status(k).tx_hash)
+              for k in ("row:4101:0", "beat:41550", "beat:41551")}
+    assert prices == {"row:4101:0": 16_000_000, "beat:41550": 2_000_000, "beat:41551": 16_000_000}
+
+
+def test_two_full_blocks_sign_the_send_anew_at_its_nonce_at_twice_its_price_up_to_the_ceiling():
+    rig = Rig()
+    rig.want("row:4101:0", rig.row(0), "row", percent=90)
+    rig.step()
+    for _ in range(8):
+        full(rig, 1)
+        rig.step()
+        full(rig, 1)
+        rig.step()
+    prices = [t["price"] for t in rig.chain.handed if t["nonce"] == 0]
+    assert sorted(set(prices)) == [2_000_000 * 2 ** n for n in range(7)]
+    assert max(prices) == 128_000_000 == 64 * 2_000_000
+    # Whichever of its bytes is mined ends it: here the first.
+    first = next(t for t in rig.chain.handed if t["price"] == 2_000_000)
+    rig.chain.pool.clear()
+    rig.chain.pool[(first["from"], 0)] = first
+    rig.chain.mine()
+    rig.step()
+    mined = rig.queue.status("row:4101:0")
+    assert mined.state == sends.MINED and mined.receipt["transactionHash"].hex().endswith(first["hash"][2:])
+    assert rig.nonces() == [0]
+
+
+def test_a_ceiling_of_0_raises_no_send():
+    rig = Rig(network(max_fee_per_gas=0))
+    full(rig, 3)
+    rig.want("row:4101:0", rig.row(0), "row", percent=90)
+    rig.step()
+    for _ in range(4):
+        full(rig, 2)
+        rig.step()
+    assert {t["price"] for t in rig.chain.handed} == {2_000_000}
+    assert len(rig.queue.sends["row:4101:0"].versions) == 1

@@ -20,7 +20,7 @@ AMOY = dict(network_type="TESTNET", rpc_url="https://polygon-amoy-bor-rpc.public
 BLOXBERG = dict(network_type="TESTNET", rpc_url="https://bloxberg.ethernity.cloud", rpc_delay=0, chain_id=8995,
                 block_time=5, contract_address="", image_registry_contract_address="", token_name="tETNY",
                 gas_price_measure="wei", minimum_gas_at_start=100000000000, eip1559=False, middleware="POA",
-                gas_price=2000000, gas_limit=2000000, max_priority_fee_per_gas=0, max_fee_per_gas=0,
+                gas_price=2000000, gas_limit=2000000, max_priority_fee_per_gas=0, max_fee_per_gas=128000000,
                 block_numbers="own", claim_ahead_blocks=2, beat_gas_allowance=690000, matching_page_entries=650)
 LITVM = dict(network_type="TESTNET", rpc_url="https://rpc.testnet.liteforge.zeeve.net/", rpc_delay=200,
              chain_id=4441, block_time=2, contract_address="", image_registry_contract_address="",

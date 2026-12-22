@@ -17,6 +17,7 @@ from collections import OrderedDict, namedtuple
 
 from web3 import Web3, exceptions
 
+import matching_rules
 from constants import RPC_REPLICA_LAG_BLOCKS
 from utils import revert_reason, transaction_known, transaction_refused
 
@@ -46,12 +47,43 @@ PASS_SECONDS = 2
 ENDED_KEEP_SECONDS = 3600
 # The headers a queue keeps, the newest kept.
 HEADERS_KEPT = 64
+# The kinds of the sends of an order, which have a deadline and whose gas
+# limit the gas table gives (Table).
+DEADLINE_KINDS = ('start', 'row', 'result')
+# The blocks before a send's head whose fullness sets the price a send
+# with a deadline starts at (matching_rules.full_streak, 7.18), and the
+# full blocks after which a send still out is signed again at the same
+# nonce, its price doubled.
+STREAK_BLOCKS = 8
+FULL_BLOCKS_TO_RAISE = 2
 
 # What a caller is answered: the send's state, its nonce and the hash of
 # its newest bytes once signed, the block it was mined in, its receipt
 # (None where it was found mined by the wallet's count and its test), and
 # the contract's reason of a refusal.
 Status = namedtuple('Status', 'state nonce tx_hash block receipt reason')
+# The gas limit of a start, a row or a result: the larger of the gas
+# table's `figure` (table_figure) and the send's estimate, the figure alone
+# where the estimate is refused behind a send still out.
+Table = namedtuple('Table', 'figure')
+
+
+def table_figure(table, kind, session=False, records=()):
+    """The figure of the gas table `table` (pox_client.GasTable) for a send
+    of `kind`: a start gStart, a session's or a reserved order's
+    gStartSession; a result gResult, a session's or a reserved order's
+    gResultSession; a row gRow, with gCommitInRow for each of its
+    `records` (the records of its .commits object, each with its
+    expectedVersion) and gKeyFirst for each record whose expectedVersion is
+    0 (agent-objects.json output.gasLimit)."""
+    if kind == 'start':
+        return int(table.gStartSession if session else table.gStart)
+    if kind == 'result':
+        return int(table.gResultSession if session else table.gResult)
+    if kind == 'row':
+        new_keys = sum(1 for record in records if int(record['expectedVersion']) == 0)
+        return int(table.gRow) + len(records) * int(table.gCommitInRow) + new_keys * int(table.gKeyFirst)
+    raise ValueError(f"the gas table gives no figure of a {kind}")
 
 
 class _Send:
@@ -59,18 +91,23 @@ class _Send:
     of it. `versions` are its signed bytes at its nonce, (raw, hash), the
     newest last."""
 
-    def __init__(self, key, kind, call, test, network, fees, seq, now):
+    def __init__(self, key, kind, call, test, network, fees, gas_rule, urgent, percent, seq, now):
         self.key = key
         self.kind = kind
         self.call = call
         self.test = test
         self.network = network
         self.fees = fees
+        self.gas_rule = gas_rule
+        self.urgent = bool(urgent)
+        self.percent = int(percent or 0)
         self.seq = seq
         self.state = WAITING
         self.nonce = None
         self.versions = []
         self.gas = None
+        self.fields = None
+        self.signed_head = None
         self.to = getattr(call, 'address', None)
         self.block = None
         self.receipt = None
@@ -87,6 +124,22 @@ class _Send:
 
     def label(self):
         return f"send {self.key} ({self.kind})"
+
+    def deadline(self):
+        """Whether the send has a deadline: a start, a row, a result, or a
+        send its caller marked urgent (a heartbeat in the last quarter of
+        its slot)."""
+        return self.urgent or self.kind in DEADLINE_KINDS
+
+    def limit(self, estimate):
+        """Its gas limit at `estimate`: by its Table, by its rule (a callable
+        of the estimate: the heartbeat's beat_gas_limit), else its estimate
+        and a quarter."""
+        if isinstance(self.gas_rule, Table):
+            return max(int(self.gas_rule.figure), int(estimate))
+        if callable(self.gas_rule):
+            return int(self.gas_rule(int(estimate)))
+        return int(estimate) + int(estimate) // 4
 
 
 class Sends:
@@ -121,23 +174,29 @@ class Sends:
         with self.lock:
             self.w3, self.account, self.network, self.on_mined = w3, account, network, on_mined
 
-    def want(self, key, call, kind, test, network=None, fees=None):
+    def want(self, key, call, kind, test, network=None, fees=None, gas=None, urgent=False, percent=0):
         """The Status of the send `key`: of the one the queue holds under it
-        while it is waiting, out or mined, which is never sent twice; else a
-        new send of the bound call `call`, WAITING. `test(block)` answers
-        whether the chain holds at `block` what the send carries (True,
-        False, None for not known). `network` is the caller's
-        config.NetworkConfig, whose price the send takes, and `fees` the
-        fee fields of an order's send (gas_ledger.capped_fee_fields), which
-        take the place of that price."""
+        while it is waiting, out or mined, which is never sent twice (where
+        `urgent`, a waiting one becomes urgent); else a new send of the
+        bound call `call`, WAITING. `test(block)` answers whether the chain
+        holds at `block` what the send carries (True, False, None for not
+        known). `network` is the caller's config.NetworkConfig, whose price
+        the send takes, and `fees` the fee fields of an order's send
+        (gas_ledger.capped_fee_fields), which take the place of that price.
+        `gas` sets its gas limit (_Send.limit): a Table, a callable of the
+        estimate, or None. `urgent` marks a heartbeat in the last quarter of
+        its slot; `percent` is fullBlockPercent of the parameter set in
+        force (0: no block counts as full)."""
         now = self.clock()
         with self.lock:
             self._forget_ended(now)
             send = self.sends.get(key)
             if send is not None and send.state in HELD:
+                if urgent:
+                    send.urgent = True
                 return send.status()
             self.seq += 1
-            send = _Send(key, kind, call, test, network, fees, self.seq, now)
+            send = _Send(key, kind, call, test, network, fees, gas, urgent, percent, self.seq, now)
             self.sends.pop(key, None)
             self.sends[key] = send
             return send.status()
@@ -182,6 +241,9 @@ class Sends:
             for send in held:
                 if send.state in (OUT, MINED):
                     self._settle(send, head, count)
+            for send in held:
+                if send.state == OUT:
+                    self._raise(send, head)
             if count is not None:
                 self._hand_waiting(head, count)
             self._log_held(held)
@@ -239,41 +301,49 @@ class Sends:
 
     def _hand_waiting(self, head, count):
         """Hands the waiting sends in the order they were asked for. Each is
-        priced (_price; one whose price stands above the ceiling waits) and
-        estimated: a refusal is its end, REFUSED, where no send is out, and
-        it waits where one is; an estimate that gives no answer ends the
-        pass's hands. Its gas limit is its estimate and a quarter, its nonce
-        the higher of the wallet's count and the last one signed plus one."""
+        priced (_price; one whose price stands above the ceiling waits; a
+        send with a deadline starts at matching_rules.full_block_price over
+        the full blocks up to `head`) and estimated: a refusal is its end,
+        REFUSED, where no send is out; where one is, a send with a Table
+        goes at the table's figure and any other waits. An estimate that
+        gives no answer ends the pass's hands. Its gas limit is
+        _Send.limit's, its nonce the higher of the wallet's count and the
+        last one signed plus one."""
         with self.lock:
             waiting = sorted((s for s in self.sends.values() if s.state == WAITING), key=lambda s: s.seq)
         for send in waiting:
             try:
                 fields = self._price(send, head)
+                if fields is not None and send.deadline():
+                    streak = self._streak(head, send.percent)
+                    fields = _fields_at(fields, lambda price: matching_rules.full_block_price(
+                        price, streak, self._ceiling(send)))
             except Exception as e:
                 send.note = f"the header of block {head} was not read ({e})"
                 return
             if fields is None:
                 continue
             try:
-                estimate = int(self._ask(lambda: send.call.estimate_gas({'from': self.address})))
+                send.gas = send.limit(self._ask(lambda: send.call.estimate_gas({'from': self.address})))
             except exceptions.ContractLogicError as e:
-                if self._out():
+                if not self._out():
+                    send.reason = revert_reason(e)
+                    self._end(send, REFUSED, f"refused at its estimate ({send.reason}); nothing is sent")
+                    continue
+                if not isinstance(send.gas_rule, Table):
                     send.note = f"its estimate is refused behind a send still out ({revert_reason(e)})"
                     continue
-                send.reason = revert_reason(e)
-                self._end(send, REFUSED, f"refused at its estimate ({send.reason}); nothing is sent")
-                continue
+                send.gas = int(send.gas_rule.figure)
             except Exception as e:
                 send.note = f"its estimate was not read ({e})"
                 return
-            send.gas = estimate + estimate // 4
             nonce = max(int(count), self.floor)
             try:
                 raw, tx_hash = self._sign(send, nonce, fields)
             except Exception as e:
                 send.note = f"it was not signed ({e})"
                 return
-            send.nonce = nonce
+            send.nonce, send.fields, send.signed_head = nonce, fields, head
             send.versions.append((raw, tx_hash))
             send.state = OUT
             self.floor = nonce + 1
@@ -281,6 +351,54 @@ class Sends:
             self.logger.info(f"{send.label()}: transaction {tx_hash}, nonce {nonce}, gas {send.gas}, "
                              f"{_price_text(fields)}")
             self._hand(send)
+
+    def _raise(self, send, head):
+        """Signs `send` anew at its nonce, its price doubled up to its
+        network's ceiling, once FULL_BLOCKS_TO_RAISE blocks after the one it
+        was last signed at were full (at its percent), and hands the new
+        bytes; its older bytes stay its own, and whichever is mined ends it.
+        Nothing where the price is at the ceiling or the ceiling is 0, or
+        where a header was not read."""
+        if not send.percent or send.signed_head is None or head <= send.signed_head:
+            return
+        try:
+            full = sum(1 for n in range(send.signed_head + 1, head + 1)
+                       if matching_rules.block_full(*self.header(n)[:2], send.percent))
+        except Exception as e:
+            send.note = f"a header was not read ({e})"
+            return
+        if full < FULL_BLOCKS_TO_RAISE:
+            return
+        ceiling = self._ceiling(send)
+        fields = _fields_at(send.fields, lambda price: min(ceiling, 2 * price))
+        if _fee(fields) <= _fee(send.fields):
+            return
+        try:
+            raw, tx_hash = self._sign(send, send.nonce, fields)
+        except Exception as e:
+            send.note = f"it was not signed again ({e})"
+            return
+        signed = send.signed_head
+        send.fields, send.signed_head = fields, head
+        send.versions.append((raw, tx_hash))
+        self.logger.info(f"{send.label()}: {full} full blocks since it was signed at block {signed}; signed again "
+                         f"at nonce {send.nonce} as transaction {tx_hash}, {_price_text(fields)}")
+        self._hand(send)
+
+    def _streak(self, head, percent):
+        """matching_rules.full_streak of the STREAK_BLOCKS blocks up to
+        `head` at `percent`; 0 where `percent` is 0."""
+        if not percent:
+            return 0
+        blocks = [dict(zip(('gasUsed', 'gasLimit'), self.header(n)[:2]))
+                  for n in range(max(0, head - STREAK_BLOCKS + 1), head + 1)]
+        return matching_rules.full_streak(blocks, percent)
+
+    def _ceiling(self, send):
+        """The ceiling of `send`'s network in wei (max_fee_per_gas), 0 for
+        none: the most a raised send pays."""
+        network = send.network or self.network
+        return _wei(network.max_fee_per_gas, network.gas_price_measure) if network.max_fee_per_gas else 0
 
     # --------------------------------------------------------------- inside
 
@@ -430,6 +548,26 @@ def _typed(fields):
     "invalid params"; eth_account signs either form."""
     if 'maxFeePerGas' in fields:
         fields['type'] = '0x2'
+    return fields
+
+
+def _fee(fields):
+    return int(fields['gasPrice'] if 'gasPrice' in fields else fields['maxFeePerGas'])
+
+
+def _fields_at(fields, priced):
+    """`fields` with their price `priced(price)`: gasPrice, or maxFeePerGas
+    with maxPriorityFeePerGas in the same proportion, at most the new
+    maxFeePerGas."""
+    fields = dict(fields)
+    if 'gasPrice' in fields:
+        fields['gasPrice'] = int(priced(int(fields['gasPrice'])))
+        return fields
+    old = int(fields['maxFeePerGas'])
+    new = int(priced(old))
+    if new != old:
+        fields['maxPriorityFeePerGas'] = min(new, int(fields['maxPriorityFeePerGas']) * new // old)
+        fields['maxFeePerGas'] = new
     return fields
 
 
