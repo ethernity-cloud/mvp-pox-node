@@ -53,8 +53,17 @@ stored grammar reads as no transaction (close_text), through
 _addResultToOrderV2 with the cover sessionOf answers, zeros with no start
 (cover_of), asked of the queue under close:<order> while the order is
 PROCESSING; a run that closes ends once the chain holds the order CLOSED or
-CANCELED."""
+CANCELED.
+
+The run's state is its file, orders/<id>/run.json under the network's
+folder (RUN_FILE, run_text): written whole by the agent before the bucket is
+prepared, and by the run (Run._keep) before each send it asks of the queue,
+whose key it names among its sends, before each start of the trustedzone
+for the registry's next member, and at the end of each tick where the state
+changed, its end among it. A process started again reads it (read_run,
+live_runs) and the run goes on from it."""
 import base64
+import json
 import os
 import re
 import time
@@ -142,6 +151,7 @@ End = namedtuple('End', 'kind text')
 POSTED = 'posted'
 CLOSED_OWN = 'own'
 CLOSED_BY_CHAIN = 'closed'
+END_KINDS = (POSTED, CLOSED_OWN, CLOSED_BY_CHAIN)
 # transaction.call as read: the cover (outputs, inputs, outputHead,
 # inputHead, the heads as bytes) and the pointer of result.txt (kind, digest
 # as bytes; 0 and zeros for none).
@@ -149,6 +159,15 @@ Call = namedtuple('Call', 'outputs inputs outputHead inputHead kind digest')
 # What a look at the trustedzone's container answers: whether it runs, and
 # whether the CAS refused it (utils.trustedzone_refused).
 Trustedzone = namedtuple('Trustedzone', 'running refused')
+# The run's file in the order's folder, the most bytes of it read (a chosen
+# bound), and its members, those of the run's state (run_state).
+RUN_FILE = 'run.json'
+RUN_FILE_MAX_BYTES = 65536
+RUN_MEMBERS = ('order', 'pox', 'bucket', 'staged', 'start', 'restarts', 'call', 'result', 'receipt', 'posted',
+               'posted_at', 'closing', 'closed', 'sends', 'end')
+WALLET_TEXT = re.compile(r'0x[0-9a-f]{40}')
+HEX_TEXT = re.compile(r'0x(?:[0-9a-f]{2})+')
+DIGEST_TEXT = re.compile(r'0x[0-9a-f]{64}')
 
 
 def start_object(data, order_id):
@@ -239,6 +258,132 @@ def cover_of(session):
     if str(session.taskWallet).lower() == ZERO_WALLET or not int(session.startedAt):
         return 0, 0, ZERO_HEAD, ZERO_HEAD
     return int(session.outputs), int(session.inputs), bytes(session.outputHead), bytes(session.inputHead)
+
+
+def run_state(order_id, bucket, pox=None, staged=None):
+    """The state of a run that begins (Run.state, the members of its file):
+    the order, the PoX `pox` (lower case, None for none), its bucket, what
+    the agent stages for it (`staged`, {where: [names]}: the bucket's objects
+    and the files of the order's folder, None for none), and nothing of its
+    start, its restarts for the registry's next member, its transaction.call,
+    its stored result, its receipts, its result posted, its closing, its
+    sends and its end."""
+    return {'order': int(order_id), 'pox': None if pox is None else str(pox).lower(), 'bucket': bucket,
+            'staged': staged, 'start': None, 'restarts': 0, 'call': None, 'result': None, 'receipt': None,
+            'posted': None, 'posted_at': None, 'closing': None, 'closed': None, 'sends': [], 'end': None}
+
+
+def run_text(state):
+    """The text of the run file of `state`: JSON, its members in the order of
+    their names."""
+    return json.dumps(state, sort_keys=True)
+
+
+def _count(value):
+    return type(value) is int and value >= 0
+
+
+def _count_or_none(value):
+    return value is None or _count(value)
+
+
+def _text(value):
+    return isinstance(value, str)
+
+
+def _matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def _staged_form(value):
+    return value is None or (isinstance(value, dict) and all(
+        isinstance(names, list) and all(_text(name) for name in names) for names in value.values()))
+
+
+def _start_form(value):
+    return value is None or (isinstance(value, dict) and set(value) <= {'wallet', 'attestation', 'block'}
+                             and _matches(WALLET_TEXT, value.get('wallet'))
+                             and _matches(HEX_TEXT, value.get('attestation')) and _count_or_none(value.get('block')))
+
+
+def _call_form(value):
+    if value is None:
+        return True
+    if not isinstance(value, dict) or set(value) != {'cover', 'kind', 'digest'}:
+        return False
+    cover = value['cover']
+    return (isinstance(cover, list) and len(cover) == 4 and _count(cover[0]) and _count(cover[1])
+            and _matches(DIGEST_TEXT, cover[2]) and _matches(DIGEST_TEXT, cover[3])
+            and value['kind'] in (0, 2, 3) and type(value['kind']) is int and _matches(DIGEST_TEXT, value['digest']))
+
+
+def _result_form(value):
+    return value is None or (isinstance(value, dict) and set(value) == {'stored', 'cid', 'code'}
+                             and _text(value['stored']) and (value['cid'] is None or _text(value['cid']))
+                             and _count_or_none(value['code']))
+
+
+def _end_form(value):
+    return value is None or (isinstance(value, list) and len(value) == 2 and value[0] in END_KINDS
+                             and _text(value[1]))
+
+
+# The form of each member of a run's file.
+MEMBER_FORMS = {
+    'order': _count, 'pox': _text, 'bucket': _text, 'staged': _staged_form, 'start': _start_form,
+    'restarts': _count, 'call': _call_form, 'result': _result_form, 'receipt': _count_or_none,
+    'posted': _count_or_none, 'posted_at': _count_or_none, 'closing': lambda v: v is None or _text(v),
+    'closed': _count_or_none, 'sends': lambda v: isinstance(v, list) and all(_text(key) for key in v),
+    'end': _end_form}
+
+
+def run_of(data, order_id, pox):
+    """The state the bytes `data` of a run file hold of order `order_id` on
+    the PoX `pox`; None where they do not read as one: JSON of an object of
+    the members RUN_MEMBERS alone, each of its form (MEMBER_FORMS), its order
+    `order_id` and its PoX `pox`, in any case."""
+    try:
+        state = json.loads(data)
+    except ValueError:
+        return None
+    if not isinstance(state, dict) or set(state) != set(RUN_MEMBERS):
+        return None
+    if not all(MEMBER_FORMS[name](state[name]) for name in RUN_MEMBERS):
+        return None
+    if state['order'] != int(order_id) or state['pox'] != str(pox).lower():
+        return None
+    return state
+
+
+def read_run(path, order_id, pox):
+    """The state of the run file `path` of order `order_id` on the PoX `pox`
+    (run_of), read within RUN_FILE_MAX_BYTES; None where there is none, it
+    does not read, or it holds more."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read(RUN_FILE_MAX_BYTES + 1)
+    except OSError:
+        return None
+    return None if len(data) > RUN_FILE_MAX_BYTES else run_of(data, order_id, pox)
+
+
+def live_runs(orders_dir, pox):
+    """[(order id, state)] of the runs of the folder of orders `orders_dir`
+    on the PoX `pox` that have not ended: each folder named by a decimal
+    order id whose run file reads (read_run) with no end, in the order of
+    the ids."""
+    try:
+        names = os.listdir(orders_dir)
+    except OSError:
+        return []
+    found = []
+    for name in names:
+        if not re.fullmatch(r'0|[1-9][0-9]{0,19}', name):
+            continue
+        state = read_run(os.path.join(orders_dir, name, RUN_FILE), int(name), pox)
+        if state is not None and state['end'] is None:
+            found.append((int(name), state))
+    return sorted(found)
 
 
 class ResultPin:
@@ -355,19 +500,23 @@ class Run:
     (sends.Sender); `params(t)` the parameter set in force at time `t`;
     `heartbeat()` the heartbeat's tick; `peers()` the look at the
     validators' IPFS nodes; `pin` the ResultPin of result.txt (None: no
-    pin is asked); `clock` time.monotonic in the agent.
-    `state` is the run's data: the order, its bucket, the start object read,
-    the restarts for the next member, transaction.call read (its cover as
-    [outputs, inputs, outputHead, inputHead], the heads as 0x and hex, and
-    its pointer's kind and digest), the stored result taken (its text, the
-    CID of result.txt or None, and the task code its result string names, or
-    None), the highest block of a receipt of the order's own sends, the
-    block its result was mined in and the time the PoX records it at
-    (orderResultAt), the node's own closing asked (its result) and the end."""
+    pin is asked); `clock` time.monotonic in the agent; `keep(text)` the
+    write of the run's file (run_text; None: no file is written).
+    `state` is the run's data (run_state, the state of the run's file where a
+    process started again takes it up): the order, the PoX, its bucket, what
+    the agent staged, the start object read (and the block its start was
+    mined in), the restarts for the next member, transaction.call read (its
+    cover as [outputs, inputs, outputHead, inputHead], the heads as 0x and
+    hex, and its pointer's kind and digest), the stored result taken (its
+    text, the CID of result.txt or None, and the task code its result string
+    names, or None), the highest block of a receipt of the order's own sends,
+    the block its result was mined in and the time the PoX records it at
+    (orderResultAt), the node's own closing asked (its result), the block it
+    was mined in, the keys of the sends asked of the queue and the end."""
 
     def __init__(self, order_id, bucket, deadline, order_end, chain, store, containers, sender, params, logger,
                  heartbeat=None, peers=None, clock=time.monotonic, state=None, result_path=None,
-                 file_max_bytes=None, pin=None):
+                 file_max_bytes=None, pin=None, keep=None):
         self.chain = chain
         self.store = store
         self.result_path = result_path
@@ -387,10 +536,13 @@ class Run:
         self.deadline = deadline
         self.order_end = order_end
         self.wait_end = None
-        self.state = state if state is not None else {
-            'order': int(order_id), 'bucket': bucket, 'start': None, 'restarts': 0, 'call': None, 'result': None,
-            'receipt': None, 'posted': None, 'posted_at': None, 'closing': None, 'closed': None, 'end': None}
+        self.state = state if state is not None else run_state(order_id, bucket)
         self.order_id = self.state['order']
+        self.keep = keep
+        # The text of the run's file last written, and the keys of the sends
+        # this run asked of the queue.
+        self.kept = None
+        self.asked = set()
         self.facts = None
         self.pricing = None
         self.session = None
@@ -461,6 +613,7 @@ class Run:
             missing = self.missing or f"no {CALL_OBJECT} was read"
             self.close(f"Order {self.order_id}: Task execution failed, {missing} by the end of the wait for it, "
                        f"{WAIT_BEFORE_DEADLINE_SECONDS} s before the order's result deadline")
+        self._keep()
         return self.end
 
     def close(self, text):
@@ -657,19 +810,27 @@ class Run:
         """Asks the queue for the send `key` of `kind`, its gas limit the
         newest gas table's figure for a plain task or a session request
         (sends.Table) and its fees the order's, where no gas wait holds it
-        (none from `gas_end` on, by the chain's time; None: no end); its
-        Status, None where it waits."""
+        (none from `gas_end` on, by the chain's time; None: no end), once
+        the run's file names its key (_keep); its Status, None where it
+        waits. A send the queue holds that this run did not ask itself (one
+        a process started again took up from the queue's file) is asked once
+        all the same, which gives it its call and its test and sends nothing
+        again."""
         facts = self._order_facts()
         if facts is None:
             return None
         cap, session, table, pricing = facts
         status = self.sender.status(key)
-        if status is not None and status.state in sends.HELD:
+        held = status is not None and status.state in sends.HELD
+        if held and key in self.asked:
             return status
         if gas_end is not None and session:
             gas_end -= HARD_DEADLINE_SECONDS
-        if self._held(cap, pricing, self._chain_time(self.clock()), gas_end):
+        if not held and self._held(cap, pricing, self._chain_time(self.clock()), gas_end):
             return None
+        if not self._keep(key):
+            return None
+        self.asked.add(key)
         params = self.params(time.time())
         return self.sender.want(key, call, kind, test, fees=self.chain.fees(cap, int(pricing.priorityFeeWei)),
                                 gas=sends.Table(sends.table_figure(table, kind, session=session)),
@@ -742,7 +903,7 @@ class Run:
                            f"{START_OBJECT} of the grammar and no start recorded")
             return
         status = self.sender.status(self.result_key)
-        if status is not None and status.state in sends.HELD:
+        if status is not None and status.state in sends.HELD and self.result_key in self.asked:
             return
         if status is not None and status.state in (sends.REFUSED, sends.REVERTED):
             refuted = self._refuted()
@@ -754,7 +915,7 @@ class Run:
                                      f"{f' ({status.reason})' if status.reason else ''}; it is sent again at every "
                                      f"tick until sessionOf, read {RPC_REPLICA_LAG_BLOCKS} blocks past the order's "
                                      f"last receipt, contradicts its call")
-        elif status is not None:
+        elif status is not None and status.state not in sends.HELD:
             self._say('result send', f"Order {self.order_id}: its result ended {status.state}; it is sent again")
 
         def posted(block):
@@ -856,6 +1017,9 @@ class Run:
         if now < self.deadline and self.state['start'] is None:
             if trustedzone.refused and self.containers.names_cas:
                 self.state['restarts'] += 1
+                if not self._keep():
+                    self.state['restarts'] -= 1
+                    return
                 started = self.containers.restart()
                 self.logger.info(f"Order {self.order_id}: the trustedzone was refused by the CAS; it is "
                                  f"{'started again' if started else 'not started again'} for the registry's next "
@@ -878,7 +1042,7 @@ class Run:
         if (self.status is not None and self.status != PROCESSING) or self.state['closed'] is not None:
             return None
         status = self.sender.status(self.close_key)
-        if status is not None and status.state in sends.HELD:
+        if status is not None and status.state in sends.HELD and self.close_key in self.asked:
             return status
         try:
             head = self.chain.head()
@@ -897,8 +1061,31 @@ class Run:
 
     # ----------------------------------------------------------- inside
 
+    def _keep(self, key=None):
+        """Writes the run's file (keep) where its text (run_text) changed
+        since the last write, the send `key` named among its sends first;
+        whether the file holds the state. A write that raises is said, and
+        the step it comes before is not taken: it is made again at the next
+        tick."""
+        if key is not None and key not in self.state['sends']:
+            self.state['sends'].append(key)
+        if self.keep is None:
+            return True
+        text = run_text(self.state)
+        if text == self.kept:
+            return True
+        try:
+            self.keep(text)
+        except OSError as e:
+            self._say('run file', f"Order {self.order_id}: its run file was not written ({e}); its next step waits "
+                                  f"for it")
+            return False
+        self.kept = text
+        self.said.pop('run file', None)
+        return True
+
     def _ended(self, kind, text):
-        self.state['end'] = (kind, text)
+        self.state['end'] = [kind, text]
 
     def _say(self, topic, text):
         """`text` logged once while it is what `topic` says."""

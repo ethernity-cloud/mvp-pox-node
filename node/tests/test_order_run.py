@@ -457,7 +457,7 @@ def test_the_orders_folder_and_compose_are_under_the_base_path_whatever_the_work
     assert node.order_folder == os.path.join(folder, f"etny-order-{ORDER}")
     assert node.order_docker_compose_file == os.path.join(folder, "docker-compose.yml")
     assert os.listdir(elsewhere) == []
-    assert sorted(os.listdir(folder)) == ["docker-compose.yml", f"etny-order-{ORDER}"]
+    assert sorted(os.listdir(folder)) == ["docker-compose.yml", f"etny-order-{ORDER}", order_run.RUN_FILE]
     assert os.listdir(node.order_folder) == [".env"]
     assert events[-1] == ("start", TREE, (TRUSTEDZONE,), os.path.join(folder, "docker-compose.yml"), str(elsewhere))
     assert os.listdir(elsewhere) == []

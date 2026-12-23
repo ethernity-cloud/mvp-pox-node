@@ -124,7 +124,8 @@ def order_node(agent, monkeypatch, tmp_path, base):
     node.cache_config = SimpleNamespace(base_path=base)
     node._EtnyPoXNode__pox_client = node._EtnyPoXNode__etny = Chain()
     node._EtnyPoXNode__matching = None
-    node._EtnyPoXNode__network_config = SimpleNamespace(block_time=5)
+    node._EtnyPoXNode__network = "bloxberg_testnet"
+    node._EtnyPoXNode__network_config = SimpleNamespace(block_time=5, contract_address="0x" + "aa" * 20)
     closing_stand_ins(node, monkeypatch)
     node.storage = Recorder(storage_calls)
     node._EtnyPoXNode__trustedzones = {TRUSTEDZONE: "dcap"}

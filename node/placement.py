@@ -48,7 +48,8 @@ its status deciding what follows: PROCESSING runs, CANCELED makes its
 request out for good and frees the slot. A request pinned to this node is
 approved by its placement. The placement in flight and the order held
 stand in placement.json, and at the process's start an OPEN order of the
-node takes the slot by the same clock.
+node takes the slot by the same clock, and a PROCESSING one takes it and
+runs.
 
 A refusal of the placement's eth_call is decided by the request's own
 status, read at the same block, and then by its text (refusal_kind): a
@@ -441,9 +442,10 @@ class Placement:
 
     def _take_up(self):
         """The process's start: the placement in flight and the order held
-        that placement.json names, else an OPEN order of the node
-        (ordersOfNode, _getOrder) read at the head; each takes the slot by
-        the same clock. Whether the start was read."""
+        that placement.json names, else an OPEN or PROCESSING order of the
+        node (ordersOfNode, _getOrder) read at the head; each takes the slot,
+        an OPEN order by the same clock, and a PROCESSING one runs at the
+        first look (_look_order). Whether the start was read."""
         if self.file.placing is not None:
             self.placing = dict(self.file.placing)
         elif self.file.order is not None:
@@ -455,7 +457,7 @@ class Placement:
                 if int(orders.liveOrders) and orders.found:
                     order_id = int(orders.lastOrderId)
                     order = self.client.view('_getOrder', order_id, block=head.number)
-                    if str(order.dproc).lower() == self.node and int(order.status) == ORDER_OPEN:
+                    if str(order.dproc).lower() == self.node and int(order.status) in (ORDER_OPEN, ORDER_PROCESSING):
                         stamp = self.client.view('getDORequestStamp', int(order.doRequest), block=head.number)
                         self.order = {'id': order_id, 'request': int(order.doRequest),
                                       'created': int(stamp.createdAt)}
@@ -464,8 +466,8 @@ class Placement:
                 self._say('start', None, f"The placement waits: the node's orders were not read ({e})")
                 return False
         if self.order is not None:
-            self.logger.info(f"Order {self.order['id']} of DO request {self.order['request']} is this node's and "
-                             f"OPEN: it holds the task slot until its approval or its start time-out")
+            self.logger.info(f"Order {self.order['id']} of DO request {self.order['request']} is this node's: it "
+                             f"holds the task slot, and its status decides what follows")
         if self.placing is not None or self.order is not None:
             self._take_slot()
         return True
