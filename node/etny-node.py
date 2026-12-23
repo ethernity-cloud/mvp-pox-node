@@ -6550,15 +6550,29 @@ def run_scheduler(interval, network_configs, task_manager):
         initiate_restart(network_configs, task_manager)
 
 
+# The most seconds a SIGHUP waits for the tick in progress of each order's
+# run before it writes the run's file (order_run.keep_running), a chosen
+# value.
+SIGHUP_KEEP_SECONDS = 120
+
+
 def install_sighup_handler():
-    """SIGHUP (the unit's KillSignal): the process exits at once with code
-    0. Platforms without SIGHUP install nothing."""
+    """SIGHUP (the unit's KillSignal): the file of each order's run that
+    ticks is written once its tick in progress is over
+    (order_run.keep_running, at most SIGHUP_KEEP_SECONDS for each), and each
+    queue's file (sends.keep_files); then the process exits with code 0.
+    Nothing is removed: the order's containers stay, and the next process
+    takes the order up (take_up_runs). Platforms without SIGHUP install
+    nothing."""
     sighup = getattr(signal, 'SIGHUP', None)
     if sighup is None:
         return
 
     def on_sighup(signum, frame):
-        logger.info("SIGHUP received; exiting")
+        logger.info("SIGHUP received: the state of the order's run is written and the agent exits, its enclaves "
+                    "left running for the next start to take up")
+        order_run.keep_running(SIGHUP_KEEP_SECONDS)
+        sends.keep_files()
         os._exit(0)
 
     signal.signal(sighup, on_sighup)

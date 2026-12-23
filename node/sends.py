@@ -778,6 +778,15 @@ def queue_of(chain_id, address, logger):
         return _queues[key]
 
 
+def keep_files():
+    """Writes the file of each queue of the process whose sends out and
+    mined changed since its last write (Sends._keep_file)."""
+    with _queues_lock:
+        queues = list(_queues.values())
+    for queue in queues:
+        queue._keep_file()
+
+
 def file_of(base_path, chain_id):
     """The file of the queue of chain `chain_id` under `base_path` (node/):
     sends_<chain id>.json."""

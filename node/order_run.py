@@ -66,6 +66,7 @@ import base64
 import json
 import os
 import re
+import threading
 import time
 from collections import namedtuple
 
@@ -386,6 +387,27 @@ def live_runs(orders_dir, pox):
     return sorted(found)
 
 
+# The runs that tick in the process, each from its first tick to its end
+# (Run.tick), whose files keep_running writes.
+_running = set()
+_running_lock = threading.Lock()
+
+
+def keep_running(seconds):
+    """Writes the file of each run that ticks in the process (Run._keep)
+    once its tick in progress is over, waiting at most `seconds` for each; a
+    run whose tick does not end by then is passed over, its file holding the
+    state of its last write."""
+    with _running_lock:
+        runs = list(_running)
+    for run in runs:
+        if run.lock.acquire(timeout=seconds):
+            try:
+                run._keep()
+            finally:
+                run.lock.release()
+
+
 class ResultPin:
     """The pin of an order's result.txt and its announcement:
     `pin_file(path)` asks them (utils.Storage.pin_file_deferred, which pins
@@ -540,9 +562,10 @@ class Run:
         self.order_id = self.state['order']
         self.keep = keep
         # The text of the run's file last written, and the keys of the sends
-        # this run asked of the queue.
+        # this run asked of the queue; the lock a tick holds (keep_running).
         self.kept = None
         self.asked = set()
+        self.lock = threading.Lock()
         self.facts = None
         self.pricing = None
         self.session = None
@@ -582,7 +605,19 @@ class Run:
         return f"result:{self.order_id}"
 
     def tick(self):
-        """One step of the run; its end, None while it goes on."""
+        """One step of the run (_tick) under the run's lock, the run among
+        those that tick in the process (keep_running) from its first tick to
+        its end; its end, None while it goes on."""
+        with _running_lock:
+            _running.add(self)
+        with self.lock:
+            end = self._tick()
+        if end is not None:
+            with _running_lock:
+                _running.discard(self)
+        return end
+
+    def _tick(self):
         now = self.clock()
         closing = self.state['closing'] is not None
         self._note_receipts()

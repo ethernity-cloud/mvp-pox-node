@@ -7,9 +7,9 @@ a handle binds a PoX whose VERSION() answers "2.0" and the six contracts it
   names; any other answer is logged once, nothing is sent on the network and
   its PoX is read again every 10 minutes; the node bonds, offers, announces
   and places its own order, one at a time; the idle loop ticks matching; an
-  order's run sends its start and result, else the node's closing; SIGHUP ends
-  the agent; no network's thread waits for the task slot or another network's
-  order: the daily restart starts each network again by itself
+  order's run sends its start and result, else the node's closing; a start
+  takes up an order whose enclaves SIGHUP or a stop left running; no thread
+  waits for the slot: the daily restart starts each network again by itself
 the state in node/<network>/, orders/ with it, is removed when contract.txt
   names another PoX; the pin cache and the records of the enclave images stay
 HEARTBEAT_CONTRACT_ADDRESS, TASK_EXECUTION_PRICE, NETWORK_FEE, ENCLAVE_FEE,

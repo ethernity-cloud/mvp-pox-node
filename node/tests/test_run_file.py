@@ -19,11 +19,14 @@ takes up (take_up_task_slot), which that network's placement takes over
 nothing fetched, removed, cleaned or started (__run_order, __go_on); a file
 that names a start sessionOf holds, its trustedzone not standing, closes the
 order at once (__start_stands); no start test runs while the slot the start
-took is held. placement: an order found PROCESSING at the process's start is
-taken up and run (Placement._take_up)."""
+took is held. SIGHUP writes the run's file once its tick in progress is over
+and the queues' files, removes nothing and ends the process
+(install_sighup_handler, order_run.keep_running, sends.keep_files).
+placement: an order found PROCESSING at the process's start is taken up and
+run (Placement._take_up)."""
 import json
-import logging
 import os
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -33,10 +36,9 @@ import order_run
 import placement
 import sends
 import utils
-from eth_account import Account
 from test_order_run import (CHALLENGE_TEXT, DO_REQUEST, ORDER as AGENT_ORDER, TRUSTEDZONE, Chain as AgentChain,
                             EnvironmentStarted, agent, order_node)  # noqa: F401
-from test_order_run_tick import ticks, vector, run_on
+from test_order_run_tick import finished, ticks, vector, run_on
 from test_network_restart import bare
 from test_placement_orders import placed
 from test_result_send import ACCOUNT, LOG, Net as ResultNet, plain_cover, results_of
@@ -515,6 +517,74 @@ def test_a_run_file_naming_a_start_whose_trustedzone_does_not_stand_closes_at_on
     assert events == [] and results == [(AGENT_ORDER, text)]
     assert node._EtnyPoXNode__sender.wanted == [(f"close:{AGENT_ORDER}", "v3:" + text, (1, 0, head, bytes(32)),
                                                   "result", 400_000)]
+
+
+# ------------------------------------------------------------ SIGHUP
+
+class Exited(BaseException):
+    """os._exit's stand-in: the process's end."""
+
+
+def test_sighup_during_the_program_writes_the_state_once_the_tick_is_over_and_leaves_the_enclaves(
+        agent, monkeypatch, tmp_path):
+    handlers, exits, commands = {}, [], []
+    monkeypatch.setattr(agent.signal, "SIGHUP", 1, raising=False)
+    monkeypatch.setattr(agent.signal, "signal", lambda signum, handler: handlers.__setitem__(signum, handler))
+
+    def exiting(code):
+        exits.append(code)
+        raise Exited(code)
+    monkeypatch.setattr(agent.os, "_exit", exiting)
+    monkeypatch.setattr(agent, "run_subprocess_status", lambda *args, **kwargs: commands.append(args) or (0, ""))
+    monkeypatch.setattr(agent, "run_subprocess_bounded", lambda *args, **kwargs: commands.append(args) or (0, ""))
+    monkeypatch.setattr(order_run, "_running", set())
+    queue = sends.Sends(1, ACCOUNT.address, LOG)
+    queue.path, queue.dirty = str(tmp_path / "sends_1.json"), True
+    monkeypatch.setattr(sends, "_queues", {(1, ACCOUNT.address.lower()): queue})
+    agent.install_sighup_handler()
+    run, chain, store, sender, clock, kept = kept_run()
+    run.state["pox"] = POX
+    path = tmp_path / "orders" / "7" / order_run.RUN_FILE
+    path.parent.mkdir(parents=True)
+    run.keep = lambda text: utils.write_beside(path, text)
+    # The program runs: its start sent and recorded.
+    store.objects[order_run.START_OBJECT] = vector()["object"].encode()
+    ticks(run, clock, 10)
+    sender.statuses["start:7"] = sends.Status(sends.MINED, 4, "0xab", 1001, None, None)
+    ticks(run, clock, 10)
+    assert run.state["start"]["block"] == 1001
+    # A tick is in progress, held in its read of the bucket, when SIGHUP
+    # comes: the agent ends once the tick is over, its state written.
+    entered, release = threading.Event(), threading.Event()
+    read = run.store
+
+    def held(name, max_bytes, path=None):
+        if name == order_run.CALL_OBJECT:
+            entered.set()
+            release.wait(30)
+        return read(name, max_bytes, path)
+    run.store = held
+    finished(store)
+    ticking = threading.Thread(target=run.tick)
+    ticking.start()
+    assert entered.wait(30)
+
+    def signalled():
+        try:
+            handlers[1](1, None)
+        except Exited:
+            pass
+    handler = threading.Thread(target=signalled)
+    handler.start()
+    handler.join(0.5)
+    assert handler.is_alive() and exits == []
+    release.set()
+    ticking.join(30)
+    handler.join(30)
+    assert exits == [0] and commands == []
+    taken = order_run.live_runs(str(tmp_path / "orders"), POX)
+    assert taken == [(7, run.state)] and run.state["result"] is not None and run.state["end"] is None
+    assert json.loads((tmp_path / "sends_1.json").read_text())["wallet"] == ACCOUNT.address
 
 
 # ------------------------------------------------------------ the placement

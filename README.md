@@ -482,8 +482,12 @@ The farm's join runs only on a network whose PoX names a broker
 (`reservationBrokerAddress` not the zero address). The node runs no reserved
 order and makes no handover: `<NETWORK>_ACCEPT_RESERVED` and
 `<NETWORK>_FARM_ACCEPT` are read and used by nothing. The systemd unit
-sends SIGHUP on a stop (`KillSignal=SIGHUP`), on which the agent ends at
-once, and `ubuntu/etny-node-start.sh` installs the repository's unit
+sends SIGHUP on a stop (`KillSignal=SIGHUP`), on which the agent writes
+the file of the order's run once its tick in progress is over (at most
+120 s) and the files of its queues, and ends; the order's containers stay,
+and the next start takes the order up (section "An order's run"). A
+SIGTERM ends the agent with no write, and the next start takes the order
+up the same way. `ubuntu/etny-node-start.sh` installs the repository's unit
 whenever it differs from the installed one.
 
 The agent's Python dependencies gain `cryptography` 3.4.8, which
