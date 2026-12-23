@@ -8,9 +8,10 @@ try_acquire_task_slot, __run_start_integration_tests, resume_processing):
   ticks throughout;
 - the slot is tried, never waited for: two networks never both hold it, and
   a release by a network that does not hold it leaves it;
-- a handle's start tests take the slot where it is free and release it
-  after them; where another network holds it nothing is loaded or run, and
-  the idle loop runs them once the slot is free.
+- a handle's start tests load the passed tests once and run each test,
+  which takes the slot itself; where one gives way (the slot held, an
+  order of the node) the tests after it do not run, and the idle loop runs
+  them once the slot is free.
 
 The networks' threads run on TaskManager's pool with process_network
 replaced: network A runs an order that reads no stop, as an order's run
@@ -186,7 +187,9 @@ def test_the_slot_is_tried_and_two_networks_never_both_hold_it(agent):
 def bare(agent, events):
     """An EtnyPoXNode of network "B" built without __init__, its start
     tests recorded in `events`: the load of the passed tests and each
-    test's run, with the holder of the slot at each."""
+    test's run with its own_slot; a run gives way (None) while another
+    network holds the slot, as __run_integration_test_if_due does, and
+    otherwise runs (True)."""
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("network-restart")
     node._EtnyPoXNode__network = "B"
@@ -197,20 +200,22 @@ def bare(agent, events):
     node._EtnyPoXNode__record_step = None
     node._EtnyPoXNode__load_passed_integration_tests = lambda: events.append(("load", agent.get_task_running_on()))
     node._EtnyPoXNode__run_integration_test_if_due = (
-        lambda image: events.append(("run", image, agent.get_task_running_on())) or True)
+        lambda image, own_slot=False: events.append(("run", image, own_slot))
+        or (None if agent.get_task_running_on() not in (None, "B") else True))
     node._EtnyPoXNode__log_runnable_trustedzones = lambda: None
     return node
 
 
-def test_the_start_tests_take_the_slot_where_it_is_free_and_nothing_where_it_is_held(agent):
+def test_the_start_tests_load_once_and_give_way_where_the_slot_is_held(agent):
     events = []
     node = bare(agent, events)
     assert agent.try_acquire_task_slot("A")
     assert node._EtnyPoXNode__run_start_integration_tests() is False
-    assert events == [] and not agent.tests_settled("B").is_set() and agent.get_task_running_on() == "A"
+    assert events == [("load", "A"), ("run", "b-tz", True)]
+    assert not agent.tests_settled("B").is_set() and agent.get_task_running_on() == "A"
     assert agent.release_task_slot("A")
     assert node._EtnyPoXNode__run_start_integration_tests() is True
-    assert events == [("load", "B"), ("run", "b-tz", "B")]
+    assert events == [("load", "A"), ("run", "b-tz", True), ("run", "b-tz", True)]
     assert agent.tests_settled("B").is_set() and agent.get_task_running_on() is None
 
 
@@ -241,7 +246,7 @@ def test_the_idle_loop_runs_the_start_tests_once_the_slot_is_free(agent, monkeyp
     # Once it is free the next pass runs the start tests, then the retries.
     assert agent.release_task_slot("A")
     node.resume_processing()
-    assert events == [("load", "B"), ("run", "b-tz", "B")]
+    assert events == [("load", None), ("run", "b-tz", True)]
     assert not node._EtnyPoXNode__start_tests_pending
     node.resume_processing()
     assert events[-1] == ("retry",)

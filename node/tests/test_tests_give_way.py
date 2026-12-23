@@ -1,0 +1,244 @@
+"""An integration test and a memory probe give way to an order of the node
+(etny-node.py __run_integration_test_if_due with own_slot, __run_probe_if_due,
+__take_slot_for_run, __give_way, order_appeared; the idle loop's
+__maybe_retry_integration_tests and the start's tests run them so). The
+test's compose and image tree are fetched before the task slot is tried;
+from then on an order of the node that appears on any network of the process
+(each bound handle's look, ordersOfNode at the newest header: a live order)
+ends it within one poll: after the fetches, in the start (before its `up`s)
+and in the wait (every ENCLAVE_CONTAINER_POLL_SECONDS). Its environment and
+the integration bucket go where it had taken the slot, the slot is given
+back for the order, the test counts as no failed run and doubles no backoff,
+and it runs again once the order is gone. A test an order's backstop runs
+under the order's slot gives way to nothing. Driven on
+test_integration_test_fetches's node and test_probe_run's probe node, the
+docker commands, the store and the clocks stand-ins."""
+import logging
+from types import SimpleNamespace
+
+import pytest
+
+from test_enclave_compose_runs import IMAGE, TREE, TREE_COMPOSE, agent  # noqa: F401
+from test_integration_test_fetches import integration_node
+
+# The network whose look answers the order, and the order.
+OTHER = "litvm_liteforge_pox20"
+ORDER = 7
+
+
+@pytest.fixture
+def looks(agent, monkeypatch):
+    """The order looks of the process, one network's, whose order appears
+    where `appeared` holds one; the test's state, empty; the slot free."""
+    state = SimpleNamespace(appeared=None, asked=0)
+
+    def look():
+        state.asked += 1
+        return state.appeared
+    monkeypatch.setattr(agent, "_order_looks", {OTHER: look})
+    monkeypatch.setattr(agent, "integration_test_passed", {})
+    monkeypatch.setattr(agent, "integration_test_remeasure", set())
+    monkeypatch.setattr(agent, "integration_test_retry", {})
+    monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "a" * 64)
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__admit_capability_record",
+                        lambda self, image, capability_etny, capability_time_etny, deadline=None: None)
+    assert agent.get_task_running_on() is None
+    yield state
+    assert agent.get_task_running_on() is None
+
+
+def giving_node(agent, monkeypatch, tmp_path, looks, appear_in=None):
+    """(node, fetches, prepared, removed, started): integration_node with a
+    record store and a start that is a stand-in recording its slot holder;
+    the order appears in the first fetch of `appear_in` (a CID) where
+    given."""
+    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path)
+    node._EtnyPoXNode__record_store = SimpleNamespace(put=lambda image, image_hash, at, record: None)
+    download = node.storage.download_many
+    pending = [appear_in]
+
+    def download_many(hashes, kind, attempts, delay, **rest):
+        done = download(hashes, kind, attempts, delay, **rest)
+        if pending[0] is not None and hashes == [pending[0]]:
+            looks.appeared = ORDER
+            pending[0] = None
+        return done
+    node.storage = SimpleNamespace(download_many=download_many)
+    started = []
+    node._EtnyPoXNode__start_enclave_environment = (
+        lambda enclave_image_hash, compose, deadline: started.append(agent.get_task_running_on()))
+    return node, fetches, prepared, removed, started
+
+
+def test_an_order_that_appears_in_the_fetch_takes_the_slot_and_the_test_runs_after_it(agent, monkeypatch, tmp_path,
+                                                                                       looks, caplog):
+    caplog.set_level(logging.INFO)
+    node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks, appear_in=TREE)
+    tried = []
+    acquire = agent.try_acquire_task_slot
+    monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: tried.append(name) or acquire(name))
+    assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is None
+    # Fetched without the slot, which is never tried: nothing prepared,
+    # started or removed, no failure counted.
+    assert [hashes for hashes, _, _, _ in fetches] == [[TREE_COMPOSE], [TREE]]
+    assert tried == [] and prepared == [] and started == [] and removed == []
+    assert agent.integration_test_retry == {} and agent.integration_test_passed == {}
+    assert (f"Integration test of {IMAGE} gives way: order {ORDER} of the node appeared on {OTHER}; it runs again "
+            f"once the task slot is free, counted as no failure") in caplog.messages
+    # The order gone, the test runs again, under the slot it takes.
+    looks.appeared = None
+    assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is True
+    assert tried == ["bloxberg_testnet"] and started == ["bloxberg_testnet"]
+    assert agent.integration_test_passed == {IMAGE: TREE} and agent.integration_test_retry == {}
+
+
+def test_a_slot_another_network_holds_is_tried_after_the_fetches_and_the_test_gives_way(agent, monkeypatch, tmp_path,
+                                                                                       looks):
+    node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks)
+    assert agent.try_acquire_task_slot(OTHER)
+    try:
+        assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is None
+    finally:
+        assert agent.release_task_slot(OTHER)
+    assert len(fetches) == 2 and prepared == [] and started == [] and removed == []
+    assert agent.integration_test_retry == {}
+
+
+def test_an_order_that_appears_in_the_start_ends_it_before_its_next_up(agent, monkeypatch, tmp_path, looks, caplog):
+    caplog.set_level(logging.INFO)
+    node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path)
+    recorded = agent.run_subprocess_status
+    ups = []
+
+    def status(args, timeout, logger, env=None):
+        if args[:1] == ["docker-compose"] and "up" in args:
+            ups.append(args[args.index("up"):])
+            looks.appeared = ORDER
+        return recorded(args, timeout, logger, env=env)
+    monkeypatch.setattr(agent, "run_subprocess_status", status)
+    assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is None
+    # The trustedzone's up ran; the securelock's did not; the environment
+    # and the bucket were removed, the slot given back.
+    assert ups == [["up", "-d", "--pull", "never", "--no-build", "las", "etny-trustedzone"]]
+    assert removed == [agent.INTEGRATION_BUCKET] and node._EtnyPoXNode__enclave_up is False
+    assert agent.integration_test_retry == {} and agent.integration_test_passed == {}
+    assert any(message.startswith(f"Integration test of {IMAGE} gives way: order {ORDER}") for message in caplog.messages)
+
+
+class Clock:
+    """time.time and time.sleep of the wait: a second a sleep; the order
+    appears `after` seconds into the wait."""
+
+    def __init__(self, looks, after):
+        self.t, self.looks, self.after, self.begun = 50_000.0, looks, after, None
+
+    def time(self):
+        return self.t
+
+    def sleep(self, seconds):
+        self.t += seconds
+        if self.begun is None:
+            self.begun = self.t - seconds
+        if self.t - self.begun >= self.after:
+            self.looks.appeared = ORDER
+
+
+def test_an_order_that_appears_in_the_wait_ends_it_within_one_poll(agent, monkeypatch, tmp_path, looks):
+    node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks)
+    del node.wait_for_enclave_v2
+    clock = Clock(looks, after=25)
+    monkeypatch.setattr(agent.time, "time", clock.time)
+    monkeypatch.setattr(agent.time, "sleep", clock.sleep)
+    node.swift_stream_service.is_object_in_bucket = lambda bucket_name, object_name: (False, "not there")
+    node._EtnyPoXNode__enclave_failure = lambda: None
+    begun = clock.t
+    assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is None
+    assert started == ["bloxberg_testnet"]
+    assert 25 <= clock.t - begun <= 25 + agent.ENCLAVE_CONTAINER_POLL_SECONDS
+    assert removed == [agent.INTEGRATION_BUCKET]
+    assert agent.integration_test_retry == {} and agent.integration_test_passed == {}
+
+
+def test_a_test_an_orders_backstop_runs_gives_way_to_nothing(agent, monkeypatch, tmp_path, looks):
+    node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks)
+    looks.appeared = ORDER
+    assert agent.try_acquire_task_slot("bloxberg_testnet")
+    try:
+        assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, 10**12) is True
+    finally:
+        assert agent.release_task_slot("bloxberg_testnet")
+    assert started == ["bloxberg_testnet"] and agent.integration_test_passed == {IMAGE: TREE}
+    assert looks.asked == 0
+
+
+def test_the_idle_pass_ends_at_a_test_that_gives_way_and_settles_nothing(agent, monkeypatch, tmp_path, looks):
+    node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks, appear_in=TREE)
+    monkeypatch.setattr(agent, "integration_tests_settled", {})
+    node._EtnyPoXNode__replication_only = False
+    node._EtnyPoXNode__integration_images = [IMAGE, "another"]
+    node._EtnyPoXNode__last_registry_check_at = agent.time.monotonic()
+    node._EtnyPoXNode__probe_due = lambda now, monotonic: False
+    node._EtnyPoXNode__log_runnable_trustedzones = lambda: None
+    monkeypatch.setattr(agent.config, "skip_integration_test", False)
+    node._EtnyPoXNode__maybe_retry_integration_tests()
+    # The first test gave way: the second was not fetched.
+    assert [hashes for hashes, _, _, _ in fetches] == [[TREE_COMPOSE], [TREE]]
+    assert not agent.tests_settled("bloxberg_testnet").is_set() and agent.integration_test_retry == {}
+
+
+def test_the_look_of_a_handle_answers_its_nodes_live_order(agent):
+    from pox_client import Header
+    node = object.__new__(agent.EtnyPoXNode)
+    node._EtnyPoXNode__address = "0x" + "11" * 20
+    answers = []
+
+    def view(name, *args, block=None):
+        answers.append((name, args, block))
+        return SimpleNamespace(liveOrders=live, found=True, lastOrderId=ORDER)
+    node._EtnyPoXNode__pox_client = SimpleNamespace(header=lambda: Header(2000, 1_800_000_000), view=view)
+    live = 1
+    assert node._EtnyPoXNode__live_order() == ORDER
+    live = 0
+    assert node._EtnyPoXNode__live_order() is None
+    assert answers == [("ordersOfNode", ("0x" + "11" * 20,), 2000)] * 2
+    # A look that raises answers none; the first that answers an order is
+    # the order.
+    agent.set_order_look("one", lambda: (_ for _ in ()).throw(ConnectionError("no answer")))
+    agent.set_order_look("two", lambda: 9)
+    try:
+        assert agent.order_appeared(logging.getLogger("test")) == ("two", 9)
+    finally:
+        for name in ("one", "two"):
+            agent._order_looks.pop(name)
+
+
+def test_a_probe_that_gives_way_in_its_wait_keeps_its_backoff_and_runs_again(agent, monkeypatch, tmp_path, caplog):
+    import test_probe_run
+    caplog.set_level(logging.INFO)
+    objects = {"probe.2.etny": b"line\nsig\nplatform\n", "probe.time.2.etny": b"a\nb\n"}
+    node, events = test_probe_run.run_node(agent, monkeypatch, tmp_path, objects=objects)
+    appeared = []
+    monkeypatch.setattr(agent, "_order_looks", {OTHER: lambda: appeared[0] if appeared else None})
+    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe",
+                        lambda self, size: test_probe_run.probe(2) if size == 2 else None)
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__admit_bench_record", lambda self, p, objects, advertised: (
+        {"size": 2, "encmem": 2, "custorage": 37, "epc": 1024, "t0": 1, "t1": 2}, None))
+
+    def wait(self, bucket, name, timeout):
+        events.append(("wait", bucket, name, timeout))
+        appeared.append(ORDER)
+        self._EtnyPoXNode__give_way()
+        return True
+    monkeypatch.setattr(agent.EtnyPoXNode, "wait_for_enclave_v2", wait)
+    node._EtnyPoXNode__run_probe_if_due()
+    assert node._EtnyPoXNode__probe_retry == (0, 0.0) and node._EtnyPoXNode__bench_store.entry is None
+    assert [event[0] for event in events][-2:] == ["wait", "removed"]
+    assert agent.get_task_running_on() is None
+    assert f"The memory probe gives way: order {ORDER} of the node appeared on {OTHER}" in caplog.text
+    # The order gone, the probe runs again and stores its record.
+    appeared.clear()
+    monkeypatch.setattr(agent.EtnyPoXNode, "wait_for_enclave_v2",
+                        lambda self, bucket, name, timeout: events.append(("wait",)) or True)
+    node._EtnyPoXNode__run_probe_if_due()
+    assert node._EtnyPoXNode__bench_store.entry["size"] == 2 and agent.get_task_running_on() is None

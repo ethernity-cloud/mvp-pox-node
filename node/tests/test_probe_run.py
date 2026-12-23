@@ -196,21 +196,35 @@ def test_the_probe_is_not_due_while_the_stored_record_stands_or_the_backoff_runs
     assert node._EtnyPoXNode__probe_due(1_800_000_000 + 7 * 86400, 599.0) is False
 
 
-def test_no_probe_runs_while_an_order_holds_the_task_slot(agent, monkeypatch, tmp_path):
-    node = probe_node(agent, monkeypatch, tmp_path)
-    ran = []
-    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe_if_due", lambda self: ran.append(True))
+def test_the_probe_fetches_its_files_then_takes_the_slot_and_gives_way_while_an_order_holds_it(
+        agent, monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    objects = {"probe.2.etny": b"line\nsig\nplatform\n", "probe.time.2.etny": b"a\nb\n"}
+    node, events = run_node(agent, monkeypatch, tmp_path, objects=objects)
+    monkeypatch.setattr(agent, "_order_looks", {})
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__mark_stale_integration_tests", lambda self, images: set())
-    # The slot held by another network's order: tried, not waited for.
+    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe", lambda self, size: probe(2) if size == 2
+                        else None)
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__admit_bench_record", lambda self, p, objects, advertised: (
+        {"size": 2, "encmem": 2, "custorage": 37, "epc": 1024, "t0": 1, "t1": 2}, None))
+    # The slot held by another network's order: the files fetched, the slot
+    # tried, not waited for, nothing started and the backoff as it stands.
     slots = []
     monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: slots.append(("try", name)) and False)
     node._EtnyPoXNode__maybe_retry_integration_tests()
-    assert ran == [] and slots == [("try", "polygon_amoy")]
+    assert events == fetched(agent) and slots == [("try", "polygon_amoy")]
+    assert node._EtnyPoXNode__probe_retry == (0, 0.0) and node._EtnyPoXNode__bench_store.entry is None
+    assert "The memory probe gives way: the task slot is held by another network" in caplog.text
+    events.clear()
     slots.clear()
     monkeypatch.setattr(agent, "try_acquire_task_slot", lambda name: slots.append(("try", name)) or True)
     monkeypatch.setattr(agent, "release_task_slot", lambda name: slots.append(("release", name)))
     node._EtnyPoXNode__maybe_retry_integration_tests()
-    assert ran == [True] and slots == [("try", "polygon_amoy"), ("release", "polygon_amoy")]
+    assert slots == [("try", "polygon_amoy"), ("release", "polygon_amoy")]
+    starts = [event for event in events if event[0] == "start"]
+    assert events[:2] == fetched(agent) and len(starts) == 1 and events[-1] == ("removed", agent.INTEGRATION_BUCKET)
+    assert node._EtnyPoXNode__bench_store.entry["size"] == 2
 
 
 def test_an_admitted_record_is_stored_and_a_run_admitting_none_backs_off_on_the_same_claim(agent, monkeypatch,

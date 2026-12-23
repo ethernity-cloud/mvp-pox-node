@@ -483,7 +483,7 @@ def test_a_stopped_handle_runs_no_integration_test_at_its_start(agent, monkeypat
         node = bare(agent, selected[name])
         ran = []
         node._EtnyPoXNode__load_passed_integration_tests = lambda: None
-        node._EtnyPoXNode__run_integration_test_if_due = lambda image: ran.append(image) or True
+        node._EtnyPoXNode__run_integration_test_if_due = lambda image, own_slot=False: ran.append(image) or True
         node._EtnyPoXNode__run_start_integration_tests()
         assert agent.tests_settled(name).is_set()
         return ran

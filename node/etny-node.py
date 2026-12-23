@@ -273,6 +273,12 @@ class EnclaveFailed(Exception):
     the reason (utils.enclave_failure)."""
 
 
+class GaveWay(Exception):
+    """An integration test or a memory probe that takes the task slot itself
+    gave way before or during its run: str() says to what, the slot another
+    network holds or an order of the node that appeared."""
+
+
 def tests_settled(network_name):
     """The Event set once each of `network_name`'s test images has run once.
     dict.setdefault is atomic, so every thread gets the same Event."""
@@ -555,6 +561,15 @@ class EtnyPoXNode:
     # Whether the compose file the agent wrote last (__write_order_compose)
     # is a memory probe's, which holds a memory limit.
     __compose_limited = False
+    # Whether the integration test or memory probe that runs takes the task
+    # slot itself once its files are fetched (__take_slot_for_run) and gives
+    # way to an order of the node (__give_way): False where its caller holds
+    # the slot (an order's backstop); and whether it has taken the slot.
+    __own_slot_run = False
+    __run_slot_taken = False
+    # Whether the start's integration tests loaded the passed ones
+    # (__run_start_integration_tests).
+    __passes_loaded = False
     # The node's placement on the network's PoX (placement.Placement), None
     # on a replication-only handle (__bind_placement).
     __placement = None
@@ -677,9 +692,12 @@ class EtnyPoXNode:
         # No handle waits for gas: a wallet under MINIMUM_GAS_AT_START takes
         # no order (__matching_hold_reasons), and its heartbeats and a
         # running order go on. Bound to its PoX, this network's test images
-        # count in the unsafe-only rule (platform_is_unsafe_only).
+        # count in the unsafe-only rule (platform_is_unsafe_only), and its
+        # look for a live order of the node joins those an integration test
+        # or a memory probe gives way to (set_order_look).
         if not self.__replication_only:
             count_test_images(network)
+            set_order_look(network.name, self.__live_order)
 
 
         self.__node_geo = get_node_geo();
@@ -853,11 +871,12 @@ class EtnyPoXNode:
 
         # The platform is classified by what its integration tests show it
         # runs, not by its driver: each of this network's test images runs
-        # here, under the task slot where it is free, unless it passed
-        # already or its retry is not yet due (__run_start_integration_tests);
-        # where the slot is held the idle loop runs them once it is free
-        # (__start_tests_pending). A replication-only handle executes no task
-        # and runs no test.
+        # here, its files fetched and then under the task slot where it is
+        # free, unless it passed already or its retry is not yet due
+        # (__run_start_integration_tests); where a test gives way (the slot
+        # held, an order of the node) the idle loop runs them once the slot
+        # is free (__start_tests_pending). A replication-only handle executes
+        # no task and runs no test.
         self.__last_registry_check_at = time.monotonic()
         self.__start_tests_pending = False
         if self.__replication_only:
@@ -866,8 +885,7 @@ class EtnyPoXNode:
             logger.warning('Agent skipped SGX integration test, SGX capabilitties overwritten by configuration')
         elif not self.__run_start_integration_tests():
             self.__start_tests_pending = True
-            logger.info(f"The task slot is held by {get_task_running_on() or 'another network'}: this network's "
-                        f"start integration tests run once it is free")
+            logger.info("This network's start integration tests gave way: they run once the task slot is free")
 
         # The farm's join on a contract with a reservation broker
         # (__join_farm_if_invited) and the matching; a replication-only handle
@@ -3198,10 +3216,14 @@ class EtnyPoXNode:
         docker holds every image the services name (__enclave_up_run), so it
         pulls no image and builds none. Raises EnclaveFailed when the tree is
         not fetched, the registry, a pull or the compose fails, with the
-        failing command's error, or the deadline passes."""
+        failing command's error, or the deadline passes. An integration test
+        or a memory probe that takes the task slot itself gives way to an
+        order of the node that appeared (__give_way) before the removals,
+        once the images are in place and before each `up`: GaveWay is raised,
+        the environment removed as for EnclaveFailed."""
         try:
             self.__start_environment_steps(enclave_image_hash, compose, deadline, trustedzones)
-        except EnclaveFailed:
+        except (EnclaveFailed, GaveWay):
             self.__enclave_up = True
             self.__enclave_environment_down()
             raise
@@ -3210,6 +3232,7 @@ class EtnyPoXNode:
         """The steps of __start_enclave_environment, in its order."""
         logger = self.logger
         base_path = str(self.cache_config.base_path)
+        self.__give_way()
         try:
             standing = remove_enclave_environment(logger, ENVIRONMENT_CONTAINER_NAMES, deadline)
         except DeadlinePassed:
@@ -3226,6 +3249,7 @@ class EtnyPoXNode:
             pulled = self.__pull_enclave_images(images, enclave_image_hash, deadline)
         self.__drop_enclave_images(
             record_enclave_image_tree(base_path, enclave_image_hash, config.enclave_image_trees_kept, pulled))
+        self.__give_way()
         if las is not None:
             tested = self.__tested_las(trustedzones)
             if tested is not None:
@@ -3248,6 +3272,7 @@ class EtnyPoXNode:
                                                self.__within(deadline, config.enclave_start_stagger_seconds))
             logger.info(f"Trustedzone enclave {'created' if up else 'not seen created'} after {waited:.0f} s; "
                         f"starting the securelock")
+            self.__give_way()
             self.__enclave_up_run([ENCLAVE_SECURELOCK], deadline, 'the securelock container did not start')
 
     def __enclave_up_run(self, services, deadline, step, recreate=False):
@@ -3801,7 +3826,10 @@ class EtnyPoXNode:
         `timeout` seconds, looked for every second: the wait of an
         integration test and of the memory probe for their objects. An
         enclave container that will not finish the task ends the wait
-        (EnclaveFailed), the object looked for once more first."""
+        (EnclaveFailed), the object looked for once more first. Every
+        ENCLAVE_CONTAINER_POLL_SECONDS, before the containers are looked at,
+        a run that takes the task slot itself gives way to an order of the
+        node that appeared (__give_way: GaveWay)."""
         logger = self.logger
         deadline = time.time() + timeout
         logger.info(f'Checking if object {object_name} exists in bucket {bucket_name} for {timeout} seconds')
@@ -3819,6 +3847,7 @@ class EtnyPoXNode:
             # is looked for once more before its exit counts.
             if time.time() - last_container_poll >= ENCLAVE_CONTAINER_POLL_SECONDS:
                 last_container_poll = time.time()
+                self.__give_way()
                 reason = self.__enclave_failure()
                 if reason:
                     exists, msg = self.swift_stream_service.is_object_in_bucket(bucket_name, object_name)
@@ -4617,7 +4646,53 @@ class EtnyPoXNode:
             record_bucket_preparation(self.logger, bucket_name, None)
         return failed
 
+    def __live_order(self):
+        """The id of a live order of the node on this network's PoX:
+        ordersOfNode at the newest header, its last order where liveOrders is
+        above 0; None for none. A read that fails raises."""
+        head = self.__pox_client.header()
+        orders = self.__pox_client.view('ordersOfNode', self.__address, block=head.number)
+        return int(orders.lastOrderId) if int(orders.liveOrders) and orders.found else None
+
+    def __give_way(self):
+        """Where the integration test or memory probe that runs takes the
+        task slot itself (__own_slot_run), raises GaveWay naming an order of
+        the node that appeared on a network of the process
+        (order_appeared)."""
+        if not self.__own_slot_run:
+            return
+        appeared = order_appeared(self.logger)
+        if appeared is not None:
+            network, order = appeared
+            raise GaveWay(f"order {order} of the node appeared on {network}")
+
+    def __take_slot_for_run(self):
+        """The task slot of an integration test or a memory probe that takes
+        it itself (__own_slot_run), its files fetched: taken where no order of
+        the node appeared (__give_way) and it is free; GaveWay where it is
+        held. Nothing where the caller holds the slot."""
+        if not self.__own_slot_run:
+            return
+        self.__give_way()
+        if not try_acquire_task_slot(self.__network):
+            raise GaveWay(f"the task slot is held by {get_task_running_on() or 'another network'}")
+        self.__run_slot_taken = True
+
+    def __end_own_slot_run(self):
+        """The end of a run that takes the task slot itself: the slot given
+        back where it was taken."""
+        if self.__run_slot_taken:
+            release_task_slot(self.__network)
+        self.__run_slot_taken = False
+        self.__own_slot_run = False
+
     def __clean_up_integration_test(self):
+        """Removes the environment of the integration test or memory probe
+        that ran (__enclave_environment_down) and the integration bucket;
+        nothing for a run that takes the task slot itself and has not taken
+        it, whose environment and bucket are the slot holder's."""
+        if self.__own_slot_run and not self.__run_slot_taken:
+            return
         logger = self.logger
         try:
             self.__enclave_environment_down()
@@ -4633,7 +4708,9 @@ class EtnyPoXNode:
         None when the enclave wrote no such object, when its enclave produced
         the test result, None when none did or the registry holds no image of
         that name. The caller holds integration_test_lock and the task
-        slot. A test whose enclaves were started and gave no context_test.etny
+        slot, or the test takes the slot once its files are fetched
+        (__take_slot_for_run, GaveWay where it gives way). A test whose
+        enclaves were started and gave no context_test.etny
         read whole is logged as one "this platform does not run"; one whose
         environment did not start (EnclaveFailed of the start) is logged with
         the start's reason alone.
@@ -4708,6 +4785,9 @@ class EtnyPoXNode:
             logger.warning(f'Integration test of {image}: its image could not be downloaded from IPFS.')
             self.__clean_up_integration_test()
             return None
+        # Its files fetched, a test that takes the task slot itself takes it
+        # here, or gives way (GaveWay).
+        self.__take_slot_for_run()
         start_deadline = min(self.__order_start_deadline(time.monotonic()), until)
 
         os.chdir(self.cache_config.base_path)
@@ -4822,7 +4902,7 @@ class EtnyPoXNode:
         self.__clean_up_integration_test()
         return enclave_image_hash, texts[0], texts[1]
 
-    def __run_integration_test_if_due(self, image, deadline=None):
+    def __run_integration_test_if_due(self, image, deadline=None, own_slot=False):
         """Run `image`'s integration test unless it passed already with no
         re-measure pending (integration_test_remeasure) or its retry is not
         yet due, and record the outcome: the hash of the image a passed test
@@ -4834,7 +4914,15 @@ class EtnyPoXNode:
         REGISTRY_TEST_WAIT_SECONDS, its failure count left as it is, and the
         line logged says so with the last line the registry image's pull
         printed. Returns False where that held the test back, True where it
-        ran or was not due. The caller holds the task slot.
+        ran or was not due. Without `own_slot` the caller holds the task
+        slot. With it the test fetches its files without the slot, takes the
+        slot then (__take_slot_for_run) and gives it back at its end; where
+        the slot is held, or an order of the node appears on a network of
+        the process after its fetches, in its start or in its wait, it gives
+        way (GaveWay): its environment and the integration bucket are removed
+        where it had taken the slot, nothing of the test is recorded (no
+        failure, no backoff), one line says so and None is returned; it runs
+        again once it is due and the slot is free.
 
         `deadline` (time.monotonic(), None for none) is an order's, whose
         backstop runs the test (__retest_requirement): the registry image's
@@ -4852,48 +4940,59 @@ class EtnyPoXNode:
             failures, due_at = integration_test_retry.get(image, (0, 0.0))
             if time.monotonic() < due_at:
                 return True
+            self.__own_slot_run = bool(own_slot)
             try:
-                pull_seconds = min(REGISTRY_PULL_SECONDS, time_left(deadline, "the integration test's registry image"))
-                if held_registry_image(pull_seconds) is None:
-                    integration_test_retry[image] = (failures, time.monotonic() + REGISTRY_TEST_WAIT_SECONDS)
-                    logger.warning(f"Integration test of {image} waits: docker holds no registry image (the last "
-                                   f"pull: {registry_image['said'] or 'none yet'}); it is tried again in "
-                                   f"{REGISTRY_TEST_WAIT_SECONDS} s")
-                    return False
-                tested = self.__run_integration_test(image, deadline)
-            except DeadlinePassed as passed:
-                # A run the order's deadline ends, or does not let begin,
-                # leaves the test's failure count and its retry time as they
-                # stood.
-                logger.warning(f"Integration test of {image} ended at the deadline of the order that runs it: "
-                               f"{passed}; its retry stands as it was")
-                self.__clean_up_integration_test()
+                try:
+                    pull_seconds = min(REGISTRY_PULL_SECONDS,
+                                       time_left(deadline, "the integration test's registry image"))
+                    if held_registry_image(pull_seconds) is None:
+                        integration_test_retry[image] = (failures, time.monotonic() + REGISTRY_TEST_WAIT_SECONDS)
+                        logger.warning(f"Integration test of {image} waits: docker holds no registry image (the "
+                                       f"last pull: {registry_image['said'] or 'none yet'}); it is tried again in "
+                                       f"{REGISTRY_TEST_WAIT_SECONDS} s")
+                        return False
+                    tested = self.__run_integration_test(image, deadline)
+                except GaveWay as way:
+                    logger.info(f"Integration test of {image} gives way: {way}; it runs again once the task slot "
+                                f"is free, counted as no failure")
+                    if self.__run_slot_taken:
+                        self.__clean_up_integration_test()
+                    return None
+                except DeadlinePassed as passed:
+                    # A run the order's deadline ends, or does not let begin,
+                    # leaves the test's failure count and its retry time as
+                    # they stood.
+                    logger.warning(f"Integration test of {image} ended at the deadline of the order that runs it: "
+                                   f"{passed}; its retry stands as it was")
+                    self.__clean_up_integration_test()
+                    return True
+                except Exception as e:
+                    # A test that raises removes its environment and its
+                    # bucket as each of its other ways out does.
+                    logger.warning(f"Integration test of {image} failed: {e}")
+                    self.__clean_up_integration_test()
+                    tested = None
+                if not tested and deadline is not None and time.monotonic() >= deadline:
+                    logger.warning(f"Integration test of {image} ended at the deadline of the order that runs it; "
+                                   f"its retry stands as it was")
+                    return True
+                if tested:
+                    image_hash, capability_etny, capability_time_etny = tested
+                    record = self.__admit_capability_record(image, capability_etny, capability_time_etny, deadline)
+                    self.__record_store.put(image, image_hash, time.time(), record)
+                    integration_test_passed[image] = image_hash
+                    integration_test_remeasure.discard(image)
+                    integration_test_retry.pop(image, None)
+                    return True
+                failures += 1
+                backoff = min(INTEGRATION_TEST_RETRY_MIN_SECONDS * 2 ** (failures - 1),
+                              INTEGRATION_TEST_RETRY_MAX_SECONDS)
+                integration_test_retry[image] = (failures, time.monotonic() + backoff)
+                logger.warning(f"Integration test of {image} failed {failures} time(s); "
+                               f"next attempt in {backoff // 60} min")
                 return True
-            except Exception as e:
-                # A test that raises removes its environment and its bucket
-                # as each of its other ways out does.
-                logger.warning(f"Integration test of {image} failed: {e}")
-                self.__clean_up_integration_test()
-                tested = None
-            if not tested and deadline is not None and time.monotonic() >= deadline:
-                logger.warning(f"Integration test of {image} ended at the deadline of the order that runs it; its "
-                               f"retry stands as it was")
-                return True
-            if tested:
-                image_hash, capability_etny, capability_time_etny = tested
-                record = self.__admit_capability_record(image, capability_etny, capability_time_etny, deadline)
-                self.__record_store.put(image, image_hash, time.time(), record)
-                integration_test_passed[image] = image_hash
-                integration_test_remeasure.discard(image)
-                integration_test_retry.pop(image, None)
-                return True
-            failures += 1
-            backoff = min(INTEGRATION_TEST_RETRY_MIN_SECONDS * 2 ** (failures - 1),
-                          INTEGRATION_TEST_RETRY_MAX_SECONDS)
-            integration_test_retry[image] = (failures, time.monotonic() + backoff)
-            logger.warning(f"Integration test of {image} failed {failures} time(s); "
-                           f"next attempt in {backoff // 60} min")
-            return True
+            finally:
+                self.__end_own_slot_run()
 
     def __validator_registry_address(self):
         """This network's ValidatorRegistry (config.validator_registry_addresses),
@@ -4985,8 +5084,13 @@ class EtnyPoXNode:
         (utils.integration_tests_due): one whose tested image is no longer
         the registry's latest of its name (read at most every
         INTEGRATION_TEST_REGISTRY_CHECK_SECONDS), one whose re-measure is
-        pending, one that failed and whose backoff has elapsed. A test takes
-        the task slot, as an order does."""
+        pending, one that failed and whose backoff has elapsed. Each test,
+        and then the memory probe, fetches its files without the task slot
+        and then takes it itself, as an order does, never waiting for it
+        (__run_integration_test_if_due with own_slot, __run_probe_if_due); a
+        test that gives way ends the pass, the next pass tests again. The
+        probe runs after the tests, whose trustedzone record its share check
+        reads; the tests alone set tests_settled."""
         if self.__replication_only or config.skip_integration_test:
             return
         now = time.monotonic()
@@ -4997,23 +5101,19 @@ class EtnyPoXNode:
             due = integration_tests_due(self.__integration_images, integration_test_passed, integration_test_remeasure,
                                         integration_test_retry, now)
         probe = self.__probe_due(time.time(), now)
-        # The slot is tried, never waited for: another network may have
-        # taken it during the registry reads, and the next pass tests. The
-        # memory probe runs in the same slot after the tests, whose
-        # trustedzone record its share check reads (__run_probe_if_due); the
-        # tests alone set tests_settled.
         if not due and not probe:
             return
-        if not try_acquire_task_slot(self.__network):
-            return
-        try:
-            ran = [self.__run_integration_test_if_due(image) for image in due]
+        ran = []
+        for image in due:
+            outcome = self.__run_integration_test_if_due(image, own_slot=True)
+            if outcome is None:
+                break
+            ran.append(outcome)
+        else:
             if probe:
                 self.__run_probe_if_due()
-        finally:
-            release_task_slot(self.__network)
         if due:
-            if all(ran):
+            if len(ran) == len(due) and all(ran):
                 tests_settled(self.__network).set()
             self.__log_runnable_trustedzones()
 
@@ -5046,7 +5146,13 @@ class EtnyPoXNode:
         integration test that raises does, and counts as one that admitted
         none. While docker holds no registry image (held_registry_image) the
         probe waits REGISTRY_TEST_WAIT_SECONDS, its backoff left as it is.
-        The caller holds the task slot."""
+        The run of each size fetches its files without the task slot and
+        takes the slot then (__take_slot_for_run), giving it back at its
+        end; a run that gives way (GaveWay: the slot held, or an order of the
+        node that appeared after its fetches, in its start or in its wait)
+        removes its environment and the integration bucket where it had taken
+        the slot, ends the probe with one line and leaves its backoff as it
+        is: the next pass runs it again."""
         logger = self.logger
         now = time.time()
         if not self.__probe_due(now, time.monotonic()):
@@ -5067,8 +5173,13 @@ class EtnyPoXNode:
                 logger.info(f"The memory probe runs on an EPC claim of {claim} MiB ({source})")
                 memory = self.__offer_figures().memory_gib
                 probe, record = probe_run.run_largest(
-                    probe_run.sizes_to_try(memory), self.__find_probe, lambda found: self.__run_probe(found, claim),
+                    probe_run.sizes_to_try(memory), self.__find_probe,
+                    lambda found: self.__run_probe_own_slot(found, claim),
                     lambda found, objects: self.__admit_bench_record(found, objects, advertised), logger.info)
+        except GaveWay as way:
+            logger.info(f"The memory probe gives way: {way}; it runs again once the task slot is free, its backoff "
+                        f"as it stands")
+            return
         except Exception as e:
             logger.warning(f"The memory probe failed: {e}")
             self.__clean_up_integration_test()
@@ -5085,6 +5196,21 @@ class EtnyPoXNode:
         self.__probe_retry = (failures, time.monotonic() + backoff)
         logger.warning(f"The memory probe admitted no bench record {failures} time(s); next run in "
                        f"{backoff // 60} min")
+
+    def __run_probe_own_slot(self, probe, claim):
+        """__run_probe of `probe` on the EPC claim `claim` taking the task slot
+        itself once its files are fetched, given back at its end; a run that
+        gives way (GaveWay) removes its environment and the integration
+        bucket where it had taken the slot and raises on."""
+        self.__own_slot_run = True
+        try:
+            return self.__run_probe(probe, claim)
+        except GaveWay:
+            if self.__run_slot_taken:
+                self.__clean_up_integration_test()
+            raise
+        finally:
+            self.__end_own_slot_run()
 
     def __find_probe(self, size):
         """The probe of `size` GiB (probe_run.find_probe): the newest
@@ -5132,7 +5258,8 @@ class EtnyPoXNode:
         bound or its deadline, a bucket not prepared and a start that fails
         each log their reason and return None. Every way out removes the
         environment and the bucket (__clean_up_integration_test). The caller
-        holds the task slot."""
+        holds the task slot, or the run takes it once its files are fetched
+        (__run_probe_own_slot)."""
         logger = self.logger
         base_path = str(self.cache_config.base_path)
         size = probe.size
@@ -5171,6 +5298,9 @@ class EtnyPoXNode:
             logger.warning(f"Probe {size} GiB: its image could not be downloaded from IPFS")
             self.__clean_up_integration_test()
             return None
+        # Its files fetched, the probe takes the task slot here where it
+        # takes it itself, or gives way (GaveWay).
+        self.__take_slot_for_run()
         start_deadline = self.__order_start_deadline(time.monotonic())
         os.chdir(base_path)
         left = start_deadline - time.monotonic()
@@ -5326,26 +5456,29 @@ class EtnyPoXNode:
         return runnable_trustedzones(self.__trustedzones, self.__integration_images, integration_test_passed)
 
     def __run_start_integration_tests(self):
-        """The integration tests of the handle's start, under the task slot
-        where it is free (try_acquire_task_slot), released after them: the
-        passed ones loaded (__load_passed_integration_tests), then each test
-        image's run when due, none on a handle that stops on an unsafe-only
-        platform (__stopped_on_unsafe_only_platform); then the network's
-        tests are settled (tests_settled) where each test ran or was not
-        due, not where the registry image held one back
-        (__maybe_retry_integration_tests settles them once it ran), and its
-        runnable trustedzones logged. Whether the slot was free: where it is
-        held, by another network's order or test, nothing is loaded or run
-        and the idle loop calls this again (resume_processing)."""
-        if not try_acquire_task_slot(self.__network):
-            return False
-        try:
+        """The integration tests of the handle's start: the passed ones
+        loaded once (__load_passed_integration_tests), then each test
+        image's run when due, its files fetched without the task slot and
+        the slot taken then (__run_integration_test_if_due with own_slot),
+        none on a handle that stops on an unsafe-only platform
+        (__stopped_on_unsafe_only_platform); then the network's tests are
+        settled (tests_settled) where each test ran or was not due, not where
+        the registry image held one back (__maybe_retry_integration_tests
+        settles them once it ran), and its runnable trustedzones logged.
+        Whether no test gave way: where one did, the slot held by another
+        network's order or test or an order of the node appeared, the tests
+        after it do not run and the idle loop calls this again
+        (resume_processing)."""
+        if not self.__passes_loaded:
             self.__load_passed_integration_tests()
-            ran = []
-            if not self.__stopped_on_unsafe_only_platform():
-                ran = [self.__run_integration_test_if_due(image) for image in self.__integration_images]
-        finally:
-            release_task_slot(self.__network)
+            self.__passes_loaded = True
+        ran = []
+        if not self.__stopped_on_unsafe_only_platform():
+            for image in self.__integration_images:
+                outcome = self.__run_integration_test_if_due(image, own_slot=True)
+                if outcome is None:
+                    return False
+                ran.append(outcome)
         if all(ran):
             tests_settled(self.__network).set()
         self.__log_runnable_trustedzones()
@@ -5602,6 +5735,38 @@ def release_task_slot(name):
             return False
         task_running_on = None
         return True
+
+
+# The look of each network's handle for a live order of the node on its PoX
+# (EtnyPoXNode.__live_order), by network, set once the handle is bound to
+# its PoX: an integration test or a memory probe that takes the task slot
+# itself gives way to an order any of them answers (order_appeared).
+_order_looks = {}
+_order_looks_lock = threading.Lock()
+
+
+def set_order_look(network, look):
+    """Sets `network`'s look for a live order of the node, replacing an
+    earlier handle's."""
+    with _order_looks_lock:
+        _order_looks[network] = look
+
+
+def order_appeared(logger):
+    """(network, order id) of the first network whose look answers a live
+    order of the node; None where none does. A look that raises answers
+    none, logged at debug."""
+    with _order_looks_lock:
+        looks = list(_order_looks.items())
+    for network, look in looks:
+        try:
+            order = look()
+        except Exception as e:
+            logger.debug(f"The orders of the node on {network} were not read ({e})")
+            continue
+        if order is not None:
+            return network, order
+    return None
 
 # A container's or a network's ID as `docker ps -q` and `docker network ls
 # -q` print it: 12 lower-case hex digits, or the full 64.
