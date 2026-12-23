@@ -439,6 +439,24 @@ class SwiftStreamService:
         return True, f"{object_name} is successfully uploaded to bucket {bucket_name}."
 
     @one_call
+    def object_size(self, bucket_name: str, object_name: str):
+        """The size of the object `object_name` of `bucket_name` as the store
+        states it (stat_object); None where the store answers that the
+        object or the bucket is not there. Any other S3 error restarts the
+        store and the read is made again
+        (restart_etny_swift_stream_and_reconnect), and past the restarts' cap
+        it is raised, as any other exception of the client is."""
+        self._left("read of an object's size")
+        try:
+            return int(self.client.stat_object(bucket_name, object_name).size)
+        except S3Error as err:
+            if getattr(err, 'code', '') in ('NoSuchKey', 'NoSuchBucket'):
+                return None
+            if self.restart_etny_swift_stream_and_reconnect():
+                return self.object_size(bucket_name, object_name)
+            raise
+
+    @one_call
     def is_object_in_bucket(self, bucket_name: str, object_name: str) -> (bool, str):
         try:
             self.client.stat_object(bucket_name, object_name)

@@ -48,7 +48,7 @@ import standing
 import placement
 import order_run
 import verdicts
-from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN
+from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, SESSION_MESSAGE_MAX_BYTES,INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN
 from models import *
 from error_messages import errorMessages
 from swift_stream_service import SwiftStreamService, object_store_up, OBJECT_STORE_UP_SECONDS, StoreNotReached
@@ -2822,7 +2822,7 @@ class EtnyPoXNode:
                             heartbeat=self.__in_order_tick, peers=self.__dial_validators, state=state,
                             result_path=os.path.join(self.order_folder, 'result.txt'),
                             file_max_bytes=self.__file_max_bytes(approved_at), pin=self.__result_pin(order_id),
-                            keep=keep, rows=SimpleNamespace())
+                            keep=keep, rows=self.__order_rows(order_id, bucket_name, approved_at))
         end = run.tick()
         while end is None:
             time.sleep(order_run.TICK_SECONDS)
@@ -3121,6 +3121,33 @@ class EtnyPoXNode:
         (MatchingNode.params), ORDER_DATA_MAX_BYTES where none is in force."""
         params = self.__matching.params(approved_at) if self.__matching is not None else None
         return ORDER_DATA_MAX_BYTES if params is None else int(params.fileMaxBytes)
+
+    def __message_max_bytes(self, approved_at):
+        """messageMaxBytes of the parameter set in force at `approved_at`
+        (MatchingNode.params), SESSION_MESSAGE_MAX_BYTES where none is in
+        force."""
+        params = self.__matching.params(approved_at) if self.__matching is not None else None
+        return SESSION_MESSAGE_MAX_BYTES if params is None else int(params.messageMaxBytes)
+
+    def __order_rows(self, order_id, bucket_name, approved_at):
+        """The agent's side of the service of order `order_id`'s rows
+        (order_run.Run's `rows`, order_rows.Files): the node's own Kubo's
+        stated size and bytes of a file (Storage.stated_size,
+        Storage.own_file), the bucket `bucket_name`'s objects
+        (SwiftStreamService.object_size, upload_file, delete_file), the
+        order's folder, messageMaxBytes of the parameter set in force at
+        `approved_at` (__message_max_bytes) and a daemon thread for each
+        fetch."""
+        store = self.swift_stream_service
+
+        def spawn(target, name):
+            threading.Thread(target=target, name=name, daemon=True).start()
+        return SimpleNamespace(
+            stat=self.storage.stated_size, fetch=self.storage.own_file,
+            has=lambda name: store.object_size(bucket_name, name),
+            put=lambda name, path: store.upload_file(bucket_name, name, path),
+            remove=lambda name: store.delete_file(bucket_name, name),
+            folder=self.order_path(order_id), message_max=self.__message_max_bytes(approved_at), spawn=spawn)
 
     @staticmethod
     def __image_limits():

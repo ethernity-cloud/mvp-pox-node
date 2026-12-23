@@ -55,8 +55,8 @@ def taken(net):
     return net.run.rows.inputs.held
 
 
-def test_the_rows_of_the_session_are_taken_once_each_is_read_and_their_fold_is_its_head():
-    net = Net()
+def test_the_rows_of_the_session_are_taken_once_each_is_read_and_their_fold_is_its_head(tmp_path):
+    net = Net(tmp_path)
     net.chain.head = 1010
     for position in range(3):
         net.add_input(row(position), block=1001 + 2 * position)
@@ -70,8 +70,8 @@ def test_the_rows_of_the_session_are_taken_once_each_is_read_and_their_fold_is_i
     assert net.log_reads()[3:] == [1010]
 
 
-def test_a_replica_that_answers_a_count_above_the_logs_it_gives_takes_nothing_and_is_read_again():
-    net = Net()
+def test_a_replica_that_answers_a_count_above_the_logs_it_gives_takes_nothing_and_is_read_again(tmp_path):
+    net = Net(tmp_path)
     net.chain.head = 1010
     for position in range(3):
         net.add_input(row(position), block=1007 + position)
@@ -84,8 +84,8 @@ def test_a_replica_that_answers_a_count_above_the_logs_it_gives_takes_nothing_an
     assert taken(net) == 3
 
 
-def test_a_fold_that_is_not_the_head_takes_nothing_and_is_read_again():
-    net = Net()
+def test_a_fold_that_is_not_the_head_takes_nothing_and_is_read_again(tmp_path):
+    net = Net(tmp_path)
     net.chain.head = 1010
     for position in range(2):
         net.add_input(row(position), block=1004 + position)
@@ -99,8 +99,8 @@ def test_a_fold_that_is_not_the_head_takes_nothing_and_is_read_again():
     assert taken(net) == 2
 
 
-def test_a_session_of_300_inputs_is_read_in_one_run_of_ticks_each_block_asked_once():
-    net = Net()
+def test_a_session_of_300_inputs_is_read_in_one_run_of_ticks_each_block_asked_once(tmp_path):
+    net = Net(tmp_path)
     net.chain.head = 1300
     blocks = [1001 + position // 3 * 2 + (position % 3 == 2) for position in range(300)]
     for position, block in enumerate(blocks):
@@ -116,8 +116,8 @@ def test_a_session_of_300_inputs_is_read_in_one_run_of_ticks_each_block_asked_on
     assert ticks == -(-len(set(blocks)) // order_rows.INPUT_BLOCKS_A_TICK)
 
 
-def test_no_row_is_read_before_the_session_holds_one():
-    net = Net()
+def test_no_row_is_read_before_the_session_holds_one(tmp_path):
+    net = Net(tmp_path)
     net.session.start_block = None
     net.tick()
     assert taken(net) == 0 and net.log_reads() == []

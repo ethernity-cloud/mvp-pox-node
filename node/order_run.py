@@ -165,8 +165,15 @@ Trustedzone = namedtuple('Trustedzone', 'running refused')
 RUN_FILE = 'run.json'
 RUN_FILE_MAX_BYTES = 65536
 RUN_MEMBERS = ('order', 'pox', 'bucket', 'staged', 'start', 'restarts', 'call', 'result', 'receipt', 'posted',
-               'posted_at', 'closing', 'closed', 'sends', 'end')
+               'posted_at', 'closing', 'closed', 'sends', 'end', 'inputs')
+# The members the service of the order's rows keeps (order_rows.Service);
+# a file of the other members alone is the file of a run that served no
+# row, and reads with them None.
+ROWS_MEMBERS = ('inputs',)
 WALLET_TEXT = re.compile(r'0x[0-9a-f]{40}')
+# A set of positions below order_rows.SESSION_ROW_BOUND as the bits of a
+# number in lower-case hex.
+BITS_TEXT = re.compile(r'[0-9a-f]{1,%d}' % (order_rows.SESSION_ROW_BOUND // 4))
 HEX_TEXT = re.compile(r'0x(?:[0-9a-f]{2})+')
 DIGEST_TEXT = re.compile(r'0x[0-9a-f]{64}')
 
@@ -259,10 +266,11 @@ def run_state(order_id, bucket, pox=None, staged=None):
     and the files of the order's folder, None for none), and nothing of its
     start, its restarts for the registry's next member, its transaction.call,
     its stored result, its receipts, its result posted, its closing, its
-    sends and its end."""
+    sends, its end, and nothing of the service of its rows."""
     return {'order': int(order_id), 'pox': None if pox is None else str(pox).lower(), 'bucket': bucket,
             'staged': staged, 'start': None, 'restarts': 0, 'call': None, 'result': None, 'receipt': None,
-            'posted': None, 'posted_at': None, 'closing': None, 'closed': None, 'sends': [], 'end': None}
+            'posted': None, 'posted_at': None, 'closing': None, 'closed': None, 'sends': [], 'end': None,
+            'inputs': None}
 
 
 def run_text(state):
@@ -320,24 +328,33 @@ def _end_form(value):
                              and _text(value[1]))
 
 
+def _inputs_form(value):
+    return value is None or (isinstance(value, dict) and set(value) == {'acked', 'staged', 'bytes'}
+                             and _matches(BITS_TEXT, value['acked']) and _matches(BITS_TEXT, value['staged'])
+                             and _count(value['bytes']))
+
+
 # The form of each member of a run's file.
 MEMBER_FORMS = {
     'order': _count, 'pox': _text, 'bucket': _text, 'staged': _staged_form, 'start': _start_form,
     'restarts': _count, 'call': _call_form, 'result': _result_form, 'receipt': _count_or_none,
     'posted': _count_or_none, 'posted_at': _count_or_none, 'closing': lambda v: v is None or _text(v),
     'closed': _count_or_none, 'sends': lambda v: isinstance(v, list) and all(_text(key) for key in v),
-    'end': _end_form}
+    'end': _end_form, 'inputs': _inputs_form}
 
 
 def run_of(data, order_id, pox):
     """The state the bytes `data` of a run file hold of order `order_id` on
     the PoX `pox`; None where they do not read as one: JSON of an object of
-    the members RUN_MEMBERS alone, each of its form (MEMBER_FORMS), its order
-    `order_id` and its PoX `pox`, in any case."""
+    the members RUN_MEMBERS alone, or of them but ROWS_MEMBERS (then None),
+    each of its form (MEMBER_FORMS), its order `order_id` and its PoX
+    `pox`, in any case."""
     try:
         state = json.loads(data)
     except ValueError:
         return None
+    if isinstance(state, dict) and set(state) == set(RUN_MEMBERS) - set(ROWS_MEMBERS):
+        state.update({name: None for name in ROWS_MEMBERS})
     if not isinstance(state, dict) or set(state) != set(RUN_MEMBERS):
         return None
     if not all(MEMBER_FORMS[name](state[name]) for name in RUN_MEMBERS):
@@ -533,7 +550,9 @@ class Run:
     names, or None), the highest block of a receipt of the order's own sends,
     the block its result was mined in and the time the PoX records it at
     (orderResultAt), the node's own closing asked (its result), the block it
-    was mined in, the keys of the sends asked of the queue and the end."""
+    was mined in, the keys of the sends asked of the queue, the end, and
+    what the service of its rows keeps: of its input rows' files the
+    positions acked and staged and the bytes staged (order_rows.Files)."""
 
     def __init__(self, order_id, bucket, deadline, order_end, chain, store, containers, sender, params, logger,
                  heartbeat=None, peers=None, clock=time.monotonic, state=None, result_path=None,

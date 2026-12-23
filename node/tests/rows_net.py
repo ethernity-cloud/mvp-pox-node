@@ -7,7 +7,10 @@ requester adds and the output rows the PoX takes, each at its block, its
 status and sessionOf as it answers at a block. Net.tick is one tick of the
 run, one pass of the queue and, where asked, one block, 5 s of the run's
 clock."""
+import base64
+import hashlib
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 from eth_account import Account
@@ -19,6 +22,7 @@ import order_run
 import pox20
 import pox_client
 import sends
+import utils
 from chain_stand_in import Chain, abi_of
 from test_order_run_tick import Containers, Store, TIME0
 
@@ -41,6 +45,102 @@ class Clock:
 
     def __call__(self):
         return self.t
+
+
+def pointer_of(data):
+    """(kind, digest) of the pointer the bytes `data` give by the pointer
+    rule: their CID by utils.unixfs_cid."""
+    cid = utils.unixfs_cid(data)
+    raw = base64.b32decode(cid[1:].upper() + "=" * (-len(cid[1:]) % 8))
+    return (2 if raw[1] == 0x55 else 3), raw[4:36]
+
+
+def input_row(position, data=None, pointer=None):
+    """An input row of version 2 of ORDER naming the file of the bytes
+    `data` (its pointer by the pointer rule), or `pointer` (kind, digest)."""
+    kind, digest = pointer if pointer is not None else pointer_of(data)
+    return (b"\x03" + position.to_bytes(8, "big") + ORDER.to_bytes(8, "big") + hashlib.sha256(b"%d" % position).digest()
+            + bytes([kind]) + bytes(digest) + b"\xdd" * 32)
+
+
+def frame(position, ack=order_rows.NO_ACK, row=None, kind=0, digest=bytes(32), order=ORDER):
+    """The frame of the output row at `position`: a row of 119 bytes whose
+    ack is `ack` (or `row` itself), a signature, the pointer `kind` and
+    `digest`."""
+    row = row if row is not None else b"\x02" + ack.to_bytes(8, "big") + b"\x00" * 78 + b"\xee" * 32
+    return f"v2:{order}:{position}:{row.hex()}:{'1b' * 65}:{kind}:{bytes(digest).hex()}".encode()
+
+
+class Node:
+    """The agent's side of the rows' service on stand-ins (order_run.Run's
+    `rows`): Kubo's files by CID in `kubo`, a CID it does not hold being one
+    nobody serves (stat and fetch raise), `stated` the size a root states
+    where it is not its bytes', `given` the bytes Kubo gives where they are
+    not the file's; the order's bucket `store` (a test_order_run_tick.Store);
+    the order's folder `folder`; messageMaxBytes `message_max`. Each fetch
+    runs at once, or, where `hold`, once the test runs it (run_held). The
+    calls are recorded."""
+
+    def __init__(self, store, folder, message_max=20_971_520):
+        self.store = store
+        self.folder = str(folder)
+        self.message_max = message_max
+        self.kubo = {}
+        self.stated = {}
+        self.given = {}
+        self.hold = False
+        self.held = []
+        self.stats, self.fetches, self.puts, self.removes = [], [], [], []
+
+    def file(self, data):
+        """The bytes `data` served by Kubo; their CID."""
+        cid = utils.unixfs_cid(data)
+        self.kubo[cid] = data
+        return cid
+
+    def stat(self, cid):
+        self.stats.append(cid)
+        if cid not in self.kubo:
+            raise Exception(f"files/stat of {cid}: context deadline exceeded")
+        return self.stated.get(cid, len(self.kubo[cid]))
+
+    def fetch(self, cid, path, max_bytes, stop):
+        self.fetches.append(cid)
+        if cid not in self.kubo:
+            raise Exception(f"cat of {cid}: context deadline exceeded")
+        if stop():
+            return None
+        data = self.given.get(cid, self.kubo[cid])
+        if len(data) > max_bytes:
+            raise utils.BoundReached(cid, f"{cid} holds more than {max_bytes} bytes")
+        Path(path).write_bytes(data)
+        return len(data)
+
+    def has(self, name):
+        data = self.store.objects.get(name)
+        return None if data is None else len(data)
+
+    def put(self, name, path):
+        self.puts.append(name)
+        self.store.objects[name] = Path(path).read_bytes()
+        return True, ""
+
+    def remove(self, name):
+        self.removes.append(name)
+        self.store.objects.pop(name, None)
+        return True, ""
+
+    def spawn(self, target, name):
+        if self.hold:
+            self.held.append(target)
+        else:
+            target()
+
+    def run_held(self):
+        """Runs the fetches held, in the order they were started."""
+        held, self.held = self.held, []
+        for target in held:
+            target()
 
 
 class Session:
@@ -82,10 +182,11 @@ class Session:
 
 class Net:
     """ORDER on the chain stand-in at block `head`, its session Session, the
-    node's queue, and the run of the order with `node` the agent's side of
-    its rows' service (order_run.Run's `rows`)."""
+    node's queue, and the run of the order with the agent's side of its
+    rows' service a Node over the run's bucket and the order's folder
+    `folder`; `session` whether the order's request is a session's."""
 
-    def __init__(self, node=None, head=1000, session=True):
+    def __init__(self, folder, head=1000, session=True, state=None):
         self.chain = Chain(chain_id=31337, head=head, block_seconds=5, start_time=TIME0 - 5000)
         self.pox = self.chain.deploy(POX, "pox")
         self.pricing = self.chain.deploy(PRICING, "pricing")
@@ -101,13 +202,19 @@ class Net:
         self.is_session = session
         self.answer()
         self.store = Store()
-        self.node = SimpleNamespace() if node is None else node
+        self.node = Node(self.store, folder)
+        self.order_end = self.chain.time_of(head) + 7200
+        self.run = self.run_of(state)
+
+    def run_of(self, state=None):
+        """A run of ORDER on the net, from the run file's `state` where
+        given."""
         chain = order_run.OrderChain(self.client, pox20.bind(self.w3, POX, ABIS["pox"]),
                                      pox20.bind(self.w3, PRICING, abi_of("pricing"), decode_tuples=True),
                                      self.network, ORDER, 3)
-        self.run = order_run.Run(ORDER, "bucket", 0, self.chain.time_of(head) + 7200, chain, self.store,
-                                 Containers(), sends.Sender(self.queue, self.network), lambda t: None, LOG,
-                                 clock=self.clock, rows=self.node)
+        return order_run.Run(ORDER, "bucket", 0, self.order_end, chain, self.store, Containers(),
+                             sends.Sender(self.queue, self.network), lambda t: None, LOG, clock=self.clock,
+                             state=state, rows=self.node)
 
     def answer(self):
         pox, chain = self.pox.address, self.chain

@@ -27,6 +27,11 @@ ORDER_FETCH_SECONDS = 3600
 # fetched) are held to it, and an order or a test whose tree passes it is
 # refused. 2 GiB, a chosen value. No setting changes it.
 ORDER_TREE_MAX_BYTES = 2_147_483_648
+# The most bytes of a file a session's input row names where no parameter
+# set is in force at the order's approval (etny-node.py
+# __message_max_bytes): the members' figure (pox-smart-contract-litvm
+# spec/verdict-word.json memberRecords.sessionFiles). No setting changes it.
+SESSION_MESSAGE_MAX_BYTES = 20_971_520
 # The most bytes of each of a PoX 2.0 order's code, its input and its
 # result.txt where no parameter set is in force at its approval (etny-node.py
 # __file_max_bytes). 100 MiB, a chosen value. No setting changes it.

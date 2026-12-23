@@ -4300,6 +4300,39 @@ class Storage:
                               timeout=timeout + self.KUBO_ANSWER_MARGIN_SECONDS)
         return int(stat['CumulativeSize' if stat.get('Type') == 'directory' else 'Size'])
 
+    # The bound of one read of a file through the connected Kubo (own_file),
+    # in seconds: Kubo's own time-out of the call, a chosen value; the
+    # request is given KUBO_ANSWER_MARGIN_SECONDS more. The most bytes it
+    # reads of Kubo's answer at once.
+    OWN_FILE_SECONDS = 600
+    OWN_FILE_PIECE_BYTES = 1 << 20
+
+    def own_file(self, cid, path, max_bytes, stop):
+        """The bytes the connected Kubo gives for the file `cid` (its cat,
+        Kubo fetching from its peers the blocks it does not hold), written
+        to the file `path` in pieces of at most OWN_FILE_PIECE_BYTES, with
+        `stop()` asked before each piece: their count; None where `stop()`
+        answered True, which ends the call. A piece that passes `max_bytes`
+        raises BoundReached before it is written. Raises what the call
+        raises, and ValueError, before Kubo is asked, when `cid` is no CID in
+        canonical text (require_cid)."""
+        require_cid(cid, KUBO_NOT_ASKED)
+        resp = self._api_call('cat', params={'arg': cid, 'timeout': f'{self.OWN_FILE_SECONDS}s'}, stream=True,
+                              timeout=self.OWN_FILE_SECONDS + self.KUBO_ANSWER_MARGIN_SECONDS)
+        count = 0
+        try:
+            with open(path, 'wb') as out:
+                for piece in resp.iter_content(self.OWN_FILE_PIECE_BYTES):
+                    if stop():
+                        return None
+                    count += len(piece)
+                    if count > max_bytes:
+                        raise BoundReached(cid, f"{cid} holds more than {max_bytes} bytes")
+                    out.write(piece)
+        finally:
+            resp.close()
+        return count
+
     def _hold_stated_size(self, cid, limit, deadline):
         """Holds the size the root of `cid` states (stated_size, read through
         the connected Kubo within STATED_SIZE_SECONDS and what is left of
