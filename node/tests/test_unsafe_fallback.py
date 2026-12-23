@@ -4,8 +4,11 @@ config.SELECT_ALL_WORDS ("pox20", "all", "auto", "testnet") and no
 the network it is named after (config.join_unsafe_twins): one handle on
 their shared chain and protocol contract. A list of network names selects
 what it names: a twin named alone runs under its own name, named with its
-network it is joined to it. A twin whose chain or protocol contract is not
-its network's stops the start. On a platform that runs the -unsafe
+network it is joined to it. A twin that names no protocol contract beside
+its network that names one (bloxberg_testnet_unsafe_pox20 beside
+bloxberg_testnet_pox20) is not joined and runs under its own name; a twin
+whose chain or protocol contract is otherwise not its network's stops the
+start. On a platform that runs the -unsafe
 trustedzones alone (utils.unsafe_only_platform, over the test images of the
 handles bound to their PoX, a wallet under its minimum gas among them) a
 handle without an -unsafe trustedzone stops: no DP request, no integration
@@ -40,13 +43,15 @@ CONTRACT = "0x" + "01" * 20
 # Each network and its -unsafe twin.
 TWINS = {"polygon_amoy_pox20": "polygon_amoy_unsafe_pox20", "bloxberg_testnet_pox20": "bloxberg_testnet_unsafe_pox20",
          "litvm_liteforge_pox20": "litvm_liteforge_unsafe_pox20"}
-# The handles every network selected gives, by name.
-HANDLES_ALL = list(TWINS)
-# bloxberg_testnet_pox20 joined with bloxberg_testnet_unsafe_pox20.
-JOINED_TRUSTEDZONES = ("etny-pynithy-testnet-pox20,etny-nodenithy-testnet-pox20,"
-                       "etny-pynithy-testnet-pox20-unsafe:sgx,etny-nodenithy-testnet-pox20-unsafe:sgx")
-JOINED_TESTS = ("etny-pynithy-testnet-pox20,etny-nodenithy-testnet-pox20,"
-                "etny-pynithy-testnet-pox20-unsafe,etny-nodenithy-testnet-pox20-unsafe")
+# The network whose table names a PoX and whose twin names none.
+NAMED = "bloxberg_testnet_pox20"
+# The handles every network selected gives, by name: the twin of NAMED
+# beside it.
+HANDLES_ALL = ["polygon_amoy_pox20", NAMED, TWINS[NAMED], "litvm_liteforge_pox20"]
+# polygon_amoy_pox20 joined with polygon_amoy_unsafe_pox20.
+JOINED_TRUSTEDZONES = ("ecld-pynithy-amoy-pox20,ecld-nodenithy-amoy-pox20,"
+                       "ecld-pynithy-amoy-pox20-unsafe:sgx,ecld-nodenithy-amoy-pox20-unsafe:sgx")
+JOINED_TESTS = "ecld-pynithy-amoy-pox20,ecld-pynithy-amoy-pox20-unsafe,ecld-nodenithy-amoy-pox20-unsafe"
 
 
 @pytest.fixture(scope="module")
@@ -87,14 +92,20 @@ def test_every_word_that_selects_all_and_no_word_select_every_network_each_joine
     selected = handles(monkeypatch, words)
     assert list(selected) == HANDLES_ALL
     for name, network in selected.items():
+        if name in (NAMED, TWINS[NAMED]):
+            assert network.trustedzone_images == file_value(name, "TRUSTEDZONE_IMAGES"), name
+            assert network.integration_test_images == file_value(name, "INTEGRATION_TEST_IMAGES"), name
+            continue
         twin = TWINS[name]
         assert network.trustedzone_images == (f"{file_value(name, 'TRUSTEDZONE_IMAGES')},"
                                               f"{file_value(twin, 'TRUSTEDZONE_IMAGES')}"), name
         assert network.integration_test_images == (f"{file_value(name, 'INTEGRATION_TEST_IMAGES')},"
                                                    f"{file_value(twin, 'INTEGRATION_TEST_IMAGES')}"), name
         assert unsafe_trustedzones(network), name
-    assert selected["bloxberg_testnet_pox20"].trustedzone_images == JOINED_TRUSTEDZONES
-    assert selected["bloxberg_testnet_pox20"].integration_test_images == JOINED_TESTS
+    assert selected["polygon_amoy_pox20"].trustedzone_images == JOINED_TRUSTEDZONES
+    assert selected["polygon_amoy_pox20"].integration_test_images == JOINED_TESTS
+    assert unsafe_trustedzones(selected[NAMED]) == []
+    assert selected[TWINS[NAMED]].contract_address == "" != selected[NAMED].contract_address
 
 
 @pytest.mark.parametrize("name", TWINS)
@@ -111,9 +122,29 @@ def test_a_list_naming_a_twin_runs_it_alone_or_joined(monkeypatch, name, twin):
     assert list(alone) == [twin]
     assert alone[twin].trustedzone_images == file_value(twin, "TRUSTEDZONE_IMAGES")
     together = handles(monkeypatch, [name, twin])
+    if name == NAMED:
+        # The twin names no PoX, its network one: each runs under its own
+        # name.
+        assert list(together) == [name, twin]
+        assert together[name].trustedzone_images == file_value(name, "TRUSTEDZONE_IMAGES")
+        return
     assert list(together) == [name]
     assert together[name].trustedzone_images == (f"{file_value(name, 'TRUSTEDZONE_IMAGES')},"
                                                  f"{file_value(twin, 'TRUSTEDZONE_IMAGES')}")
+
+
+def test_a_twin_that_names_its_networks_pox_joins_it(monkeypatch, tmp_path):
+    twin_table(monkeypatch, tmp_path, {"CONTRACT_ADDRESS": POX})
+    together = handles(monkeypatch, [NAMED, TWINS[NAMED]])
+    assert list(together) == [NAMED]
+    assert together[NAMED].trustedzone_images == (f"{file_value(NAMED, 'TRUSTEDZONE_IMAGES')},"
+                                                  f"{file_value(TWINS[NAMED], 'TRUSTEDZONE_IMAGES')}")
+
+
+# The fields a twin holds apart from its network: its name, its
+# trustedzones, the probe's name (none: no probe runs without a CAS), and on
+# the twin of NAMED the PoX and the image registry it does not name.
+TWIN_OWN = {"name", "trustedzone_images", "integration_test_images", "probe_image"}
 
 
 @pytest.mark.parametrize("name, twin", TWINS.items())
@@ -121,10 +152,12 @@ def test_a_twin_loads_from_the_table_with_its_networks_values_but_its_trustedzon
     loaded = handles(monkeypatch, [twin])[twin]
     alone = handles(monkeypatch, [name])[name]
     differing = {field for field in vars(loaded) if getattr(loaded, field) != getattr(alone, field)}
-    assert differing == {"name", "trustedzone_images", "integration_test_images"}
+    named = {"contract_address", "image_registry_contract_address"} if name == NAMED else set()
+    assert differing == TWIN_OWN | named
+    assert loaded.probe_image == "" and all(getattr(loaded, field) == "" for field in named)
     assert all(image.endswith("-unsafe") for image in config.trustedzone_requirements(loaded.trustedzone_images))
     config.check_trustedzone_names(loaded)
-    assert config.twin_mismatch(alone, loaded) is None
+    assert config.twin_mismatch(alone, loaded) == (("contract_address", "protocol contract") if named else None)
 
 
 def test_the_twins_mismatch_is_read_in_its_chain_and_its_protocol_contract_in_any_letter_case():
@@ -141,24 +174,26 @@ def replace_namespace(namespace, **values):
 
 
 OTHER_ADDRESS = "0x" + "ab" * 20
-# (key of bloxberg_testnet_unsafe_pox20 in networks.ini, its value in a table
-# of the test's, what it names, bloxberg_testnet_pox20's value).
+POX = config.network_table["BLOXBERG_TESTNET_POX20"].fields["contract_address"]
+# (the keys of bloxberg_testnet_unsafe_pox20 in networks.ini and their values
+# in a table of the test's, the differing one, what it names,
+# bloxberg_testnet_pox20's value).
 DIFFERING = [
-    ("CHAIN_ID", "8996", "chain", "8995"),
-    ("CONTRACT_ADDRESS", OTHER_ADDRESS, "protocol contract", ""),
+    ({"CHAIN_ID": "8996", "CONTRACT_ADDRESS": POX}, "8996", "chain", "8995"),
+    ({"CONTRACT_ADDRESS": OTHER_ADDRESS}, OTHER_ADDRESS, "protocol contract", POX),
 ]
 
 
-def twin_table(monkeypatch, tmp_path, key, value):
+def twin_table(monkeypatch, tmp_path, changes):
     """config.network_table in place of the release's: networks.ini with
-    bloxberg_testnet_unsafe_pox20's `key` at `value`, read by
-    config.load_table."""
+    each key of bloxberg_testnet_unsafe_pox20 that `changes` names at its
+    value there, read by config.load_table."""
     text = config.NETWORKS_TABLE.read_text(encoding="utf-8")
     start = text.index("shortname=BLOXBERG_TESTNET_UNSAFE_POX20\n")
     end = text.index("\n\n", start)
     section = text[start:end].split("\n")
-    changed = [f"{key}={value}" if line.startswith(f"{key}=") else line for line in section]
-    assert changed != section, key
+    changed = [next((f"{k}={v}" for k, v in changes.items() if line.startswith(f"{k}=")), line) for line in section]
+    assert sum(a != b for a, b in zip(changed, section)) == len(changes), changes
     path = tmp_path / "networks.ini"
     path.write_text(text[:start] + "\n".join(changed) + text[end:], encoding="utf-8", newline="\n")
     monkeypatch.setattr(config, "network_table", config.load_table(path))
@@ -166,9 +201,9 @@ def twin_table(monkeypatch, tmp_path, key, value):
 
 @pytest.mark.parametrize("words", [["bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20"], None, ["all"]],
                          ids=lambda value: " ".join(value) if value else "none")
-@pytest.mark.parametrize("variable, value, what, own", DIFFERING, ids=[row[0] for row in DIFFERING])
-def test_a_differing_twin_stops_the_start(monkeypatch, tmp_path, words, variable, value, what, own):
-    twin_table(monkeypatch, tmp_path, variable, value)
+@pytest.mark.parametrize("changes, value, what, own", DIFFERING, ids=["CHAIN_ID", "CONTRACT_ADDRESS"])
+def test_a_differing_twin_stops_the_start(monkeypatch, tmp_path, words, changes, value, what, own):
+    twin_table(monkeypatch, tmp_path, changes)
     with pytest.raises(EnvironmentError, match=f"bloxberg_testnet_unsafe_pox20 must name the {what} of "
                                                f"bloxberg_testnet_pox20 \\({own}\\), not {value}"):
         handles(monkeypatch, words)
@@ -220,10 +255,12 @@ def test_a_platform_of_unsafe_tests_alone_is_unsafe_only_once_one_passed():
 
 
 @pytest.fixture
-def platform(agent, monkeypatch):
+def platform(agent, monkeypatch, tmp_path):
     """The agent's integration test state, empty, and the unsafe-only
     decision, cleared, for one test; the tests run (no
-    SKIP_INTEGRATION_TEST)."""
+    SKIP_INTEGRATION_TEST); the table's bloxberg testnet twin names its
+    network's PoX, so that the two join (twin_table)."""
+    twin_table(monkeypatch, tmp_path, {"CONTRACT_ADDRESS": POX})
     state = SimpleNamespace(passed={}, retry={})
     monkeypatch.setattr(agent, "integration_test_passed", state.passed)
     monkeypatch.setattr(agent, "integration_test_retry", state.retry)
@@ -260,7 +297,7 @@ def test_the_decision_is_made_once_and_again_at_each_start_of_the_threads(agent,
                                           for name, network in selected.items()}
     provisioned = [image for image in images if not image.endswith("-unsafe")]
     assert sorted(provisioned) == ["ecld-pynithy-amoy-pox20", "ecld-pynithy-litvm-testnet-pox20",
-                                   "etny-nodenithy-testnet-pox20", "etny-pynithy-testnet-pox20"]
+                                   "etny-pynithy-testnet-pox20"]
     fail(platform, *provisioned[:-1])
     platform.passed["ecld-pynithy-amoy-pox20-unsafe"] = "Qm"
     assert not agent.platform_is_unsafe_only()
@@ -456,7 +493,8 @@ def test_a_stopped_handle_runs_no_integration_test_at_its_start(agent, monkeypat
     unsafe_only(agent, monkeypatch, platform, selected)
     assert started("litvm_liteforge_pox20") == []
     assert started("bloxberg_testnet_pox20") == config.integration_test_images(selected["bloxberg_testnet_pox20"])
-    assert started("bloxberg_testnet_pox20") == JOINED_TESTS.split(",")
+    assert started("bloxberg_testnet_pox20") == ["etny-pynithy-testnet-pox20", "etny-pynithy-testnet-pox20-unsafe",
+                                                 "etny-nodenithy-testnet-pox20-unsafe"]
 
 
 # --- gas -------------------------------------------------------------------

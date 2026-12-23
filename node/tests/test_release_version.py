@@ -37,7 +37,8 @@ def test_the_400_entry_names_the_networks_the_binding_the_idle_loop_the_run_the_
     text = " ".join(dict(entries())["4.0.0"].split())
     assert len(dict(entries())["4.0.0"].splitlines()) <= 25
     for item in ("polygon_amoy_pox20", "bloxberg_testnet_pox20", "litvm_liteforge_pox20", "their -unsafe twins",
-                 "on none of which networks.ini names a PoX", "pox20, auto, all, testnet and no --network",
+                 "of which networks.ini names the PoX of bloxberg_testnet_pox20 alone",
+                 "pox20, auto, all, testnet and no --network",
                  "another word is passed over with one line", 'a handle binds a PoX whose VERSION() answers "2.0"',
                  "its PoX is read again every 10 minutes",
                  "the node bonds, offers, announces and places its own order, one at a time",

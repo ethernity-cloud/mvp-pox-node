@@ -25,8 +25,9 @@ NODE = Path(__file__).resolve().parents[1]
 REPOSITORY = NODE.parent
 NAMES = ["polygon_amoy_pox20", "polygon_amoy_unsafe_pox20", "bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20",
          "litvm_liteforge_pox20", "litvm_liteforge_unsafe_pox20"]
-# The handles every network selected gives.
-ALL = ["polygon_amoy_pox20", "bloxberg_testnet_pox20", "litvm_liteforge_pox20"]
+# The handles every network selected gives: the twin of the bloxberg testnet,
+# which names no PoX beside its network that names one, under its own name.
+ALL = ["polygon_amoy_pox20", "bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20", "litvm_liteforge_pox20"]
 # (--network words, the handles selected): None for no --network.
 SELECTIONS = [([name], [name]) for name in NAMES] + [([name.upper()], [name]) for name in NAMES] + [
     (None, ALL), (["pox20"], ALL), (["POX20"], ALL), (["all"], ALL), (["auto"], ALL), (["testnet"], ALL),
@@ -34,10 +35,13 @@ SELECTIONS = [([name], [name]) for name in NAMES] + [([name.upper()], [name]) fo
     (["bloxberg_testnet_pox20", "polygon_amoy_pox20"], ["bloxberg_testnet_pox20", "polygon_amoy_pox20"]),
     # A name is selected at each place it is given.
     (["bloxberg_testnet_pox20", "BLOXBERG_TESTNET_POX20"], ["bloxberg_testnet_pox20", "bloxberg_testnet_pox20"]),
-    # An -unsafe network named with the network it is named after joins it;
-    # alone it runs under its own name.
-    (["bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20"], ["bloxberg_testnet_pox20"]),
+    # An -unsafe network named with the network it is named after joins it
+    # but where it names no PoX and its network one; alone it runs under its
+    # own name.
+    (["bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20"],
+     ["bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20"]),
     (["polygon_amoy_unsafe_pox20", "polygon_amoy_pox20"], ["polygon_amoy_pox20"]),
+    (["litvm_liteforge_pox20", "litvm_liteforge_unsafe_pox20"], ["litvm_liteforge_pox20"]),
     (["polygon_amoy_unsafe_pox20", "litvm_liteforge_pox20"], ["polygon_amoy_unsafe_pox20", "litvm_liteforge_pox20"]),
     # A word that names no network of the table is passed over.
     (["bloxberg_testnet", "polygon_amoy_pox20"], ["polygon_amoy_pox20"]),

@@ -6,8 +6,10 @@ directory. The table holds every network of config.NETWORKS with the values
 of line_table.py: each NetworkConfig field without a default in code, the
 fields of config.RELEASE_FIELDS among them, each defaulted field whose value
 on the network is not the code's (the defaults of PoX 2.0 matching's fields
-of the bloxberg testnet and LiteForge pairs among them), and the network's
-addresses, every one empty. A table that cannot be read, holds a line the
+of the bloxberg testnet and LiteForge pairs and the probe's name of the
+networks of trustedzones provisioned by a CAS among them), and the network's
+addresses, bloxberg_testnet_pox20's those of the contracts deployed on the
+bloxberg testnet, every other one empty. A table that cannot be read, holds a line the
 installer cuts or breaks on, or lacks a network or a value of one raises
 EnvironmentError naming the file and what is wrong."""
 import subprocess
@@ -130,8 +132,8 @@ def test_the_table_holds_every_network_with_the_values_of_the_line():
                 assert values[field.name] == field.default, (name, field.name)
 
 
-# The network defaults of PoX 2.0 matching's fields the table holds, each
-# beside the code's default it differs from.
+# The network defaults of PoX 2.0 matching's fields and the probe's name the
+# table holds, each beside the code's default it differs from.
 MATCHING_OWN = {
     ("BLOXBERG_TESTNET_POX20", "claim_ahead_blocks"): 2, ("BLOXBERG_TESTNET_UNSAFE_POX20", "claim_ahead_blocks"): 2,
     ("BLOXBERG_TESTNET_POX20", "beat_gas_allowance"): 690000,
@@ -140,10 +142,11 @@ MATCHING_OWN = {
     ("BLOXBERG_TESTNET_UNSAFE_POX20", "matching_page_entries"): 650,
     ("LITVM_LITEFORGE_POX20", "matching_page_entries"): 1450,
     ("LITVM_LITEFORGE_UNSAFE_POX20", "matching_page_entries"): 1450,
+    **{(name, "probe_image"): "ecld-probe-{size}g" for name in line_table.CAS},
 }
 
 
-def test_the_networks_own_defaults_are_the_logs_chunk_of_liteforge_and_the_matching_fields():
+def test_the_networks_own_defaults_are_the_logs_chunk_of_liteforge_the_matching_fields_and_the_probe():
     defaults = {f.name: f.default for f in fields(config.NetworkConfig)}
     own = {(name, field) for name, row in config.network_table.items() for field in row.fields
            if defaults[field] is not MISSING}
@@ -166,12 +169,14 @@ def test_a_release_fact_with_a_default_in_code_takes_it_where_a_section_states_n
     assert config.network_table["BLOXBERG_TESTNET_UNSAFE_POX20"].fields["beat_gas_allowance"] == 690000
 
 
-def test_the_tables_addresses_are_empty():
+def test_the_tables_addresses_are_the_bloxberg_testnets_deployed_contracts_and_no_other():
     for key, table in ADDRESS_TABLES.items():
         held = {name: row.addresses[key] for name, row in config.network_table.items() if key in row.addresses}
-        assert held == line_table.ADDRESS_TABLES[table], key
-    for row in config.network_table.values():
-        assert row.fields["contract_address"] == row.fields["image_registry_contract_address"] == ""
+        assert held == line_table.ADDRESS_TABLES[table] == {name: getattr(config, table)[name] for name in held}, key
+    for name, row in config.network_table.items():
+        deployed = name == "BLOXBERG_TESTNET_POX20"
+        for field in ("contract_address", "image_registry_contract_address"):
+            assert row.fields[field] == (line_table.DEPLOYED[field] if deployed else ""), (name, field)
 
 
 def test_the_table_is_the_file_beside_node_whatever_the_working_directory(tmp_path):

@@ -145,9 +145,9 @@ class Chain(BaseProvider):
 
     def answer(self, address, name, value):
         """View `name` of the contract at `address` answers `value`: by its
-        outputs' names (a mapping) where it has several, the value where it
-        has one, a callable of (arguments, block) giving either, Revert or
-        CustomError."""
+        outputs' names (a mapping) or in their order (a tuple or a list)
+        where it has several, the value where it has one, a callable of
+        (arguments, block) giving either, Revert or CustomError."""
         self.contracts[address.lower()].answers[name] = value
 
     def emit(self, address, event, block, **arguments):
@@ -311,7 +311,12 @@ class Chain(BaseProvider):
                                                                list(answer.arguments))
             return self._error(3, "execution reverted", "0x" + data.hex())
         outputs = entry["outputs"]
-        values = [answer[o["name"]] for o in outputs] if len(outputs) > 1 else [answer]
+        if len(outputs) == 1:
+            values = [answer]
+        elif isinstance(answer, (tuple, list)):
+            values = list(answer)
+        else:
+            values = [answer[o["name"]] for o in outputs]
         encoded = encode([collapse_if_tuple(o) for o in outputs], [_value(o, v) for o, v in zip(outputs, values)])
         return self._result("0x" + encoded.hex())
 

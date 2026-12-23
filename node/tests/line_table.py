@@ -1,8 +1,10 @@
 """The networks of this agent as networks.ini holds them and config loads them
 with nothing set, the settings of no network and the address tables: the
 figures the table's and the loader's tests hold the code to. Every network is
-a network of PoX 2.0 named with the ending _pox20; none holds an address, no
-contract of PoX 2.0 being deployed on it."""
+a network of PoX 2.0 named with the ending _pox20; bloxberg_testnet_pox20
+holds the addresses of the PoX 2.0 contracts deployed on the bloxberg
+testnet (DEPLOYED), every other network none. The networks of trustedzones
+provisioned by a CAS name the memory probe ecld-probe-{size}g."""
 
 # The fields of PoX 2.0 matching and of the operator a network takes at the
 # code's defaults where the table states none.
@@ -27,6 +29,21 @@ LITVM = dict(network_type="TESTNET", rpc_url="https://rpc.testnet.liteforge.zeev
              token_name="tECLD", gas_price_measure="gwei", minimum_gas_at_start=10000000000000000, eip1559=True,
              middleware="", gas_price=0, gas_limit=0, max_priority_fee_per_gas=0, max_fee_per_gas=2,
              block_numbers="parent", logs_chunk_blocks=3000, matching_page_entries=1450)
+# The registry name of the memory probe of each size on the networks of
+# trustedzones provisioned by a CAS.
+PROBE = dict(probe_image="ecld-probe-{size}g")
+# The PoX 2.0 contracts deployed on the bloxberg testnet (chain 8995) that
+# bloxberg_testnet_pox20 names: the PoX (PoxEntry) and its ECImageRegistryV4
+# by their fields, the EnclaveStateRegistry, the SessionRegistry, the
+# ValidatorRegistry and the ValidatorIpfsEndpoints by their keys.
+DEPLOYED = {"contract_address": "0x692De5b4AB4f782a97CCBf795903824710D4DB71",
+            "image_registry_contract_address": "0xB7542D799ACcC15b9d30254213C5FCB785402EBD",
+            "ESR_CONTRACT_ADDRESS": "0x375C4812Da3E13eE62F09bf3B12AB6067DbD238e",
+            "CAS_SESSION_REGISTRY_ADDRESS": "0xD072e75294549d4b0b418B72fFe08Edc659896c4",
+            "VALIDATOR_REGISTRY_ADDRESS": "0xb45C727484870C93Df477f1C6e93F6449f3ad76A",
+            "IPFS_ENDPOINTS_ADDRESS": "0x5C20C297ee26F88498B7a78d64543cf1a2A2Cb06"}
+BLOXBERG_DEPLOYED = dict(BLOXBERG, contract_address=DEPLOYED["contract_address"],
+                         image_registry_contract_address=DEPLOYED["image_registry_contract_address"], **PROBE)
 
 
 def network(name, values, tested, trustedzones):
@@ -35,19 +52,18 @@ def network(name, values, tested, trustedzones):
 
 # {name: the NetworkConfig's fields as dataclasses.asdict gives them}.
 NETWORKS = {
-    "polygon_amoy_pox20": network("polygon_amoy_pox20", AMOY, "ecld-pynithy-amoy-pox20",
+    "polygon_amoy_pox20": network("polygon_amoy_pox20", dict(AMOY, **PROBE), "ecld-pynithy-amoy-pox20",
                                   "ecld-pynithy-amoy-pox20,ecld-nodenithy-amoy-pox20"),
     "polygon_amoy_unsafe_pox20": network(
         "polygon_amoy_unsafe_pox20", AMOY, "ecld-pynithy-amoy-pox20-unsafe,ecld-nodenithy-amoy-pox20-unsafe",
         "ecld-pynithy-amoy-pox20-unsafe:sgx,ecld-nodenithy-amoy-pox20-unsafe:sgx"),
-    "bloxberg_testnet_pox20": network("bloxberg_testnet_pox20", BLOXBERG,
-                                      "etny-pynithy-testnet-pox20,etny-nodenithy-testnet-pox20",
+    "bloxberg_testnet_pox20": network("bloxberg_testnet_pox20", BLOXBERG_DEPLOYED, "etny-pynithy-testnet-pox20",
                                       "etny-pynithy-testnet-pox20,etny-nodenithy-testnet-pox20"),
     "bloxberg_testnet_unsafe_pox20": network(
         "bloxberg_testnet_unsafe_pox20", BLOXBERG,
         "etny-pynithy-testnet-pox20-unsafe,etny-nodenithy-testnet-pox20-unsafe",
         "etny-pynithy-testnet-pox20-unsafe:sgx,etny-nodenithy-testnet-pox20-unsafe:sgx"),
-    "litvm_liteforge_pox20": network("litvm_liteforge_pox20", LITVM, "ecld-pynithy-litvm-testnet-pox20",
+    "litvm_liteforge_pox20": network("litvm_liteforge_pox20", dict(LITVM, **PROBE), "ecld-pynithy-litvm-testnet-pox20",
                                      "ecld-pynithy-litvm-testnet-pox20,ecld-nodenithy-litvm-testnet-pox20"),
     "litvm_liteforge_unsafe_pox20": network(
         "litvm_liteforge_unsafe_pox20", LITVM, "ecld-pynithy-litvm-testnet-pox20-unsafe",
@@ -55,12 +71,21 @@ NETWORKS = {
 }
 ALL = [name.upper() for name in NETWORKS]
 CAS = ["POLYGON_AMOY_POX20", "BLOXBERG_TESTNET_POX20", "LITVM_LITEFORGE_POX20"]
+
+
+def addresses(key):
+    """{network: address} of the address key `key` the table holds:
+    bloxberg_testnet_pox20's deployed one, every other network's empty."""
+    names = CAS if key == "CAS_SESSION_REGISTRY_ADDRESS" else ALL
+    return {name: DEPLOYED[key] if name == "BLOXBERG_TESTNET_POX20" else "" for name in names}
+
+
 # The address tables config loads (config.table_addresses): every key the
-# table holds, empty.
-ADDRESS_TABLES = {"esr_contract_addresses": {name: "" for name in ALL},
-                  "cas_session_registry_addresses": {name: "" for name in CAS},
-                  "validator_registry_addresses": {name: "" for name in ALL},
-                  "ipfs_endpoints_addresses": {name: "" for name in ALL}}
+# table holds.
+ADDRESS_TABLES = {"esr_contract_addresses": addresses("ESR_CONTRACT_ADDRESS"),
+                  "cas_session_registry_addresses": addresses("CAS_SESSION_REGISTRY_ADDRESS"),
+                  "validator_registry_addresses": addresses("VALIDATOR_REGISTRY_ADDRESS"),
+                  "ipfs_endpoints_addresses": addresses("IPFS_ENDPOINTS_ADDRESS")}
 # The settings of no network with nothing set.
 SETTINGS = {"IPFS_SWARM": "\n/dns4/ipfs.ethernity.cloud/tcp/4001/p2p/QmRBc1eBt4hpJQUqHqn6eA8ixQPD3LFcUDsn6coKBQtia5\n",
             "IPFS_CONNECT_URL": "/ip4/127.0.0.1/tcp/5001/http", "IPFS_TIMEOUT": 600,

@@ -334,16 +334,22 @@ def join_unsafe_twins(networks: list) -> list:
     """One configuration per protocol contract. An -unsafe network selected
     together with the network it is named after joins that network: one agent
     handle on their shared contract, running both networks' trustedzones and
-    integration tests. Selected alone, it runs under its own name. A twin
-    whose chain or protocol contract is not its network's raises
-    EnvironmentError."""
+    integration tests. Selected alone, it runs under its own name; so does a
+    twin that names no protocol contract beside a network that names one,
+    whose handle then sends nothing. A twin whose chain or protocol contract
+    is otherwise not its network's raises EnvironmentError."""
     by_name = {n.name: n for n in networks}
+
+    def joins(network, twin):
+        """Whether `twin`, of the selected configurations, joins `network`."""
+        return (network is not None and twin is not None
+                and not (twin.contract_address == '' != network.contract_address))
     joined = []
     for n in networks:
-        if is_unsafe_network(n.name) and network_of_twin(n.name) in by_name:
+        if is_unsafe_network(n.name) and joins(by_name.get(network_of_twin(n.name)), n):
             continue
         twin = by_name.get(unsafe_twin(n.name))
-        if twin is not None:
+        if joins(n, twin):
             mismatch = twin_mismatch(n, twin)
             if mismatch is not None:
                 field, what = mismatch
