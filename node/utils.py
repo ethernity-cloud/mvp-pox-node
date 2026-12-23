@@ -2496,6 +2496,14 @@ def compose_up_of(version_text, help_text):
     version = version_text.strip()[:COMPOSE_VERSION_MAX] if version_text and version_text.strip() else None
     return ComposeUp(version, options_given, pulls_never)
 
+
+def compose_v1(version):
+    """Whether docker-compose's version text `version` (ComposeUp.version,
+    None where it was not read) is Compose v1's: its first number 1
+    (`1.25.5`); Compose v2 states 2 or above, with a leading `v` or none
+    (`v2.24.5`, `5.6.1`)."""
+    return str(version or '').strip().lstrip('vV').split('.', 1)[0] == '1'
+
 def pinned_within(storage, cid, deadline, now=time.monotonic, made=None):
     """Whether `cid` is pinned in `storage`'s Kubo, pinning it from the network
     when it is not, until `deadline` (a `now()` value) at the latest. Returns

@@ -6,7 +6,8 @@ ECImageRegistryV4 default release that lists the size and the image the
 registry holds under the size's name, tries the listed sizes largest first
 and keeps the first admitted record, and writes only the node's three
 inputs to the integration bucket's .env; etny-node.py runs it on a network
-whose pricing names a PoxMatching and that names a ValidatorRegistry, in
+that names a ValidatorRegistry and the probe's name, beside a trustedzone
+record, whatever its pricing, in
 the task slot after the integration tests, never while an order holds the
 slot or a claim can be approved, waits while docker holds no registry image,
 keeps the admitted record, backs off on the same claim after a run that
@@ -14,7 +15,8 @@ admits none, and leaves tests_settled to the tests. A run takes the
 integration test's road: its compose fetched within the compose's bound and
 held to the form, its tree within ORDER_TREE_MAX_BYTES, both within
 ORDER_FETCH_SECONDS, the bucket prepared by the agent's own steps with the
-probe's .env, the compose the agent writes started within
+probe's .env, the compose the agent writes, with EDMM off and the memory
+limit of the size, started within
 ORDER_START_SECONDS, both objects read within 4,096 and 1,024 bytes before
 the bucket is removed; a compose outside the form, a tree past its bound
 and a start that fails end it, each logged, the environment and the bucket
@@ -373,6 +375,8 @@ def test_a_run_that_gives_a_record_runs_on_the_integration_tests_road(agent, mon
     assert (agent.CAPABILITY_OBJECT_MAX_BYTES, agent.CAPABILITY_TIME_OBJECT_MAX_BYTES) == (4096, 1024)
     written = (folder / "docker-compose.yml").read_text()
     assert "localhost:5000/etny-trustedzone" in written and "restart: on-failure:20" in written
+    assert '"SCONE_EDMM_MODE=disable"' in written and "memory: 4G" in written
+    assert node._EtnyPoXNode__compose_limited is True
     assert "Probe 2 GiB (ecld-probe-amoy-2g): image QmProbe2, compose QmCompose" in caplog.text
 
 
@@ -483,3 +487,45 @@ def test_the_bundled_registry_abi_holds_the_v4_release_reads():
     selectors = spec_json("abi-selectors.json")["entries"]
     listed = {e["signature"] for e in selectors if e["abi"] == "IECImageRegistryV4.json"}
     assert {"probeMrenclave(uint256,uint8)", "defaultReleaseCount()"} <= listed
+
+
+def test_the_record_made_from_a_probes_run_carries_its_tag_into_the_nodes_record(agent, monkeypatch, tmp_path):
+    """spec/record-request.json's attested record: its probe wrote
+    probe.2.etny with the tag pbtag as its fourth line and probe.time.2.etny;
+    the run reads both from the bucket, the agent admits the bench record
+    and stores it, and the node's record made from the stored bench record
+    beside its trustedzone record (node_record.record_bytes) is the
+    vector's, pbtag directly after pbsig."""
+    import time
+
+    import node_record
+    from test_node_record import ATTESTED, CAPABILITY, NETWORK, NODE as RECORD_NODE, VECTORS, admitted, \
+        attested_bytes, keys_of, objects
+    _, _, probe_etny, probe_time = objects()
+    node, events = run_node(agent, monkeypatch, tmp_path, objects={"probe.2.etny": probe_etny.encode(),
+                                                                    "probe.time.2.etny": probe_time.encode()})
+    node._EtnyPoXNode__address = RECORD_NODE
+    node._EtnyPoXNode__network_config = SimpleNamespace(probe_image=PATTERN, epc_mib=0, name="polygon_amoy",
+                                                        chain_id=NETWORK["chainId"], contract_address=NETWORK["pox"])
+    trustedzone, _ = admitted()
+    trustedzone_key = CAPABILITY["trustedzoneKey"]["publicKeyPem"]
+    node._EtnyPoXNode__image_registry = SimpleNamespace(caller=lambda: SimpleNamespace(
+        getLatestTrustedZoneImageCertPublicKey=lambda name, version: ["QmTrustedzone", trustedzone_key, "QmC"]))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__validator_registry_address", lambda self: NETWORK["registry"])
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__is_seated",
+                        lambda self, address: address.lower() == VECTORS["validator"])
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__advertised_record",
+                        lambda self: ("ecld-nodenithy-amoy", trustedzone))
+    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe", lambda self, size: probe_run.ProbeImage(
+        2, 0, LISTED, "ecld-probe-amoy-2g", "QmProbe2", BENCH["probeKey"]["publicKeyPem"], "QmCompose")
+        if size == 2 else None)
+    now = int(keys_of(ATTESTED["metadata3"])["pbt1"]) + 60
+    monkeypatch.setattr(agent, "time", SimpleNamespace(time=lambda: now, monotonic=time.monotonic, sleep=time.sleep))
+    node._EtnyPoXNode__run_probe_if_due()
+    bench = node._EtnyPoXNode__bench_store.record(now)
+    assert bench is not None and node._EtnyPoXNode__bench_store.entry["image_hash"] == "QmProbe2"
+    assert node_record.tag_of(bench["probe_etny"]) == ATTESTED["bench"]["pbtag"]
+    data = attested_bytes(trustedzone, bench)
+    assert data == bytes.fromhex(ATTESTED["bytes"][2:])
+    assert ";pbsig=" + ATTESTED["bench"]["pbsig"] + ";pbtag=" + ATTESTED["bench"]["pbtag"] + ";" in data.decode()

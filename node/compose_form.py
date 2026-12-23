@@ -4,7 +4,8 @@ compose_values is the one function over a compose's bytes: it reads them
 with the agent's own reader (no YAML library), holds what it read to the
 form, and answers the values the agent takes from the compose, or the rule
 that refuses it. compose_file_text writes an order's docker-compose.yml from
-those values. The cases of
+those values, and the memory probe's with EDMM off and the memory limit of
+its size, which no compose of the form holds. The cases of
 node/tests/compose_form_cases.json give the answer of compose_values: for
 each rule cases it is the first rule to refuse; for each of the 14 rules
 that refuse at a line, pairs of a case refused at a line and a case the
@@ -511,9 +512,21 @@ LAS_ENTRYPOINT = '/las_entrypoint.sh'
 LAS_COMMAND = '/usr/local/bin/las -a 0.0.0.0'
 # The restart policy of every service.
 RESTART_POLICY = 'on-failure:20'
+# The memory probe's own file (compose_file_text with a probe's size): the
+# environment entry of its enclave, etny-trustedzone, that starts the
+# enclave with EDMM off, and the GiB its memory limit holds above the size,
+# the probe's heap (the size and one GiB) and one GiB for the runtime.
+EDMM_OFF = ('SCONE_EDMM_MODE', 'disable')
+PROBE_MEMORY_ABOVE_SIZE_GIB = 2
 
 
-def compose_file_text(values, queues, cas_address=None):
+def probe_memory_limit(size):
+    """The memory limit of the probe of `size` GiB as the file writes it:
+    the size and PROBE_MEMORY_ABOVE_SIZE_GIB, in GiB (`<n>G`)."""
+    return f"{int(size) + PROBE_MEMORY_ABOVE_SIZE_GIB}G"
+
+
+def compose_file_text(values, queues, cas_address=None, probe_size=None):
     """The text of an order's docker-compose.yml from `values`
     (ComposeValues): the services of `values` in the order of SERVICES, each
     with its container name, its image (IMAGE_REFERENCES), privileged, the
@@ -524,14 +537,21 @@ def compose_file_text(values, queues, cas_address=None):
     with its empty entrypoint, its command and its environment entries where
     `values` holds them, SCONE_QUEUES at `queues` and SCONE_CAS_ADDR at
     `cas_address` where one is given, and depends_on las where `values`
-    holds it; the external network ethernity. The file holds no `$`. Raises
-    ValueError where `queues` is no number of SCONE_QUEUES's pattern or
-    `cas_address` none of CAS_ADDRESS's."""
+    holds it; the external network ethernity. The file of the memory probe
+    of `probe_size` GiB (None: an order's or an integration test's file,
+    which holds neither) gives etny-trustedzone alone EDMM_OFF after its
+    environment entries and the memory limit probe_memory_limit(probe_size)
+    under deploy.resources.limits.memory, the file's version 3.2 holding no
+    mem_limit. The file holds no `$`. Raises ValueError where `queues` is no
+    number of SCONE_QUEUES's pattern, `cas_address` none of CAS_ADDRESS's or
+    `probe_size` no whole number of at least 1."""
     queues = str(queues)
     if '$' in queues or ENVIRONMENT_VALUES['SCONE_QUEUES'].fullmatch(queues) is None:
         raise ValueError(f"{queues!r} is no SCONE_QUEUES count")
     if cas_address is not None and (len(cas_address) > 253 or CAS_ADDRESS.fullmatch(cas_address) is None):
         raise ValueError(f"{cas_address[:80]!r} is no CAS address of the form")
+    if probe_size is not None and (isinstance(probe_size, bool) or not isinstance(probe_size, int) or probe_size < 1):
+        raise ValueError(f"{probe_size!r} is no probe size in GiB")
     lines = ["version: '3.2'", "services:"]
     for name, service in values.services.items():
         lines += [f"  {name}:", f"    container_name: {name}", f"    image: {IMAGE_REFERENCES[name]}",
@@ -543,9 +563,12 @@ def compose_file_text(values, queues, cas_address=None):
                 lines.append('    entrypoint: ""')
             if service.command is not None:
                 lines.append('    command: [ ' + ', '.join(f'"{word}"' for word in service.command) + ' ]')
-            if service.environment:
+            environment = list(service.environment)
+            if probe_size is not None and name == TRUSTEDZONE:
+                environment.append(EDMM_OFF)
+            if environment:
                 lines.append("    environment:")
-                for env_name, value in service.environment:
+                for env_name, value in environment:
                     if env_name == 'SCONE_QUEUES':
                         value = queues
                     elif env_name == 'SCONE_CAS_ADDR' and cas_address is not None:
@@ -562,5 +585,8 @@ def compose_file_text(values, queues, cas_address=None):
                       + ' ]'] + [f"      {key}: {value}" for key, value in LAS_HEALTHCHECK.items()]
         if service.depends_on:
             lines += ["    depends_on:", f"      - {LAS}"]
+        if probe_size is not None and name == TRUSTEDZONE:
+            lines += ["    deploy:", "      resources:", "        limits:",
+                      f"          memory: {probe_memory_limit(probe_size)}"]
     lines += ["networks:", "  ethernity:", "    external: true"]
     return "\n".join(lines) + "\n"

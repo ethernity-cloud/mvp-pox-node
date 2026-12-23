@@ -24,7 +24,7 @@ from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
 from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, pinned_within, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
-from utils import ComposeUp, compose_up_of, compose_api_version, remove_stagings_beside, file_gives_cid
+from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, remove_stagings_beside, file_gives_cid
 from utils import container_look, trustedzone_refused, CollectionHold
 import scone_image
 import compose_form
@@ -552,6 +552,9 @@ class EtnyPoXNode:
     # The node's standing on the network's PoX (standing.Standing), None on
     # a replication-only handle (__bind_standing).
     __standing = None
+    # Whether the compose file the agent wrote last (__write_order_compose)
+    # is a memory probe's, which holds a memory limit.
+    __compose_limited = False
     # The node's placement on the network's PoX (placement.Placement), None
     # on a replication-only handle (__bind_placement).
     __placement = None
@@ -2966,8 +2969,15 @@ class EtnyPoXNode:
         The file names no project (compose_form.compose_file_text writes no
         top-level `name`), and docker-compose labels each
         container of the project with its name (COMPOSE_PROJECT_LABEL,
-        measured on docker-compose v5.6.1)."""
-        return ['docker-compose', '-p', ENCLAVE_COMPOSE_PROJECT, '-f', self.order_docker_compose_file, *args]
+        measured on docker-compose v5.6.1). Where the file is a memory
+        probe's (__compose_limited) and the node's docker-compose is Compose
+        v1 (utils.compose_v1 of _compose_up's version), `--compatibility`
+        comes first, under which Compose v1 takes the file's
+        deploy.resources.limits.memory as the container's memory limit;
+        Compose v2 takes it as the file states it."""
+        compatibility = ['--compatibility'] if self.__compose_limited and compose_v1(_compose_up.version) else []
+        return ['docker-compose', *compatibility, '-p', ENCLAVE_COMPOSE_PROJECT, '-f', self.order_docker_compose_file,
+                *args]
 
     def __enclave_environment_down(self):
         """Removes the enclave containers __start_enclave_environment brought
@@ -4010,10 +4020,11 @@ class EtnyPoXNode:
         return any(name == 'SCONE_CAS_ADDR' for service in compose.services.values()
                    for name, _ in service.environment)
 
-    def __write_order_compose(self, order_id, compose, deadline=None, resolve=None):
+    def __write_order_compose(self, order_id, compose, deadline=None, resolve=None, probe_size=None):
         """Writes orders/<order id>/docker-compose.yml under the base path
         (self.order_docker_compose_file) for order `order_id` (or the
-        integration test) from `compose` (compose_form.ComposeValues;
+        integration test, or the memory probe of `probe_size` GiB, whose file
+        holds EDMM off and the memory limit of the size, __compose_limited) from `compose` (compose_form.ComposeValues;
         compose_form.compose_file_text): SCONE_QUEUES at this node's count (utils.scone_queues), and
         SCONE_CAS_ADDR, where an enclave's environment names one, at the CAS
         resolved from the chain (`resolve()`, __resolve_cas_for_task by
@@ -4036,8 +4047,9 @@ class EtnyPoXNode:
             else:
                 self.logger.warning(f"The CAS resolved from chain (validator {resolved['address']}) is no address of "
                                     f"the form; the compose's address stands")
-        text = compose_form.compose_file_text(compose, scone_queues(self.__number_of_cpus), cas_address)
+        text = compose_form.compose_file_text(compose, scone_queues(self.__number_of_cpus), cas_address, probe_size)
         self.order_docker_compose_file = self.order_path(order_id, 'docker-compose.yml')
+        self.__compose_limited = probe_size is not None
         os.makedirs(os.path.dirname(self.order_docker_compose_file), exist_ok=True)
         with open(self.order_docker_compose_file, 'w', newline='\n') as fh:
             fh.write(text)
@@ -4555,13 +4567,15 @@ class EtnyPoXNode:
         node's wallet."""
         return integration_env(self.__network_config, self.__address)
 
-    def build_prerequisites_integration_test(self, bucket_name, order_id, compose, deadline, env_content=None):
+    def build_prerequisites_integration_test(self, bucket_name, order_id, compose, deadline, env_content=None,
+                                             probe_size=None):
         """Prepares the integration test's bucket `bucket_name` (its .env:
         the integration test's, get_env_for_integration_test, or
         `env_content` where given, a memory probe's, probe_run.probe_env)
         as an order's is prepared and writes its docker-compose.yml from
         `compose` (compose_form.ComposeValues;
-        __write_order_compose). Returns None where every call of the object
+        __write_order_compose), the memory probe's of `probe_size` GiB where
+        one is given. Returns None where every call of the object
         store answered Ok, in this order: the clean-up of the bucket
         (delete_bucket, read back), its creation (create_bucket: a bucket
         this call made) and the upload of .env; otherwise the text of the
@@ -4586,7 +4600,7 @@ class EtnyPoXNode:
                 failed = self.__object_store_step(order_id, step, bucket_name, kind, call)
                 if failed is not None:
                     return failed
-            self.__write_order_compose(order_id, compose, deadline)
+            self.__write_order_compose(order_id, compose, deadline, probe_size=probe_size)
             failed = self.__object_store_step(order_id, "the upload of .env", bucket_name, STEP_UPLOAD,
                                               lambda: store.upload_file(bucket_name, ".env",
                                                                         f'{self.order_folder}/.env'))
@@ -5094,7 +5108,9 @@ class EtnyPoXNode:
         (__order_start_deadline) bound the start: the object store brought
         up, the containers of an earlier environment removed and read back
         (remove_enclave_environment), the bucket prepared and the compose
-        written from the form's values by build_prerequisites_integration_test
+        written from the form's values, with EDMM off and the memory limit of
+        the probe's size (compose_form.compose_file_text), by
+        build_prerequisites_integration_test
         with the probe's .env (probe_run.probe_env: this wallet, the task
         filesystem's free bytes and the EPC claim `claim`), and the
         environment started (__start_enclave_environment). The wait for
@@ -5159,7 +5175,7 @@ class EtnyPoXNode:
                 unprepared = f"the containers of an earlier environment were not removed ({standing})"
             else:
                 unprepared = self.build_prerequisites_integration_test(INTEGRATION_BUCKET, order_id, compose,
-                                                                       start_deadline, env)
+                                                                       start_deadline, env, probe_size=size)
         except DeadlinePassed as passed:
             unprepared = str(passed)
         if unprepared is not None:

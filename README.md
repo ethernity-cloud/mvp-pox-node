@@ -601,7 +601,12 @@ the agent ticks the node's standing there as below.
   within `ORDER_TREE_MAX_BYTES`, both within 3,600 s; the integration bucket
   prepared with the probe's `.env` (`ETNY_NODE_ADDRESS`,
   `ETNY_STORAGE_FREE_BYTES`, `ETNY_EPC_MIB`), the compose the agent writes
-  from the form's values started within 900 s and removed by the project's
+  from the form's values, which gives `etny-trustedzone` alone
+  `SCONE_EDMM_MODE=disable` and the memory limit of the size and 2 GiB
+  (`deploy.resources.limits.memory`; Compose v1 runs that file with
+  `--compatibility`, Compose v2 as it stands; the published compose of a
+  probe holds neither, an order's and a test's file neither),
+  started within 900 s and removed by the project's
   label; `probe.<g>.etny` and `probe.time.<g>.etny` read within 4,096 and
   1,024 bytes. A run that admits no bench record is tried again after the
   integration test's backoff; its end changes no integration test's pass.
