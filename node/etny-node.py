@@ -3147,7 +3147,8 @@ class EtnyPoXNode:
         (order_run.Run's `rows`, order_rows.Files): the node's own Kubo's
         stated size and bytes of a file (Storage.stated_size,
         Storage.own_file), the bucket `bucket_name`'s objects
-        (SwiftStreamService.object_size, upload_file, delete_file), the
+        (SwiftStreamService.object_size, object_names, upload_file,
+        delete_file), the
         order's folder, messageMaxBytes and fileMaxBytes of the parameter
         set in force at `approved_at` (__message_max_bytes,
         __file_max_bytes), a daemon thread for each fetch; the pin and
@@ -3162,6 +3163,7 @@ class EtnyPoXNode:
             stat=lambda cid: self.storage.stated_size(cid),
             fetch=lambda cid, path, max_bytes, stop: self.storage.own_file(cid, path, max_bytes, stop),
             has=lambda name: store.object_size(bucket_name, name),
+            names=lambda prefix, limit: store.object_names(bucket_name, prefix, limit),
             put=lambda name, path: store.upload_file(bucket_name, name, path),
             remove=lambda name: store.delete_file(bucket_name, name),
             folder=self.order_path(order_id), message_max=self.__message_max_bytes(approved_at),

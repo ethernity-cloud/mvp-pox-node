@@ -60,7 +60,7 @@ from eth_utils import keccak, to_checksum_address
 import sends
 from constants import RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd
-from utils import BLOCK_SIZE, canonical_cid, cid_raw, unixfs_file_cid
+from utils import BLOCK_SIZE, CID_TEXT_MAX_LENGTH, canonical_cid, cid_raw, unixfs_file_cid, write_beside
 
 # The codecs of a pointer's kinds (session-rows.json pointerKinds: 2 a CIDv1
 # of codec raw, 3 a CIDv1 of codec dag-pb, each of a sha2-256 digest).
@@ -161,6 +161,24 @@ STATE_OBJECT = 'state.{cid}.enc'
 # The pointer kind of a CIDv1's codec (session-rows.json pointerKinds); a
 # CIDv0 is kind 1.
 CODEC_KINDS = {codec: kind for kind, codec in POINTER_CODECS.items()}
+# The states a program asks for (agent-objects.json states): the names
+# state.want.<cid>, whose body is the CID, read within WANT_BOUND bytes
+# (the longest CID in canonical text, utils.CID_TEXT_MAX_LENGTH); at most
+# STATE_NAMES_MAX names an order, each state within fileMaxBytes and
+# SESSION_BYTES of an order's states together. The names taken and the
+# bytes staged stand in the file WANTS_FILE of the order's folder, read
+# within WANTS_FILE_MAX_BYTES (a chosen bound), each name by the first
+# WANT_KEY_HEX hex digits of its SHA-256; a want is staged, left (said
+# once, never asked again), unserved (nobody served its CID: asked again
+# at later looks) or asked (taken, its fetch not ended).
+WANT_PREFIX = 'state.want.'
+WANT_BOUND = CID_TEXT_MAX_LENGTH
+STATE_NAMES_MAX = 1024
+WANTS_FILE = 'states.json'
+WANTS_FILE_MAX_BYTES = 65536
+WANT_KEY_HEX = 32
+WANT_STAGED, WANT_LEFT, WANT_UNSERVED, WANT_ASKED = 'staged', 'left', 'unserved', 'asked'
+STATES_FOLDER = 'states'
 
 
 def pointer_cid(kind, digest):
@@ -673,6 +691,253 @@ class Files:
                         f"input rows {', '.join(str(p) for p in file.positions)}")
 
 
+def want_key(name):
+    """The key of the want `name` in WANTS_FILE: the first WANT_KEY_HEX hex
+    digits of the SHA-256 of its UTF-8 bytes."""
+    return hashlib.sha256(name.encode('utf-8', 'surrogatepass')).hexdigest()[:WANT_KEY_HEX]
+
+
+def wants_of(data):
+    """({key: state}, bytes) of the wants file `data` (bytes); None where it
+    does not read as one: JSON of an object of 'wants', at most
+    STATE_NAMES_MAX keys of WANT_KEY_HEX lower-case hex digits each with a
+    state, and 'bytes', a count."""
+    try:
+        value = json.loads(bytes(data))
+    except ValueError:
+        return None
+    if not isinstance(value, dict) or set(value) != {'wants', 'bytes'} or not isinstance(value['wants'], dict):
+        return None
+    wants, staged = value['wants'], value['bytes']
+    if (len(wants) > STATE_NAMES_MAX or type(staged) is not int or staged < 0
+            or not all(re.fullmatch(r'[0-9a-f]{%d}' % WANT_KEY_HEX, k) and v in (WANT_STAGED, WANT_LEFT,
+                                                                                  WANT_UNSERVED, WANT_ASKED)
+                       for k, v in wants.items())):
+        return None
+    return wants, staged
+
+
+class Wants:
+    """The states the order's program asks for (agent-objects.json states).
+    At each look into the bucket the names state.want.<cid> are listed in
+    ascending order; a name not taken yet is taken once its body is read,
+    and counts toward STATE_NAMES_MAX then, whatever follows; past that
+    count a want is left. A want is served where its body is a canonical CID
+    of a pointer kind and its name's <cid> is that CID's text: where
+    state.<cid>.enc stands in the bucket, whoever wrote it, it is not
+    fetched; else it is fetched on a thread of its own, one want after the
+    other in the names' order, only while no file of the order's messages is
+    asked for and not in hand (`blocked` at the tick): its root's stated
+    size read through the node's own IPFS node (nobody serving it: left
+    unserved, asked again at the later looks), held to fileMaxBytes and to
+    SESSION_BYTES of the order's states together, its bytes held to the CID
+    by the pointer rule and written as state.<cid>.enc. A fetch that runs is
+    ended when a message's file is asked for, and begun again after it.
+    Nothing of the order waits for a state, and no want or state object is
+    removed. `node` is the agent's side (Service), with names(prefix,
+    limit), the bucket's names that begin with `prefix`."""
+
+    def __init__(self, run, node):
+        self.run = run
+        self.node = node
+        self.path = os.path.join(node.folder, WANTS_FILE)
+        self.wants, self.bytes = self._read()
+        self.kept = self._text()
+        self.queue = []
+        self.outcomes = []
+        self.running = None
+        self.running_name = None
+        self.past = False
+        self.answers = {}
+        self.lock = threading.Lock()
+
+    def _read(self):
+        try:
+            with open(self.path, 'rb') as f:
+                data = f.read(WANTS_FILE_MAX_BYTES + 1)
+        except FileNotFoundError:
+            return {}, 0
+        except OSError as e:
+            data, why = None, str(e)
+        else:
+            why = f"it holds more than {WANTS_FILE_MAX_BYTES} bytes" if len(data) > WANTS_FILE_MAX_BYTES else None
+        read = None if data is None or why is not None else wants_of(data)
+        if read is None:
+            self.run.logger.warning(f"Order {self.run.order_id}: its {WANTS_FILE} does not read ({why or 'its form'}); "
+                                    f"it counts no want")
+            return {}, 0
+        return dict(read[0]), int(read[1])
+
+    def _text(self):
+        return json.dumps({'wants': self.wants, 'bytes': self.bytes}, sort_keys=True)
+
+    def tick(self, blocked):
+        """The outcomes of the fetches that ended; the wants of the bucket
+        taken in ascending order; the thread of the fetches started where
+        wants wait and nothing blocks them, its fetch ended where `blocked`;
+        the file written where it changed."""
+        run = self.run
+        with self.lock:
+            outcomes, self.outcomes = self.outcomes, []
+        for name, cid, outcome in outcomes:
+            self._ended(name, cid, outcome)
+        if blocked:
+            if self.running is not None:
+                self.running.set()
+        else:
+            try:
+                names = self.node.names(WANT_PREFIX, STATE_NAMES_MAX + len(self.wants) + 1)
+            except Exception as e:
+                run._say('wants', f"Order {run.order_id}: the states it asks for were not listed ({e}); next tick")
+                names = []
+            else:
+                run.said.pop('wants', None)
+            for name in sorted(names):
+                self._look(name)
+            with self.lock:
+                start = self.running is None and bool(self.queue)
+                if start:
+                    self.running = threading.Event()
+            if start:
+                stop = self.running
+                self.node.spawn(lambda: self._fetches(stop), f"states-{run.order_id}")
+        text = self._text()
+        if text != self.kept:
+            try:
+                os.makedirs(os.path.dirname(self.path), exist_ok=True)
+                write_beside(self.path, text)
+            except OSError as e:
+                run._say('wants file', f"Order {run.order_id}: its {WANTS_FILE} was not written ({e}); next tick")
+                return
+            self.kept = text
+            run.said.pop('wants file', None)
+
+    def stop(self):
+        """The run ended: the fetch that runs is ended."""
+        with self.lock:
+            self.queue = []
+            if self.running is not None:
+                self.running.set()
+
+    def _look(self, name):
+        """The want `name` at a look: taken where it is new (its body read,
+        its tests made), queued where it is asked or unserved."""
+        run = self.run
+        key = want_key(name)
+        state = self.wants.get(key)
+        if state in (WANT_STAGED, WANT_LEFT):
+            return
+        with self.lock:
+            queued = any(n == name for n, _ in self.queue)
+        if state is None:
+            if len(self.wants) >= STATE_NAMES_MAX:
+                if not self.past:
+                    self.past = True
+                    run.logger.warning(f"Order {run.order_id}: the states it asks for past its "
+                                       f"{STATE_NAMES_MAX:,}th name are left: past {STATE_NAMES_MAX:,} names")
+                self.answers[name] = f"left: past {STATE_NAMES_MAX:,} names"
+                return
+            try:
+                found, body = run.store(name, WANT_BOUND)
+            except Exception as e:
+                run._say('wants', f"Order {run.order_id}: the state it asks for by {name[:80]} was not read ({e})")
+                return
+            if not found:
+                return
+            cid = bytes(body).decode('ascii', 'replace')
+            self.wants[key] = WANT_ASKED
+            if cid_pointer(cid) is None:
+                return self._left(name, cid, "no canonical CID")
+            if name != WANT_PREFIX + cid:
+                return self._left(name, cid, "its name is not its CID")
+            try:
+                size = self.node.has(STATE_OBJECT.format(cid=cid))
+            except Exception:
+                size = None
+            if size is not None:
+                self.wants[key] = WANT_STAGED
+                self.answers[name] = "staged"
+                run.logger.info(f"Order {run.order_id}: the state {cid} it asks for stands in the bucket")
+                return
+        elif queued or (self.running is not None and self.running_name == name):
+            return
+        with self.lock:
+            if not queued:
+                self.queue.append((name, name[len(WANT_PREFIX):]))
+
+    def _fetches(self, stop):
+        """The fetches of the wants queued, one after the other, until none
+        is left or `stop` is set; each outcome left for the tick."""
+        while not stop.is_set():
+            with self.lock:
+                if not self.queue:
+                    break
+                name, cid = self.queue.pop(0)
+                self.running_name = name
+            outcome = self._fetch(cid, stop)
+            with self.lock:
+                if outcome == 'stopped':
+                    self.queue.insert(0, (name, cid))
+                else:
+                    self.outcomes.append((name, cid, outcome))
+        with self.lock:
+            self.running = None
+            self.running_name = None
+
+    def _fetch(self, cid, stop):
+        """One fetch of the state `cid`: 'stopped', ('unserved', why), ('left',
+        why) or ('staged', bytes)."""
+        path = os.path.join(self.node.folder, STATES_FOLDER, f"{cid}.part")
+        try:
+            if self.node.has(STATE_OBJECT.format(cid=cid)) is not None:
+                return 'staged', 0
+            try:
+                stated = int(self.node.stat(cid))
+            except Exception as e:
+                return 'unserved', f"nobody serves it ({e})"
+            if stated > int(self.node.file_max):
+                return 'left', "above fileMaxBytes"
+            with self.lock:
+                if self.bytes + stated > SESSION_BYTES:
+                    return 'left', f"past {SESSION_BYTES:,} bytes"
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            count = self.node.fetch(cid, path, stated, stop.is_set)
+            if count is None or stop.is_set():
+                return 'stopped'
+            if unixfs_file_cid(path) != cid:
+                return 'left', "the bytes do not give the CID"
+            done, why = self.node.put(STATE_OBJECT.format(cid=cid), path)
+            if not done:
+                return 'unserved', f"the bucket did not take it ({why})"
+            with self.lock:
+                self.bytes += stated
+            return 'staged', stated
+        except Exception as e:
+            return 'unserved', str(e)
+        finally:
+            _remove_file(path)
+
+    def _ended(self, name, cid, outcome):
+        run = self.run
+        key = want_key(name)
+        if outcome[0] == 'staged':
+            self.wants[key] = WANT_STAGED
+            self.answers[name] = "staged"
+            run.logger.info(f"Order {run.order_id}: the state {cid} it asks for is staged ({outcome[1]} bytes)")
+        elif outcome[0] == 'unserved':
+            self.wants[key] = WANT_UNSERVED
+            self.answers[name] = "left: nobody serves it"
+            run._say(f"want {key}", f"Order {run.order_id}: the state {cid} it asks for is left: {outcome[1]}; it "
+                                    f"is asked for again at the next looks")
+        else:
+            self._left(name, cid, outcome[1])
+
+    def _left(self, name, cid, why):
+        self.wants[want_key(name)] = WANT_LEFT
+        self.answers[name] = f"left: {why}"
+        self.run.logger.warning(f"Order {self.run.order_id}: the state {cid[:80]} it asks for is left: {why}")
+
+
 class _Object:
     """An object of an output row the agent pins: its name in the bucket,
     its CID, the file it is read into, the bytes it was read at (None
@@ -748,6 +1013,7 @@ class Service:
         self.node = node
         self.inputs = InputRows(run.chain)
         self.files = Files(run, node, run.state['inputs'])
+        self.wants = Wants(run, node)
         self.session = None
         self.head = None
         self.frame_next = None
@@ -764,7 +1030,9 @@ class Service:
         (InputRows.read), whose files join the queue; the queue closed once
         sessionOf answers the session closed; the output rows' frames from
         the next position on, whose acks answer the order's inputs; the
-        queue's tick; the output rows landed, read, prepared and asked
+        queue's tick; the states asked for (Wants.tick, blocked while a
+        message's file is asked for and not in hand); the output rows
+        landed, read, prepared and asked
         (_rows); what the run's file keeps of the queue. A read that gives
         no answer is said once and made again at the next tick."""
         run = self.run
@@ -790,12 +1058,15 @@ class Service:
                 self.frame_next = int(self.session.outputs)
             self._read_frames()
         self.files.tick(now)
+        self.wants.tick(self.files.asked())
         self._rows(now)
         run.state['inputs'] = self.files.kept()
 
     def stop(self):
-        """The run ended: every fetch of the queue ended."""
+        """The run ended: every fetch of the queue and of the states asked
+        for ended."""
         self.files.close()
+        self.wants.stop()
 
     def holds_result(self, outputs):
         """Whether the result's send waits for the order's rows below

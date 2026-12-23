@@ -109,7 +109,7 @@ class Node:
         self.given = {}
         self.hold = False
         self.held = []
-        self.stats, self.fetches, self.puts, self.removes = [], [], [], []
+        self.stats, self.fetches, self.puts, self.removes, self.listings = [], [], [], [], []
 
     def file(self, data):
         """The bytes `data` served by Kubo; their CID."""
@@ -140,6 +140,10 @@ class Node:
             raise ConnectionError(f"the object store gave no answer for {name}")
         data = self.store.objects.get(name)
         return None if data is None else len(data)
+
+    def names(self, prefix, limit):
+        self.listings.append(prefix)
+        return sorted(name for name in self.store.objects if name.startswith(prefix))[:limit]
 
     def put(self, name, path):
         self.puts.append(name)

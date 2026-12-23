@@ -457,6 +457,30 @@ class SwiftStreamService:
             raise
 
     @one_call
+    def object_names(self, bucket_name: str, prefix: str, limit: int):
+        """The names of the objects of `bucket_name` that begin with
+        `prefix`, at most `limit`, in the store's order (ascending), from its
+        listing (list_objects, recursive); none where the store answers that
+        no bucket of the name exists. Any other S3 error restarts the store
+        and the listing is made again (restart_etny_swift_stream_and_reconnect),
+        and past the restarts' cap it is raised, as any other exception of
+        the client is."""
+        self._left("listing of a bucket")
+        names = []
+        try:
+            for entry in self.client.list_objects(bucket_name, prefix=prefix, recursive=True):
+                if len(names) >= limit:
+                    break
+                names.append(entry.object_name)
+        except S3Error as err:
+            if getattr(err, 'code', '') == 'NoSuchBucket':
+                return []
+            if self.restart_etny_swift_stream_and_reconnect():
+                return self.object_names(bucket_name, prefix, limit)
+            raise
+        return names
+
+    @one_call
     def is_object_in_bucket(self, bucket_name: str, object_name: str) -> (bool, str):
         try:
             self.client.stat_object(bucket_name, object_name)
