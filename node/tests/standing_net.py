@@ -1,9 +1,10 @@
 """A PoX 2.0 network on the chain stand-in (chain_stand_in.Chain) for the
 node's standing: the PoX, PoxMatching and the token, whose views answer the
 state the node's mined transactions (bond, addDPRequestV2, _cancelDPRequest,
-setOfferTip, the token's approve, announce, pause, beat) and the test's events (a draw of
-the bond, a drop, the validators' cancel, a ban, a new record, an order)
-leave at a block; with the wallet's real queue of sends (sends.Sends), the
+setOfferTip, unbond, withdrawBond, withdrawFor, the token's approve,
+announce, pause, beat) and the test's events (a draw of the bond, a drop,
+the validators' cancel, a ban, a new record, an order) leave at a block;
+with the wallet's real queue of sends (sends.Sends), the
 release's PoX reads (pox_client.PoxClient), the node's matching standing
 (matching_node.MatchingNode on a ChainAdapter) and a standing.Standing over
 standing.json in a folder. `lag` holds the RPC that many blocks behind."""
@@ -58,7 +59,8 @@ ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("
         "token": json.loads(Path(config.erc20_abi_filepath).read_text())}
 CLIENT = pox_client.PoxClient(W3, POX, NAMED, ABIS)
 SENT = [e for e in ABIS["pox"] if e.get("type") == "function"
-        and e["name"] in ("bond", "addDPRequestV2", "_cancelDPRequest", "setOfferTip")]
+        and e["name"] in ("bond", "addDPRequestV2", "_cancelDPRequest", "setOfferTip", "unbond", "withdrawBond",
+                          "withdrawFor")]
 POX_SENDS = W3.eth.contract(address=Web3.to_checksum_address(POX), abi=SENT)
 TOKEN_SENDS = W3.eth.contract(address=Web3.to_checksum_address(TOKEN), abi=ABIS["token"])
 MATCHING_CONTRACT = pox20.bind(W3, MATCHING, ABIS["matching"], decode_tuples=True)
@@ -89,16 +91,24 @@ class Net:
     test's ({block, kind, ...}), applied in the order of their blocks."""
 
     def __init__(self, folder, bond=0, ledger=0, tokens=10**21, allowance=0, sets=None, record=True,
-                 offers=(), post_bond=True, network=NETWORK_PRICE):
+                 offers=(), post_bond=True, network=NETWORK_PRICE, unbonding=0, withdrawable_at=0, payout=None,
+                 payout_ledger=0, unbond_seconds=0):
+        """`unbonding` and `withdrawable_at` the node's amount being unbonded
+        and its time, `payout` the address payoutAddressOf names (None: the
+        node) and `payout_ledger` its ledger balance, `unbond_seconds` the
+        end terms' unbonding delay."""
         self.folder = folder
         self.post_bond = post_bond
         self.network = network
+        self.unbond_seconds = unbond_seconds
         self.chain = TimedChain()
         W3.provider = self.chain
         self.chain.deploy(POX, "pox")
         self.chain.deploy(MATCHING, "matching")
         self.chain.contracts[TOKEN.lower()] = Contract(TOKEN, ABIS["token"])
-        self.start = dict(bond=bond, ledger=ledger, tokens=tokens, allowance=allowance, offers=dict(offers))
+        self.start = dict(bond=bond, ledger=ledger, tokens=tokens, allowance=allowance, offers=dict(offers),
+                          unbonding=unbonding, withdrawableAt=withdrawable_at, payout=payout or NODE,
+                          payout_ledger=payout_ledger)
         self.events = []
         self.sets = [params(effectAt=0, claims=False)] if sets is None else sets
         self.record = dict(word=WORD, expiresAt=START + 10**7, version=1, admitted=record, reason=0, digest=DIGEST)
@@ -132,7 +142,7 @@ class Net:
                                  lambda: self.tip_facts, LOG, self.clock, post_bond=self.post_bond,
                                  stated=lambda t: self.stated,
                                  busy=lambda: self.busy, settings=lambda: self.settings,
-                                 leave_file=standing.leave_path(self.folder))
+                                 request_folder=self.folder)
 
     def restart(self):
         """The process ended and started again: a new queue taking up its
@@ -200,11 +210,12 @@ class Net:
         return self.chain.time_of(block) // SLOT
 
     def state(self, block):
-        """The state at `block`: the node's bond, ledger balance, tokens,
-        allowance, offers, period, last heartbeat's slot, ban's end, record
-        and live orders."""
+        """The state at `block`: the node's bond, amount being unbonded and
+        its time, ledger balance, tokens, allowance, offers, period, last
+        heartbeat's slot, ban's end, record and live orders; the payout
+        address's ledger balance and what withdrawFor paid each address."""
         s = dict(self.start, offers={i: dict(o) for i, o in self.start["offers"].items()}, period=None, beat=None,
-                 banned=0, record=dict(self.record), live=0, next=100, orders=[])
+                 banned=0, record=dict(self.record), live=0, next=100, orders=[], paid={})
         happenings = [(t["block"], 0, t) for t in self.chain.mined if t["status"] == 1 and t["to"]]
         happenings += [(e["block"], 1, e) for e in self.events]
         for at, _, h in sorted(happenings, key=lambda x: (x[0], x[1])):
@@ -245,6 +256,22 @@ class Net:
             p = s["period"]
             if p is not None and p["to"] == 0 and p["offer"] == args[0]:
                 p.update(to=when, reason=matching.END_REMOVED)
+        elif name == "unbond":
+            # The time of the whole amount being unbonded is the block's time
+            # and the unbonding delay (Ethernity20Extension2.sol unbond).
+            s["bond"] -= args[0]
+            s["unbonding"] += args[0]
+            s["withdrawableAt"] = when + self.unbond_seconds
+        elif name == "withdrawBond":
+            s["ledger"] += s["unbonding"]
+            s["unbonding"] = s["withdrawableAt"] = 0
+        elif name == "withdrawFor":
+            payee = args[0].lower()
+            key = "ledger" if payee == NODE.lower() else "payout_ledger"
+            s["paid"][payee] = s["paid"].get(payee, 0) + s[key]
+            if payee == NODE.lower():
+                s["tokens"] += s[key]
+            s[key] = 0
         elif name == "announce":
             s["period"] = dict(offer=args[0], start=when, to=0, reason=0, mask=args[1],
                                ordinal=(s["period"]["ordinal"] + 1) if s["period"] else 0)
@@ -303,10 +330,13 @@ class Net:
             "node": NODE, "resources": s["offers"][a[0]]["resources"], "tipPerCuHourWei": s["offers"][a[0]]["tip"],
             "acceptsReservedOrders": False, "status": s["offers"][a[0]]["status"],
             "templates": s["offers"][a[0]]["templates"]}))
-        chain.answer(POX, "bondOf", at(lambda s, a, b: {"amount": s["bond"], "unbonding": 0, "withdrawableAt": 0}))
+        chain.answer(POX, "bondOf", at(lambda s, a, b: {"amount": s["bond"], "unbonding": s["unbonding"],
+                                                        "withdrawableAt": s["withdrawableAt"]}))
         chain.answer(POX, "endTerms", {"bondPerOffer": BOND_PER_OFFER, "noticeSeconds": 0, "judgingSeconds": 0,
-                                       "unbondSeconds": 0, "graceSeconds": 0})
-        chain.answer(POX, "balanceOfLedger", at(lambda s, a, b: s["ledger"]))
+                                       "unbondSeconds": self.unbond_seconds, "graceSeconds": 0})
+        chain.answer(POX, "balanceOfLedger", at(lambda s, a, b: s["ledger"] if a[0].lower() == NODE.lower()
+                                                else s["payout_ledger"] if a[0].lower() == s["payout"].lower() else 0))
+        chain.answer(POX, "payoutAddressOf", at(lambda s, a, b: s["payout"]))
         chain.answer(POX, "ordersOfNode", at(lambda s, a, b: {
             "liveOrders": s["live"], "found": bool(s["orders"]),
             "lastOrderId": s["orders"][-1]["id"] if s["orders"] else 0}))

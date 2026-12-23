@@ -1,11 +1,14 @@
 """The node's standing on a PoX 2.0 network: its bond, its record, its one
 offer and the offer's listing in PoxMatching (pox-smart-contract-litvm
 interfaces/IEthernityCloudV2.sol bond, bondOf, endTerms, addDPRequestV2,
-offerOf, _cancelDPRequest; PoxMatchingNodes.sol announce).
+offerOf, _cancelDPRequest, unbond, withdrawBond, withdrawFor,
+payoutAddressOf; PoxMatchingNodes.sol announce).
 
 decide is one function from what was read at one block (Reading) and what
 the node holds beside the chain (Held) to at most one step, in this order:
-while no parameter set is in force, the bond and the record alone; a ban,
+the operator's money command (--withdraw, --unbond: a request file the
+running agent answers once its sends are mined; command_step); while no
+parameter set is in force, the bond and the record alone; a ban,
 under which the AVAILABLE offer is cancelled and nothing else is sent; a
 leave (--leave, a request file the running agent answers), under which the
 AVAILABLE offer is cancelled, a BOOKED one after its order and paused
@@ -40,6 +43,8 @@ import os
 import threading
 import time
 from collections import namedtuple
+
+from web3 import Web3
 
 import matching
 import matching_node
@@ -83,21 +88,37 @@ OUTCOME_PAID = 1
 # How often the template bits of the node's trustedzones are read again,
 # in seconds, beside a new record version.
 TEMPLATES_READ_SECONDS = 3600
-# How often the --leave command reads its request file for the running
-# agent's answer, and for how long, in seconds.
-LEAVE_ANSWER_POLL_SECONDS = 1.0
-LEAVE_ANSWER_SECONDS = 180
+# The operator's commands, each carried by a request file
+# node/<network>/<command>.json (request_path) that the command writes and
+# the running agent answers: the leave of the network (--leave), the
+# withdrawal of the bond whose time has come and of the ledger balances
+# (--withdraw), the unbonding of the bond (--unbond).
+LEAVE = 'leave'
+WITHDRAW = 'withdraw'
+UNBOND = 'unbond'
+COMMANDS = (LEAVE, WITHDRAW, UNBOND)
+# The money commands, in the order a look takes their requests, one at a
+# time, and the kinds of their sends.
+MONEY_COMMANDS = (WITHDRAW, UNBOND)
+MONEY_SENDS = ('unbond', 'withdrawBond', 'withdrawFor')
+# How often a command reads its request file for the running agent's
+# answer, and for how long, in seconds: a leave is answered at the look
+# that takes it, a money command once its sends are mined.
+ANSWER_POLL_SECONDS = 1.0
+ANSWER_SECONDS = {LEAVE: 180, WITHDRAW: 900, UNBOND: 900}
 
 # What the node's state is at one block: the block's header
 # (pox_client.Header), the parameter set in force at its time (None for
 # none), recordOf, the standing offers it lists as (id, offerOf), bondOf,
 # endTerms, balanceOfLedger, the token's allowance of the PoX and balance
 # (None where the bond is held), nodeStanding, the node's current period
-# (matching.Period, None for none), ordersOfNode, and whether an order of
-# the node placed at or after its last top-up was paid (None where the bond
-# is held or no top-up stands).
+# (matching.Period, None for none), ordersOfNode, whether an order of the
+# node placed at or after its last top-up was paid (None where the bond is
+# held or no top-up stands), and, where a --withdraw request stands and
+# payoutAddressOf names another address than the node, that address and
+# its balanceOfLedger (None else).
 Reading = namedtuple('Reading', 'head params record offers bond terms ledger allowance tokens standing period orders '
-                                'paid')
+                                'paid payout payout_ledger', defaults=(None, None))
 # What the node holds beside the chain for a decision: the id of the offer
 # it holds (standing.json, None for none), the record and templates under
 # which a cancel of its offer for a reason of the validators holds it back
@@ -113,10 +134,18 @@ Reading = namedtuple('Reading', 'head params record offers bond terms ledger all
 # version whose renewal cancelled its offer (standing.json, None for none);
 # whether the node leaves the network (--leave); <NETWORK>_TIP_KEEP_PERCENT,
 # the slot of the node's last tip change (standing.json, None for none) and
-# the slot of the reading.
+# the slot of the reading; the money command whose request stands (Asked,
+# None for none).
 Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts due free stated renewing leaving '
-                          'keep tip_slot slot',
-                  defaults=(False, True, None, None, False, 10, None, None))
+                          'keep tip_slot slot command',
+                  defaults=(False, True, None, None, False, 10, None, None, None))
+# A money command's request as its file holds it: the command (WITHDRAW or
+# UNBOND), its send asked of the queue and not yet seen mined (None for
+# none), and its sends mined. A send is {key, send, to, payee, amount}: its
+# key in the queue, its kind, whom a withdrawFor pays ('node' or 'payout',
+# None for another kind) and that address, and the amount the reading it was
+# decided on showed; one mined carries its block too.
+Asked = namedtuple('Asked', 'command out sent')
 # What the tip of an offer is computed from (offer_tip): the operator's tip
 # in token weis per CU-hour (<NETWORK>_TIP_PER_CU_HOUR_WEI), the gas of the
 # node's placement (gas_profile.GasProfile), and the reader's quote() of the
@@ -143,7 +172,8 @@ def tip_moved(stated, computed, keep_percent):
     return abs(int(computed) - int(stated)) * 100 > int(keep_percent) * int(stated)
 # A step: its kind ('cancel', 'approve', 'bond', 'record', 'add', 'tip',
 # 'announce', 'pause', 'renew': the cancel of the offer a renewal's word
-# does not cover) and its arguments.
+# does not cover; of MONEY_SENDS; 'answer': a money command's answer, which
+# sends nothing) and its arguments.
 Step = namedtuple('Step', 'kind args')
 # A line a decision says: its topic and its text, said where the text is
 # not the topic's last, and again every `every` seconds where that is set.
@@ -192,6 +222,8 @@ def decide(r, held):
     """(Step or None, [Line]) of the Reading `r` and the Held `held`."""
     lines = []
     t = int(r.head.timestamp)
+    if held.command is not None:
+        return command_step(r, held), lines
     if r.params is not None and rules.banned(t, r.standing.bannedUntil):
         lines.append(Line('ban', f"The node is banned until {r.standing.bannedUntil}: its AVAILABLE offer is "
                                  f"cancelled and nothing else is sent until then"))
@@ -285,6 +317,38 @@ def leave_step(r, held, lines):
         if r.params is not None and others_place(r, offer) and period_open_on(r.period, offer_id):
             return Step('pause', (int(r.period.ordinal),))
     return None
+
+
+def command_step(r, held):
+    """The step of the money command held.command (Asked), decided on the
+    state alone, each send on the state the one before left. --withdraw:
+    withdrawBond where the amount being unbonded is above 0 and its time
+    (withdrawableAt) has come, then withdrawFor of the node's ledger balance
+    and of its payout address's (r.payout) where each is above 0, then the
+    answer: its sends mined and the amount still being unbonded with its
+    time. --unbond: where the bonded amount is 0 the answer (its unbond
+    mined, the amount being unbonded and its time); while no send of it is
+    mined, a refusal where no --leave was taken in this process or recordOf
+    lists an offer of the node; else unbond of the whole bonded amount."""
+    asked = held.command
+    answer = {'sent': list(asked.sent), 'unbonding': int(r.bond.unbonding),
+              'withdrawableAt': int(r.bond.withdrawableAt)}
+    if asked.command == WITHDRAW:
+        if int(r.bond.unbonding) > 0 and int(r.head.timestamp) >= int(r.bond.withdrawableAt):
+            return Step('withdrawBond', (int(r.bond.unbonding),))
+        if int(r.ledger) > 0:
+            return Step('withdrawFor', ('node', int(r.ledger)))
+        if r.payout is not None and int(r.payout_ledger) > 0:
+            return Step('withdrawFor', ('payout', int(r.payout_ledger)))
+        return Step('answer', (answer,))
+    if int(r.bond.amount) == 0:
+        return Step('answer', (answer,))
+    if not asked.sent:
+        if not held.leaving:
+            return Step('answer', ({'refused': 'leave'},))
+        if r.offers:
+            return Step('answer', ({'refused': 'offer', 'offers': [[int(i), int(o.status)] for i, o in r.offers]},))
+    return Step('unbond', (int(r.bond.amount),))
 
 
 def renewal_due(r, changed, renewing):
@@ -433,20 +497,21 @@ def add_step(r, held, lines):
 
 class StandingFile:
     """standing.json of the PoX `pox`: {pox, offer, adds, posts, cancels,
-    refused, block, renewing, settings, tips, tipSlot}: the id of the offer
-    the node holds (None for none), how many adds of the node were mined,
-    its bond posts mined ([time, amount], the time of the block the post was
-    decided at), the offers it cancelled itself, the (version, digest,
-    templates) a cancel of the validators holds back (None for none), the
-    newest block of a mined send of the standing, the record version whose
-    renewal cancelled the offer (None for none), [version, settings]: the
-    settings a record's word is made of as they stood when that version was
-    first read in force, how many tip changes of the node were mined and the
-    slot of the reading the last was decided at (None for none). An absent
+    refused, block, renewing, settings, tips, tipSlot, commands}: the id of
+    the offer the node holds (None for none), how many adds of the node were
+    mined, its bond posts mined ([time, amount], the time of the block the
+    post was decided at), the offers it cancelled itself, the (version,
+    digest, templates) a cancel of the validators holds back (None for
+    none), the newest block of a mined send of the standing, the record
+    version whose renewal cancelled the offer (None for none), [version,
+    settings]: the settings a record's word is made of as they stood when
+    that version was first read in force, how many tip changes of the node
+    were mined and the slot of the reading the last was decided at (None for
+    none), and how many sends of the money commands were mined. An absent
     file, one that does not read or one of another PoX is a file of none."""
 
     FIELDS = {'offer': None, 'adds': 0, 'posts': [], 'cancels': [], 'refused': None, 'block': 0, 'renewing': None,
-              'settings': None, 'tips': 0, 'tipSlot': None}
+              'settings': None, 'tips': 0, 'tipSlot': None, 'commands': 0}
 
     def __init__(self, path, pox):
         self.path = str(path)
@@ -490,12 +555,13 @@ class Standing:
     `post_bond` <NETWORK>_POST_BOND; for a renewal
     `stated(t)` the word the node states at time `t` (None for none),
     `busy()` whether a task runs (an order or a test) and `settings()` the
-    settings a record's word is made of; `leave_file` the network's
-    leave.json (leave_path). `clock` is time.monotonic in the agent."""
+    settings a record's word is made of; `request_folder` the network's
+    folder, where the operator's request files stand (request_path; None:
+    no request is taken). `clock` is time.monotonic in the agent."""
 
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
                  clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple,
-                 leave_file=None, keep_percent=10):
+                 request_folder=None, keep_percent=10):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -511,7 +577,7 @@ class Standing:
         self.stated = stated
         self.busy = busy
         self.settings = settings
-        self.leave_file = None if leave_file is None else str(leave_file)
+        self.request_folder = None if request_folder is None else str(request_folder)
         self.logger = logger
         self.clock = clock
         self.out = None
@@ -526,18 +592,26 @@ class Standing:
         # decision holds the offer (hold_step).
         self.announcing = None
         self.pause_held = False
+        # The money command whose request the last look found standing
+        # (Asked), None for none.
+        self.asked = None
 
     # ------------------------------------------------------------- a tick
 
     def tick(self, holding=()):
         """One call of the idle loop, `holding` the reasons the node takes
         no order: the send still out is looked at ('sent' while it is
-        waiting or out); else, at its time, a look: the reading (read), its
-        step (decide) and the step's send asked for, or the record step's
-        tick, which a record in force whose renewal is due also gets with no
-        order and no test running, asked to renew where a setting changed or
-        the offer was cancelled for it. Returns the step's kind, 'sent',
-        'idle' or 'wait' (a read failed, said)."""
+        waiting or out; a money command's send that ended unmined ends the
+        command, answered); else, at its time, a look: the money command
+        whose request stands (_asked), whose send its file names out the
+        look waits for while the queue holds it waiting or out (_out_held,
+        'sent'), the reading (read), its step (decide) and the step's send
+        asked for, a money command's written into its request file first, or
+        the command's answer written, or the record step's tick, which a
+        record in force whose renewal is due also gets with no order and no
+        test running, asked to renew where a setting changed or the offer was
+        cancelled for it. Returns the step's kind, 'sent', 'idle' or 'wait' (a
+        read failed, said)."""
         self.holding = tuple(holding)
         now = self.clock()
         if self.out is not None:
@@ -553,11 +627,17 @@ class Standing:
                                   f"{status.state if status is not None else 'unknown'}"
                                   f"{f' ({status.reason})' if status is not None and status.reason else ''}; "
                                   f"the state is read again in {LOOK_SECONDS} s")
+                if out.step.kind in MONEY_SENDS:
+                    self._ended(out, status)
                 return 'idle'
         elif self.look_at is not None and now < self.look_at:
             return 'idle'
         self.look_at = now + LOOK_SECONDS
         try:
+            self.asked = self._asked()
+            if self.asked is not None and self.asked.out is not None and self._out_held():
+                self.look_at = None
+                return 'sent'
             reading = self.read()
             self._follow(reading)
             self._leave(reading)
@@ -582,6 +662,11 @@ class Standing:
         if step.kind == 'record':
             self.record_tick()
             return 'record'
+        if step.kind == 'answer':
+            self._answer(step.args[0])
+            return 'answer'
+        if step.kind in MONEY_SENDS:
+            self._put_out(step, reading)
         key, status = self._ask(step, reading)
         self.out = Out(step, key, reading)
         if status.state == sends.MINED:
@@ -610,7 +695,9 @@ class Standing:
 
     def read(self):
         """The Reading at the head, at or past seen(); pox_client.NotYet
-        where the RPC's head is below it."""
+        where the RPC's head is below it. The payout address and its ledger
+        balance are read where the look found a --withdraw request
+        standing."""
         seen = self.seen()
         head = self.client.at_or_past(seen) if seen else self.client.header()
         block = head.number
@@ -626,9 +713,14 @@ class Standing:
             tokens = view('balanceOf', self.node, block=block)
             if len(self.file['posts']) > 1:
                 paid = self._paid_since(int(self.file['posts'][-1][0]), orders, block)
+        payout = payout_ledger = None
+        if self.asked is not None and self.asked.command == WITHDRAW:
+            named = str(view('payoutAddressOf', self.node, block=block))
+            if named.lower() != self.node:
+                payout, payout_ledger = named, view('balanceOfLedger', named, block=block)
         return Reading(head, self.matching.params(head.timestamp), record, offers, bond, terms, ledger, allowance,
                        tokens, view('nodeStanding', self.node, block=block), self.matching.own_period(block),
-                       orders, paid)
+                       orders, paid, payout, payout_ledger)
 
     def _paid_since(self, since, orders, block):
         """Whether an order of the node placed at or after time `since` was
@@ -653,12 +745,14 @@ class Standing:
         """The Held of the reading `r`: standing.json's offer, refusal,
         posts and renewal, the template bits of the trustedzones the node
         runs (read again at a new record version and every
-        TEMPLATES_READ_SECONDS), what the tip is computed from (tip()), the
+        TEMPLATES_READ_SECONDS), what the tip is computed from (tip(), None
+        while a money command stands, whose step is decided without it), the
         hold reasons, POST_BOND, and
         whether a renewal is due (renewal_due), whether no order and no test
         runs, the word the node states, TIP_KEEP_PERCENT, standing.json's
-        slot of the last tip change and the reading's slot
-        (matching_rules.slot_of the matching's slot length)."""
+        slot of the last tip change, the reading's slot
+        (matching_rules.slot_of the matching's slot length) and the money
+        command the look found standing."""
         version, now = int(r.record.version), self.clock()
         if self.templates is None or self.templates[0] != version or now - self.templates[2] >= TEMPLATES_READ_SECONDS:
             self.templates = (version, self.matching.template_mask(sorted(self.names())), now)
@@ -668,9 +762,10 @@ class Standing:
         free = int(r.orders.liveOrders) == 0 and not self.busy()
         stated = self.stated(int(r.head.timestamp)) if due and free and self.stated is not None else None
         slot = rules.slot_of(int(r.head.timestamp), self.matching.slot_seconds)
-        return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], self.tip(),
+        tip = self.tip() if self.asked is None else None
+        return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], tip,
                     self.holding, self.post_bond, tuple(tuple(post) for post in self.file['posts']), due, free,
-                    stated, renewing, self.leaving, self.keep_percent, self.file['tipSlot'], slot)
+                    stated, renewing, self.leaving, self.keep_percent, self.file['tipSlot'], slot, self.asked)
 
     def _changed(self, r):
         """Whether a setting a record's word is made of changed since the
@@ -717,7 +812,11 @@ class Standing:
     # ------------------------------------------------------------ the sends
 
     def _ask(self, step, r):
-        """(key, sends.Status) of the step's send asked of the queue."""
+        """(key, sends.Status) of the step's send asked of the queue; a
+        money command's under a key of the count of those mined
+        (standing.json commands), its test whether the chain shows what the
+        send carries: the amount moved to the amount being unbonded, nothing
+        being unbonded, the payee's ledger balance below the amount."""
         if step.kind == 'announce':
             offer_id = step.args[0]
             templates = next(int(o.templates) for i, o in r.offers if i == offer_id)
@@ -754,6 +853,21 @@ class Standing:
             offer_id, tip = step.args
             return self._want(f"tip:{offer_id}:{self.file['tips']}", self.pox.functions.setOfferTip(offer_id, tip),
                               'tip', at(lambda b: int(view('offerOf', offer_id, block=b).tipPerCuHourWei) == tip))
+        if step.kind == 'unbond':
+            amount, before = step.args[0], r.bond
+
+            def unbonded(block):
+                bond = view('bondOf', node, block=block)
+                return (int(bond.amount) == int(before.amount) - amount
+                        and int(bond.unbonding) >= int(before.unbonding) + amount)
+            return self._want(self._money_key(step, r), self.pox.functions.unbond(amount), 'unbond', at(unbonded))
+        if step.kind == 'withdrawBond':
+            return self._want(self._money_key(step, r), self.pox.functions.withdrawBond(), 'withdrawBond',
+                              at(lambda b: int(view('bondOf', node, block=b).unbonding) == 0))
+        if step.kind == 'withdrawFor':
+            amount, payee = step.args[1], self._payee(step, r)
+            return self._want(self._money_key(step, r), self.pox.functions.withdrawFor(payee), 'withdrawFor',
+                              at(lambda b: int(view('balanceOfLedger', payee, block=b)) < amount))
         resources, tip, templates = step.args
         before = {i for i, _ in r.offers}
         return self._want(f"offer:{self.file['adds']}", self.pox.functions.addDPRequestV2(
@@ -765,9 +879,10 @@ class Standing:
 
     def _mined(self, out, status):
         """What a send of the standing mined leaves in standing.json: its
-        block, and an add counted, a bond post recorded or a tip change
-        counted with the slot of the reading it was decided at; the next look
-        is made at once."""
+        block, and an add counted, a bond post recorded, a tip change
+        counted with the slot of the reading it was decided at, or a money
+        command's send counted (_count_out); the next look is made at
+        once."""
         block = max(int(self.file['block']), int(status.block or 0))
         kind = out.step.kind
         if kind == 'bond':
@@ -778,11 +893,16 @@ class Standing:
         elif kind == 'tip':
             self.file.update(block=block, tips=int(self.file['tips']) + 1,
                              tipSlot=rules.slot_of(int(out.reading.head.timestamp), self.matching.slot_seconds))
+        elif kind in MONEY_SENDS:
+            self._count_out(int(status.block or 0))
         else:
             self.file.update(block=block)
         self.look_at = None
 
-    # ------------------------------------------------------------ the leave
+    # --------------------------------------------------- the operator's word
+
+    def _path(self, command):
+        return request_path(self.request_folder, command)
 
     @property
     def leaving(self):
@@ -790,21 +910,104 @@ class Standing:
         file was taken in this process (it holds to the process's end, the
         daily restart's new handles among it)."""
         with _leaving_lock:
-            return self.leave_file is not None and self.leave_file in _leaving
+            return self.request_folder is not None and self._path(LEAVE) in _leaving
 
     def _leave(self, r):
         """A --leave request standing in the leave file is taken (leaving)
         and answered with what stays: the offer and the bond posted."""
-        if self.leave_file is None or read_leave_request(self.leave_file) is None:
+        if self.request_folder is None or read_request(self._path(LEAVE)) is None:
             return
         with _leaving_lock:
-            _leaving.add(self.leave_file)
+            _leaving.add(self._path(LEAVE))
         kept = kept_offer(r.offers, self.file['offer'])
         offer = None if kept is None else {'id': kept[0], 'status': int(kept[1].status)}
-        write_leave_answer(self.leave_file, {'leaving': True, 'offer': offer, 'bond': int(r.bond.amount),
-                                             'unbonding': int(r.bond.unbonding)})
+        write_answer(self._path(LEAVE), {'leaving': True, 'offer': offer, 'bond': int(r.bond.amount),
+                                         'unbonding': int(r.bond.unbonding)})
         self.logger.info(f"A --leave request is taken: the node leaves this network until the agent ends; its "
                          f"bond of {r.bond.amount} stays posted")
+
+    def _asked(self):
+        """The Asked of the first money command (MONEY_COMMANDS) whose
+        request stands unanswered in its file, None for none."""
+        if self.request_folder is None:
+            return None
+        for command in MONEY_COMMANDS:
+            record = read_request(self._path(command))
+            if record is not None:
+                return Asked(command, record.get('out'), list(record.get('sent', [])))
+        return None
+
+    def _out_held(self):
+        """Whether the send the money command's request file names out, which
+        a handle or a process started again has not followed, is waiting or
+        out in the queue; mined, it is counted (_count_out); ended or not
+        held, it is taken out of the file and the state decides again. The
+        Asked is read again."""
+        status = self.sender.status(self.asked.out['key'])
+        if status is not None and status.state in (sends.WAITING, sends.OUT):
+            return True
+        if status is not None and status.state == sends.MINED:
+            self._count_out(int(status.block or 0))
+        else:
+            write_into(self._path(self.asked.command), out=None)
+        self.asked = self._asked()
+        return False
+
+    def _money_key(self, step, r):
+        """The key of a money command's send: its kind, a withdrawFor's payee
+        and the count of the money commands' sends mined (standing.json
+        commands), so that a look after a restart asks for the same send."""
+        payee = f"{self._payee(step, r).lower()}:" if step.kind == 'withdrawFor' else ""
+        return f"{step.kind}:{payee}{self.file['commands']}"
+
+    def _payee(self, step, r):
+        """The address the withdrawFor `step` pays, checksummed: the node's
+        or the payout address of the reading `r`."""
+        return Web3.to_checksum_address(self.node if step.args[0] == 'node' else r.payout)
+
+    def _put_out(self, step, r):
+        """Writes the money command's send of `step` into its request file
+        as out, before it is asked of the queue; the first of a request is
+        said."""
+        to = step.args[0] if step.kind == 'withdrawFor' else None
+        write_into(self._path(self.asked.command), out={
+            'key': self._money_key(step, r), 'send': step.kind, 'to': to,
+            'payee': None if to is None else self._payee(step, r), 'amount': int(step.args[-1])})
+        if not self.asked.sent:
+            self.logger.info(f"A --{self.asked.command} request is taken: its sends go one at a time, each on "
+                             f"the state the one before left")
+
+    def _count_out(self, block):
+        """The money command's send out, mined in `block`: counted in
+        standing.json (commands, its block the newest) and moved to its
+        request file's sends with its block."""
+        self.file.update(block=max(int(self.file['block']), int(block)), commands=int(self.file['commands']) + 1)
+        path = self._path(self.asked.command)
+        record = read_request(path)
+        if record is None or not isinstance(record.get('out'), dict):
+            return
+        write_into(path, sent=list(record.get('sent', [])) + [dict(record['out'], block=int(block))], out=None)
+
+    def _answer(self, answer):
+        """Writes the money command's answer into its request file and says
+        it, the network named by its folder; the next look is made at the
+        next tick."""
+        command = self.asked.command
+        write_answer(self._path(command), answer)
+        network = os.path.basename(self.request_folder)
+        self.logger.info(f"The --{command} request is answered: {answer_text(command, network, answer)}")
+        self.look_at = None
+
+    def _ended(self, out, status):
+        """The answer of the money command whose send `out` ended unmined
+        (`status`, None where the queue holds it no more): the send, its end
+        and its reason, the sends mined before it and the amount being
+        unbonded of the reading it was decided on."""
+        record = read_request(self._path(self.asked.command)) or {}
+        self._answer({'sent': list(record.get('sent', [])), 'unbonding': int(out.reading.bond.unbonding),
+                      'withdrawableAt': int(out.reading.bond.withdrawableAt),
+                      'ended': {'send': out.key, 'state': status.state if status is not None else 'unknown',
+                                'reason': status.reason if status is not None else None}})
 
 
 # The leave files whose --leave request was taken in this process.
@@ -812,32 +1015,40 @@ _leaving = set()
 _leaving_lock = threading.Lock()
 
 
-def leave_path(base_path):
-    """node/<network>/leave.json: the --leave command's request and the
-    running agent's answer."""
-    return os.path.join(str(base_path), 'leave.json')
+def request_path(base_path, command):
+    """node/<network>/<command>.json: the request of the operator's command
+    `command` (COMMANDS) and the running agent's answer."""
+    return os.path.join(str(base_path), f'{command}.json')
 
 
-def write_leave_request(path, requested_at):
-    """Writes a --leave request, replacing any earlier file."""
+def write_request(path, requested_at):
+    """Writes a request, replacing any earlier file."""
     write_beside(path, json.dumps({'request': {}, 'requested_at': int(requested_at)}))
 
 
-def read_leave_request(path):
-    """The time of the request standing in the leave file, None where there
-    is none, it was answered, or the file does not read."""
+def read_request(path):
+    """The record of the request standing in the file `path` ({request,
+    requested_at}, and a money command's out and sent, Asked's), None where
+    there is none, it was answered, or the file does not read as one."""
     try:
         with open(path, encoding='utf-8') as f:
             record = json.load(f)
         if 'answer' in record:
             return None
-        return int(record['requested_at'])
+        int(record['requested_at'])
+        out, sent = record.get('out'), record.get('sent', [])
+        if out is not None and not (isinstance(out, dict) and isinstance(out.get('key'), str)):
+            return None
+        if not isinstance(sent, list) or not all(isinstance(entry, dict) for entry in sent):
+            return None
+        return record
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
-def write_leave_answer(path, answer):
-    """Writes `answer` (a mapping) under the request of the leave file."""
+def write_into(path, **values):
+    """Writes `values` by their keys into the request file `path`; a file
+    that does not read is written with them alone."""
     try:
         with open(path, encoding='utf-8') as f:
             record = json.load(f)
@@ -845,12 +1056,17 @@ def write_leave_answer(path, answer):
         record = {}
     if not isinstance(record, dict):
         record = {}
-    record['answer'] = dict(answer)
+    record.update(values)
     write_beside(path, json.dumps(record))
 
 
-def read_leave_answer(path):
-    """The answer of the leave file, None while none is written."""
+def write_answer(path, answer):
+    """Writes `answer` (a mapping) under the request of the file `path`."""
+    write_into(path, answer=dict(answer))
+
+
+def read_answer(path):
+    """The answer of the request file `path`, None while none is written."""
     try:
         with open(path, encoding='utf-8') as f:
             answer = json.load(f).get('answer')
@@ -859,25 +1075,90 @@ def read_leave_answer(path):
         return None
 
 
-def await_leave_answer(path, sleep=time.sleep, now=time.monotonic):
-    """The running agent's answer in the leave file, read every
-    LEAVE_ANSWER_POLL_SECONDS for LEAVE_ANSWER_SECONDS on the clock `now`;
-    None where none came."""
-    deadline = now() + LEAVE_ANSWER_SECONDS
+def await_answer(path, seconds, sleep=time.sleep, now=time.monotonic):
+    """The running agent's answer in the request file `path`, read every
+    ANSWER_POLL_SECONDS for `seconds` on the clock `now`; None where none
+    came."""
+    deadline = now() + seconds
     while True:
-        answer = read_leave_answer(path)
+        answer = read_answer(path)
         if answer is not None or now() >= deadline:
             return answer
-        sleep(LEAVE_ANSWER_POLL_SECONDS)
+        sleep(ANSWER_POLL_SECONDS)
 
 
-def leave_command_arguments(argv):
-    """The arguments of `etny-node.py --leave --network <name>`: a
-    Namespace with network; SystemExit on another command line, as
-    argparse ends."""
-    parser = argparse.ArgumentParser(prog='etny-node.py --leave',
-                                     description='Asks the running agent to leave a network: no new order, the '
-                                                 'offer cancelled, a BOOKED one after its order')
-    parser.add_argument('--leave', action='store_true', required=True)
-    parser.add_argument('-n', '--network', required=True, help='the network the node leaves')
+# What each command asks of the running agent, and the network it names.
+COMMAND_HELP = {
+    LEAVE: ('Asks the running agent to leave a network: no new order, the offer cancelled, a BOOKED one after its '
+            'order', 'the network the node leaves'),
+    WITHDRAW: ("Asks the running agent to withdraw the node's unbonded bond whose time has come and the ledger "
+               "balances of the node and of its payout address", 'the network of the PoX withdrawn from'),
+    UNBOND: ("Asks the running agent to unbond the node's whole bond, on a network it leaves and holds no offer on",
+             'the network of the PoX the bond is posted on'),
+}
+
+
+def command_arguments(command, argv):
+    """The arguments of `etny-node.py --<command> --network <name>`, the
+    command one of COMMANDS: a Namespace with network; SystemExit on
+    another command line, as argparse ends."""
+    description, network = COMMAND_HELP[command]
+    parser = argparse.ArgumentParser(prog=f'etny-node.py --{command}', description=description)
+    parser.add_argument(f'--{command}', action='store_true', required=True)
+    parser.add_argument('-n', '--network', required=True, help=network)
     return parser.parse_args(argv)
+
+
+def utc(t):
+    """The unix time `t` as a UTC date and time."""
+    return time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(int(t)))
+
+
+def sent_text(entry):
+    """What a money command's send mined (Asked's sent entry) did."""
+    amount, block = entry['amount'], entry['block']
+    if entry['send'] == 'unbond':
+        return f"unbond moved {amount} of the bonded amount to the amount being unbonded (block {block})"
+    if entry['send'] == 'withdrawBond':
+        return f"withdrawBond credited the {amount} unbonded to the node's ledger balance (block {block})"
+    whom = "the node's wallet" if entry['to'] == 'node' else "the payout address"
+    return f"withdrawFor paid {amount} to {whom} {entry['payee']} (block {block})"
+
+
+def answer_text(command, network, answer):
+    """The line of the running agent's answer `answer` to the command
+    `command` on `network`, the amounts in token weis: for --withdraw and
+    --unbond the sends mined, a send that ended unmined, a refusal, and the
+    amount being unbonded with the time --withdraw takes it from."""
+    if command == LEAVE:
+        offer = answer.get('offer')
+        return (f"the node leaves {network}: it takes no order; "
+                + (f"offer {offer['id']} is cancelled{' after its order' if offer['status'] == BOOKED else ''}; "
+                   if offer else "it holds no offer; ")
+                + f"its bond of {answer.get('bond')} stays posted on the PoX; the leave holds until the agent ends")
+    if answer.get('refused') == 'leave':
+        return (f"--unbond is refused on {network}: the running agent took no --leave there; ask --leave first, "
+                f"then --unbond once the node holds no offer")
+    if answer.get('refused') == 'offer':
+        offers = ', '.join(f"{i} ({'BOOKED' if int(status) == BOOKED else 'AVAILABLE'})"
+                           for i, status in answer['offers'])
+        return (f"--unbond is refused on {network}: the node holds offer {offers}, which the leave cancels, a "
+                f"BOOKED one after its order; ask --unbond again once it is cancelled")
+    sent = [sent_text(entry) for entry in answer.get('sent', [])]
+    unbonding = int(answer.get('unbonding', 0))
+    pending = (f"; {unbonding} of the bond is being unbonded: --withdraw takes it from "
+               f"{utc(answer['withdrawableAt'])}" if unbonding > 0 else "")
+    ended = answer.get('ended')
+    if ended is not None:
+        reason = f" ({ended['reason']})" if ended.get('reason') else ""
+        return (f"--{command} on {network} ended: its send {ended['send']} ended {ended['state']}{reason}"
+                + (f"; before it {'; '.join(sent)}" if sent else "") + pending)
+    if command == WITHDRAW:
+        if not sent:
+            return (f"nothing to withdraw on {network}: no unbonded bond is due and the ledger balances of the node "
+                    f"and of its payout address hold 0" + pending)
+        return f"withdrawn on {network}: {'; '.join(sent)}" + pending
+    if not sent:
+        return f"nothing to unbond on {network}: the bond holds 0" + pending
+    return (f"unbonded on {network}: {'; '.join(sent)}" + pending
+            + f"; {network.upper()}_POST_BOND=false keeps the agent from posting the bond again at its next start")

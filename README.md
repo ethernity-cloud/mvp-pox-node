@@ -568,7 +568,34 @@ the agent ticks the node's standing there as below.
   it; a start of the service does) the node takes no order there, its
   AVAILABLE offer is cancelled, a BOOKED one once its order ends (paused
   before where others place on it), its heartbeats go on while an offer
-  stands, and nothing else is sent; its bond stays posted. The standing's
+  stands, and nothing else is sent; its bond stays posted.
+  `etny-node.py --withdraw --network <name>` and `etny-node.py --unbond
+  --network <name>` take the node's money out on the operator's word
+  alone: the agent withdraws nothing by itself. Each writes its request,
+  `node/<network>/withdraw.json` or `unbond.json`, where none of it stands
+  unanswered, which the running agent takes at its standing's next look
+  before any other step (the standing looks in the idle loop: a request
+  made while an order runs is taken after it) and answers once its sends
+  are mined; the command prints the answer within 900 s, or says that the
+  request stands, whose answer the command run again waits for.
+  `--withdraw` sends `withdrawBond` where the amount being unbonded is
+  above 0 and its time (`bondOf`'s `withdrawableAt`) has come, then
+  `withdrawFor` of the node's ledger balance and of its payout address's
+  (`payoutAddressOf`, where it names another address than the node) where
+  each is above 0, each on the state the one before left; its answer
+  states each amount in token weis, as the reading its send was decided
+  on showed it, and an amount being unbonded whose time has not come,
+  with that time. `--unbond` is refused while the node holds an offer (the
+  leave cancels it, a BOOKED one after its order) or where the running
+  agent took no `--leave`; else it sends `unbond` of the whole bonded
+  amount, and its answer states when `--withdraw` takes it and that
+  `<NETWORK>_POST_BOND=false` keeps the agent from posting the bond again
+  at its next start. Each send goes through the wallet's queue under a key
+  of the count of the money commands' sends mined (`standing.json`
+  `commands`), written into the request file before it is asked, so that a
+  handle or a process started again follows the send out and asks no
+  second; a send that ends unmined ends its command, its answer naming
+  it. The standing's
   tick claims or places no request; the placement places (section "The
   placement"), and claims none.
 - The tick reads PoxMatching's

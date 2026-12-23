@@ -585,7 +585,7 @@ def leaves(monkeypatch):
 
 
 def leave(net):
-    standing.write_leave_request(standing.leave_path(net.folder), 1_800_000_000)
+    standing.write_request(standing.request_path(net.folder, standing.LEAVE), 1_800_000_000)
     net.clock.t += standing.LOOK_SECONDS
 
 
@@ -596,7 +596,7 @@ def test_a_leave_cancels_the_available_offer_and_answers_what_stays_posted(tmp_p
     leave(net)
     net.run(10)
     assert net.sent()[4:] == ["_cancelDPRequest"]
-    assert standing.read_leave_answer(standing.leave_path(tmp_path)) == {
+    assert standing.read_answer(standing.request_path(tmp_path, standing.LEAVE)) == {
         "leaving": True, "offer": {"id": 100, "status": standing.AVAILABLE}, "bond": BOND_PER_OFFER, "unbonding": 0}
     assert net.standing.leaving and any("its bond of 20000000000000000000 stays posted" in m
                                         for m in caplog.messages)
@@ -663,18 +663,18 @@ def test_the_leave_command_writes_its_request_and_prints_the_answer(agent, tmp_p
     (tmp_path / "bloxberg_testnet_pox20").mkdir()
     asked = []
 
-    def answered(path):
-        asked.append((path, standing.read_leave_request(path)))
+    def answered(path, seconds):
+        asked.append((path, standing.read_request(path), seconds))
         return {"leaving": True, "offer": {"id": 7, "status": standing.BOOKED}, "bond": 25, "unbonding": 0}
-    monkeypatch.setattr(agent.standing, "await_leave_answer", answered)
-    assert agent.leave_command(["--leave", "--network", "bloxberg_testnet_unsafe_pox20"]) == 0
-    path = standing.leave_path(tmp_path / "bloxberg_testnet_pox20")
-    assert asked[0][0] == path and asked[0][1] is not None
+    monkeypatch.setattr(agent.standing, "await_answer", answered)
+    assert agent.operator_command(standing.LEAVE, ["--leave", "--network", "bloxberg_testnet_unsafe_pox20"]) == 0
+    path = standing.request_path(tmp_path / "bloxberg_testnet_pox20", standing.LEAVE)
+    assert asked[0][0] == path and asked[0][1] is not None and asked[0][2] == 180
     assert ("the node leaves bloxberg_testnet_pox20: it takes no order; offer 7 is cancelled after its order; its "
             "bond of 25 stays posted on the PoX; the leave holds until the agent ends") in capsys.readouterr().out
-    assert agent.leave_command(["--leave", "--network", "mainnet"]) == 2
-    monkeypatch.setattr(agent.standing, "await_leave_answer", lambda path: None)
-    assert agent.leave_command(["--leave", "--network", "bloxberg_testnet_pox20"]) == 2
+    assert agent.operator_command(standing.LEAVE, ["--leave", "--network", "mainnet"]) == 2
+    monkeypatch.setattr(agent.standing, "await_answer", lambda path, seconds: None)
+    assert agent.operator_command(standing.LEAVE, ["--leave", "--network", "bloxberg_testnet_pox20"]) == 2
 
 
 def test_a_leave_is_a_reason_to_take_no_order(agent, leaves, tmp_path):
@@ -715,7 +715,8 @@ def test_a_handle_binds_its_standing_and_says_once_that_its_offer_accepts_no_res
         quote=lambda: (0, 3 * 10**18, 2_000_000, 0, 0, 0, 0, None)))
     node._EtnyPoXNode__gas_profile = gas_profile.GasProfile.load(tmp_path / "gas_profile.json", {"placement": 246589})
     bound = node._EtnyPoXNode__bind_standing()
-    assert bound.leave_file == str(tmp_path / "leave.json")
+    assert bound.request_folder == str(tmp_path)
+    assert bound._path(standing.LEAVE) == str(tmp_path / "leave.json")
     assert isinstance(bound, standing.Standing)
     assert bound.pox.address == POX and bound.client == "client" and bound.sender == "sender"
     assert bound.matching == "matching" and bound.file.path == str(tmp_path / "standing.json")

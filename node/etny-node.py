@@ -4379,8 +4379,9 @@ class EtnyPoXNode:
         and <NETWORK>_POST_BOND; for a renewal
         the word the record step states, the task slot held (an order or a
         test runs) and the settings a record's word is made of (the
-        bandwidth, ENCLAVE_MEMORY_GIB, EPC_MIB); the network's leave.json
-        (standing.leave_path) for --leave. A network whose
+        bandwidth, ENCLAVE_MEMORY_GIB, EPC_MIB); the network's folder, where
+        the request files of --leave, --withdraw and --unbond stand
+        (standing.request_path). A network whose
         <NETWORK>_ACCEPT_RESERVED is true is told once that its offer accepts
         no reserved order."""
         if self.__network_config.accept_reserved:
@@ -4393,7 +4394,7 @@ class EtnyPoXNode:
             stated=None if self.__record_step is None else self.__record_step.stated_word,
             busy=lambda: get_task_running_on() is not None,
             settings=lambda: (int(self.__bandwidth or 0), int(network.enclave_memory_gib), int(network.epc_mib)),
-            leave_file=standing.leave_path(self.cache_config.base_path), keep_percent=network.tip_keep_percent)
+            request_folder=self.cache_config.base_path, keep_percent=network.tip_keep_percent)
 
     def __bind_placement(self):
         """The node's placement on the network's PoX (placement.Placement):
@@ -6268,39 +6269,44 @@ def install_sighup_handler():
     signal.signal(sighup, on_sighup)
 
 
-def leave_command(argv):
-    """The `--leave --network <name>` command: writes the request into the
-    network's leave.json (standing.leave_path; an -unsafe twin's is the
-    network's it is named after), which the agent running that network
-    takes at its standing's next look, and prints the answer it writes back
-    within standing.LEAVE_ANSWER_SECONDS. Exits 0 on an answer, 2 for an
-    unknown network or without an answer."""
-    arguments = standing.leave_command_arguments(argv)
+def operator_command(command, argv):
+    """The operator's command `etny-node.py --<command> --network <name>`,
+    `command` one of standing.COMMANDS (--leave, --withdraw, --unbond):
+    writes its request into the network's <command>.json
+    (standing.request_path; an -unsafe twin's is the network's it is named
+    after) where no request of it stands unanswered there, which the agent
+    running that network takes at its standing's next look, and prints the
+    answer it writes back (standing.answer_text) within
+    standing.ANSWER_SECONDS of the command. Exits 0 on an answer, 2 for an
+    unknown network or without an answer, the request standing."""
+    arguments = standing.command_arguments(command, argv)
     network = str(arguments.network).lower()
     if network not in config.available_networks():
         print(f"unknown network {arguments.network!r}; one of: {', '.join(sorted(config.available_networks()))}")
         return 2
     if config.is_unsafe_network(network):
         network = config.network_of_twin(network)
-    path = standing.leave_path(CacheConfig(network).base_path)
-    standing.write_leave_request(path, time.time())
-    print(f"leave requested on {network}; waiting for the agent's answer")
-    answer = standing.await_leave_answer(path)
+    path = standing.request_path(CacheConfig(network).base_path, command)
+    if standing.read_request(path) is None:
+        standing.write_request(path, time.time())
+        print(f"--{command} requested on {network}; waiting for the agent's answer")
+    else:
+        print(f"a --{command} request stands on {network}; waiting for the agent's answer")
+    seconds = standing.ANSWER_SECONDS[command]
+    answer = standing.await_answer(path, seconds)
     if answer is None:
-        print(f"no answer from the agent within {standing.LEAVE_ANSWER_SECONDS} s (is it running on {network}?)")
+        print(f"no answer from the agent within {seconds} s (is it running on {network}?); the request stands in "
+              f"{path}, the agent answers it there, and --{command} run again waits for that answer")
         return 2
-    offer = answer.get('offer')
-    print(f"the node leaves {network}: it takes no order; "
-          + (f"offer {offer['id']} is cancelled{' after its order' if offer['status'] == 1 else ''}; "
-             if offer else "it holds no offer; ")
-          + f"its bond of {answer.get('bond')} stays posted on the PoX; the leave holds until the agent ends")
+    print(standing.answer_text(command, network, answer))
     return 0
 
 
 if __name__ == '__main__':
 
-    if '--leave' in sys.argv[1:]:
-        sys.exit(leave_command(sys.argv[1:]))
+    for operator_word in standing.COMMANDS:
+        if f'--{operator_word}' in sys.argv[1:]:
+            sys.exit(operator_command(operator_word, sys.argv[1:]))
 
     network_names = list(config.NETWORKS.keys())
 

@@ -108,6 +108,10 @@ CALLS = {
         "addDPRequestV2((uint16,uint16,uint16,uint16,uint16,uint16,uint32),uint256,uint16,bool)",
         "_cancelDPRequest(uint256)",
         "setOfferTip(uint256,uint256)",
+        # The sends of the operator's --unbond and --withdraw.
+        "unbond(uint256)",
+        "withdrawBond()",
+        "withdrawFor(address)",
         # order_run.Run's start and the node's own closing.
         "start(uint256,address,bytes)",
         "_addResultToOrderV2(uint256,string,(uint32,uint32,bytes32,bytes32))",

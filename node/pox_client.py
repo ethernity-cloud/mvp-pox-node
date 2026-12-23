@@ -64,7 +64,7 @@ STRINGS_KEPT = 4096
 # versions; the token's allowance and balance.
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
-    'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox',
+    'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox', 'payoutAddressOf': 'pox',
     '_getDORequestsCount': 'pox', '_getDORequest': 'pox', 'getDORequestStamp': 'pox', 'getDORequestBid': 'pox',
     'doStamp': 'pox', 'doTerms': 'pox', 'doFees': 'pox', 'getDORequestImages': 'pox', 'imageOf': 'pox',
     '_getOrder': 'pox', 'getOrderStatus': 'pox', 'sessionOf': 'pox', 'orderTerms': 'pox', 'orderDeclared': 'pox',
