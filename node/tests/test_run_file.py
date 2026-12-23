@@ -512,7 +512,7 @@ def test_a_run_file_naming_a_start_whose_trustedzone_does_not_stand_closes_at_on
         assert [e[0] for e in events].count("fetch_file") == 3
         return
     node.process_order(AGENT_ORDER, strings())
-    text = (f"Order {AGENT_ORDER}: Task execution failed, its start is recorded and its trustedzone no longer runs: "
+    text = (f"Order {AGENT_ORDER}: Task execution failed, its start is recorded and its trustedzone does not run: "
             f"no enclave is started for it again")
     assert events == [] and results == [(AGENT_ORDER, text)]
     assert node._EtnyPoXNode__sender.wanted == [(f"close:{AGENT_ORDER}", "v3:" + text, (1, 0, head, bytes(32)),

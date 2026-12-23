@@ -130,6 +130,28 @@ def test_a_withdraw_beside_a_row_in_flight_sends_withdraw_bond_then_withdraw_for
     assert net.sent() == ["addOutput", "withdrawBond", "withdrawFor", "withdrawFor"]
 
 
+def test_a_withdraw_asked_during_an_order_is_answered_by_the_orders_ticks_within_its_wait(tmp_path):
+    """While an order runs the idle loop does not tick: the order's tick
+    (Standing.requests_tick, once a minute) takes the request, follows each
+    send out and answers it within the command's wait."""
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, unbonding=UNBONDING, withdrawable_at=START, ledger=LEDGER)
+    net.run(5)
+    assert net.sent() == [] and net.standing.requests_tick(lambda: net.holding) is None
+    path = standing.request_path(net.folder, standing.WITHDRAW)
+    standing.write_request(path, 1_800_000_000)
+    waited = 0
+    while standing.read_answer(path) is None and waited < standing.ANSWER_SECONDS[standing.WITHDRAW]:
+        net.standing.requests_tick(lambda: net.holding)
+        net.queue.step()
+        net.chain.mine()
+        net.clock.t += 60
+        waited += 60
+    found = standing.read_answer(path)
+    assert found is not None and [entry["send"] for entry in found["sent"]] == ["withdrawBond", "withdrawFor"]
+    assert net.sent() == ["withdrawBond", "withdrawFor"] and waited < standing.ANSWER_SECONDS[standing.WITHDRAW]
+    assert net.standing.requests_tick(lambda: net.holding) is None
+
+
 @pytest.mark.parametrize("state", [sends.WAITING, sends.OUT, sends.MINED])
 def test_a_withdraw_taken_again_by_a_process_started_again_sends_its_send_once(tmp_path, state):
     """The process ends once withdrawFor is asked for (waiting), handed

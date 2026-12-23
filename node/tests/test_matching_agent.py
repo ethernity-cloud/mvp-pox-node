@@ -95,35 +95,46 @@ def test_the_poxs_matching_contract_binds_the_standing(agent, monkeypatch):
 
 class StubStanding:
     """A standing.Standing as the tick drives it: its ticks recorded with
-    the reasons given, its offer announced and its hold."""
+    the reasons given, its offer announced and its hold; in an order's run
+    its tick answers `requested` (None: no request stands)."""
 
-    def __init__(self, calls):
+    def __init__(self, calls, requested=None):
         self.calls = calls
         self.announcing = matching_node.Offer(7, True, 0)
         self.pause_held = True
         self.leaving = False
+        self.requested = requested
 
     def tick(self, reasons):
         self.calls.append(('standing', tuple(reasons)))
+        return 'idle'
+
+    def requests_tick(self, holding):
+        self.calls.append(('requests',) if self.requested is None else ('requests', tuple(holding())))
+        return self.requested
 
 
-@pytest.mark.parametrize("in_order", [False, True], ids=["the idle tick", "in an order"])
-def test_the_tick_reads_the_sets_ticks_the_standing_with_the_holds_and_beats_and_in_an_order_beats_alone(agent,
-                                                                                                         in_order):
+@pytest.mark.parametrize("in_order,requested", [(False, None), (True, None), (True, 'answer')],
+                         ids=["the idle tick", "in an order", "in an order with a request standing"])
+def test_the_tick_reads_the_sets_ticks_the_standing_with_the_holds_and_beats_and_in_an_order_where_a_request_stands(
+        agent, in_order, requested):
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
     node._EtnyPoXNode__network = "polygon_amoy"
     node._EtnyPoXNode__runnable_trustedzones = lambda: set()
     stub = StubMatching(reasons=["the task slot is taken on another network"])
     node._EtnyPoXNode__matching = stub
-    node._EtnyPoXNode__standing = StubStanding(stub.calls)
+    node._EtnyPoXNode__standing = StubStanding(stub.calls, requested)
     node._EtnyPoXNode__network_config = SimpleNamespace(eip1559=False, max_fee_per_gas=0,
                                                         fee_ceiling_pause_percent=80, minimum_gas_at_start=10**17)
     node._EtnyPoXNode__address = ADDRESS
     node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(get_balance=lambda address: 10**18))
     node._EtnyPoXNode__matching_tick(in_order=in_order)
-    if in_order:
-        assert stub.calls == [('sets',), ('heartbeat', None, False)]
+    if in_order and requested is None:
+        assert stub.calls == [('sets',), ('requests',), ('heartbeat', None, False)]
+    elif in_order:
+        assert stub.calls == [('sets',), ('requests', ("the task slot is taken on another network",)),
+                              ('heartbeat', matching_node.Offer(7, True, 0), True)]
     else:
         assert stub.calls == [('sets',), ('standing', ("the task slot is taken on another network",)),
                               ('heartbeat', matching_node.Offer(7, True, 0), True)]

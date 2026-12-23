@@ -645,6 +645,42 @@ def test_a_leave_on_a_booked_offer_others_place_on_pauses_its_open_period(tmp_pa
     assert net.sent()[4:] == ["pause"]
 
 
+def order_tick(net):
+    """One tick of an order's run as the standing gets it: its request tick
+    (Standing.requests_tick, the heartbeat's minute), a pass of the queue,
+    a block, a minute."""
+    found = net.standing.requests_tick(lambda: net.holding)
+    net.queue.step()
+    net.chain.mine()
+    net.clock.t += 60
+    return found
+
+
+def test_a_leave_asked_during_an_order_is_taken_in_the_orders_tick_within_its_wait(tmp_path, leaves):
+    net = Net(tmp_path)
+    stands(net)
+    net.at("book", offer=100)
+    net.chain.mine()
+    # The order runs: the idle loop does not tick; the order's tick follows
+    # the standing's send out to its end, and then, with no request, reads
+    # nothing.
+    ticked = [order_tick(net) for _ in range(4)]
+    assert ticked[-2:] == [None, None]
+    requests = len(net.chain.requests)
+    assert net.standing.requests_tick(lambda: net.holding) is None and len(net.chain.requests) == requests
+    path = standing.request_path(net.folder, standing.LEAVE)
+    standing.write_request(path, 1_800_000_000)
+    for _ in range(standing.ANSWER_SECONDS[standing.LEAVE] // 60):
+        order_tick(net)
+        if standing.read_answer(path) is not None:
+            break
+    assert standing.read_answer(path) == {"leaving": True, "offer": {"id": 100, "status": standing.BOOKED},
+                                          "bond": BOND_PER_OFFER, "unbonding": 0}
+    assert net.standing.leaving and net.sent()[4:] == []
+    # Its request answered, the order's tick reads nothing again.
+    assert order_tick(net) is None
+
+
 def test_a_process_started_again_is_no_leave(tmp_path, leaves):
     net = Net(tmp_path)
     stands(net)

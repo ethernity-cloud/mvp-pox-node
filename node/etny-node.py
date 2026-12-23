@@ -2563,7 +2563,7 @@ class EtnyPoXNode:
         # started for it again, and the node closes the order at once.
         if self.__start_stands(order_id, fetch_deadline):
             return self.__close_order(order_id, f"Order {order_id}: Task execution failed, its start is recorded and "
-                                                f"its trustedzone no longer runs: no enclave is started for it again")
+                                                f"its trustedzone does not run: no enclave is started for it again")
 
         # The order and its request's strings are read again until they
         # answer, each read and each wait within the fetches' deadline
@@ -4496,16 +4496,20 @@ class EtnyPoXNode:
         """The tick of matching (7.2, 7.8): the parameter sets read again
         (MatchingNode.read_sets), the standing's tick (standing.Standing)
         with the reasons the node takes no order, and the slot's heartbeat;
-        in an order's run (order_run.Run's heartbeat) the sets and the
-        heartbeat alone. A duty
+        in an order's run (order_run.Run's heartbeat, every
+        order_run.BEAT_SECONDS) the sets, the standing's tick only where an
+        operator's request stands or the standing's send is out
+        (Standing.requests_tick), and the heartbeat. A duty
         that raises is logged and the next tick runs it again."""
         matching = self.__matching
         try:
             matching.read_sets()
             announcing, held = None, False
-            if not in_order and self.__standing is not None:
-                self.__standing.tick(self.__matching_hold_reasons())
-                announcing, held = self.__standing.announcing, self.__standing.pause_held
+            if self.__standing is not None:
+                ticked = (self.__standing.requests_tick(self.__matching_hold_reasons) if in_order
+                          else self.__standing.tick(self.__matching_hold_reasons()))
+                if ticked is not None:
+                    announcing, held = self.__standing.announcing, self.__standing.pause_held
             matching.heartbeat_tick(announcing, held)
         except Exception as e:
             self.logger.warning(f"Matching: the tick failed ({e}); next tick")

@@ -36,7 +36,9 @@ standing.json names, decides, and asks the wallet's queue of sends for the
 step's send, under a key the state it was decided on gives, so that a
 process started again asks for the same send. While that send is waiting
 or out it is the step: nothing else is decided until it is mined or
-ended."""
+ended. In an order's run the same tick is made (Standing.requests_tick)
+where an operator's request stands unanswered or the standing's send is
+out, and nothing otherwise."""
 import argparse
 import json
 import os
@@ -673,6 +675,17 @@ class Standing:
             self.out = None
             self._mined(Out(step, key, reading), status)
         return step.kind
+
+    def requests_tick(self, holding):
+        """The standing's tick in an order's run, so that a command asked
+        during an order is taken within its wait: tick, with the reasons
+        `holding()` gives, where an operator's request stands unanswered in
+        its request file (--leave, --withdraw, --unbond; request_path) or a
+        send of the standing is out; None otherwise, nothing read."""
+        if self.out is None and (self.request_folder is None
+                                 or all(read_request(self._path(command)) is None for command in COMMANDS)):
+            return None
+        return self.tick(holding())
 
     def _say(self, topic, text, every=None):
         """Logs `text` where it is not the last said of `topic`, or where
