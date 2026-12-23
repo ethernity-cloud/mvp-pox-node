@@ -426,7 +426,7 @@ def test_the_agent_binds_the_placement_and_its_idle_loop_ticks_it_with_the_reaso
     node._EtnyPoXNode__start_tests_pending = False
     node._EtnyPoXNode__maybe_retry_integration_tests = lambda: None
     node._EtnyPoXNode__network = "bloxberg_testnet_pox20"
-    node.storage = SimpleNamespace(connect=lambda attempts: True, connected=False)
+    node.storage = SimpleNamespace(connect=lambda attempts: True, api_up=False)
     monkeypatch.setattr(agent, "stop_of", lambda name: OnePass())
     caplog.set_level(logging.WARNING)
     node.resume_processing()

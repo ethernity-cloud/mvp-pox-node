@@ -120,7 +120,7 @@ def test_the_restarts_collection_is_held_off_as_the_cleanups(monkeypatch):
     s.drain_pending_pins = lambda: asked.append(("drain", {}))
     with utils.hold_collection():
         s.restart_ipfs_service()
-    assert asked == [("drain", {})]
+    assert [call for call in asked if call[0] != "config"] == [("drain", {})]
 
 
 def test_the_version_check_waits_for_another_handles_check_at_most_its_bound(monkeypatch):

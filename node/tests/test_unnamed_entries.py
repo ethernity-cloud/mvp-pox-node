@@ -124,7 +124,7 @@ def node_on(agent, monkeypatch, tmp_path, base, replication_only=False, retentio
     node._EtnyPoXNode__trustedzones = {"etny-pynithy-testnet": "dcap"}
     node._EtnyPoXNode__latest_trustedzone_image = lambda image: (TREE, KEPT)
     calls = []
-    node.storage = SimpleNamespace(connected=True, drain_pending_pins=lambda: 0,
+    node.storage = SimpleNamespace(api_up=True, drain_pending_pins=lambda: 0,
                                    pin_rm=lambda cid: calls.append(("pin_rm", cid)) or True,
                                    pin_add=lambda cid: calls.append(("pin_add", cid)) or True,
                                    rm=lambda cid: calls.append(("rm", cid)))

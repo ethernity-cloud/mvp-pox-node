@@ -271,7 +271,7 @@ def replication_round(agent, monkeypatch, directory, network, orders=ITEMS):
     node._EtnyPoXNode__peerings_checked = False
     node.esr_progress = Cache(10_000_000, directory / "esr_progress.json")
     node.ipfs_cache = ListCacheWithTimestamp(10_000_000, directory / "ipfs_cache.txt", logging.getLogger("test"))
-    node.storage = SimpleNamespace(connected=True, recursive_pins=set, reprovide_recent=lambda: None,
+    node.storage = SimpleNamespace(api_up=True, recursive_pins=set, reprovide_recent=lambda: None,
                                    sync_chain_peers=lambda multiaddrs: None)
     with pytest.raises(RoundEnded):
         node.run_esr_replication_loop()
