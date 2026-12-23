@@ -130,8 +130,9 @@ class Chain:
     # The seconds before the clock's time the order was placed.
     placed_ago = APPROVED_AGO
     # Its session as sessionOf answers it: no start.
-    session = SimpleNamespace(taskWallet="0x" + "00" * 20, startedAt=0, outputs=0, inputs=0, outputHead=bytes(32),
-                              inputHead=bytes(32))
+    session = SimpleNamespace(taskWallet="0x" + "00" * 20, startedAt=0, startBlock=0, status=0, outputs=0, inputs=0,
+                              lastOutputBlock=0, lastInputBlock=0, lastOutputAt=0, admitted=0, outputHead=bytes(32),
+                              inputHead=bytes(32), node="0x" + "00" * 20, requester="0x" + "00" * 20)
 
     def caller(self, **kwargs):
         return self

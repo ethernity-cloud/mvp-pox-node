@@ -268,8 +268,9 @@ class Mined:
 
 def started(wallet):
     """A session of a start of `wallet` and no row, its heads zero."""
-    return SimpleNamespace(taskWallet=wallet, startedAt=1, startBlock=990, outputs=0, inputs=0, outputHead=bytes(32),
-                           inputHead=bytes(32))
+    return SimpleNamespace(taskWallet=wallet, startedAt=1, startBlock=990, status=1, outputs=0, inputs=0,
+                           lastOutputBlock=0, lastInputBlock=0, lastOutputAt=0, admitted=0, outputHead=bytes(32),
+                           inputHead=bytes(32), node="0x" + "00" * 20, requester="0x" + "00" * 20)
 
 
 def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None, wait_over=False, start=True):
