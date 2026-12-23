@@ -46,7 +46,7 @@ def adding_storage():
     is given in `sent` and answers one Hash."""
     s = Storage.__new__(Storage)
     s.logger = logging.getLogger("add-body")
-    s.connected = True
+    s.api_up = True
     sent = {}
 
     def api_call(command, params=None, data=None, headers=None, files=None, **kwargs):

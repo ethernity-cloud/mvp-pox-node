@@ -679,9 +679,9 @@ class PayloadIntake:
 
         # A Storage marked not connected makes no call: it is connected again
         # first, with one try and no restart (Storage.connect).
-        if not backend.storage.connected:
-            backend.storage.connected = backend.storage.connect(attempts=1, restart=False)
-        if not backend.storage.connected:
+        if not backend.storage.api_up:
+            backend.storage.api_up = backend.storage.connect(attempts=1, restart=False)
+        if not backend.storage.api_up:
             return 503, {'error': 'IPFS unavailable'}
         stored = backend.storage.add_bytes_raw(data, name=f"payload-{do_req}-{cid[:16]}")
         if not stored or stored.lower() != cid.lower():

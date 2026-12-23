@@ -299,7 +299,7 @@ def storage_of(tmp_path, base, calls):
     s.logger = logging.getLogger("request-cids")
     s.target = str(base)
     s.gateway = "https://gw.example"
-    s.connected = True
+    s.api_up = True
     s.client_connect_url = "/ip4/127.0.0.1/tcp/5001/http"
     s.api_base = "http://127.0.0.1:5001"
     s.cache = Recorder(calls)

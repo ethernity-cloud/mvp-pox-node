@@ -32,7 +32,7 @@ def sign(account, message=MESSAGE):
 
 
 class FakeStorage:
-    connected = True
+    api_up = True
 
     def add_bytes_raw(self, body, name):
         return CID

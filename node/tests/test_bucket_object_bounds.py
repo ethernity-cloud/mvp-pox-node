@@ -111,7 +111,7 @@ def spool_storage(folder, queued=None):
     storage.logger = logging.getLogger("bucket-object-bounds")
     storage.target = str(folder)
     storage.cache = utils.ListCacheWithTimestamp(100, Path(folder) / "ipfs_cache.txt", storage.logger)
-    storage.connected = True
+    storage.api_up = True
     storage.provide = lambda cid: None
     storage.executor = SimpleNamespace(submit=(lambda work: work()) if queued is None else queued.append)
     pins = []

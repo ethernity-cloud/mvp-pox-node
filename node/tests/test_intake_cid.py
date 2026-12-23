@@ -65,7 +65,7 @@ class Contract:
 class Storage:
     """Kubo's stand-in: add_bytes_raw answers the CID of the bytes it is
     given; each add, provide and unpin is recorded."""
-    connected = True
+    api_up = True
 
     def __init__(self):
         self.calls = []
@@ -191,10 +191,10 @@ def test_a_storage_marked_not_connected_is_connected_once_with_no_restart_before
     contract = Contract()
     one, storage = intake_on(tmp_path, contract)
     asked = []
-    storage.connected = False
+    storage.api_up = False
     storage.connect = lambda attempts=3, restart=True: asked.append((attempts, restart)) or False
     assert post(one, NETWORK, REQUEST, CID, BODY) == (503, {"error": "IPFS unavailable"})
     assert asked == [(1, False)] and storage.calls == []
     storage.connect = lambda attempts=3, restart=True: asked.append((attempts, restart)) or True
     assert post(one, NETWORK, REQUEST, CID, BODY) == (200, {"status": "pinned", "cid": CID})
-    assert asked == [(1, False), (1, False)] and storage.connected is True
+    assert asked == [(1, False), (1, False)] and storage.api_up is True

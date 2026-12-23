@@ -48,7 +48,7 @@ def storage(tmp_path, kubo, gateway=None, cached=()):
     s.cache = Cache(cached)
     s.gateway = None if gateway is None else "https://gateway.example"
     s.logger = logging.getLogger("fetch-file")
-    s.connected = True
+    s.api_up = True
     s.FILE_GATEWAY_FROM_SECONDS = 0.2
     s.FILE_GATEWAY_WAIT_SECONDS = 0.1
     s.FILE_AGAIN_SECONDS = 0.05
@@ -159,7 +159,7 @@ def test_an_answer_the_nodes_disk_did_not_take_and_no_kubo_connected_are_tried_a
         write(path, FILE, limit, cid)
 
     s = storage(tmp_path, kubo)
-    s.connected = False
+    s.api_up = False
     connects = []
     s.connect = lambda: connects.append(len(s.calls)) or len(connects) > 1
     s.fetch_file(CID, time.monotonic() + 5, FetchLimit(1000, "bound"))

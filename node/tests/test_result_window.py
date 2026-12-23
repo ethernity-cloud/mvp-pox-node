@@ -102,13 +102,37 @@ def window_at(node, at, end, said=False):
     return window, asks
 
 
+class PeersKubo:
+    """Kubo's API as swarm/peers answers it: an open connection to each
+    peer id of `peers`, which a test changes."""
+
+    def __init__(self):
+        self.peers = set()
+        self.calls = []
+
+    def __call__(self, command, params=None, **kwargs):
+        self.calls.append(command)
+        assert command == "swarm/peers"
+        return {"Peers": [{"Peer": peer, "Addr": "/ip4/192.0.2.1/tcp/4001"} for peer in sorted(self.peers)]}
+
+
+def peers_storage():
+    """A Storage of the suite's own, built without __init__, whose Kubo is a
+    PeersKubo; its answer to Storage.connected is the Kubo's."""
+    storage = utils.Storage.__new__(utils.Storage)
+    storage.logger = logging.getLogger("result-window")
+    storage.api_up = True
+    storage._api_call = PeersKubo()
+    return storage
+
+
 @pytest.fixture
 def upkept(agent, monkeypatch, tmp_path):
     node, results = posted_node(agent, monkeypatch, tmp_path)
     for window in node._EtnyPoXNode__file_windows:
         window.hold.give()
     node._EtnyPoXNode__file_windows.clear()
-    node.storage.connected = lambda peers: set()
+    node.storage = peers_storage()
     yield node
     for window in node._EtnyPoXNode__file_windows:
         window.hold.give()
@@ -135,7 +159,8 @@ def test_one_line_from_half_the_window_where_no_validator_is_connected(upkept, c
     assert lines == [f"Order {ORDER}: half of the members' window of its result's file has passed and no "
                      f"validator's IPFS node is connected (1 named)"]
     assert late.said and not early.said
-    upkept.storage.connected = lambda peers: set(peers)
+    assert upkept.storage._api_call.calls == ["swarm/peers"]
+    upkept.storage._api_call.peers.add(VALIDATOR.rsplit("/", 1)[1])
     again, _ = window_at(upkept, now - 1000, now + 100)
     upkept._EtnyPoXNode__file_windows_upkeep([VALIDATOR])
     assert not again.said

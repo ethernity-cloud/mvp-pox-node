@@ -55,7 +55,7 @@ def storage_on(tmp_path, kubo):
     s.logger = LOGGER
     s.target = str(tmp_path)
     s.cache = ListCacheWithTimestamp(100, tmp_path / "ipfs_cache.txt", LOGGER)
-    s.connected = True
+    s.api_up = True
     s._api_call = kubo
     s.provide = lambda cid: None
     s.executor = SimpleNamespace(submit=queued.append)

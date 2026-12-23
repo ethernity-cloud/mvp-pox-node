@@ -34,7 +34,7 @@ def test_the_placements_slot_holds_every_networks_collection_until_it_is_release
     monkeypatch.setattr(agent, "task_running_on", None)
     bound = placement_node(agent, tmp_path)._EtnyPoXNode__bind_placement()
     other = utils.Storage.__new__(utils.Storage)
-    other.connected, other.logger, asked = True, logging.getLogger("other-network"), []
+    other.api_up, other.logger, asked = True, logging.getLogger("other-network"), []
     other._api_call = lambda *args, **kwargs: asked.append(args)
     assert not utils.collection_held()
     assert bound.slot.take() and utils.collection_held()

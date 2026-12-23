@@ -257,7 +257,7 @@ def kubo_storage(kubo):
     """A connected Storage built without __init__ whose Kubo is `kubo`."""
     storage = Storage.__new__(Storage)
     storage.logger = LOGGER
-    storage.connected = True
+    storage.api_up = True
     storage.cache = Cache()
     storage._api_call = kubo
     return storage
@@ -421,7 +421,7 @@ def test_after_its_first_read_the_process_asks_kubo_nothing_for_a_tree_no_hold_n
 def test_no_hold_is_made_and_no_call_asked_where_no_kubo_is_connected():
     kubo = Kubo({"A": [655, 100]})
     storage = kubo_storage(kubo)
-    storage.connected = False
+    storage.api_up = False
     storage.hold_tree(kubo.tree["A"])
     storage.release_tree_hold(kubo.tree["A"])
     assert storage.collect_garbage() is False

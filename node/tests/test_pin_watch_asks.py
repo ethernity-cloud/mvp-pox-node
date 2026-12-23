@@ -107,7 +107,7 @@ def asking_storage(tmp_path, monkeypatch, kubo, gateway=None):
 
     storage = Storage.__new__(Storage)
     storage.logger = LOGGER
-    storage.connected = True
+    storage.api_up = True
     storage.target = str(tmp_path)
     storage.cache = type("Cache", (), {"contains": staticmethod(lambda cid: False),
                                        "add": staticmethod(lambda cid: calls.append("cache.add"))})()

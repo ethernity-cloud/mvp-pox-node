@@ -171,7 +171,7 @@ def test_the_gateways_archive_goes_through_unpack_archive_and_a_link_fails_the_d
     destination, sentinel, outside = place(tmp_path)
     before = os.stat(sentinel).st_mtime_ns
     s, calls = answering_storage(destination.parent, gateway=linked(outside))
-    s.connected = False
+    s.api_up = False
     s.connect = lambda attempts=3: False
     with pytest.raises(ArchiveRefused):
         s.download(CID, utils.DIRECTORY_KIND)
@@ -186,7 +186,7 @@ def test_each_way_unpacks_a_tree_of_files_and_directories(tmp_path, way):
     body = archive(*tree).getvalue()
     s, calls = answering_storage(destination.parent, plain=body if way == "plain" else None, gateway=body)
     if way == "gateway":
-        s.connected = False
+        s.api_up = False
         s.connect = lambda attempts=3: False
     s.download(CID, utils.DIRECTORY_KIND)
     assert contents(destination) == {"docker": None, "docker/blob": b"layer"}

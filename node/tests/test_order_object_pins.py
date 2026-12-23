@@ -45,7 +45,7 @@ def test_the_drain_removes_the_reads_no_read_of_this_process_writes_and_no_other
     (directory / cid).write_bytes(b"a pin that waits")
     (directory / f"{cid}.name").write_text("waits")
     (directory / f"{cid}.tmp").write_bytes(b"a spool being written")
-    storage.connected = False
+    storage.api_up = False
     storage.connect = lambda *args, **kwargs: False
     with storage.spooled_read() as path:
         Path(path).write_bytes(b"an object being read")

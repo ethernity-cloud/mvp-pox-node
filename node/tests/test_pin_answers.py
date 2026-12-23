@@ -36,7 +36,7 @@ def storage(connected=True, answer=None):
     and returned otherwise."""
     s = Storage.__new__(Storage)
     s.logger = logging.getLogger("pin-answers")
-    s.connected = connected
+    s.api_up = connected
     s.client_connect_url = "/ip4/10.0.0.1/tcp/5001/http"
     s._ensure_provider_path = lambda suspect=False: None
     calls = []
@@ -125,7 +125,7 @@ def test_a_replicated_pin_not_asked_of_kubo_is_not_pinned_and_counts_no_attempt(
     other = utils.unixfs_cid(b"another object")
     assert node._EtnyPoXNode__repl_pin(other, "protocol result") is False
     assert node.esr_progress.get("repl_pin_attempts") == {CID: 2}
-    s.connected = True
+    s.api_up = True
 
     def kubo(command, params=None, **kwargs):
         calls.append((command, params))

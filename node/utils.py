@@ -3192,7 +3192,7 @@ class Storage:
             version = self._get_ipfs_version_with_retries()
             if version is None:
                 self.logger.error("Failed to get IPFS version after 10 attempts.")
-                self.connected = False
+                self.api_up = False
 
             if version is None or self._is_version_outdated(version):
                 self.logger.info(f"IPFS version {version or 'not read'}, {self.kubo_version} required: switching to "
@@ -3209,7 +3209,7 @@ class Storage:
                 self.logger.error("Failed to get IPFS version after 10 attempts. Proceeding with limited "
                                   "functionality; no upgrade is started and nothing of the daemon's repository is "
                                   "removed.")
-                self.connected = False
+                self.api_up = False
                 return
 
             if self._is_version_outdated(version):
@@ -3224,7 +3224,7 @@ class Storage:
                             self.ipfs_version_cache.add("UPDATED_NETWORKS", json.dumps([]))
                     except Exception as e:
                         self.logger.error(f"Failed to upgrade IPFS: {e}")
-                        self.connected = False
+                        self.api_up = False
                         return
                 else:
                     self.logger.info(f"IPFS version {version} is compatible, proceeding with current configuration.")
@@ -3390,19 +3390,43 @@ class Storage:
                             self.ipfs_version_cache.add(f"IPFS_VERSION_{self.network_name}", version)
 
     def _connect_and_configure(self):
-        """Connect to IPFS and apply configurations if local."""
-        self.connected = self.connect()
-        if not self.connected:
+        """Connect to IPFS (self.api_up: whether Kubo's API answered, the
+        flag every call of the Storage reads; Storage.connected answers the
+        peers Kubo holds a connection to) and, for a local Kubo, apply its
+        settings (_configure) and Datastore.StorageMax."""
+        self.api_up = self.connect()
+        if not self.api_up:
             self.logger.error("Failed to connect to IPFS after 10 attempts. Proceeding with limited functionality (gateway downloads only).")
-        if self.connected and "127.0.0.1" in self.client_connect_url:
-            try:
-                self._api_call('config', params={'arg': ['Swarm.ConnMgr.LowWater', '25'], 'json': 'true'})
-                self.logger.info("Successfully set Swarm.ConnMgr.LowWater to 25")
-            except Exception as config_error:
-                self.logger.error(f"Failed to set IPFS config: {config_error}")
+        if self.api_up and "127.0.0.1" in self.client_connect_url:
+            self._configure()
             # IPFS_STORAGE_MAX is the floor for Datastore.StorageMax; the value
             # is only ever raised to it, never lowered.
             self._ensure_storage_max()
+
+    # The broadcast of a block's ask to every connected peer, which the
+    # validators' Kubo holds false, so that Kubo asks each peer it is
+    # connected to for a block and not those that served it lately alone.
+    BITSWAP_BROADCAST_KEY = 'Internal.Bitswap.BroadcastControl.Enable'
+
+    def _configure(self):
+        """The settings of a local Kubo, through its config API, at the
+        Storage's construction and after a restart that brought the daemon
+        back: Swarm.ConnMgr.LowWater 25, and BITSWAP_BROADCAST_KEY false. A
+        setting Kubo answers with an error ends nothing; the error of the
+        broadcast's key (a Kubo that does not hold it) is logged once a
+        Storage."""
+        try:
+            self._api_call('config', params={'arg': ['Swarm.ConnMgr.LowWater', '25'], 'json': 'true'})
+            self.logger.info("Successfully set Swarm.ConnMgr.LowWater to 25")
+        except Exception as config_error:
+            self.logger.error(f"Failed to set IPFS config: {config_error}")
+        try:
+            self._api_call('config', params={'arg': [self.BITSWAP_BROADCAST_KEY, 'false'], 'bool': 'true'})
+        except Exception as config_error:
+            if not getattr(self, 'broadcast_said', False):
+                self.broadcast_said = True
+                self.logger.warning(f"Kubo did not take {self.BITSWAP_BROADCAST_KEY} false ({config_error}); it is "
+                                    f"asked for again at the next start of Kubo")
 
     def _parse_multiaddr(self, ma):
         # An /ip4/ address or a /dns4/ or /dns/ name (a container on a docker
@@ -3433,7 +3457,7 @@ class Storage:
         the peering list are added on the way. After a try that fails, a
         local daemon is restarted (restart_ipfs_service) where `restart`;
         restart_ipfs_service's own reconnect passes restart=False and asks
-        no restart, and sets self.connected. self.connected is set False
+        no restart, and sets self.api_up. self.api_up is set False
         before each restart, so that where a restart's command fails or is
         ended, or the restart raises (no reconnect made), it stays False.
         Where every try failed, connect answers True only where the last
@@ -3480,10 +3504,10 @@ class Storage:
                     self.logger.warning("Restarting IPFS service")
                     # Marked not connected first, so that only a reconnect
                     # this restart makes answers True.
-                    self.connected = reconnected = False
+                    self.api_up = reconnected = False
                     try:
                         self.restart_ipfs_service()
-                        reconnected = self.connected
+                        reconnected = self.api_up
                     except Exception as restart_error:
                         self.logger.error(f"Failed to restart IPFS service: {restart_error}")
                 attempt += 1
@@ -3898,9 +3922,9 @@ class Storage:
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
 
         try:
-            if not self.connected:
+            if not self.api_up:
                 time_left(deadline, f"the fetch of {data}")
-                self.connected = self.connect()
+                self.api_up = self.connect()
             if limit is not None and limit.stated and data not in limit.stated_read:
                 self._hold_stated_size(data, limit, deadline)
             if data in timed_out:
@@ -3915,7 +3939,7 @@ class Storage:
                 if self.gateway is None:
                     raise PinUncounted(f"{data}: an earlier swarm pin of it gave no count of the bytes Kubo holds of "
                                        f"it, and no gateway is configured; the fetch ends")
-            elif self.connected:
+            elif self.api_up:
                 try:
                     self._download_through_kubo(data, out_path, kind, made, timed_out, deadline, limit)
                     self.cache.add(data)
@@ -4060,9 +4084,9 @@ class Storage:
                     tried = True
                     asked = FetchLimit(limit.bound, limit.refusal)
                     try:
-                        if not self.connected:
-                            self.connected = self.connect()
-                        if not self.connected:
+                        if not self.api_up:
+                            self.api_up = self.connect()
+                        if not self.api_up:
                             raise Exception("no IPFS connection")
                         with _staging(out_path, cid, self.logger) as staging:
                             path = os.path.join(staging, cid)
@@ -4355,7 +4379,7 @@ class Storage:
         it states more, an Exception where no Kubo is connected (the size is
         read from Kubo alone, so no gateway is asked), and the CID noted on
         the limit once it is held."""
-        if not self.connected:
+        if not self.api_up:
             raise Exception(f"{cid}: no IPFS connection to read the size its root states")
         stated = self.stated_size(cid, min(self.STATED_SIZE_SECONDS, time_left(deadline, f"the fetch of {cid}")))
         if stated > limit.bound:
@@ -4727,7 +4751,7 @@ class Storage:
         TREE_HOLD_CALL_SECONDS and that margin (90 s). No call where no Kubo
         is connected. Returns whether the hold was made. Never raises: a
         step that fails is logged and ends the call."""
-        if not self.connected:
+        if not self.api_up:
             return False
         if not self._tree_holds_taken(f"{cid} is not held"):
             return False
@@ -4765,7 +4789,7 @@ class Storage:
         known = _tree_holds_known['holds']
         if known is not None and all(held != cid for _, held, _ in known):
             return
-        if not self.connected or not self._tree_holds_taken(f"the holds of {cid} stand to the next pass"):
+        if not self.api_up or not self._tree_holds_taken(f"the holds of {cid} stand to the next pass"):
             return
         try:
             for at, held, name in self._known_tree_holds(time.monotonic() + TREE_HOLDS_PASS_SECONDS):
@@ -4809,7 +4833,7 @@ class Storage:
         so no collection of the process takes the added blocks before the
         pin of `data` was asked."""
         self.cache.add(data)
-        if self.connected:
+        if self.api_up:
             try:
                 with hold_collection():
                     added = self.add_path(out_path)
@@ -5014,11 +5038,11 @@ class Storage:
                 if spool is not None and self._spool_gone(cid, spool, name):
                     return
                 try:
-                    # add_bytes_raw raises off self.connected without calling
+                    # add_bytes_raw raises off self.api_up without calling
                     # the API; the connection is re-established first.
-                    if not self.connected:
+                    if not self.api_up:
                         if self.connect():
-                            self.connected = True
+                            self.api_up = True
                         else:
                             raise Exception("Failed to connect to IPFS for background pin")
                     with self.fetch_of(cid):
@@ -5047,7 +5071,7 @@ class Storage:
                     self.logger.warning(
                         f"Background pin attempt {attempt + 1}/{attempts} for {name} failed: {e}")
                     # The next attempt reconnects first.
-                    self.connected = False
+                    self.api_up = False
                     time.sleep(delay)
             # The spool stays on disk: drain_pending_pins picks it up on the
             # next cycle or after a restart.
@@ -5251,9 +5275,9 @@ class Storage:
                 self._unspool_pending_pin(cid)
         if not names:
             return 0
-        if not self.connected:
+        if not self.api_up:
             if self.connect():
-                self.connected = True
+                self.api_up = True
             else:
                 self.logger.info(
                     f"{len(names)} pin(s) still queued; IPFS unreachable, will retry")
@@ -5293,7 +5317,7 @@ class Storage:
                     self._unpin_stray_add(stored)
             except Exception as e:
                 self.logger.warning(f"Queued pin {cid} failed: {e}")
-                self.connected = False
+                self.api_up = False
                 break
         return done
 
@@ -5323,7 +5347,7 @@ class Storage:
         pinned, and return the CID it reports: the one unixfs_cid computes
         from the bytes alone, as the enclaves and the runners do. Raises when
         no Kubo is connected; None when the add response carries no Hash."""
-        if not self.connected:
+        if not self.api_up:
             raise Exception("Not connected")
         files = {'file': (name, content_bytes)}
         resp = self._api_call('add', params={**self.RAW_ADD_PARAMS, 'pin': 'true'}, files=files)
@@ -5332,7 +5356,7 @@ class Storage:
     def add_file_raw(self, path, name='blob'):
         """add_bytes_raw of the bytes of the file `path`, the body read from
         disk while it is sent (AddBody: blocks of at most ADD_READ_BYTES)."""
-        if not self.connected:
+        if not self.api_up:
             raise Exception("Not connected")
         boundary = choose_boundary()
         resp = self._api_call('add', params={**self.RAW_ADD_PARAMS, 'pin': 'true'},
@@ -5364,7 +5388,7 @@ class Storage:
         ADD_READ_BYTES, so what is held in memory does not grow with what is
         added. A directory that holds no file is asked with no body. Raises
         when no Kubo is connected."""
-        if not self.connected:
+        if not self.api_up:
             raise Exception("Not connected")
         params = {'pin': 'false'}
         if os.path.isfile(path):
@@ -5428,6 +5452,27 @@ class Storage:
         """The peers of `peer_ids` Kubo holds an open connection to
         (swarm/peers); raises where Kubo gives no answer."""
         return set(self._peer_conns(set(peer_ids)))
+
+    def dial_unconnected(self, multiaddrs):
+        """(connected, dialled): the peers of `multiaddrs` (full /…/p2p/<id>
+        addresses) Kubo holds an open connection to (connected), and those
+        it does not, each dialled again (swarm/connect of its addresses in
+        their order, up to the first that answers; a dial that fails is
+        logged at DEBUG). Raises where swarm/peers gives no answer."""
+        wanted = self._group_by_peer(multiaddrs)
+        connected = self.connected(set(wanted))
+        dialled = []
+        for peer_id, addrs in wanted.items():
+            if peer_id in connected:
+                continue
+            dialled.append(peer_id)
+            for addr in addrs:
+                try:
+                    self.connect_peer(addr, timeout=10)
+                    break
+                except Exception as e:
+                    self.logger.debug(f"ipfs-peers: swarm/connect {addr}: {e}")
+        return connected, dialled
 
     def _peer_conns(self, peer_ids):
         """{peer id: [Addr, ...]} of the open connections to the given peers,
@@ -5648,7 +5693,8 @@ class Storage:
         unless one was restarted less than IPFS_RESTART_COOLDOWN seconds
         ago by time.monotonic(), and reconnects (connect with
         restart=False, which asks no restart); once connected after a
-        restart this call made, the spooled pins are added
+        restart this call made, Kubo's settings are applied again
+        (_configure) and the spooled pins are added
         (drain_pending_pins) before a garbage collection
         (collect_garbage, held off as the cleanup's is and bounded in
         all), which collects unpinned blocks; what the drain or the
@@ -5673,7 +5719,7 @@ class Storage:
         if not _ipfs_restart_lock.acquire(timeout=IPFS_RESTART_LOCK_WAIT_SECONDS):
             self.logger.warning(f"IPFS restart: the restart of another thread held the lock for more than "
                                 f"{IPFS_RESTART_LOCK_WAIT_SECONDS} s; IPFS is taken as not answering")
-            self.connected = False
+            self.api_up = False
             return
         try:
             since = time.monotonic() - _ipfs_last_restart[0]
@@ -5709,8 +5755,9 @@ class Storage:
             self.logger.info("IPFS service restarted successfully.")
         else:
             self.logger.info(f"IPFS restarted {since:.1f}s ago; reconnecting instead of restarting again.")
-        self.connected = self.connect(restart=False)
-        if restarted and self.connected:
+        self.api_up = self.connect(restart=False)
+        if restarted and self.api_up:
+            self._configure()
             try:
                 self.drain_pending_pins()
                 self.collect_garbage()
@@ -5811,7 +5858,7 @@ class Storage:
         ValueError, before Kubo is asked, when `hash` is no CID in canonical
         text (require_cid)."""
         require_cid(hash, KUBO_NOT_ASKED)
-        if not self.connected:
+        if not self.api_up:
             return False
         try:
             self._api_call('pin/add', params={'arg': hash}, timeout=timeout)
@@ -5862,7 +5909,7 @@ class Storage:
         other error is raised. Raises ValueError, before Kubo is asked, when
         `hash` is no CID in canonical text (require_cid)."""
         require_cid(hash, KUBO_NOT_ASKED)
-        if not self.connected:
+        if not self.api_up:
             return False
         try:
             self._api_call('pin/rm', params={'arg': hash})
@@ -6024,7 +6071,7 @@ class Storage:
         ValueError, before Kubo is asked, when `cid` is no CID in canonical
         text (require_cid)."""
         require_cid(cid, KUBO_NOT_ASKED)
-        if not self.connected:
+        if not self.api_up:
             return None
         try:
             self._api_call('pin/ls', params={'arg': cid, 'type': 'recursive'}, timeout=self.PIN_STATUS_SECONDS)
@@ -6107,7 +6154,7 @@ class Storage:
         the call ends at most COLLECTION_SECONDS and one read's time-out
         after it began, and False is returned then. True once the answer was
         read to its end. What the call raises is logged and raised."""
-        if not self.connected:
+        if not self.api_up:
             return False
         if collection_held():
             self.logger.info("IPFS garbage collection skipped: an add whose pin is not yet asked, or a "

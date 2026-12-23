@@ -30,7 +30,7 @@ def checking_storage(monkeypatch, versions):
     s.logger = LOGGER
     s.kubo_version = "0.43.1"
     s.client_connect_url = "/ip4/127.0.0.1/tcp/5001/http"
-    s.connected = True
+    s.api_up = True
     s.get_version = lambda: versions.pop(0) if versions else None
     s.run_systemctl = lambda *command: ran.append(list(command))
     s._perform_ipfs_upgrade = lambda: ran.append(["upgrade"])
@@ -44,7 +44,7 @@ def test_a_daemon_that_never_answers_its_version_is_started_and_not_upgraded_and
     s, ran = checking_storage(monkeypatch, [])
     s._check_and_upgrade_ipfs_version()
     assert ran == [["start", "ipfs"]]
-    assert s.connected is False
+    assert s.api_up is False
     assert utils.upgrade_lock.acquire(blocking=False)
     utils.upgrade_lock.release()
 
@@ -52,7 +52,7 @@ def test_a_daemon_that_never_answers_its_version_is_started_and_not_upgraded_and
 def test_a_version_that_is_not_read_after_the_start_starts_no_upgrade(monkeypatch):
     s, ran = checking_storage(monkeypatch, ["0.20.0"])
     s._check_and_upgrade_ipfs_version()
-    assert ran == [["start", "ipfs"]] and s.connected is False
+    assert ran == [["start", "ipfs"]] and s.api_up is False
 
 
 @pytest.mark.parametrize("answer", ["0.43.1-rc1", "v0.43.1", "0.43.1\n", " 0.43.1", "", "0.43.x", "0..43",
@@ -64,7 +64,7 @@ def test_a_version_answer_that_is_no_version_of_digits_and_dots_is_a_version_not
     upgraded, as for a daemon that does not answer."""
     s, ran = checking_storage(monkeypatch, [answer] * 20)
     s._check_and_upgrade_ipfs_version()
-    assert ran == [["start", "ipfs"]] and s.connected is False
+    assert ran == [["start", "ipfs"]] and s.api_up is False
 
 
 def test_the_first_answer_that_is_a_version_of_digits_and_dots_is_taken(monkeypatch):

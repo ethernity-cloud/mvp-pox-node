@@ -38,7 +38,7 @@ def walking_storage(kubo):
     """A connected Storage built without __init__ whose Kubo is `kubo`."""
     storage = Storage.__new__(Storage)
     storage.logger = LOGGER
-    storage.connected = True
+    storage.api_up = True
     storage._api_call = kubo
     return storage
 

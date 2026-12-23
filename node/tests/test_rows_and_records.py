@@ -71,7 +71,7 @@ def node_on(agent, monkeypatch, tmp_path):
     s = Storage.__new__(Storage)
     s.logger = LOGGER
     s.target = str(base)
-    s.connected = True
+    s.api_up = True
     s.cache = Cache([GOOD])
     s._api_call = kubo
     node = object.__new__(agent.EtnyPoXNode)

@@ -100,7 +100,7 @@ def gateway_storage(base, body, headers=None):
     s.logger = logging.getLogger("gateway")
     s.target = str(base)
     s.gateway = GATEWAY
-    s.connected = False
+    s.api_up = False
     s.connect = lambda attempts=3: False
 
     class Cache:
@@ -218,7 +218,7 @@ def test_what_a_gateway_fetch_adds_to_kubo_is_added_unpinned_and_the_fetched_cid
         tmp_path, caplog, answered):
     destination, sentinel, outside = place(tmp_path)
     s, gateway = gateway_storage(destination.parent, FILE)
-    s.connected = True
+    s.api_up = True
     recorded, kubo = [], []
     s.cache.add = recorded.append
 

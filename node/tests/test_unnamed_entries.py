@@ -231,10 +231,10 @@ def test_a_cleanup_pass_whose_storage_is_marked_not_connected_connects_once_aski
         agent, monkeypatch, tmp_path, answers):
     base = layout(tmp_path)
     node, calls = node_on(agent, monkeypatch, tmp_path, base, retention_days=0)
-    node.storage.connected = False
+    node.storage.api_up = False
     node.storage.connect = lambda attempts=3, restart=True: calls.append(("connect", attempts, restart)) or answers
     node._EtnyPoXNode__clear_ipfs_cache()
-    assert calls == [("connect", 1, False)] and node.storage.connected is answers
+    assert calls == [("connect", 1, False)] and node.storage.api_up is answers
 
 
 def test_a_replication_only_handle_removes_nothing(agent, monkeypatch, tmp_path):

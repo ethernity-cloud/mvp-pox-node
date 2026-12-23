@@ -39,13 +39,13 @@ def test_connect_answers_what_the_restarts_reconnect_read(reconnected):
     s = Storage.__new__(Storage)
     s.logger = LOGGER
     s.client_connect_url = "http://127.0.0.1:5001"
-    s.connected = not reconnected
+    s.api_up = not reconnected
 
     def api_call(command, *args, **kwargs):
         raise ConnectionError("the daemon does not answer")
 
     def restart():
-        s.connected = reconnected
+        s.api_up = reconnected
 
     s._api_call = api_call
     s.restart_ipfs_service = restart
@@ -60,21 +60,21 @@ def test_connect_answers_false_where_the_restart_made_no_reconnect_whatever_it_h
     s = Storage.__new__(Storage)
     s.logger = LOGGER
     s.client_connect_url = "http://127.0.0.1:5001"
-    s.connected = True
+    s.api_up = True
     restarts = []
 
     def api_call(command, *args, **kwargs):
         raise ConnectionError("the daemon does not answer")
 
     def restart():
-        restarts.append(s.connected)
+        restarts.append(s.api_up)
         if len(restarts) < attempts:
-            s.connected = True
+            s.api_up = True
 
     s._api_call = api_call
     s.restart_ipfs_service = restart
     assert s.connect(attempts) is False
-    assert restarts == [False] * attempts and s.connected is False
+    assert restarts == [False] * attempts and s.api_up is False
 
 
 def test_the_replication_only_collection_is_storage_collect_garbage(agent, monkeypatch):

@@ -273,7 +273,7 @@ def test_the_cleanup_runs_the_leftover_pass_with_either_retention_switch_at_0(ag
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("leftovers")
     node.cache_config = SimpleNamespace(base_path=base)
-    node.storage = SimpleNamespace(connected=True, drain_pending_pins=lambda: 0)
+    node.storage = SimpleNamespace(api_up=True, drain_pending_pins=lambda: 0)
     node.esr_progress = {}
     node.ipfs_cache = SimpleNamespace(get_values=[], contains=lambda cid: False, batch=contextlib.nullcontext)
     node._EtnyPoXNode__trustedzones = {}

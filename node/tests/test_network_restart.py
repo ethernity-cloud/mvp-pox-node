@@ -236,7 +236,7 @@ def test_the_idle_loop_runs_the_start_tests_once_the_slot_is_free(agent, monkeyp
     node._EtnyPoXNode__maybe_clear_ipfs_cache = lambda: None
     node._EtnyPoXNode__maybe_sync_ipfs_peers = lambda: None
     node._EtnyPoXNode__maybe_retry_integration_tests = lambda: events.append(("retry",))
-    node.storage = SimpleNamespace(connect=lambda attempts: True, connected=False)
+    node.storage = SimpleNamespace(connect=lambda attempts: True, api_up=False)
     node._EtnyPoXNode__start_tests_pending = True
     # A pass while another network holds the slot runs nothing of the slot's.
     assert agent.try_acquire_task_slot("A")

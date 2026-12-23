@@ -70,7 +70,7 @@ def test_a_queued_pin_whose_spool_a_drain_recorded_ends_with_no_attempt(tmp_path
     assert not (tmp_path / "pending_pins" / cid).exists() and storage.cache.contains(cid)
     assert pins == [(NAME, BLOB)]
     queued[0]()
-    assert pins == [(NAME, BLOB)] and connects == [] and storage.connected is True
+    assert pins == [(NAME, BLOB)] and connects == [] and storage.api_up is True
     assert failed_attempts(caplog) == [] and lines(caplog, logging.ERROR) == []
     assert len([line for line in lines(caplog, logging.INFO) if cid in line and "another add" in line]) == 1
 
@@ -80,13 +80,13 @@ def test_queued_pins_whose_own_reconnect_drains_their_spools_count_no_failed_att
     storage, pins, queued, connects = queued_storage(tmp_path)
     blobs = [b"state object %d" % index for index in range(3)]
     cids = [spooled(storage, blob, f"state.k{index}.enc") for index, blob in enumerate(blobs)]
-    storage.connected = False
+    storage.api_up = False
     drained = []
 
     def connect(*args, **kwargs):
         connects.append(1)
         if not drained:
-            storage.connected = True
+            storage.api_up = True
             drained.append(storage.drain_pending_pins())
         return True
 
@@ -94,7 +94,7 @@ def test_queued_pins_whose_own_reconnect_drains_their_spools_count_no_failed_att
     for work in queued:
         work()
     assert drained == [3] and sorted(data for _, data in pins) == sorted(blobs)
-    assert all(storage.cache.contains(cid) for cid in cids) and storage.connected is True
+    assert all(storage.cache.contains(cid) for cid in cids) and storage.api_up is True
     assert failed_attempts(caplog) == [] and lines(caplog, logging.ERROR) == []
     assert os.listdir(tmp_path / "pending_pins") == []
 
@@ -117,7 +117,7 @@ def test_an_add_that_raises_once_a_drain_took_its_spool_ends_the_work(tmp_path, 
     storage.add_file_raw = add_file_raw
     queued[0]()
     assert len(asked) == 1 and pins == [(NAME, BLOB)] and storage.cache.contains(cid)
-    assert connects == [] and storage.connected is True
+    assert connects == [] and storage.api_up is True
     assert failed_attempts(caplog) == [] and lines(caplog, logging.ERROR) == []
 
 
@@ -127,9 +127,9 @@ def test_a_queued_pin_whose_spool_is_gone_and_named_by_no_pin_cache_ends_with_on
     cid = spooled(storage)
     for name in (cid, f"{cid}.name"):
         os.remove(tmp_path / "pending_pins" / name)
-    storage.connected = False
+    storage.api_up = False
     queued[0]()
-    assert pins == [] and connects == [] and storage.connected is False
+    assert pins == [] and connects == [] and storage.api_up is False
     assert failed_attempts(caplog) == []
     errors = lines(caplog, logging.ERROR)
     assert len(errors) == 1 and cid in errors[0] and "no spool" in errors[0]
@@ -158,7 +158,7 @@ def test_a_spool_removed_while_its_add_reads_it_leaves_the_pin_recorded(tmp_path
     storage.add_file_raw = add_file_raw
     queued[0]()
     assert removed == [os.name != "nt"] and pins == [(NAME, BLOB)] and storage.cache.contains(cid)
-    assert storage.connected is True and failed_attempts(caplog) == [] and lines(caplog, logging.ERROR) == []
+    assert storage.api_up is True and failed_attempts(caplog) == [] and lines(caplog, logging.ERROR) == []
     assert not (tmp_path / "pending_pins" / cid).exists()
 
 

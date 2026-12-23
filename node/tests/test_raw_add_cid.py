@@ -23,7 +23,7 @@ def pattern(n):
 def storage_recording():
     storage = Storage.__new__(Storage)
     storage.logger = logging.getLogger("test")
-    storage.connected = True
+    storage.api_up = True
     storage.calls = []
 
     def api_call(command, params=None, files=None, **kwargs):

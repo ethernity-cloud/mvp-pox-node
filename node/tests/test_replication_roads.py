@@ -162,7 +162,7 @@ def storage_on(base, cache, kubo, connected):
     s.target = str(base)
     s.download_directories = (str(base), str(base.parent))
     s.cache = cache
-    s.connected = connected
+    s.api_up = connected
     s.client_connect_url = "/ip4/10.0.0.1/tcp/5001/http"
     s.gateway = None
     s._api_call = kubo
@@ -290,7 +290,7 @@ def test_an_entry_whose_unpin_made_no_call_keeps_its_files_and_its_entry_until_a
     clean_up(agent, monkeypatch, node, days=8)
     assert kubo.calls == [] and node.storage.removed == []
     assert node.ipfs_cache.contains(OLD_CID) and snapshot(tmp_path) == before
-    node.storage.connected = True
+    node.storage.api_up = True
     clean_up(agent, monkeypatch, node, days=8)
     assert kubo.calls == [("pin/rm", OLD_CID)] and node.storage.removed == [OLD_CID]
     assert not node.ipfs_cache.contains(OLD_CID)
@@ -432,7 +432,7 @@ def test_a_round_whose_storage_is_not_connected_connects_again_once_without_a_re
     asked = []
     node.storage.connect = lambda attempts=3, restart=True: asked.append((attempts, restart)) or True
     one_round(agent, monkeypatch, node)
-    assert asked == [(1, False)] and node.storage.connected
+    assert asked == [(1, False)] and node.storage.api_up
     assert ("pin/add", CID) in kubo.calls and node.ipfs_cache.contains(CID)
 
 

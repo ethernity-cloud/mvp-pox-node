@@ -53,7 +53,7 @@ def collecting_storage(ends=True):
     asked = []
     s = Storage.__new__(Storage)
     s.logger = LOGGER
-    s.connected = True
+    s.api_up = True
     answer = Collection(ends)
 
     def api_call(command, **kwargs):
@@ -94,7 +94,7 @@ def test_a_collection_whose_answer_does_not_end_is_closed_at_its_bound_in_all(mo
 
 def test_a_collection_with_no_kubo_connected_asks_nothing():
     s, asked, _ = collecting_storage()
-    s.connected = False
+    s.api_up = False
     assert s.collect_garbage() is False and asked == []
 
 
@@ -102,7 +102,7 @@ def test_a_gateway_fetchs_add_and_pin_stand_in_one_hold_of_the_collection(tmp_pa
     held = []
     s = Storage.__new__(Storage)
     s.logger = LOGGER
-    s.connected = True
+    s.api_up = True
     s.cache = SimpleNamespace(add=lambda cid: held.append(("record", utils.collection_held())))
     s.add_path = lambda path: held.append(("add", utils.collection_held())) or CID
     s.pin_add = lambda cid, timeout=None: held.append(("pin", utils.collection_held())) or True

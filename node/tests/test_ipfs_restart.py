@@ -95,7 +95,7 @@ def restarting_storage(monkeypatch, stamp, command_error=None, held_elsewhere=Fa
     s = Storage.__new__(Storage)
     s.logger = logging.getLogger("ipfs-restart")
     s.client_connect_url = "/ip4/127.0.0.1/tcp/5001/http"
-    s.connected = True
+    s.api_up = True
 
     def api_call(command, **kwargs):
         record["api"].append(command)
@@ -128,7 +128,7 @@ def test_each_road_into_the_restart_ends_with_the_lock_free_and_no_api_call_unde
     assert record["programs"] == ([] if stamp is None else
                                   [(["systemctl", "restart", "ipfs"], utils.IPFS_RESTART_COMMAND_SECONDS)])
     assert record["after"] == []
-    assert s.connected is False
+    assert s.api_up is False
 
 
 def test_a_connect_from_inside_the_restart_asks_no_restart(monkeypatch):
@@ -155,7 +155,7 @@ def test_a_thread_waits_for_the_lock_at_most_its_bound_and_then_goes_on_as_after
     s.restart_ipfs_service()
     assert lock.waits == [utils.IPFS_RESTART_LOCK_WAIT_SECONDS]
     assert record["programs"] == [] and record["api"] == [] and record["after"] == []
-    assert s.connected is False
+    assert s.api_up is False
 
 
 @pytest.mark.parametrize("error", [subprocess.TimeoutExpired(["systemctl", "restart", "ipfs"], 180),
@@ -194,8 +194,8 @@ def test_a_restart_that_brings_the_daemon_back_drains_the_pending_pins_and_colle
     s, lock, record = restarting_storage(monkeypatch, -math.inf)
     answering(s, lock, record)
     s.restart_ipfs_service()
-    assert record["api"] == ["id", "swarm/peering/ls"] and record["under_lock"] == []
-    assert record["after"] == ["drain", "collect"] and s.connected is True
+    assert record["api"] == ["id", "swarm/peering/ls", "config", "config"] and record["under_lock"] == []
+    assert record["after"] == ["drain", "collect"] and s.api_up is True
 
 
 def test_a_reconnect_within_the_cooldown_that_answers_drains_and_collects_nothing(monkeypatch):
@@ -203,7 +203,7 @@ def test_a_reconnect_within_the_cooldown_that_answers_drains_and_collects_nothin
     answering(s, lock, record)
     s.restart_ipfs_service()
     assert record["programs"] == [] and record["api"] == ["id", "swarm/peering/ls"]
-    assert record["after"] == [] and s.connected is True
+    assert record["after"] == [] and s.api_up is True
 
 
 def test_the_stamp_is_the_monotonic_time_at_which_the_command_ended_and_a_wall_clock_set_back_moves_nothing(

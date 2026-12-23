@@ -107,7 +107,7 @@ def test_on_the_gateways_road_the_other_kind_is_refused_by_its_archive_and_leave
     destination, sentinel, outside = place(tmp_path)
     before = os.stat(sentinel).st_mtime_ns
     s, calls = answering_storage(destination.parent, gateway=archive(*members).getvalue())
-    s.connected = False
+    s.api_up = False
     s.connect = lambda attempts=3: False
     with pytest.raises(ArchiveRefused, match="is asked"):
         s.download(CID, kind)

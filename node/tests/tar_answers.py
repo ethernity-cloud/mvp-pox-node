@@ -115,7 +115,7 @@ def answering_storage(base, plain=None, gateway=None):
     s.logger = LOGGER
     s.target = str(base)
     s.gateway = "https://gw.example"
-    s.connected = True
+    s.api_up = True
     s.client_connect_url = "/ip4/127.0.0.1/tcp/5001/http"
 
     class Cache:

@@ -103,7 +103,7 @@ def test_a_tree_whose_root_states_more_than_its_bound_is_refused_before_its_get(
 
 def test_a_stated_bound_asks_no_gateway_where_no_kubo_is_connected(tmp_path):
     storage, calls = answering_storage(tmp_path)
-    storage.connected = False
+    storage.api_up = False
     storage.connect = lambda: False
     with pytest.raises(Exception, match="no IPFS connection to read the size its root states"):
         storage.download(CID, utils.DIRECTORY_KIND, limit=tree_limit(100, stated=True))

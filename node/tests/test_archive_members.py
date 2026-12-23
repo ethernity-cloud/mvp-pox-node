@@ -75,7 +75,7 @@ def gateway_storage(base, body, content_type, kubo_fails=False):
     s.logger = logging.getLogger("archive-members")
     s.target = str(base)
     s.gateway = GATEWAY
-    s.connected = kubo_fails
+    s.api_up = kubo_fails
     s.connect = lambda attempts=3, restart=True: False
 
     class Cache:

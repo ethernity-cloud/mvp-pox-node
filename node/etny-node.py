@@ -1875,9 +1875,9 @@ class EtnyPoXNode:
         interval = float(getattr(config, 'esr_replication_interval_seconds', 300))
         while True:
             try:
-                if not self.storage.connected:
-                    self.storage.connected = self.storage.connect(attempts=1, restart=False)
-                if not self.storage.connected:
+                if not self.storage.api_up:
+                    self.storage.api_up = self.storage.connect(attempts=1, restart=False)
+                if not self.storage.api_up:
                     self.logger.info("[esr-replication] no IPFS connection; this round asks Kubo nothing")
                 else:
                     with self.ipfs_cache.batch():
@@ -1919,9 +1919,10 @@ class EtnyPoXNode:
         the blocks pinned in the last hour, at most once per
         IPFS_PEER_SYNC_SECONDS, and at most once per order_run.PEERS_SECONDS
         while the placement holds the task slot (a placement or an order of
-        this network) or the members' window of a posted result's file is
-        open, whose upkeep follows each look (__file_windows_upkeep). The
-        validators' multiaddrs come from the
+        this network) or the members' window of an order's files is open,
+        whose upkeep follows each look (__file_windows_upkeep); at those
+        looks each validator's IPFS node not connected is dialled again
+        (__look_at_validators). The validators' multiaddrs come from the
         ValidatorIpfsEndpoints contract of this network; a network without one
         peers with the configured IPFS_SWARM peers only. A chain read that
         fails leaves the previous peer set in place.
@@ -1955,11 +1956,30 @@ class EtnyPoXNode:
                     addrs = cas_resolver.validator_ipfs_multiaddrs(
                         self.__w3, registry, endpoints, self.logger)
                 self.storage.sync_chain_peers(addrs)
+                if addrs and ((held is not None and held.slot_taken) or windows):
+                    self.__look_at_validators(addrs)
             finally:
                 if windows:
                     self.__file_windows_upkeep(addrs)
         except Exception as e:
             self.logger.warning(f"IPFS peer sync skipped: {e}")
+
+    def __look_at_validators(self, addrs):
+        """The validators' IPFS nodes of `addrs` Kubo holds no connection to
+        (swarm/peers) dialled again (Storage.dial_unconnected); one line
+        where none of them is connected, naming those dialled, said again
+        only once one was connected since."""
+        try:
+            connected, dialled = self.storage.dial_unconnected(addrs)
+        except Exception as e:
+            self.logger.debug(f"The validators' IPFS nodes connected were not read ({e})")
+            return
+        if connected:
+            self.__validators_unconnected = False
+            return
+        if not getattr(self, '_EtnyPoXNode__validators_unconnected', False):
+            self.__validators_unconnected = True
+            self.logger.warning(f"No validator's IPFS node is connected; dialled again: {', '.join(dialled)}")
 
     def __clear_ipfs_cache(self):
         """The cleanup pass, run at the processing handle's construction and
@@ -1999,8 +2019,8 @@ class EtnyPoXNode:
         # A Storage marked not connected makes no call: it is connected again
         # first, with one try and no restart, so the pass's unpins and pins
         # reach Kubo where the daemon answers.
-        if not self.storage.connected:
-            self.storage.connected = self.storage.connect(attempts=1, restart=False)
+        if not self.storage.api_up:
+            self.storage.api_up = self.storage.connect(attempts=1, restart=False)
 
         # Before any retention work: retry results whose pin never landed.
         # Ahead of the retention early-return below, because a queued pin must
@@ -4698,7 +4718,7 @@ class EtnyPoXNode:
                 self.__maybe_clear_ipfs_cache()
                 self.__maybe_sync_ipfs_peers()
                 # The Storage's connection state follows the daemon's answer.
-                self.storage.connected = self.storage.connect(1)
+                self.storage.api_up = self.storage.connect(1)
                 if not get_task_running_on():
                     if self.__start_tests_pending:
                         self.__start_tests_pending = not self.__run_start_integration_tests()

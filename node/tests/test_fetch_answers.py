@@ -105,7 +105,7 @@ def storage_on(monkeypatch, base, answer, gateway=None, probe=True):
     s.logger = LOGGER
     s.target = str(base)
     s.gateway = "https://gw.example"
-    s.connected = True
+    s.api_up = True
     s.client_connect_url = "/ip4/127.0.0.1/tcp/5001/http"
     s.api_base = "http://127.0.0.1:5001"
     s.ipfs_timeout = 30

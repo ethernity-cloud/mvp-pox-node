@@ -40,7 +40,7 @@ class Recorder:
         s.logger = logging.getLogger("test")
         s.target = str(tmp_path)
         s.cache = Cache()
-        s.connected = connected
+        s.api_up = connected
         s.gateway = gateway
         s.client_connect_url = "/ip4/127.0.0.1/tcp/5001/http"
         self.calls = []
@@ -213,7 +213,7 @@ def pin_status_storage(answer):
     exception), recording the call's parameters."""
     s = Storage.__new__(Storage)
     s.logger = logging.getLogger("test")
-    s.connected = True
+    s.api_up = True
     calls = []
 
     def api_call(command, params=None, timeout=None, **kwargs):
@@ -240,12 +240,12 @@ def test_is_pinned_is_false_for_a_cid_kubo_does_not_pin_recursively():
 def test_is_pinned_is_false_when_the_check_fails_and_the_client_stays_connected():
     s, _ = pin_status_storage(Exception("read timed out"))
     assert s.is_pinned(CID) is False
-    assert s.connected is True
+    assert s.api_up is True
 
 
 def test_is_pinned_is_false_without_a_kubo():
     s, calls = pin_status_storage({})
-    s.connected = False
+    s.api_up = False
     assert s.is_pinned(CID) is False
     assert calls == []
 
@@ -256,7 +256,7 @@ def test_pin_state_tells_kubos_answer_that_a_cid_is_not_pinned_from_a_call_that_
     s, _ = pin_status_storage(Exception(f"IPFS API error: pin/ls 500 - path '{CID}' is not pinned"))
     assert s.pin_state(CID) is False
     s, _ = pin_status_storage(Exception("read timed out"))
-    assert s.pin_state(CID) is None and s.connected is True
+    assert s.pin_state(CID) is None and s.api_up is True
     s, calls = pin_status_storage({})
-    s.connected = False
+    s.api_up = False
     assert s.pin_state(CID) is None and calls == []
