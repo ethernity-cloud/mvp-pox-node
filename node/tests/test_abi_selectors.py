@@ -95,6 +95,8 @@ CALLS = {
         "orderTerminatedAt(uint256)",
         "orderResultAt(uint256)",
         "settlementOutcome(uint256)",
+        "verdictOf(uint256)",
+        "orderPaidUntil(uint256)",
         "gasTableCount()",
         "gasTableOf(uint256)",
         # pox_client.SIMULATED and placement.Placement's sends.
@@ -129,6 +131,7 @@ CALLS = {
         "getState(address,bytes32)",
     ],
     config.reader_abi_filepath: [
+        # pox_client.VIEWS of the reader.
         "settlementOf(uint256)",
         # The quote the tip of the node's offer reads.
         "quote()",
@@ -273,7 +276,8 @@ def test_each_call_of_a_file_the_specification_does_not_cover_is_in_its_file(pat
 
 def test_every_view_of_the_client_is_a_call_of_its_contracts_file():
     files = {"pox": config.abi_filepath, "matching": config.matching_abi_filepath,
-             "broker": config.broker_abi_filepath, "token": config.erc20_abi_filepath}
+             "broker": config.broker_abi_filepath, "reader": config.reader_abi_filepath,
+             "token": config.erc20_abi_filepath}
     calls = {**CALLS, **UNCOVERED_CALLS}
     for name, contract in {**pox_client.VIEWS, **pox_client.SIMULATED}.items():
         assert any(sig.partition("(")[0] == name for sig in calls[files[contract]]), name

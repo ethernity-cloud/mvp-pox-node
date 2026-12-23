@@ -59,9 +59,10 @@ REASON_SELECTOR = bytes.fromhex('08c379a0')
 STRINGS_KEPT = 4096
 
 # The views of the client, each with the contract it is read of: the PoX's
-# of a node, of a request, of an order and of the gas table; PoxMatching's
-# parameter sets and a node's standing; the reservation broker's template
-# versions; the token's allowance and balance.
+# of a node, of a request, of an order, of its verdict and of the gas table;
+# the reader's settlement of an order; PoxMatching's parameter sets and a
+# node's standing; the reservation broker's template versions; the token's
+# allowance and balance.
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
     'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox', 'payoutAddressOf': 'pox',
@@ -69,8 +70,9 @@ VIEWS = {
     'doStamp': 'pox', 'doTerms': 'pox', 'doFees': 'pox', 'getDORequestImages': 'pox', 'imageOf': 'pox',
     '_getOrder': 'pox', 'getOrderStatus': 'pox', 'sessionOf': 'pox', 'orderTerms': 'pox', 'orderDeclared': 'pox',
     'orderReport': 'pox', 'orderPlacedAt': 'pox', 'orderApprovedAt': 'pox', 'orderTerminatedAt': 'pox',
-    'orderResultAt': 'pox', 'settlementOutcome': 'pox',
+    'orderResultAt': 'pox', 'settlementOutcome': 'pox', 'verdictOf': 'pox', 'orderPaidUntil': 'pox',
     'gasTableCount': 'pox', 'gasTableOf': 'pox',
+    'settlementOf': 'reader',
     'parameterSetCount': 'matching', 'parameterSet': 'matching', 'nodeStanding': 'matching',
     'templateVersionOf': 'broker',
     'allowance': 'token', 'balanceOf': 'token',
@@ -217,12 +219,13 @@ def _topic(entry):
 class PoxClient:
     """The reads of one network's PoX at `pox_address` and of the contracts
     it names (`named`, pox20.release_addresses' answer), under `abis`
-    ({'pox', 'matching', 'broker'} and 'token' where the token is read: each
-    a parsed ABI, the files of config.abi_filepath, matching_abi_filepath,
-    broker_abi_filepath and erc20_abi_filepath). `delay_seconds`, the
+    ({'pox', 'matching', 'broker'}, 'reader' where the reader is read and
+    'token' where the token is: each a parsed ABI, the files of
+    config.abi_filepath, matching_abi_filepath, broker_abi_filepath,
+    reader_abi_filepath and erc20_abi_filepath). `delay_seconds`, the
     network's rpc_delay, is slept before each request. The broker's reads
-    raise NoAnswer where the PoX names none, the token's where `abis` holds
-    no 'token'."""
+    raise NoAnswer where the PoX names none, the reader's where `abis` holds
+    no 'reader', the token's where it holds no 'token'."""
 
     def __init__(self, w3, pox_address, named, abis, delay_seconds=0.0):
         self.w3 = w3
@@ -231,6 +234,8 @@ class PoxClient:
         self.contracts = {'pox': pox20.bind(w3, pox_address, abis['pox'], decode_tuples=True),
                           'matching': pox20.bind(w3, named['matching'], abis['matching'], decode_tuples=True),
                           'broker': pox20.bind(w3, named['broker'], abis['broker'], decode_tuples=True),
+                          'reader': (pox20.bind(w3, named['reader'], abis['reader'], decode_tuples=True)
+                                     if 'reader' in abis else None),
                           'token': (pox20.bind(w3, named['token'], abis['token']) if 'token' in abis
                                     else None)}
         self.answers = {}

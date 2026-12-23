@@ -2654,8 +2654,6 @@ def order_bucket_name(image_name: str, protocol: str) -> str:
 
 # GFLOPS per CU, the contracts' GFLOPS_PER_CU.
 GFLOPS_PER_CU = 100
-# The reader's settlementOf(orderId) answer.
-Settlement = namedtuple('Settlement', 'hours_billed work_wei fees_wei chain_paid_wei refund_wei outcome')
 
 
 # The enclave images of the networks on PoX 2.0 are signed with 64 TCS
@@ -2725,28 +2723,6 @@ def enclave_compose_env():
     if version is not None:
         env['COMPOSE_API_VERSION'] = version
     return env
-
-
-def settlement_line(order_id, raw):
-    """The log line of a recorded 2.0 order's settlementOf answer (hoursBilled,
-    workWei, feesWei, chainPaidWei, refundWei, outcome); None when the order
-    is not recorded (every field zero)."""
-    settlement = Settlement(*(int(value) for value in raw))
-    if not any(settlement):
-        return None
-    return (f"Order {order_id} settlement: {settlement.hours_billed} hours billed, work {settlement.work_wei} wei, "
-            f"fees {settlement.fees_wei} wei, chain paid {settlement.chain_paid_wei} wei, "
-            f"refund {settlement.refund_wei} wei, outcome {settlement.outcome}")
-
-
-def settlement_reward_wei(raw):
-    """The node's payout of a recorded 2.0 order from its settlementOf answer:
-    the work plus the chain gas repaid, what validate transfers to the node's
-    payout address; None when the order is not recorded (every field zero)."""
-    settlement = Settlement(*(int(value) for value in raw))
-    if not any(settlement):
-        return None
-    return settlement.work_wei + settlement.chain_paid_wei
 
 
 # The most bytes the agent reads of each object below that an integration

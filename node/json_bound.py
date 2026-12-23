@@ -4,9 +4,10 @@ integration test's capability time statements,
 capability.parse_capability_time_etny), from the pin cache's file
 (utils.ListCacheWithTimestamp, by `load`), from the answers of a CAS's
 REST port (cas_resolver._fetch_identity) and of ipinfo.io
-(utils.get_node_geo), each by `load_answer`, and from a member's answer to
+(utils.get_node_geo), each by `load_answer`, from a member's answer to
 the node's record request (record_request.exchange, by `read_bounded` and
-`loads`).
+`loads`), and from the file of the orders whose outcome is not read yet
+(verdicts.verdicts_of, by `loads`).
 
 `loads` refuses a text whose arrays and objects nest deeper than
 JSON_MAX_DEPTH outside its strings, found by one scan of the text before
@@ -32,7 +33,8 @@ within the resolver's probe time-out, and ipinfo.io's at most
 utils.NODE_GEO_MAX_BYTES (16,384) within utils.NODE_GEO_SECONDS (10), each
 read by load_answer; a member's answer at most
 record_request.ANSWER_MAX_BYTES (4,096) within
-record_request.EXCHANGE_SECONDS (20), read by read_bounded."""
+record_request.EXCHANGE_SECONDS (20), read by read_bounded; the file of the
+orders at most verdicts.FILE_MAX_BYTES (1 MiB)."""
 import json
 import re
 import time

@@ -27,7 +27,7 @@ BROKER = "0x" + "a3" * 20
 NODE_ADDRESS = "0x" + "0b" * 20
 NAMED = {"matching": MATCHING, "pricing": "0x" + "a4" * 20, "reader": "0x" + "a5" * 20, "broker": BROKER,
          "token": "0x" + "a6" * 20, "approvals": "0x" + "a7" * 20}
-ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("broker"),
+ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("broker"), "reader": abi_of("reader"),
          "token": json.loads(Path(config.erc20_abi_filepath).read_text())}
 # One client of the module: web3 binds the PoX's ABI in seconds. Each test
 # puts the chain it reads under the client's web3 (client_on).

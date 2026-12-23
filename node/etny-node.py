@@ -24,7 +24,7 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, pinned_within, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, settlement_line, settlement_reward_wei, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
+from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, pinned_within, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, remove_stagings_beside, file_gives_cid
 from utils import container_look, trustedzone_refused, CollectionHold
 import scone_image
@@ -48,6 +48,7 @@ import record_step
 import standing
 import placement
 import order_run
+import verdicts
 from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN
 from models import *
 from error_messages import errorMessages
@@ -574,6 +575,10 @@ class EtnyPoXNode:
     # The node's placement on the network's PoX (placement.Placement), None
     # on a replication-only handle (__bind_placement).
     __placement = None
+    # The orders of the node whose run has ended and whose outcome is not
+    # read yet, and the minute's read of their outcomes (verdicts.Verdicts),
+    # None on a replication-only handle.
+    __verdicts = None
 
     def close(self):
         """Close the HTTP sessions this handle opened.
@@ -896,6 +901,11 @@ class EtnyPoXNode:
             self.__start_matching()
             self.__standing = self.__bind_standing()
             self.__placement = self.__bind_placement()
+            # The orders whose run has ended and whose outcome is not read
+            # yet, verdicts.json of the network's folder as the last process
+            # left it, read through the PoX's reads for the node's address.
+            self.__verdicts = verdicts.Verdicts(self.cache_config.verdicts_filepath, network.contract_address,
+                                                self.__pox_client, self.__address, logger)
 
 
         # Tracks when the pin cleanup last ran, so __maybe_clear_ipfs_cache can
@@ -2462,30 +2472,6 @@ class EtnyPoXNode:
         self.__last_ipfs_peer_sync_at = 0
         self.__maybe_sync_ipfs_peers()
 
-    def calculate_reward(self, order_id):
-        """Logs the node's payout for the order `order_id` just closed: the
-        settlement's work plus the chain gas repaid (the reader's
-        settlementOf, what validate transfers to the node), with the
-        settlement line: the hours billed, the work, the fees, the chain gas
-        repaid and the client's refund. A settlement not read, or of an
-        order the PoX did not record (every field zero), logs no payout."""
-        logger = self.logger
-        try:
-            settlement = self.__reader.caller().settlementOf(int(order_id))
-        except Exception as e:
-            logger.info(f"Order {order_id}: its settlement was not read ({e})")
-            return
-        reward_wei = settlement_reward_wei(settlement)
-        if reward_wei is None:
-            return
-        logger.info("***")
-        logger.info(f"Reward: {reward_wei / 10 ** 18:.4f} {self.__network_config.token_name}. You’ve earned it. ")
-        logger.info("***")
-        logger.info(settlement_line(order_id, settlement))
-
-        if self.__network_config.network_type == "MAINNET":
-            logger.info(f"HODL your {self.__network_config.token_name} for long-term growth. Payout after validation.")
-
     def process_order(self, order_id, metadata=None):
         """Runs order `order_id` (__run_order)."""
         self.__run_order(order_id, metadata)
@@ -2534,13 +2520,41 @@ class EtnyPoXNode:
         """The node's own closing of order `order_id` before its enclaves are
         up (order_run.close_order): `text` its line, logged at ERROR, and the
         node's result asked of the wallet's queue with the cover sessionOf
-        answers, where the order is PROCESSING, and looked at with the
-        heartbeat beside it until the chain holds the order CLOSED or
-        CANCELED."""
-        order_run.close_order(order_id, text, order_run.OrderChain(
+        answers, where the order is PROCESSING, and looked at with what an
+        order's run ticks beside it (__in_order_tick) until the chain holds
+        the order CLOSED or CANCELED; its end at INFO (__run_ended)."""
+        end = order_run.close_order(order_id, text, order_run.OrderChain(
             self.__pox_client, self.__etny, self.__pricing, self.__network_config, order_id), self.__sender,
-            self.__params_in_force(), self.logger,
-            heartbeat=None if self.__matching is None else lambda: self.__matching_tick(in_order=True))
+            self.__params_in_force(), self.logger, heartbeat=self.__in_order_tick)
+        self.__run_ended(order_id, end, logging.INFO)
+
+    def __run_ended(self, order_id, end, level):
+        """The end `end` (order_run.End) of order `order_id`'s run: the order
+        enters verdicts.json (verdicts.Verdicts.enter), none on a
+        replication-only handle, and then the end's text is logged at
+        `level`."""
+        if self.__verdicts is not None:
+            self.__verdicts.enter(order_id, end.kind)
+        self.logger.log(level, end.text)
+
+    def __in_order_tick(self):
+        """What an order's run ticks every order_run.BEAT_SECONDS: matching's
+        tick in an order (__matching_tick), on a network with matching, and
+        the minute's read of the ended orders' outcomes (__verdicts_tick)."""
+        if self.__matching is not None:
+            self.__matching_tick(in_order=True)
+        self.__verdicts_tick()
+
+    def __verdicts_tick(self):
+        """The minute's read of the outcomes of the orders of verdicts.json
+        (verdicts.Verdicts.tick), none on a replication-only handle; a tick
+        that raises is logged and the next runs again."""
+        if self.__verdicts is None:
+            return
+        try:
+            self.__verdicts.tick()
+        except Exception as e:
+            self.logger.warning(f"The read of the ended orders' outcomes failed ({e}); next minute")
 
     def __run_order(self, order_id, metadata=None):
         logger = self.logger
@@ -2794,11 +2808,13 @@ class EtnyPoXNode:
         store did not answer (SwiftStreamService.read_object). A trustedzone
         the CAS refused is started again for the registry's next member
         (__restart_trustedzone) where the compose `compose` names a CAS (None:
-        the image is not held, and it is not started again). A run whose
-        result is posted ends at INFO, and the members' window of its
-        result's file is opened (__open_file_window); any other end of an
-        order the chain holds CLOSED or CANCELED at WARNING. The enclaves are
-        removed, and the slot is free once the run returns."""
+        the image is not held, and it is not started again). Its heartbeat is
+        what an order's run ticks (__in_order_tick). A run whose result is
+        posted ends at INFO, and the members' window of its result's file is
+        opened (__open_file_window); any other end of an order the chain
+        holds CLOSED or CANCELED at WARNING; the order enters verdicts.json
+        before its end's line (__run_ended). The enclaves are removed, and
+        the slot is free once the run returns."""
         logger = self.logger
         containers = SimpleNamespace(trustedzone=self.__trustedzone_look,
                                      names_cas=compose is not None and self.__names_cas(compose),
@@ -2809,8 +2825,7 @@ class EtnyPoXNode:
                             lambda name, bound, path=None: self.swift_stream_service.read_object(bucket_name, name,
                                                                                                  bound, path),
                             containers, self.__sender, self.__params_in_force(), logger,
-                            heartbeat=None if self.__matching is None else lambda: self.__matching_tick(in_order=True),
-                            peers=self.__dial_validators, state=state,
+                            heartbeat=self.__in_order_tick, peers=self.__dial_validators, state=state,
                             result_path=os.path.join(self.order_folder, 'result.txt'),
                             file_max_bytes=self.__file_max_bytes(approved_at), pin=self.__result_pin(order_id),
                             keep=keep)
@@ -2818,11 +2833,9 @@ class EtnyPoXNode:
         while end is None:
             time.sleep(order_run.TICK_SECONDS)
             end = run.tick()
+        self.__run_ended(order_id, end, logging.INFO if end.kind == order_run.POSTED else logging.WARNING)
         if end.kind == order_run.POSTED:
-            logger.info(end.text)
             self.__open_file_window(order_id, run, approved_at)
-        else:
-            logger.warning(end.text)
         self.__enclave_environment_down()
 
     def __run_keep(self, order_id):
@@ -4427,7 +4440,8 @@ class EtnyPoXNode:
                                                  f"read")
         client_abis = {}
         for name, path in (('pox', config.abi_filepath), ('matching', config.matching_abi_filepath),
-                           ('broker', config.broker_abi_filepath), ('token', config.erc20_abi_filepath)):
+                           ('broker', config.broker_abi_filepath), ('reader', config.reader_abi_filepath),
+                           ('token', config.erc20_abi_filepath)):
             with open(path) as f:
                 client_abis[name] = json.load(f)
         self.__pox_client = pox_client.PoxClient(self.__w3, address, named, client_abis,
@@ -4711,7 +4725,8 @@ class EtnyPoXNode:
         """The handle's idle loop, a pass every block time until the
         network's stop (stop_of): the tick of matching (__matching_tick),
         whose standing ticks the node's record (__record_tick), the
-        placement's tick (__placement_tick), the IPFS
+        placement's tick (__placement_tick), the minute's read of the ended
+        orders' outcomes (__verdicts_tick), the IPFS
         cleanup and peering, the storage's connection state and,
         while no task runs, the start's integration tests where the slot
         held them back (__run_start_integration_tests), else those that are
@@ -4733,6 +4748,7 @@ class EtnyPoXNode:
                     self.__matching_tick()
                 if self.__placement is not None:
                     self.__placement_tick()
+                self.__verdicts_tick()
                 # Reclaim expired pins, at most once per
                 # IPFS_CLEANUP_INTERVAL_MINUTES, and peer with the validators'
                 # IPFS nodes, at most once per IPFS_PEER_SYNC_SECONDS.

@@ -1136,7 +1136,7 @@ def close_order(order_id, text, chain, sender, params, logger, heartbeat=None, p
     closing asked of the queue `sender` while the order is PROCESSING and
     looked at every TICK_SECONDS, the heartbeat and the validators' IPFS
     nodes ticked meanwhile, until the chain holds the order CLOSED or
-    CANCELED; the run's End."""
+    CANCELED; the run's End, whose line its caller logs."""
     run = Run(order_id, None, 0, None, chain, None, None, sender, params, logger, heartbeat=heartbeat, peers=peers,
               clock=clock)
     logger.error(text)
@@ -1145,5 +1145,4 @@ def close_order(order_id, text, chain, sender, params, logger, heartbeat=None, p
     while end is None:
         sleep(TICK_SECONDS)
         end = run.tick()
-    logger.info(end.text)
     return end
