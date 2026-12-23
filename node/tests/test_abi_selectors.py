@@ -107,6 +107,7 @@ CALLS = {
         "bond(uint256)",
         "addDPRequestV2((uint16,uint16,uint16,uint16,uint16,uint16,uint32),uint256,uint16,bool)",
         "_cancelDPRequest(uint256)",
+        "setOfferTip(uint256,uint256)",
         # order_run.Run's start and the node's own closing.
         "start(uint256,address,bytes)",
         "_addResultToOrderV2(uint256,string,(uint32,uint32,bytes32,bytes32))",
@@ -125,6 +126,8 @@ CALLS = {
     ],
     config.reader_abi_filepath: [
         "settlementOf(uint256)",
+        # The quote the tip of the node's offer reads.
+        "quote()",
     ],
     config.broker_abi_filepath: [
         "holderOf(uint256)",

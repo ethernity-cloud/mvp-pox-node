@@ -16,7 +16,10 @@ or after a changed setting, with no order and no test running (setRecord
 alone where the word the node states covers the offer, else the offer's
 cancel, setRecord, the add and the announce, each on the state of the one
 before; a BOOKED offer's after its order) and the offer replaced where the
-templates PoxMatching registers are not its own; the announce of the offer
+templates PoxMatching registers are not its own; the tip of an AVAILABLE
+offer that the tip the node computes (offer_tip) is more than its
+TIP_KEEP_PERCENT percent from, changed once a slot at most: setOfferTip,
+which ends the offer's listing, then the announce; the announce of the offer
 where no period is open on it; the holds: where
 others place on the offer (the set's claims, an offer that takes reserved
 orders) a reason to take no order pauses its open period, or cancels it
@@ -46,7 +49,7 @@ import sends
 from constants import CU_REMEASURE_MARGIN_SECONDS
 from offer_shape import OFFER_RESOURCE_MAX
 from pox_client import ReadEnd
-from utils import write_beside
+from utils import GFLOPS_PER_CU, write_beside
 
 # The states of a DP request (offerOf's status).
 AVAILABLE = 0
@@ -99,18 +102,46 @@ Reading = namedtuple('Reading', 'head params record offers bond terms ledger all
 # it holds (standing.json, None for none), the record and templates under
 # which a cancel of its offer for a reason of the validators holds it back
 # ((version, digest, templates), None for none), the template bits of the
-# trustedzones the node runs that PoxMatching registers, the tip its offer
-# states, the reasons it takes no order (matching_node hold_reasons), under
+# trustedzones the node runs that PoxMatching registers, what its offer's
+# tip is computed from (TipFacts), the reasons it takes no order
+# (matching_node hold_reasons), under
 # which an offer others place on is held (hold_step) and none is added
 # while the set in force serves by claims, whether it posts a bond
 # (<NETWORK>_POST_BOND), its bond posts ([time, amount], standing.json), and
 # for a renewal: whether one is due (renewal_due), whether no order and no
 # test runs, the word the node states now (None for none) and the record
 # version whose renewal cancelled its offer (standing.json, None for none);
-# and whether the node leaves the network (--leave).
-Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts due free stated renewing leaving',
-                  defaults=(False, True, None, None, False))
-# A step: its kind ('cancel', 'approve', 'bond', 'record', 'add',
+# whether the node leaves the network (--leave); <NETWORK>_TIP_KEEP_PERCENT,
+# the slot of the node's last tip change (standing.json, None for none) and
+# the slot of the reading.
+Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts due free stated renewing leaving '
+                          'keep tip_slot slot',
+                  defaults=(False, True, None, None, False, 10, None, None))
+# What the tip of an offer is computed from (offer_tip): the operator's tip
+# in token weis per CU-hour (<NETWORK>_TIP_PER_CU_HOUR_WEI), the gas of the
+# node's placement (gas_profile.GasProfile), and the reader's quote() of the
+# average gas price in weis and of the token weis per 1e18 weis of the gas
+# token.
+TipFacts = namedtuple('TipFacts', 'configured gas avg_gas_price_wei token_per_pol')
+
+
+def offer_tip(facts, gflops):
+    """The tip in token weis per CU-hour of an offer of `gflops` GFLOPS (0:
+    one CU) from `facts` (TipFacts): the operator's tip and the gas of the
+    node's placement at the average gas price, converted to the token and
+    spread over one CU-hour of the offer (`gflops` / GFLOPS_PER_CU CU),
+    rounded up; at most TIP_MAX."""
+    gflops = int(gflops) or GFLOPS_PER_CU
+    numerator = int(facts.gas) * int(facts.avg_gas_price_wei) * int(facts.token_per_pol) * GFLOPS_PER_CU
+    denominator = 10**18 * gflops
+    return min(int(facts.configured) + (numerator + denominator - 1) // denominator, TIP_MAX)
+
+
+def tip_moved(stated, computed, keep_percent):
+    """Whether the tip `computed` is more than `keep_percent` percent from
+    the tip `stated` an offer states (any change of a tip of 0)."""
+    return abs(int(computed) - int(stated)) * 100 > int(keep_percent) * int(stated)
+# A step: its kind ('cancel', 'approve', 'bond', 'record', 'add', 'tip',
 # 'announce', 'pause', 'renew': the cancel of the offer a renewal's word
 # does not cover) and its arguments.
 Step = namedtuple('Step', 'kind args')
@@ -203,6 +234,9 @@ def decide(r, held):
     offer_id, offer = kept
     if held.holding and others_place(r, offer):
         return hold_step(r, held, kept, lines), lines
+    step = tip_step(held, kept, lines)
+    if step is not None:
+        return step, lines
     if int(offer.status) == AVAILABLE and not period_open_on(r.period, offer_id):
         paused = r.period is not None and int(r.period.end_reason) == matching.END_PAUSED
         paused_at = int(r.period.to) if paused else None
@@ -212,6 +246,28 @@ def decide(r, held):
             return None, lines
         return Step('announce', (offer_id,)), lines
     return None, lines
+
+
+def tip_step(held, kept, lines):
+    """setOfferTip of the AVAILABLE offer `kept` ((id, offerOf)) at the tip
+    the node computes for its GFLOPS (offer_tip) where that is more than
+    held.keep percent from the offer's tip (tip_moved) and the node changed
+    no tip in the reading's slot; where it changed one, said, None until the
+    next slot; None for a BOOKED offer and a tip that moved less."""
+    offer_id, offer = kept
+    if int(offer.status) != AVAILABLE:
+        return None
+    stated = int(offer.tipPerCuHourWei)
+    tip = offer_tip(held.tip, node_record.fields_of(int(offer.resources))['gflops'])
+    if not tip_moved(stated, tip, held.keep):
+        return None
+    if held.tip_slot is not None and held.slot is not None and int(held.tip_slot) == int(held.slot):
+        lines.append(Line('tip', f"Offer {offer_id} keeps its tip {stated} until the next slot: the node computes "
+                                 f"{tip}, and it changed its tip in this slot"))
+        return None
+    lines.append(Line('tip', f"Offer {offer_id} states the tip {stated} and the node computes {tip}, more than "
+                             f"{held.keep} % from it: setOfferTip, then announce"))
+    return Step('tip', (offer_id, tip))
 
 
 def leave_step(r, held, lines):
@@ -349,7 +405,8 @@ def bond_step(r, held, lines):
 
 
 def add_step(r, held, lines):
-    """addDPRequestV2 of the offer of the record in force, or None (said):
+    """addDPRequestV2 of the offer of the record in force at the tip the node
+    computes for the word's GFLOPS (offer_tip), or None (said):
     the record's word with a field of OFFER_FIELDS at 0 carries none; the
     bond of one offer not held, no template of the record's trustedzones
     registered, and a cancel of the validators under the same record and
@@ -371,24 +428,25 @@ def add_step(r, held, lines):
         lines.append(Line('add', f"No offer is added under record version {r.record.version} and templates "
                                  f"{held.templates}: the validators cancelled the node's offer under them"))
         return None
-    return Step('add', (resources, min(TIP_MAX, int(held.tip)), int(held.templates)))
+    return Step('add', (resources, offer_tip(held.tip, resources['gflops']), int(held.templates)))
 
 
 class StandingFile:
     """standing.json of the PoX `pox`: {pox, offer, adds, posts, cancels,
-    refused, block, renewing, settings}: the id of the offer the node holds
-    (None for none), how many adds of the node were mined, its bond posts
-    mined ([time, amount], the time of the block the post was decided at),
-    the offers it cancelled itself, the (version, digest, templates) a
-    cancel of the validators holds back (None for none), the newest block of
-    a mined send of the standing, the record version whose renewal
-    cancelled the offer (None for none), and [version, settings]: the
+    refused, block, renewing, settings, tips, tipSlot}: the id of the offer
+    the node holds (None for none), how many adds of the node were mined,
+    its bond posts mined ([time, amount], the time of the block the post was
+    decided at), the offers it cancelled itself, the (version, digest,
+    templates) a cancel of the validators holds back (None for none), the
+    newest block of a mined send of the standing, the record version whose
+    renewal cancelled the offer (None for none), [version, settings]: the
     settings a record's word is made of as they stood when that version was
-    first read in force. An absent file, one that does not read or one of
-    another PoX is a file of none."""
+    first read in force, how many tip changes of the node were mined and the
+    slot of the reading the last was decided at (None for none). An absent
+    file, one that does not read or one of another PoX is a file of none."""
 
     FIELDS = {'offer': None, 'adds': 0, 'posts': [], 'cancels': [], 'refused': None, 'block': 0, 'renewing': None,
-              'settings': None}
+              'settings': None, 'tips': 0, 'tipSlot': None}
 
     def __init__(self, path, pox):
         self.path = str(path)
@@ -426,8 +484,10 @@ class Standing:
     `sender` (sends.Sender), the node's standing in PoxMatching `matching`
     (matching_node.MatchingNode, whose parameter sets the idle loop reads),
     the record step's tick `record_tick`, standing.json `file`
-    (StandingFile), `names()` the trustedzones the node runs, `tip` its
-    offer's tip and `post_bond` <NETWORK>_POST_BOND; for a renewal
+    (StandingFile), `names()` the trustedzones the node runs, `tip()` what
+    its offer's tip is computed from (TipFacts, read at each look; a read
+    that fails raises), `keep_percent` <NETWORK>_TIP_KEEP_PERCENT and
+    `post_bond` <NETWORK>_POST_BOND; for a renewal
     `stated(t)` the word the node states at time `t` (None for none),
     `busy()` whether a task runs (an order or a test) and `settings()` the
     settings a record's word is made of; `leave_file` the network's
@@ -435,7 +495,7 @@ class Standing:
 
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
                  clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple,
-                 leave_file=None):
+                 leave_file=None, keep_percent=10):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -445,7 +505,8 @@ class Standing:
         self.record_tick = record_tick
         self.file = file
         self.names = names
-        self.tip = int(tip)
+        self.tip = tip
+        self.keep_percent = int(keep_percent)
         self.post_bond = bool(post_bond)
         self.stated = stated
         self.busy = busy
@@ -592,9 +653,12 @@ class Standing:
         """The Held of the reading `r`: standing.json's offer, refusal,
         posts and renewal, the template bits of the trustedzones the node
         runs (read again at a new record version and every
-        TEMPLATES_READ_SECONDS), the tip, the hold reasons, POST_BOND, and
+        TEMPLATES_READ_SECONDS), what the tip is computed from (tip()), the
+        hold reasons, POST_BOND, and
         whether a renewal is due (renewal_due), whether no order and no test
-        runs, and the word the node states."""
+        runs, the word the node states, TIP_KEEP_PERCENT, standing.json's
+        slot of the last tip change and the reading's slot
+        (matching_rules.slot_of the matching's slot length)."""
         version, now = int(r.record.version), self.clock()
         if self.templates is None or self.templates[0] != version or now - self.templates[2] >= TEMPLATES_READ_SECONDS:
             self.templates = (version, self.matching.template_mask(sorted(self.names())), now)
@@ -603,9 +667,10 @@ class Standing:
         due = renewal_due(r, self._changed(r), renewing)
         free = int(r.orders.liveOrders) == 0 and not self.busy()
         stated = self.stated(int(r.head.timestamp)) if due and free and self.stated is not None else None
-        return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], self.tip,
+        slot = rules.slot_of(int(r.head.timestamp), self.matching.slot_seconds)
+        return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], self.tip(),
                     self.holding, self.post_bond, tuple(tuple(post) for post in self.file['posts']), due, free,
-                    stated, renewing, self.leaving)
+                    stated, renewing, self.leaving, self.keep_percent, self.file['tipSlot'], slot)
 
     def _changed(self, r):
         """Whether a setting a record's word is made of changed since the
@@ -685,6 +750,10 @@ class Standing:
             wanted = int(r.bond.amount) + step.args[0]
             return self._want(f"bond:{len(self.file['posts'])}", self.pox.functions.bond(step.args[0]), 'bond',
                               at(lambda b: int(view('bondOf', node, block=b).amount) >= wanted))
+        if step.kind == 'tip':
+            offer_id, tip = step.args
+            return self._want(f"tip:{offer_id}:{self.file['tips']}", self.pox.functions.setOfferTip(offer_id, tip),
+                              'tip', at(lambda b: int(view('offerOf', offer_id, block=b).tipPerCuHourWei) == tip))
         resources, tip, templates = step.args
         before = {i for i, _ in r.offers}
         return self._want(f"offer:{self.file['adds']}", self.pox.functions.addDPRequestV2(
@@ -696,8 +765,9 @@ class Standing:
 
     def _mined(self, out, status):
         """What a send of the standing mined leaves in standing.json: its
-        block, and an add counted or a bond post recorded; the next look is
-        made at once."""
+        block, and an add counted, a bond post recorded or a tip change
+        counted with the slot of the reading it was decided at; the next look
+        is made at once."""
         block = max(int(self.file['block']), int(status.block or 0))
         kind = out.step.kind
         if kind == 'bond':
@@ -705,6 +775,9 @@ class Standing:
             self.file.update(block=block, posts=list(self.file['posts']) + [post])
         elif kind == 'add':
             self.file.update(block=block, adds=int(self.file['adds']) + 1)
+        elif kind == 'tip':
+            self.file.update(block=block, tips=int(self.file['tips']) + 1,
+                             tipSlot=rules.slot_of(int(out.reading.head.timestamp), self.matching.slot_seconds))
         else:
             self.file.update(block=block)
         self.look_at = None

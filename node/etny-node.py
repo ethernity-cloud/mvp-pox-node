@@ -811,7 +811,7 @@ class EtnyPoXNode:
         # may run (time.monotonic), on the integration test's backoff
         # (__run_probe_if_due; OD22 A).
         self.__probe_retry = (0, 0.0)
-        # The gas this node's own transactions use (gas_profile.GasProfile),
+        # The gas of this node's placements (gas_profile.GasProfile),
         # seeded for the network at its first start.
         self.__gas_profile = gas_profile.GasProfile.load(
             self.cache_config.gas_profile_filepath,
@@ -2339,11 +2339,19 @@ class EtnyPoXNode:
 
     def __record_send_gas(self, kind, receipt):
         """The queue's call for a send mined with a receipt
-        (sends.Sends.attach): the heartbeats, announces, pauses, claims and
-        correction lists are kinds of the gas profile
-        (gas_profile.MATCHING_KINDS)."""
-        if kind in gas_profile.MATCHING_KINDS:
+        (sends.Sends.attach): the node's placements are the kind of the gas
+        profile (gas_profile.KINDS); no other send is kept."""
+        if kind in gas_profile.KINDS:
             self.__record_gas(kind, receipt)
+
+    def __offer_tip_facts(self):
+        """What the tip of the node's offer is computed from
+        (standing.TipFacts): <NETWORK>_TIP_PER_CU_HOUR_WEI, the gas profile's
+        placement, and the reader's quote() of avgGasPriceWei and
+        tokenPerPol, read now; a read that fails raises."""
+        quote = self.__reader.caller().quote()
+        return standing.TipFacts(int(self.__network_config.tip_per_cu_hour_wei),
+                                 self.__gas_profile.gas(gas_profile.PLACEMENT), int(quote[2]), int(quote[1]))
 
     # ------------------------------------------------------------ the broker
 
@@ -4337,8 +4345,9 @@ class EtnyPoXNode:
         """The node's standing on the network's PoX (standing.Standing): the
         PoX and the token, the PoX's reads, the handle's sends, the matching
         standing, the record step's tick, standing.json in the network's
-        folder, the runnable trustedzones and the network's
-        <NETWORK>_TIP_PER_CU_HOUR_WEI and <NETWORK>_POST_BOND; for a renewal
+        folder, the runnable trustedzones, what the offer's tip is computed
+        from (__offer_tip_facts), the network's <NETWORK>_TIP_KEEP_PERCENT
+        and <NETWORK>_POST_BOND; for a renewal
         the word the record step states, the task slot held (an order or a
         test runs) and the settings a record's word is made of (the
         bandwidth, ENCLAVE_MEMORY_GIB, EPC_MIB); the network's leave.json
@@ -4351,11 +4360,11 @@ class EtnyPoXNode:
         return standing.Standing(
             self.__address, self.__etny, self.__token, self.__pox_client, self.__sender, self.__matching,
             self.__record_tick, standing.StandingFile(self.cache_config.standing_filepath, network.contract_address),
-            self.__runnable_trustedzones, network.tip_per_cu_hour_wei, self.logger, post_bond=network.post_bond,
+            self.__runnable_trustedzones, self.__offer_tip_facts, self.logger, post_bond=network.post_bond,
             stated=None if self.__record_step is None else self.__record_step.stated_word,
             busy=lambda: get_task_running_on() is not None,
             settings=lambda: (int(self.__bandwidth or 0), int(network.enclave_memory_gib), int(network.epc_mib)),
-            leave_file=standing.leave_path(self.cache_config.base_path))
+            leave_file=standing.leave_path(self.cache_config.base_path), keep_percent=network.tip_keep_percent)
 
     def __bind_placement(self):
         """The node's placement on the network's PoX (placement.Placement):

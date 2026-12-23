@@ -126,8 +126,9 @@ class NetworkConfig:
     # DO request takes no order on this network
     # (<NETWORK>_DO_REQUEST_MAX_AGE_SECONDS, else DO_REQUEST_MAX_AGE_SECONDS).
     do_request_max_age_seconds: int = do_request_max_age_seconds_default
-    # The operator's tip in token weis per CU-hour, added to the gas tip of a
-    # 2.0 DP request (<NETWORK>_TIP_PER_CU_HOUR_WEI).
+    # The operator's tip in token weis per CU-hour, added to the gas of the
+    # node's placement in the tip of its offer (<NETWORK>_TIP_PER_CU_HOUR_WEI;
+    # standing.offer_tip).
     tip_per_cu_hour_wei: int = 0
     # Whether the node's 2.0 DP request accepts reserved orders placed by the
     # reservation broker (<NETWORK>_ACCEPT_RESERVED).
@@ -147,9 +148,9 @@ class NetworkConfig:
     # MATCHING_SETTINGS are the operator's (matching_setting);
     # beat_gas_allowance, matching_page_entries and probe_image are of
     # RELEASE_FIELDS. The node's standing (matching_node.Settings) reads
-    # minimum_score_hold and beat_gas_allowance; the claim settings,
-    # tip_keep_percent, matching_page_entries and matching_lag_blocks are
-    # read by nothing.
+    # minimum_score_hold and beat_gas_allowance, standing.Standing
+    # tip_keep_percent; the claim settings, matching_page_entries and
+    # matching_lag_blocks are read by nothing.
     # The wallet the node's earnings are paid to, named once while none is
     # named (<NETWORK>_PAYOUT_ADDRESS; 7.13, D34); empty for none.
     payout_address: str = ''
@@ -169,8 +170,8 @@ class NetworkConfig:
     # Whether the node claims requests whose image was marked likely broken
     # at their add (<NETWORK>_CLAIM_MARKED_IMAGES; 7.15, D120).
     claim_marked_images: bool = False
-    # The refresh keeps the open period's tip while the tip it computes is
-    # within this many percent of it (<NETWORK>_TIP_KEEP_PERCENT; 7.3).
+    # The node keeps its offer's tip while the tip it computes is within
+    # this many percent of it (<NETWORK>_TIP_KEEP_PERCENT; standing.tip_moved).
     tip_keep_percent: int = 10
     # On an EIP-1559 network the node pauses once the fee it would offer
     # reaches this many percent of max_fee_per_gas

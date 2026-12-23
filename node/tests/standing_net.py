@@ -1,7 +1,7 @@
 """A PoX 2.0 network on the chain stand-in (chain_stand_in.Chain) for the
 node's standing: the PoX, PoxMatching and the token, whose views answer the
 state the node's mined transactions (bond, addDPRequestV2, _cancelDPRequest,
-the token's approve, announce, pause, beat) and the test's events (a draw of
+setOfferTip, the token's approve, announce, pause, beat) and the test's events (a draw of
 the bond, a drop, the validators' cancel, a ban, a new record, an order)
 leave at a block; with the wallet's real queue of sends (sends.Sends), the
 release's PoX reads (pox_client.PoxClient), the node's matching standing
@@ -58,7 +58,7 @@ ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("
         "token": json.loads(Path(config.erc20_abi_filepath).read_text())}
 CLIENT = pox_client.PoxClient(W3, POX, NAMED, ABIS)
 SENT = [e for e in ABIS["pox"] if e.get("type") == "function"
-        and e["name"] in ("bond", "addDPRequestV2", "_cancelDPRequest")]
+        and e["name"] in ("bond", "addDPRequestV2", "_cancelDPRequest", "setOfferTip")]
 POX_SENDS = W3.eth.contract(address=Web3.to_checksum_address(POX), abi=SENT)
 TOKEN_SENDS = W3.eth.contract(address=Web3.to_checksum_address(TOKEN), abi=ABIS["token"])
 MATCHING_CONTRACT = pox20.bind(W3, MATCHING, ABIS["matching"], decode_tuples=True)
@@ -118,6 +118,8 @@ class Net:
         self.stated = WORD
         self.busy = False
         self.settings = (255, 0, 0)
+        # What the offer's tip is computed from (standing.TipFacts).
+        self.tip_facts = standing.TipFacts(0, 0, 0, 0)
         self.matching = matching_node.MatchingNode(
             matching_node.ChainAdapter(W3, MATCHING_CONTRACT, POX_SENDS, NODE, self.sender), NODE,
             matching_node.Settings(True, 690000), LOG)
@@ -126,8 +128,9 @@ class Net:
 
     def new_standing(self):
         return standing.Standing(NODE, POX_SENDS, TOKEN_SENDS, CLIENT, self.sender, self.matching, self.record_tick,
-                                 standing.StandingFile(self.folder / "standing.json", POX), lambda: set(NAMES), 0,
-                                 LOG, self.clock, post_bond=self.post_bond, stated=lambda t: self.stated,
+                                 standing.StandingFile(self.folder / "standing.json", POX), lambda: set(NAMES),
+                                 lambda: self.tip_facts, LOG, self.clock, post_bond=self.post_bond,
+                                 stated=lambda t: self.stated,
                                  busy=lambda: self.busy, settings=lambda: self.settings,
                                  leave_file=standing.leave_path(self.folder))
 
@@ -235,6 +238,13 @@ class Net:
             s["next"] += 1
         elif name == "_cancelDPRequest":
             self._cancel(s, args[0], at)
+        elif name == "setOfferTip":
+            # The tip set; the listing open on the offer ends REMOVED
+            # (onOfferTipSet).
+            s["offers"][args[0]]["tip"] = args[1]
+            p = s["period"]
+            if p is not None and p["to"] == 0 and p["offer"] == args[0]:
+                p.update(to=when, reason=matching.END_REMOVED)
         elif name == "announce":
             s["period"] = dict(offer=args[0], start=when, to=0, reason=0, mask=args[1],
                                ordinal=(s["period"]["ordinal"] + 1) if s["period"] else 0)

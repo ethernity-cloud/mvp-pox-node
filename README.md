@@ -277,9 +277,15 @@ their argument: a value that is not of the setting's type (a whole number,
 or a boolean as `true` or `false`), or a number below 0, is read as the
 setting's default with one warning that names its variable, and the start
 goes on. This line sends no claim and runs no reserved order; its offer
-states the tip `TIP_PER_CU_HOUR_WEI` and accepts no reserved order
+states the tip `TIP_PER_CU_HOUR_WEI` and the gas of the node's placement
+(`node/gas_profile.py`, the average of its placements' receipts, seeded at
+246,589 on the bloxberg testnet pair) at the reader's average gas price and
+token rate, spread over one CU-hour of the offer and rounded up; while the
+tip it computes is more than `TIP_KEEP_PERCENT` percent from the tip of its
+AVAILABLE offer it sends `setOfferTip`, at most once a slot, and announces
+again. The offer accepts no reserved order
 (`ACCEPT_RESERVED` true is said once at start): `ACCEPT_RESERVED`,
-`FARM_ACCEPT`, `TIP_KEEP_PERCENT`, `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
+`FARM_ACCEPT`, `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
 `CLAIM_AHEAD_BLOCKS`, `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`,
 `CLAIM_HOLD_BACK`, `CLAIM_MARKED_IMAGES` and `MATCHING_LAG_BLOCKS` are read
 and used by nothing.

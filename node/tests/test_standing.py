@@ -7,7 +7,10 @@ and nothing else is sent, and the way back; a drop and the way back; a
 cancel of the validators, after which no offer is added under the same
 record and templates; a second AVAILABLE offer cancelled; while no
 parameter set is in force the bond and the record alone; a record not in
-force, whose step is the record step's tick; and decide's table of steps."""
+force, whose step is the record step's tick; the tip of the offer, the
+operator's and the gas of the node's placement, set again where it moved
+beyond TIP_KEEP_PERCENT, once a slot, on an AVAILABLE offer alone, then
+announced; and decide's table of steps."""
 import importlib.util
 import logging
 from pathlib import Path
@@ -15,6 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import gas_profile
 import sends
 import standing
 from standing_net import BOND_PER_OFFER, DIGEST, NAMES, NODE, POX, SLOT, TEMPLATE_BIT, WORD, Net
@@ -703,13 +707,19 @@ def test_a_handle_binds_its_standing_and_says_once_that_its_offer_accepts_no_res
     node._EtnyPoXNode__matching = "matching"
     node._EtnyPoXNode__record_step = None
     node._EtnyPoXNode__network_config = SimpleNamespace(accept_reserved=accept, contract_address=POX,
-                                                        tip_per_cu_hour_wei=25, post_bond=not accept)
+                                                        tip_per_cu_hour_wei=25, post_bond=not accept,
+                                                        tip_keep_percent=15)
     node.cache_config = SimpleNamespace(standing_filepath=tmp_path / "standing.json", base_path=tmp_path)
+    # The reader's quote(): (pricePerCuHourWei, tokenPerPol, avgGasPriceWei, ...).
+    node._EtnyPoXNode__reader = SimpleNamespace(caller=lambda: SimpleNamespace(
+        quote=lambda: (0, 3 * 10**18, 2_000_000, 0, 0, 0, 0, None)))
+    node._EtnyPoXNode__gas_profile = gas_profile.GasProfile.load(tmp_path / "gas_profile.json", {"placement": 246589})
     bound = node._EtnyPoXNode__bind_standing()
     assert bound.leave_file == str(tmp_path / "leave.json")
     assert isinstance(bound, standing.Standing)
     assert bound.pox.address == POX and bound.client == "client" and bound.sender == "sender"
-    assert bound.matching == "matching" and bound.tip == 25 and bound.file.path == str(tmp_path / "standing.json")
+    assert bound.matching == "matching" and bound.file.path == str(tmp_path / "standing.json")
+    assert bound.tip() == standing.TipFacts(25, 246589, 2_000_000, 3 * 10**18) and bound.keep_percent == 15
     assert bound.post_bond is (not accept)
     said = "ACCEPT_RESERVED is read by nothing: the node's offer accepts no reserved order"
     assert (said in caplog.messages) == accept
@@ -736,7 +746,7 @@ def reading(**changes):
     return standing.Reading(**base)
 
 
-HELD = standing.Held(7, None, MASK, 0, (), True, ())
+HELD = standing.Held(7, None, MASK, standing.TipFacts(0, 0, 0, 0), (), True, ())
 
 
 def test_decide_gives_one_step_in_the_order_of_the_table():
@@ -766,6 +776,98 @@ def test_decide_gives_one_step_in_the_order_of_the_table():
     refused = HELD._replace(offer=None, refused=(1, DIGEST.hex(), MASK))
     step, lines = standing.decide(none, refused)
     assert step is None and "validators cancelled" in lines[-1].text
+
+
+# ------------------------------------------------------------ the tip
+
+# The reader's average gas price on bloxberg and a token rate of one, and
+# the GFLOPS of WORD.
+GAS_PRICE = 2_000_000
+RATE = 10**18
+GFLOPS = 250
+
+
+def test_the_tip_is_the_operators_without_a_placement_receipt_and_carries_the_placements_gas_with_one(tmp_path):
+    profile = gas_profile.GasProfile.load(tmp_path / "gas_profile.json", {})
+    facts = standing.TipFacts(25, profile.gas(), GAS_PRICE, RATE)
+    assert profile.gas() == 0 and standing.offer_tip(facts, GFLOPS) == 25
+    assert profile.record("placement", {"status": 1, "gasUsed": 246589})
+    facts = standing.TipFacts(25, profile.gas(), GAS_PRICE, RATE)
+    # 246,589 gas at 2,000,000 wei over one CU-hour of 2.5 CU, rounded up.
+    assert standing.offer_tip(facts, GFLOPS) == 25 + -(-246589 * GAS_PRICE * 100 // GFLOPS)
+    assert standing.offer_tip(facts._replace(token_per_pol=3 * RATE), 300) == 25 + 246589 * GAS_PRICE * 3 // 3
+    assert standing.offer_tip(facts, 0) == standing.offer_tip(facts, 100)
+    assert standing.offer_tip(standing.TipFacts(standing.TIP_MAX, 1, 1, 1), 1) == standing.TIP_MAX
+    assert standing.tip_moved(100, 110, 10) is False and standing.tip_moved(100, 111, 10) is True
+    assert standing.tip_moved(100, 89, 10) is True and standing.tip_moved(0, 1, 10) is True
+
+
+def tip_net(tmp_path, configured=10**9):
+    """A node standing with its offer 100 announced at the operator's tip
+    `configured`, no placement receipt held."""
+    net = Net(tmp_path)
+    net.tip_facts = standing.TipFacts(configured, 0, GAS_PRICE, RATE)
+    stands(net)
+    assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"]
+    assert net.state(net.chain.head)["offers"][100]["tip"] == configured
+    return net
+
+
+def look(net, passes=60):
+    net.clock.t += standing.LOOK_SECONDS
+    net.run(passes)
+
+
+def test_a_tip_moved_beyond_the_keep_percent_is_set_then_announced_and_once_a_slot(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = tip_net(tmp_path)
+    # Within TIP_KEEP_PERCENT of the offer's tip nothing is sent.
+    net.tip_facts = net.tip_facts._replace(configured=10**9 + 10**8)
+    look(net)
+    assert net.sent()[4:] == []
+    # The first receipt of a placement moves it: setOfferTip, which ends the
+    # listing, then the announce.
+    net.tip_facts = standing.TipFacts(10**9, 246589, GAS_PRICE, RATE)
+    tip = standing.offer_tip(net.tip_facts, GFLOPS)
+    look(net)
+    assert net.sent()[4:] == ["setOfferTip", "announce"]
+    s = net.state(net.chain.head)
+    assert s["offers"][100]["tip"] == tip and s["period"]["to"] == 0
+    assert standing.StandingFile(tmp_path / "standing.json", POX).state["tips"] == 1
+    # A second change in the same slot waits for the next one.
+    net.tip_facts = net.tip_facts._replace(gas=2 * 246589)
+    look(net)
+    assert net.sent()[4:] == ["setOfferTip", "announce"]
+    assert any("keeps its tip" in m and "until the next slot" in m for m in caplog.messages)
+    net.jump(SLOT)
+    look(net, passes=200)
+    assert net.sent(name="setOfferTip") == ["setOfferTip", "setOfferTip"]
+    assert net.state(net.chain.head)["offers"][100]["tip"] == standing.offer_tip(net.tip_facts, GFLOPS)
+    assert net.sent()[-1] == "announce" and len(net.handed("setOfferTip")) == 2
+
+
+def test_a_booked_offer_keeps_its_tip_until_its_order_ends(tmp_path):
+    net = tip_net(tmp_path)
+    net.at("book", offer=100)
+    net.chain.mine()
+    net.tip_facts = standing.TipFacts(10**9, 246589, GAS_PRICE, RATE)
+    look(net)
+    assert net.sent(name="setOfferTip") == []
+    net.at("free", offer=100)
+    net.chain.mine()
+    look(net)
+    assert net.sent(name="setOfferTip") == ["setOfferTip"]
+
+
+def test_a_tip_that_is_not_read_sends_nothing_and_the_standing_waits(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = tip_net(tmp_path)
+
+    def unread():
+        raise ConnectionError("the reader gave no answer")
+    net.standing.tip = unread
+    look(net)
+    assert net.sent()[4:] == [] and any("The standing waits: a read failed" in m for m in caplog.messages)
 
 
 def test_an_offer_states_the_words_fields_each_of_the_four_at_most_255():
