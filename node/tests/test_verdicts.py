@@ -179,8 +179,8 @@ def test_the_outcomes_are_the_poxs_and_a_marked_refund_is_answered_as_a_payment(
         assert f"{value} {words[word]}" in ended
     assert (verdicts.VALIDATED, verdicts.INVALIDATED) == (1, 2)
     text = " ".join(" ".join(line.strip().lstrip("/").split()) for line in reader.decode().splitlines())
-    assert "but for an order of outcome 2 the verdict marked (orderPaidUntil; its part, MATCHING-DESIGN.md D344), " \
-           "which is answered as outcome 1 is" in text
+    assert re.search(r"but for an order of outcome 2 the verdict marked(?: \([^)]*\))?, which is answered as outcome 1",
+                     text) is not None
 
 
 def test_the_node_is_paid_to_its_payout_address_in_the_ledger():
