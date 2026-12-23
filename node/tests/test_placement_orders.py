@@ -5,7 +5,8 @@ approved is rejected at its start time-out, its request out for good, and
 the next request placed; an approval and the node's reject in one block,
 in both orders; a lost race; the process ended between the send and its
 receipt and while the order is OPEN; the slot held by another network; a
-request pinned to this node approved by its placement; the order's id from
+request pinned to this node approved by its placement; a session request
+and one that buys rows placed and run as any other; the order's id from
 the node's last order where the receipt names none; and the agent's run of
 an approved order."""
 import importlib.util
@@ -205,6 +206,19 @@ def test_a_request_pinned_to_this_node_is_approved_by_its_placement(tmp_path):
     order_id = placed(net)
     net.ticks(2)
     assert net.runs and net.runs[0][0] == order_id and handed(net, "rejectOrder") == set()
+
+
+@pytest.mark.parametrize("fields", [dict(session=True), dict(relays=2)], ids=["a session", "rows bought"])
+def test_a_request_that_buys_rows_is_placed_and_its_approved_order_runs(tmp_path, fields):
+    net = Net(tmp_path)
+    request_id = net.add(**fields)
+    net.chain.mine()
+    order_id = placed(net)
+    to_time(net, placed_at(net, order_id) + 10)
+    net.at("approve", order=order_id)
+    net.ticks(3)
+    assert net.runs and net.runs[0][0] == order_id and net.runs[0][1].doRequestId == request_id
+    assert len(mined(net, "_placeOrder")) == 1
 
 
 def test_the_orders_id_comes_from_the_nodes_last_order_where_the_receipt_names_none(tmp_path):

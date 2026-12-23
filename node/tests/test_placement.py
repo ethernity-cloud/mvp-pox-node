@@ -7,7 +7,7 @@ first; the requests out for good stand in placement.json across a restart,
 read no more, until the age limit; the walk ends at the first request past
 the age limit; a set with claims places nothing; each step of the check of
 a request refusing alone (pinned, trustedzone, strings, suite, cover,
-registry, rows, reserved, price) gives its kind and reads nothing after it,
+registry, reserved, price) gives its kind and reads nothing after it,
 the steps in their order; a bid too low is taken up once raised; and the
 agent binds the placement, answers the trustedzone and ticks it in its idle
 loop."""
@@ -296,8 +296,6 @@ STEPS = {
                        "its image tree (metadata1 field 1) is not registered with a certificate", True),
     "another compose than the registry's": ({}, ("images", {TREE: dict(certPublicKey="c", dockerComposeHash=CODE)}),
                                             placement.OUT, "the image registry names another compose", True),
-    "a session": (dict(session=True), None, placement.NOT_NOW, "it buys rows", True),
-    "rows bought": (dict(relays=2), None, placement.NOT_NOW, "it buys rows", True),
     "reserved": (dict(reserved=True), None, placement.NOT_NOW, "it is reserved", True),
     "a bid too low": (dict(bid=10**10), None, placement.NOT_NOW,
                       f"the PoX refuses its placement on offer {OFFER} (bid price too low)", True),

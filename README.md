@@ -699,8 +699,9 @@ asks and its ceiling (`doTerms`' `maxGflops`), the enclave memory its
 memory needs and its minimum EPC (`doStamp`; out while the offer stands);
 the image registry's record of its image tree (`imageDetails`) holding a
 certificate (not now) and naming metadata1 field 3 as its compose (out for
-good); no row bought, neither a session nor `relaysPerHour` above 0 in
-`doTerms`, and not reserved (not now); its image held (below); then the
+good); not reserved (not now), a request that buys rows (a session, or
+`relaysPerHour` above 0 in `doTerms`) taken as any other; its image held
+(below); then the
 placement's `eth_call`, which answers for the price and the escrow. A
 request's `getDORequestImages`, strings, `doTerms` and `doStamp` are read
 once, its stamp at every pass.

@@ -42,7 +42,7 @@ def test_the_400_entry_names_the_networks_the_binding_the_idle_loop_the_run_the_
                  "another word is passed over with one line", 'a handle binds a PoX whose VERSION() answers "2.0"',
                  "its PoX is read again every 10 minutes",
                  "the node bonds, offers, announces and places its own order, one at a time",
-                 "the idle loop ticks matching", "an order's run sends its start and result, else the node's closing",
+                 "the idle loop ticks matching", "an order's run sends its start, rows and result, else the node's closing",
                  "a line tells its outcome",
                  "a start takes up an order whose enclaves SIGHUP or a stop left running",
                  "no thread waits for the slot",

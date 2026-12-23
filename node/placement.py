@@ -27,8 +27,9 @@ field 2) one the node runs; its strings CIDs in canonical text
 offer covering it (matching.covers without the template: the resources,
 the GFLOPS it asks and its ceiling, the enclave memory and the EPC); the
 image registry's record of its image tree (imageDetails) holding a
-certificate and naming metadata1 field 3 as its compose; no row bought (a
-session, or relaysPerHour above 0 in doTerms) and not reserved; its image:
+certificate and naming metadata1 field 3 as its compose; not reserved (a
+request that buys rows, a session or relaysPerHour above 0 in doTerms, is
+placed as any other); its image:
 no request goes further before its compose and its image tree are held
 (Images), which a thread of their own fetches outside the task slot, one
 image at a time, while the passes go on, a reason to take no order
@@ -799,8 +800,10 @@ class Placement:
         this node; its trustedzone run here; its strings (request_cids) and
         its metadata3's suite SUITE; the offer covering it (matching.covers
         without the template); its image tree registered with a certificate
-        and metadata1 field 3 as its compose; no row bought and not
-        reserved."""
+        and metadata1 field 3 as its compose; not reserved. A request that
+        buys rows (a session, or relaysPerHour above 0 in doTerms) is
+        placed as any other: the order's run serves its rows
+        (order_rows.Service)."""
         facts = self._facts(request_id, block)
         pinned = str(facts.images.pinnedNode).lower()
         if pinned != ZERO_ADDRESS and pinned != self.node:
@@ -823,8 +826,6 @@ class Placement:
             return NOT_NOW, "its image tree (metadata1 field 1) is not registered with a certificate"
         if record['dockerComposeHash'] != cids.compose:
             return OUT, "the image registry names another compose of its image tree than metadata1 field 3"
-        if facts.images.session or int(facts.terms.relaysPerHour) > 0:
-            return NOT_NOW, "it buys rows (a session, or a task that saves): this agent places no order on it"
         if facts.terms.reserved:
             return NOT_NOW, "it is reserved: the reservation broker places its orders"
         return None
