@@ -179,7 +179,6 @@ def test_an_order_of_another_shape_is_closed_with_a_refusal_and_nothing_is_fetch
 
 def test_the_files_of_an_orders_folder(agent, monkeypatch, tmp_path):
     """The names of the files the agent writes in an order's folder."""
-    import replay
     base = layout(tmp_path)
     for cid, text in ((COMPOSE, "services:\n  las:\n    image: localhost:5000/etny-las\n"), (CODE, "code"),
                       (INPUT, "input"), (CHALLENGE, "challenge")):
@@ -200,11 +199,8 @@ def test_the_files_of_an_orders_folder(agent, monkeypatch, tmp_path):
     order_id = 41
     node.build_prerequisites_v3(f"{TRUSTEDZONE}-v3", order_id, str(base / CODE), str(base / INPUT), compose,
                                 "challenge")
-    spooled = Path(replay.spooled_input_path(node.orders_dir(), order_id, 3))
-    spooled.parent.mkdir(parents=True)
-    spooled.write_bytes(b"ciphertext")
     folder = base / "orders" / str(order_id)
-    assert sorted(os.listdir(folder)) == sorted(["docker-compose.yml", f"etny-order-{order_id}", "replay"])
+    assert sorted(os.listdir(folder)) == sorted(["docker-compose.yml", f"etny-order-{order_id}"])
     assert node.order_docker_compose_file == os.path.join(str(base), "orders", str(order_id), "docker-compose.yml")
     assert not (folder / ".env").exists() and (folder / f"etny-order-{order_id}" / ".env").exists()
 

@@ -297,6 +297,17 @@ class PoxClient:
         the own blocks `first` to `last`, in one eth_getLogs."""
         return self._logs('pox', 'OrderRejected', (), (int(first), int(last)))
 
+    def input_rows(self, order_id, block, at):
+        """The args (orderId, position, previousBlock, previousHead, row) of
+        the PoX's InputRow logs of order `order_id` in own block `block`,
+        read with own block `at` as the newest, in one eth_getLogs of that
+        block alone (contract-blocks.json `logs`): none for block 0; NotYet
+        where `block` is above `at`."""
+        blocks = own_range(block, at)
+        if blocks is None:
+            return []
+        return self._logs('pox', 'InputRow', (int(order_id),), blocks)
+
     def gas_table(self, block):
         """The newest gas table at `block` (gasTableCount, gasTableOf) as its
         named constants."""

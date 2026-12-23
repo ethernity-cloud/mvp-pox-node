@@ -1564,50 +1564,6 @@ def _staging(destination, cid, logger):
             logger.warning(f"The staging directory {staging} was not removed ({e!r}); the leftover pass removes it")
 
 
-def remove_stagings_beside(destination, logger):
-    """Removes the staging directories _staging made beside `destination`
-    and a stop of the process left: the entries of its directory that are
-    directories named <name of destination>.<8 characters of tempfile's
-    names> + UNPACKING_SUFFIX, and nothing else. A removal that raises is
-    logged on `logger`; the entry stays. A staging another thread of the
-    process is writing beside `destination` is such an entry too: the caller
-    holds what keeps any other from being made meanwhile (etny-node.py
-    __fetch_predecessor_input, predecessor_spool_lock)."""
-    folder = os.path.dirname(destination) or '.'
-    pattern = re.compile(re.escape(os.path.basename(destination)) + r'\.[a-z0-9_]{8}' + re.escape(UNPACKING_SUFFIX))
-    try:
-        names = os.listdir(folder)
-    except FileNotFoundError:
-        return
-    for name in names:
-        path = os.path.join(folder, name)
-        if pattern.fullmatch(name) and os.path.isdir(path) and not os.path.islink(path):
-            try:
-                shutil.rmtree(path)
-            except Exception as e:
-                logger.warning(f"The staging directory {path} was not removed ({e!r})")
-
-
-@contextlib.contextmanager
-def private_copy(path, cid, logger, destination=None):
-    """A copy of the file `path`, the fetched file of `cid`, made with one
-    open of `path` (shutil.copyfile) into a staging directory of its own
-    beside it, or beside `destination` where given (_staging: <name>.<8
-    random characters>.unpacking, removed on the way out, and by the
-    leftover pass where a stop of the process leaves it beside `path`);
-    yields the copy's path. Nothing writes the copy but this function, so a
-    check made over the copy and an upload of the copy read the same bytes,
-    whatever replaces `path` meanwhile. The block may move the copy with
-    os.replace to `destination`, whose directory holds the staging, so the
-    move is a rename within one file system. An OSError of the copy raises
-    AnswerNotStored."""
-    with _staging(path if destination is None else destination, cid, logger) as staging:
-        copy = os.path.join(staging, STAGED_RESULT)
-        with _on_disk(cid):
-            shutil.copyfile(path, copy)
-        yield copy
-
-
 def _remove_entry(path):
     """Removes `path`: a directory with what it holds (shutil.rmtree), any
     other entry with os.remove. Raises what the removal raises."""
@@ -2503,31 +2459,6 @@ def compose_v1(version):
     (`1.25.5`); Compose v2 states 2 or above, with a leading `v` or none
     (`v2.24.5`, `5.6.1`)."""
     return str(version or '').strip().lstrip('vV').split('.', 1)[0] == '1'
-
-def pinned_within(storage, cid, deadline, now=time.monotonic, made=None):
-    """Whether `cid` is pinned in `storage`'s Kubo, pinning it from the network
-    when it is not, until `deadline` (a `now()` value) at the latest. Returns
-    None when it is pinned, otherwise why it is not. Where Kubo answered
-    pin/ls that it does not pin `cid` (Storage.pin_state False) and the pin
-    made here landed, `cid` is added to the set `made`, so the fetch the
-    caller makes next (Storage.download's `made`) knows the pin as its own;
-    a pin that stood, and one whose state pin/ls did not answer, is not
-    added. Raises ValueError, before Kubo is asked, when `cid` is no CID in
-    canonical text (require_cid)."""
-    require_cid(cid, KUBO_NOT_ASKED)
-    state = storage.pin_state(cid)
-    if state:
-        return None
-    remaining = int(deadline - now())
-    if remaining < 1:
-        return "not pinned here, and no time is left to fetch it"
-    try:
-        storage.pin_add_watched(cid, remaining, lambda: None, interval=5)
-    except Exception as e:
-        return f"not pinned here, and not fetched within {remaining} s ({e})"
-    if state is False and made is not None:
-        made.add(cid)
-    return None
 
 
 # The .env the agent uploads for the trustedzones (PHASE-E-PLAN.md E5). The
@@ -3903,9 +3834,7 @@ class Storage:
         `made` is the set of the fetch that holds `data` (fetch_of), which
         the caller holds across the attempts of one fetch: a pin
         _download_through_kubo makes after Kubo answered that it did not pin
-        the CID is added to it, and a caller that pinned the CID for this
-        fetch (utils.pinned_within) passes it there; the fetch's end
-        releases the pin where the fetch ended without the content. Where
+        the CID is added to it; the fetch's end releases the pin where the fetch ended without the content. Where
         `made` is None, this call is the fetch (fetch_of). `timed_out`, a
         set the caller holds across the attempts of an order, names the
         CIDs whose `get` timed out after it was sent while the daemon
@@ -4312,7 +4241,7 @@ class Storage:
     def fetch_of(self, cid):
         """One fetch of `cid`, the block it wraps, whatever its attempts:
         yields `made` (FetchMade), the set a pin the fetch makes adds `cid`
-        to (download, pinned_within), and holds `cid` among the fetches of
+        to (download), and holds `cid` among the fetches of
         the process (_fetches_holding) from the block's start to its end. At
         its end, whatever the outcome, a pin this fetch made is noted on the
         CID's entry, and the last holder of the CID to end (a fetch, a

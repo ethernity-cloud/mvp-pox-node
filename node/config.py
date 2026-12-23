@@ -696,9 +696,6 @@ esr_scan_lookback_blocks = int(os.environ.get('ESR_SCAN_LOOKBACK_BLOCKS', 50_000
 # Keep pinning replicated state only while at least this much free disk (in GB)
 # remains, so replication can never fill the disk the node needs to run tasks.
 esr_min_free_storage_gb = float(os.environ.get('ESR_MIN_FREE_STORAGE_GB', 10))
-# A predecessor's input whose bytes are not on IPFS yet has its pin asked for
-# at most this many seconds a fetch (etny-node.py __session_input_get).
-session_input_fetch_seconds = float(os.environ.get('SESSION_INPUT_FETCH_SECONDS', 30))
 # How often (seconds) the replication thread pins current ESR state and
 # recent protocol-contract result CIDs into the node's IPFS.
 esr_replication_interval_seconds = int(os.environ.get('ESR_REPLICATION_INTERVAL_SECONDS', 300))

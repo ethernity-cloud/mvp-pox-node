@@ -1,11 +1,10 @@
-"""The fetch and the records (utils.Storage.connect, drain_pending_pins,
-remove_stagings_beside; etny-node.py __collect_garbage_if_due).
+"""The fetch and the records (utils.Storage.connect, drain_pending_pins;
+etny-node.py __collect_garbage_if_due).
 
 connect answers what the reconnect of the last restart its failed tries
 asked read, and False where that restart made no reconnect. The
 replication-only agent's collection is Storage.collect_garbage, due again
-until a collection answered True. A staging a stop of the process left beside a spool is removed by
-the next spool of that seq, and nothing else beside it. A drain passes
+until a collection answered True. A drain passes
 over a spool whose CID the pin cache names in memory and whose record no
 write holds, and drains the spools after it. Driven on Storage and
 EtnyPoXNode objects built without __init__; the same on Windows and on
@@ -114,22 +113,6 @@ def test_the_replication_only_collection_stays_due_until_a_collection_answered_t
     assert agent._registered_image_gc["due"] is False and agent._registered_image_gc["at"] > 0
     node._EtnyPoXNode__collect_garbage_if_due()
     assert calls == ["collect_garbage"] * 2
-
-
-def test_the_next_spool_of_a_seq_removes_the_stagings_a_stop_left_beside_it_and_nothing_else(tmp_path):
-    folder = tmp_path / "orders" / "7" / "replay"
-    folder.mkdir(parents=True)
-    spool = folder / "3"
-    left = folder / "3.abc_1234.unpacking"
-    kept = [folder / "4.abc_1234.unpacking", folder / "3.XYZ_5678.unpacking", folder / "3.abc_12345.unpacking",
-            folder / "3.abc_1234.unpacking.x"]
-    for path in [left] + kept:
-        path.mkdir()
-        (path / "copy").write_bytes(b"x")
-    (folder / "3.abcd1234.unpacking").write_bytes(b"a file, not a staging")
-    utils.remove_stagings_beside(str(spool), LOGGER)
-    assert not left.exists()
-    assert all(path.is_dir() for path in kept) and (folder / "3.abcd1234.unpacking").is_file()
 
 
 class HeldCache:

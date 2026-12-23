@@ -24,8 +24,8 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, pinned_within, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, AnswerNotStored, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, private_copy, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
-from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, remove_stagings_beside, file_gives_cid
+from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
+from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
 from utils import container_look, trustedzone_refused, CollectionHold
 import scone_image
 import compose_form
@@ -38,7 +38,6 @@ import epc_claim
 import probe_run
 import gas_profile
 import broker
-import replay
 import matching_node
 import matching_rules
 import offer_shape
@@ -109,11 +108,6 @@ integration_tests_settled = {}
 platform_test_images = {}
 unsafe_only_decided = threading.Event()
 unsafe_only_decision_lock = threading.Lock()
-# Held by each fetch and spool of a predecessor's input
-# (EtnyPoXNode.__fetch_predecessor_input) over the steps that touch the
-# spool's directory, so that two threads that spool one seq of one order
-# stand one at a time there.
-predecessor_spool_lock = threading.Lock()
 # Held by each handle's removal of the state of another PoX
 # (EtnyPoXNode.__reset_state_of_another_pox) over its read and write of the
 # network's POX_FILE and its removals, so that two handles of one network
@@ -2828,7 +2822,7 @@ class EtnyPoXNode:
                             heartbeat=self.__in_order_tick, peers=self.__dial_validators, state=state,
                             result_path=os.path.join(self.order_folder, 'result.txt'),
                             file_max_bytes=self.__file_max_bytes(approved_at), pin=self.__result_pin(order_id),
-                            keep=keep)
+                            keep=keep, rows=SimpleNamespace())
         end = run.tick()
         while end is None:
             time.sleep(order_run.TICK_SECONDS)
@@ -3036,103 +3030,6 @@ class EtnyPoXNode:
                                                         delay=order_run.PIN_RETRY_SECONDS),
             self.storage.cache.contains)
 
-    # --------------------------------------------- the predecessor's inputs
-
-    def __fetch_predecessor_input(self, order_id, row, timed_out=None):
-        """The ciphertext of the predecessor's input `row` (its seq, cid and
-        sha256) fetched by its CID and spooled: its spool path
-        (replay.spooled_input_path). Its pin
-        is asked within config.session_input_fetch_seconds and its get is
-        one within ORDER_START_SECONDS, bounded at a session input's bound
-        (__session_input_get); `timed_out` is the set of the CIDs whose get
-        timed out while the daemon answered, which the get asks of Kubo no
-        more (Storage.download; None for none). The fetched file is copied
-        with one open
-        (utils.private_copy) into the spool's directory, the copy's digest
-        read in blocks (replay.digest_matches), and the copy, where it
-        matches, renamed to the spool path, which holds checked copies alone;
-        None when not fetchable yet or not copied, False when its bytes
-        contradict the row's digest, the node refuses its content (Storage
-        logged the refusal) or its get reached its bound in bytes or in time.
-        predecessor_spool_lock is held over the steps that touch the spool's
-        directory alone, not over the fetch: a spool path another thread
-        filled is answered as it stands, and no other thread's staging stands
-        beside the spool path while this one removes the stagings there."""
-        spool = replay.spooled_input_path(self.orders_dir(), order_id, row.seq)
-        with predecessor_spool_lock:
-            if os.path.isfile(spool):
-                return spool
-        fetched = self.__session_input_get(order_id, row.cid, f"the predecessor's input {row.seq}", timed_out)
-        if fetched is not True:
-            return fetched
-        with predecessor_spool_lock:
-            if os.path.isfile(spool):
-                return spool
-            return self.__spool_input(order_id, row, spool)
-
-    def __session_input_get(self, order_id, cid, what, timed_out):
-        """One fetch of the session input `cid` (`what` in the log): its pin
-        asked within config.session_input_fetch_seconds (pinned_within),
-        then its get (Storage.download) within ORDER_START_SECONDS, each
-        attempt given what is left of it, and at most __object_bound() bytes
-        (utils.FetchLimit). True once fetched; None where it is not fetchable or
-        readable yet; False where the node refuses its content or the get
-        reached its bound in bytes or in time, which sets the input aside
-        for the order."""
-        # This call's fetch (Storage.fetch_of): a pin pinned_within makes
-        # here is this fetch's (`made`), released at the fetch's end where it
-        # ended without the content.
-        with self.storage.fetch_of(cid) as made:
-            why = pinned_within(self.storage, cid, time.monotonic() + config.session_input_fetch_seconds, made=made)
-            if why:
-                self.logger.info(f"Order {order_id}: {what} ({cid}) is not fetchable yet: {why}")
-                return None
-            bound = self.__object_bound()
-            try:
-                self.storage.download(cid, FILE_KIND, made, timed_out, time.monotonic() + ORDER_START_SECONDS,
-                                      None if bound is None else FetchLimit(bound, f"{what} holds more than {bound} "
-                                                                                   f"bytes"))
-            except DeadlinePassed:
-                self.logger.error(f"Order {order_id}: {what} is set aside: its get did not end within "
-                                  f"{ORDER_START_SECONDS} s")
-                return False
-            except BoundReached:
-                self.logger.error(f"Order {order_id}: {what} is set aside: it holds more than {bound} bytes")
-                return False
-            except ArchiveRefused:
-                self.logger.error(f"Order {order_id}: {what} is set aside: the node refuses its content")
-                return False
-            except Exception as e:
-                self.logger.info(f"Order {order_id}: {what} ({cid}) is not readable yet: {e}")
-                return None
-        return True
-
-    def __spool_input(self, order_id, row, spool):
-        """The spool steps of __fetch_predecessor_input, under its lock,
-        `spool` the row's spool path."""
-        try:
-            # The copy is made in the spool's directory, so its move to the
-            # spool path is a rename within one file system, whatever file
-            # system holds orders/. A staging of this seq's spool that a stop
-            # of the process left there is removed first
-            # (utils.remove_stagings_beside): the caller holds
-            # predecessor_spool_lock, so no other spool of the process stages
-            # beside it meanwhile.
-            os.makedirs(os.path.dirname(spool), exist_ok=True)
-            remove_stagings_beside(spool, self.logger)
-            with private_copy(os.path.join(self.storage.target, row.cid), row.cid, self.logger,
-                              destination=spool) as copy:
-                if not replay.digest_matches(copy, row.sha256):
-                    self.logger.error(f"Order {order_id}: the predecessor's input {row.seq} does not match its "
-                                      f"on-chain digest; never staged")
-                    return False
-                os.replace(copy, spool)
-        except (AnswerNotStored, OSError) as e:
-            self.logger.info(f"Order {order_id}: the predecessor's input {row.seq} ({row.cid}) is not spooled yet: "
-                             f"{e}")
-            return None
-        return spool
-
     @staticmethod
     def __enclave_compose_env():
         """The environment of a docker-compose run on an order's or an
@@ -3224,10 +3121,6 @@ class EtnyPoXNode:
         (MatchingNode.params), ORDER_DATA_MAX_BYTES where none is in force."""
         params = self.__matching.params(approved_at) if self.__matching is not None else None
         return ORDER_DATA_MAX_BYTES if params is None else int(params.fileMaxBytes)
-
-    def __object_bound(self):
-        """The bound in bytes of a predecessor's input: ORDER_DATA_MAX_BYTES."""
-        return ORDER_DATA_MAX_BYTES
 
     @staticmethod
     def __image_limits():

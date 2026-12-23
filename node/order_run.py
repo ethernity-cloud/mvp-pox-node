@@ -12,7 +12,9 @@ next tick. The store's objects every tick; the start object
 (sends.Sender) once it is read, held by the order's gas wait alone
 (gas_ledger.gas_wait_active); the order's status, orderTerminatedAt and
 sessionOf every READ_SECONDS; the heartbeat every BEAT_SECONDS; the
-validators' IPFS nodes every PEERS_SECONDS. The wait for transaction.call
+validators' IPFS nodes every PEERS_SECONDS; the service of the order's
+rows (order_rows.Service) every tick but where the node closes the order.
+The wait for transaction.call
 is one: it ends WAIT_BEFORE_DEADLINE_SECONDS before the order's result
 deadline (result_deadline), counted by the newest header's time at each read
 of the chain, so that a termination read meanwhile moves it.
@@ -62,7 +64,6 @@ whose key it names among its sends, before each start of the trustedzone
 for the registry's next member, and at the end of each tick where the state
 changed, its end among it. A process started again reads it (read_run,
 live_runs) and the run goes on from it."""
-import base64
 import json
 import os
 import re
@@ -70,9 +71,11 @@ import threading
 import time
 from collections import namedtuple
 
+import order_rows
 import sends
 from constants import RPC_REPLICA_LAG_BLOCKS
 from gas_ledger import capped_fee_fields, gas_wait_active
+from order_rows import pointer_cid
 from pox_client import ReadEnd
 from utils import RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, result_transaction, unixfs_file_cid
 
@@ -104,9 +107,6 @@ START_GRAMMAR = re.compile(rb'v1:(0|[1-9][0-9]{0,19}):(0x[0-9a-f]{40}):((?:[0-9a
 CALL_GRAMMAR = re.compile(rb'v3:(0|[1-9][0-9]{0,19}):(0|[1-9][0-9]{0,9}):(0|[1-9][0-9]{0,9}):0x([0-9a-f]{64})'
                           rb':0x([0-9a-f]{64}):([023]):([0-9a-f]{64})')
 COUNT_MAX = 4294967295
-# The codecs of a pointer's kinds (session-rows.json pointerKinds: 2 a CIDv1
-# of codec raw, 3 a CIDv1 of codec dag-pb, each of a sha2-256 digest).
-POINTER_CODECS = {2: 0x55, 3: 0x70}
 # Field 1 of a result string, the task code, where it is a run of 1 to 20
 # digits (result-fields.json storedGrammar.statuses.decoded), for the log.
 TASK_CODE = re.compile(r'[^:]*:([0-9]{1,20}):')
@@ -202,15 +202,6 @@ def call_object(data, order_id):
         return None, 'order'
     return Call(outputs, inputs, bytes.fromhex(found.group(4).decode()), bytes.fromhex(found.group(5).decode()),
                 kind, digest), None
-
-
-def pointer_cid(kind, digest):
-    """The CID of the pointer `kind` (2 or 3) and `digest` (32 bytes) in its
-    canonical spelling: b and the lower-case base32 of the CIDv1 of the
-    kind's codec (POINTER_CODECS) and sha2-256, with no padding
-    (output-seal.json pointer, session-rows.json pointerKinds)."""
-    raw = bytes([0x01, POINTER_CODECS[kind], 0x12, 0x20]) + bytes(digest)
-    return 'b' + base64.b32encode(raw).decode('ascii').lower().rstrip('=')
 
 
 def stored_result(transaction_text, cid):
@@ -453,6 +444,11 @@ class OrderChain:
     def view(self, name, block, *args):
         return self.client.view(name, *(args or (self.order_id,)), block=block)
 
+    def input_rows(self, block, at):
+        """The InputRow logs of the order in the own block `block`, the own
+        block `at` the newest (pox_client.PoxClient.input_rows)."""
+        return self.client.input_rows(self.order_id, block, at)
+
     def base_fee(self):
         """The newest block's base fee, None on a chain without one."""
         try:
@@ -523,7 +519,10 @@ class Run:
     `heartbeat()` the heartbeat's tick; `peers()` the look at the
     validators' IPFS nodes; `pin` the ResultPin of result.txt (None: no
     pin is asked); `clock` time.monotonic in the agent; `keep(text)` the
-    write of the run's file (run_text; None: no file is written).
+    write of the run's file (run_text; None: no file is written); `rows`
+    the agent's side of the service of the order's rows
+    (order_rows.Service, ticked at each tick of the run; None: no row is
+    served).
     `state` is the run's data (run_state, the state of the run's file where a
     process started again takes it up): the order, the PoX, its bucket, what
     the agent staged, the start object read (and the block its start was
@@ -538,7 +537,7 @@ class Run:
 
     def __init__(self, order_id, bucket, deadline, order_end, chain, store, containers, sender, params, logger,
                  heartbeat=None, peers=None, clock=time.monotonic, state=None, result_path=None,
-                 file_max_bytes=None, pin=None, keep=None):
+                 file_max_bytes=None, pin=None, keep=None, rows=None):
         self.chain = chain
         self.store = store
         self.result_path = result_path
@@ -576,6 +575,7 @@ class Run:
         self.beat_at = clock()
         self.said = {}
         self.missing = None
+        self.rows = None if rows is None else order_rows.Service(self, rows)
 
     @property
     def end(self):
@@ -623,6 +623,8 @@ class Run:
         self._note_receipts()
         if self.end is None:
             self._read_chain(now)
+        if self.end is None and self.rows is not None and not closing:
+            self.rows.tick(now)
         if self.end is None and not closing and self.state['call'] is None:
             self._look_store()
         if (self.end is None and self.state['closing'] is None and self.state['call'] is not None

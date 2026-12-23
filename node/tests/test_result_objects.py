@@ -21,6 +21,7 @@ from eth_abi import encode
 from eth_account import Account
 from web3 import Web3
 
+import order_rows
 import order_run
 import utils
 from litvm_spec import spec_json
@@ -92,7 +93,7 @@ def test_the_bounds_and_the_grammar_are_the_specifications():
 
 def test_the_pointer_of_each_kind_is_its_cid_in_the_canonical_spelling():
     kinds = spec_json("session-rows.json")["pointerKinds"]["table"]
-    assert {kinds["cidv1Raw"]: 0x55, kinds["cidv1DagPb"]: 0x70} == order_run.POINTER_CODECS
+    assert {kinds["cidv1Raw"]: 0x55, kinds["cidv1DagPb"]: 0x70} == order_rows.POINTER_CODECS
     session = vectors()["result"]["session"]
     assert order_run.pointer_cid(2, hashlib.sha256(result_txt()).digest()) == session["resultTxtCid"]
     root = utils.unixfs_cid(b"a" * 262_145)

@@ -1,7 +1,7 @@
 """utils.Storage hands Kubo's API a CID as its argument only in canonical
 text, and pin_add and pin_rm say whether Kubo took the call: every call that
 hands Kubo a CID (pin_add, pin_rm, is_pinned, pin_add_watched, unpin,
-provide, reachable_provider, ipfs_cumulative_size, utils.pinned_within)
+provide, reachable_provider, ipfs_cumulative_size)
 raises ValueError before it asks Kubo for a text that is no CID in canonical
 text; pin_add is True only where Kubo answered without an error, whatever an
 error's text, pin_rm True where Kubo removed the pin or answered that the
@@ -60,7 +60,6 @@ CALLS = {
     "provide": lambda s, cid: s.provide(cid),
     "reachable_provider": lambda s, cid: s.reachable_provider(cid),
     "ipfs_cumulative_size": lambda s, cid: s.ipfs_cumulative_size(cid),
-    "pinned_within": lambda s, cid: utils.pinned_within(s, cid, time.monotonic() + 60),
 }
 
 
