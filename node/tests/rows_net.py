@@ -248,7 +248,28 @@ class Net:
         self.store = Store()
         self.node = Node(self.store, folder)
         self.order_end = self.chain.time_of(head) + 7200
+        self.run_file = Path(folder) / order_run.RUN_FILE
         self.run = self.run_of(state)
+
+    def keep(self, text):
+        """The write of the run's file, run.json in the order's folder."""
+        self.run_file.parent.mkdir(parents=True, exist_ok=True)
+        utils.write_beside(str(self.run_file), text)
+
+    def restart(self, queue_file):
+        """The agent's process ended and started again: the queue taken up
+        from its file `queue_file`, the fetches the process ran gone, and
+        the run taken up from the run's file as the process's start reads it
+        (order_run.read_run); the state read."""
+        state = order_run.read_run(str(self.run_file), ORDER, POX)
+        assert state is not None, "the run's file reads back"
+        queue = sends.Sends(31337, ACCOUNT.address, LOG, self.clock)
+        queue.take_up(queue_file)
+        queue.attach(self.w3, ACCOUNT, self.network)
+        self.queue = queue
+        self.node.held = []
+        self.run = self.run_of(state)
+        return state
 
     # ----------------------------------------------------------- the PoX
 
@@ -331,7 +352,7 @@ class Net:
         return order_run.Run(ORDER, "bucket", 0, self.order_end, chain, self.store, Containers(),
                              sends.Sender(self.queue, self.network), lambda t: None, LOG, clock=self.clock,
                              state=state if state is not None else order_run.run_state(ORDER, "bucket", POX),
-                             rows=self.node)
+                             keep=self.keep, rows=self.node)
 
     def answer(self):
         pox, chain = self.pox.address, self.chain
