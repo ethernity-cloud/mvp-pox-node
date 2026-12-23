@@ -114,8 +114,9 @@ CALLS = {
         "unbond(uint256)",
         "withdrawBond()",
         "withdrawFor(address)",
-        # order_run.Run's start and the node's own closing.
+        # order_run.Run's start, its output rows and the node's own closing.
         "start(uint256,address,bytes)",
+        "addOutput(uint256,bytes,bytes)",
         "_addResultToOrderV2(uint256,string,(uint32,uint32,bytes32,bytes32))",
     ],
     # order_run.OrderChain's read of the pricing.

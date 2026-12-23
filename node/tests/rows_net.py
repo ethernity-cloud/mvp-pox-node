@@ -38,12 +38,13 @@ ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("
 LOG = logging.getLogger("rows-net")
 ZERO = bytes(32)
 START_HEAD = keccak(b"the start head of order 7")
-# The gas table of the stand-in's PoX, version 1: gStart, gStartSession,
-# gResult, gResultSession, gRow, gRowFirst, gCommitInRow and gKeyFirst of
-# gas-table.json's hardhat table in its first word (gas-table.json layout).
-GAS = {"gStart": 150_000, "gStartSession": 180_000, "gResult": 400_000, "gResultSession": 450_000, "gRow": 65_625,
-       "gRowFirst": 19_200, "gCommitInRow": 35_889, "gKeyFirst": 83_580}
-GAS_FIRST = sum(value << at for value, at in zip(GAS.values(), (0, 24, 48, 72, 96, 120, 144, 168)))
+
+
+def gas_words(network="hardhat"):
+    """The three words of gas-table.json's table of `network`, the
+    stand-in's PoX's gas table of version 1."""
+    found = next(t for t in spec_json("gas-table.json")["tables"] if t["network"] == network)
+    return {word: int(found[word], 16) for word in ("first", "second", "third")}
 
 
 class Clock:
@@ -330,7 +331,7 @@ class Net:
                                                             "doRequest": 3, "dpRequest": 0,
                                                             "status": 2 if posted(block) else 1})
         chain.answer(pox, "gasTableCount", 1)
-        chain.answer(pox, "gasTableOf", {"first": GAS_FIRST, "second": 0, "third": 0})
+        chain.answer(pox, "gasTableOf", gas_words())
         chain.answer(pox, "orderTerminatedAt", 0)
         chain.answer(pox, "sessionOf", self.session.view)
         chain.answer(pox, "orderTerms", {"pricePerCuHourWei": 0, "gflops": 0, "chainFeeWei": 0, "gasPriceCapWei": 0,
