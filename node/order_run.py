@@ -31,8 +31,11 @@ strict reading refuses, close the order at once; at the end of the wait with
 no stored result taken the node closes the order.
 
 The stored result is posted (_post): the pin of result.txt and its
-announcement asked first (ResultPin) and waited for at most PIN_WAIT_SECONDS;
-a start not recorded sent before it; then _addResultToOrderV2(orderId,
+announcement asked first (ResultPin) and waited for at most
+order_rows.PIN_WAIT_SECONDS; a start not recorded sent before it; the
+order's rows below the call's count of outputs sent first, where the service
+of its rows holds the result (order_rows.Service.holds_result); then
+_addResultToOrderV2(orderId,
 stored, the call's cover) asked of the queue under result:<order>, held by
 the gas wait alone (none from the order's end on, from a session's hard
 deadline on for a session), asked again at every tick, with no count and
@@ -65,6 +68,7 @@ for the registry's next member, and at the end of each tick where the state
 changed, its end among it. A process started again reads it (read_run,
 live_runs) and the run goes on from it."""
 import json
+import math
 import os
 import re
 import threading
@@ -116,25 +120,19 @@ STORED_MAX_BYTES = 2768
 # The seconds before the order's result deadline at which the wait for
 # transaction.call ends (agent-objects.json result.agent.wait: no sooner).
 WAIT_BEFORE_DEADLINE_SECONDS = 300
-# The most seconds the result's send waits for the pin of result.txt
-# (session-rows.json times.pinWaitSeconds).
-PIN_WAIT_SECONDS = 30
-# The attempts of one ask of that pin and the seconds between them
-# (utils.Storage.pin_file_deferred), chosen values; a pin not recorded is
-# asked again once they are over.
+# The attempts of one ask of the pin of result.txt, or of a row's object,
+# and the seconds between them (utils.Storage.pin_file_deferred), chosen
+# values; a pin of result.txt not recorded is asked again once they are
+# over. The result's send waits for its pin at most
+# order_rows.PIN_WAIT_SECONDS.
 PIN_ATTEMPTS = 10
 PIN_RETRY_SECONDS = 30
 # The seconds before a session's end from which no gas wait holds its
 # result (session-rows.json times.hardDeadline).
 HARD_DEADLINE_SECONDS = 120
 # The members' window of an order's files (verdict-word.json
-# memberRecords.servedFiles.window): each file is done SEND_SECONDS for each
-# FILE_CHUNK_BYTES or part of them its root states, times the registry's
-# validatorCount() and one, after the later of the count so far and the time
-# of its block; its window ends limitSeconds after.
-FILE_CHUNK_BYTES = 262144
-SEND_SECONDS = 0.5
-# limitSeconds where no parameter set is in force at the order's approval:
+# memberRecords.servedFiles.window) ends limitSeconds after the running
+# count holds its last file done (order_rows.file_done); limitSeconds where no parameter set is in force at the order's approval:
 # the most of result-fields.json v6.limits.networks.
 LIMIT_SECONDS_UNSET = 600
 ZERO_WALLET = '0x' + '00' * 20
@@ -165,11 +163,11 @@ Trustedzone = namedtuple('Trustedzone', 'running refused')
 RUN_FILE = 'run.json'
 RUN_FILE_MAX_BYTES = 65536
 RUN_MEMBERS = ('order', 'pox', 'bucket', 'staged', 'start', 'restarts', 'call', 'result', 'receipt', 'posted',
-               'posted_at', 'closing', 'closed', 'sends', 'end', 'inputs')
+               'posted_at', 'closing', 'closed', 'sends', 'end', 'inputs', 'rows')
 # The members the service of the order's rows keeps (order_rows.Service);
 # a file of the other members alone is the file of a run that served no
 # row, and reads with them None.
-ROWS_MEMBERS = ('inputs',)
+ROWS_MEMBERS = ('inputs', 'rows')
 WALLET_TEXT = re.compile(r'0x[0-9a-f]{40}')
 # A set of positions below order_rows.SESSION_ROW_BOUND as the bits of a
 # number in lower-case hex.
@@ -236,18 +234,16 @@ def result_deadline(order_end, terminated_at, epoch_seconds):
     return end + int(epoch_seconds)
 
 
-def files_window(files, validators, limit_seconds):
+def files_window(files, validators, limit_seconds, done=None):
     """The end, by the chain's time, of the members' window of the last of
     `files`, [(the time of its block, the bytes its root states)] in their
-    order (an order's rows' objects, then its result's), the latest of
-    their windows: a running count, each file done SEND_SECONDS for each
-    FILE_CHUNK_BYTES or part of them times `validators` and one after the
-    later of the count so far and its block's time, its window ending
-    `limit_seconds` after; None for no file."""
-    done = None
+    order (an order's rows' objects, then its result's), after the running
+    count `done` of the files before them (None for none), the latest of
+    their windows: each file done after the count so far
+    (order_rows.file_done, `validators` the registry's validatorCount()),
+    its window ending `limit_seconds` after; None for no file."""
     for at, size in files:
-        begin = int(at) if done is None else max(done, int(at))
-        done = begin + SEND_SECONDS * -(-int(size) // FILE_CHUNK_BYTES) * (int(validators) + 1)
+        done = order_rows.file_done(done, at, size, validators)
     return None if done is None else done + int(limit_seconds)
 
 
@@ -270,7 +266,7 @@ def run_state(order_id, bucket, pox=None, staged=None):
     return {'order': int(order_id), 'pox': None if pox is None else str(pox).lower(), 'bucket': bucket,
             'staged': staged, 'start': None, 'restarts': 0, 'call': None, 'result': None, 'receipt': None,
             'posted': None, 'posted_at': None, 'closing': None, 'closed': None, 'sends': [], 'end': None,
-            'inputs': None}
+            'inputs': None, 'rows': None}
 
 
 def run_text(state):
@@ -334,13 +330,21 @@ def _inputs_form(value):
                              and _count(value['bytes']))
 
 
+def _rows_form(value):
+    done = None if value is None or not isinstance(value, dict) else value.get('done')
+    return value is None or (isinstance(value, dict) and set(value) == {'next', 'bytes', 'done', 'validators'}
+                             and _count(value['next']) and _count(value['bytes'])
+                             and (done is None or (type(done) in (int, float) and math.isfinite(done) and done >= 0))
+                             and _count_or_none(value['validators']))
+
+
 # The form of each member of a run's file.
 MEMBER_FORMS = {
     'order': _count, 'pox': _text, 'bucket': _text, 'staged': _staged_form, 'start': _start_form,
     'restarts': _count, 'call': _call_form, 'result': _result_form, 'receipt': _count_or_none,
     'posted': _count_or_none, 'posted_at': _count_or_none, 'closing': lambda v: v is None or _text(v),
     'closed': _count_or_none, 'sends': lambda v: isinstance(v, list) and all(_text(key) for key in v),
-    'end': _end_form, 'inputs': _inputs_form}
+    'end': _end_form, 'inputs': _inputs_form, 'rows': _rows_form}
 
 
 def run_of(data, order_id, pox):
@@ -510,6 +514,11 @@ class OrderChain:
     def result_call(self, text, cover):
         return self.pox.functions._addResultToOrderV2(self.order_id, text, cover)
 
+    def output_call(self, row, signature):
+        """addOutput(orderId, row, signature), the row and its signature as
+        bytes."""
+        return self.pox.functions.addOutput(self.order_id, bytes(row), bytes(signature))
+
     def transaction(self, text):
         """(utils.ResultTransaction, rule) of transaction.txt `text` (bytes)
         by the strict reading for the order, the network's PoX and chain
@@ -552,7 +561,10 @@ class Run:
     (orderResultAt), the node's own closing asked (its result), the block it
     was mined in, the keys of the sends asked of the queue, the end, and
     what the service of its rows keeps: of its input rows' files the
-    positions acked and staged and the bytes staged (order_rows.Files)."""
+    positions acked and staged and the bytes staged (order_rows.Files), of
+    its output rows the next position to ask, the answers' bytes read, the
+    running count of their files and the validators' count it was made with
+    (order_rows.Service)."""
 
     def __init__(self, order_id, bucket, deadline, order_end, chain, store, containers, sender, params, logger,
                  heartbeat=None, peers=None, clock=time.monotonic, state=None, result_path=None,
@@ -626,12 +638,15 @@ class Run:
     def tick(self):
         """One step of the run (_tick) under the run's lock, the run among
         those that tick in the process (keep_running) from its first tick to
-        its end; its end, None while it goes on."""
+        its end, at which the service of its rows stops; its end, None while
+        it goes on."""
         with _running_lock:
             _running.add(self)
         with self.lock:
             end = self._tick()
         if end is not None:
+            if self.rows is not None:
+                self.rows.stop()
             with _running_lock:
                 _running.discard(self)
         return end
@@ -862,16 +877,17 @@ class Run:
             return time.time()
         return self.head_at[1] + (now - self.head_at[0])
 
-    def _want(self, key, call, kind, test, gas_end=None):
+    def _want(self, key, call, kind, test, gas_end=None, records=()):
         """Asks the queue for the send `key` of `kind`, its gas limit the
         newest gas table's figure for a plain task or a session request
-        (sends.Table) and its fees the order's, where no gas wait holds it
-        (none from `gas_end` on, by the chain's time; None: no end), once
-        the run's file names its key (_keep); its Status, None where it
-        waits. A send the queue holds that this run did not ask itself (one
-        a process started again took up from the queue's file) is asked once
-        all the same, which gives it its call and its test and sends nothing
-        again."""
+        (sends.Table; a row's by its `records`) and its fees the order's,
+        where no gas wait holds it (none from `gas_end` on, by the chain's
+        time; None: no end), once the run's file names it (_keep: its key,
+        a row its position, which the service of the rows names); its
+        Status, None where it waits. A send the queue holds that this run
+        did not ask itself (one a process started again took up from the
+        queue's file) is asked once all the same, which gives it its call
+        and its test and sends nothing again."""
         facts = self._order_facts()
         if facts is None:
             return None
@@ -884,12 +900,12 @@ class Run:
             gas_end -= HARD_DEADLINE_SECONDS
         if not held and self._held(cap, pricing, self._chain_time(self.clock()), gas_end):
             return None
-        if not self._keep(key):
+        if not self._keep(None if kind == 'row' else key):
             return None
         self.asked.add(key)
         params = self.params(time.time())
         return self.sender.want(key, call, kind, test, fees=self.chain.fees(cap, int(pricing.priorityFeeWei)),
-                                gas=sends.Table(sends.table_figure(table, kind, session=session)),
+                                gas=sends.Table(sends.table_figure(table, kind, session=session, records=records)),
                                 percent=int(params.fullBlockPercent) if params is not None else 0)
 
     def _want_start(self):
@@ -932,7 +948,7 @@ class Run:
 
     def _post(self, now):
         """The enclave's result posted: the pin of result.txt asked first and
-        waited for at most PIN_WAIT_SECONDS (the pin asked again while the
+        waited for at most order_rows.PIN_WAIT_SECONDS (the pin asked again while the
         run lasts where it is not recorded); a start not recorded sent first,
         where the start object is read; then _addResultToOrderV2(orderId,
         stored, the call's cover) asked under result_key, the gas wait
@@ -948,7 +964,8 @@ class Run:
             self.pin.ask(self.result_path, result['cid'], now)
             if self.pin_from is None:
                 self.pin_from = now
-            if not self.pin_waited and not self.pin.pinned(result['cid']) and now - self.pin_from < PIN_WAIT_SECONDS:
+            if (not self.pin_waited and not self.pin.pinned(result['cid'])
+                    and now - self.pin_from < order_rows.PIN_WAIT_SECONDS):
                 return
         self.pin_waited = True
         if not self._start_recorded():
@@ -960,6 +977,10 @@ class Run:
             return
         status = self.sender.status(self.result_key)
         if status is not None and status.state in sends.HELD and self.result_key in self.asked:
+            return
+        if self.rows is not None and self.rows.holds_result(self.call_cover[0]):
+            self._say('result send', f"Order {self.order_id}: its result waits for its output rows below position "
+                                     f"{self.call_cover[0]} to be sent")
             return
         if status is not None and status.state in (sends.REFUSED, sends.REVERTED):
             refuted = self._refuted()
@@ -987,8 +1008,8 @@ class Run:
         at least RPC_REPLICA_LAG_BLOCKS past the last receipt of the order's
         own sends (or the session's start block): a start of another task
         wallet recorded, or a session whose cover is not the call's with no
-        send of the order still out; None where nothing does or the read is
-        not made yet."""
+        send of the order still out (its start waiting or out, a row's out);
+        None where nothing does or the read is not made yet."""
         last = max(int(self.state['receipt'] or 0), int(getattr(self.session, 'startBlock', 0) or 0))
         try:
             head = self.chain.head()
@@ -1001,7 +1022,8 @@ class Run:
         start = self.state['start']
         if int(session.startedAt) and start is not None and str(session.taskWallet).lower() != start['wallet']:
             return f"a start of another task wallet ({session.taskWallet}) is recorded"
-        out = self._state_of(self.start_key) in (sends.WAITING, sends.OUT)
+        out = (self._state_of(self.start_key) in (sends.WAITING, sends.OUT)
+               or (self.rows is not None and self.rows.out()))
         cover = cover_of(session)
         if not out and cover != self.call_cover:
             return (f"the session holds {cover[0]} outputs and {cover[1]} inputs to the heads 0x{cover[2].hex()} and "

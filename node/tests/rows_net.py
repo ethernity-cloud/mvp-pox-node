@@ -23,7 +23,8 @@ import pox20
 import pox_client
 import sends
 import utils
-from chain_stand_in import Chain, abi_of
+from chain_stand_in import Chain, Revert, abi_of
+from litvm_spec import spec_json
 from test_order_run_tick import Containers, Store, TIME0
 
 ORDER = 7
@@ -37,6 +38,12 @@ ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("
 LOG = logging.getLogger("rows-net")
 ZERO = bytes(32)
 START_HEAD = keccak(b"the start head of order 7")
+# The gas table of the stand-in's PoX, version 1: gStart, gStartSession,
+# gResult, gResultSession, gRow, gRowFirst, gCommitInRow and gKeyFirst of
+# gas-table.json's hardhat table in its first word (gas-table.json layout).
+GAS = {"gStart": 150_000, "gStartSession": 180_000, "gResult": 400_000, "gResultSession": 450_000, "gRow": 65_625,
+       "gRowFirst": 19_200, "gCommitInRow": 35_889, "gKeyFirst": 83_580}
+GAS_FIRST = sum(value << at for value, at in zip(GAS.values(), (0, 24, 48, 72, 96, 120, 144, 168)))
 
 
 class Clock:
@@ -85,6 +92,14 @@ class Node:
         self.store = store
         self.folder = str(folder)
         self.message_max = message_max
+        self.file_max = 104_857_600
+        self.validator_count = 3
+        # The pins asked, (CID, name) by utils.unixfs_file_cid of the file,
+        # and the CIDs the pin cache records: each pin at its ask where
+        # `record`.
+        self.pins = []
+        self.recorded = set()
+        self.record = True
         self.kubo = {}
         self.stated = {}
         self.given = {}
@@ -129,6 +144,19 @@ class Node:
         self.removes.append(name)
         self.store.objects.pop(name, None)
         return True, ""
+
+    def pin(self, path, name):
+        cid = utils.unixfs_file_cid(path)
+        self.pins.append((cid, name))
+        if self.record:
+            self.recorded.add(cid)
+        return cid
+
+    def pinned(self, cid):
+        return cid in self.recorded
+
+    def validators(self):
+        return self.validator_count
 
     def spawn(self, target, name):
         if self.hold:
@@ -200,11 +228,89 @@ class Net:
         self.queue.attach(self.w3, ACCOUNT, self.network)
         self.session = Session()
         self.is_session = session
+        self.signed = {}
+        self.result_block = None
         self.answer()
+        self.chain.outcome = self.outcome
+        self.chain.included = self.included
+        for name in ("addOutput", "addOutputWithCommits", "_addResultToOrderV2"):
+            self.pox.estimates[name] = lambda args, name=name: self.estimate(name, args)
         self.store = Store()
         self.node = Node(self.store, folder)
         self.order_end = self.chain.time_of(head) + 7200
         self.run = self.run_of(state)
+
+    # ----------------------------------------------------------- the PoX
+
+    def taken(self, name, args, block):
+        """Why the PoX refuses `name` with `args` at `block`, None where it
+        takes it: a row signed for another position than the session's
+        count, or a closed session's; a result whose cover is not the
+        session's."""
+        session = self.session.view(None, block)
+        if name == "_addResultToOrderV2":
+            cover = tuple(args[2].values()) if isinstance(args[2], dict) else tuple(args[2])
+            return None if (cover[0], cover[2]) == (session["outputs"], session["outputHead"]) else \
+                "result does not cover the outputs"
+        if session["status"] not in (1, 2):
+            return "session not running"
+        return None if self.signed.get(bytes(args[1])) == session["outputs"] else "row signature invalid"
+
+    def estimate(self, name, args):
+        why = self.taken(name, args, self.chain.rpc_head)
+        return 50_000 if why is None else Revert(why)
+
+    def decoded(self, transaction):
+        contract = self.w3.eth.contract(abi=ABIS["pox"])
+        return contract.decode_function_input(transaction["data"])[1]
+
+    def outcome(self, transaction):
+        if transaction["name"] not in ("addOutput", "addOutputWithCommits", "_addResultToOrderV2"):
+            return 1
+        args = list(self.decoded(transaction).values())
+        return 0 if self.taken(transaction["name"], args, self.chain.head) else 1
+
+    def included(self, transaction):
+        if transaction["status"] != 1:
+            return
+        if transaction["name"] in ("addOutput", "addOutputWithCommits"):
+            self.session.outputs.append((transaction["block"], bytes(list(self.decoded(transaction).values())[1])))
+        if transaction["name"] == "_addResultToOrderV2" and self.result_block is None:
+            self.result_block = transaction["block"]
+            self.session.closed_at = transaction["block"]
+
+    def sent(self, name):
+        """The transactions of `name` mined with status 1, in their order."""
+        return [t for t in self.chain.mined if t["name"] == name and t["status"] == 1]
+
+    def stage(self, position, ack=order_rows.NO_ACK, data=None, commits=None):
+        """The trustedzone's objects of the output row at `position`: its
+        row (of 119 bytes, of its own for the position), signed for the
+        position; its .bin of the bytes `data` where given, its frame naming
+        their pointer; its .commits object `commits` where given. The row."""
+        row = (b"\x02" + ack.to_bytes(8, "big") + b"\x00" * 70 + position.to_bytes(8, "big")
+               + keccak(b"row %d" % position))
+        self.signed[row] = position
+        kind, digest = (0, bytes(32)) if data is None else pointer_of(data)
+        if data is not None:
+            self.store.objects[order_rows.OUTPUT_BIN.format(position=position)] = data
+        if commits is not None:
+            self.store.objects[f"session.output.{position}.commits"] = commits
+        self.store.objects[order_rows.OUTPUT_FRAME.format(position=position)] = frame(position, row=row, kind=kind,
+                                                                                      digest=digest)
+        return row
+
+    def finish(self, outputs):
+        """The enclave's end in the bucket: transaction.txt of the vectors'
+        plain result and transaction.call covering the first `outputs` rows
+        staged, the start head folded over them, no input, no result.txt."""
+        head = START_HEAD
+        for row in sorted(self.signed, key=self.signed.get)[:outputs]:
+            head = order_rows.fold(head, row)
+        plain = spec_json("agent-objects.json")["vectors"]["result"]["plain"]
+        self.store.objects[order_run.TRANSACTION_OBJECT] = plain["transactionTxt"].encode()
+        self.store.objects[order_run.CALL_OBJECT] = (f"v3:{ORDER}:{outputs}:0:0x{head.hex()}:0x{'00' * 32}:0:"
+                                                     f"{'00' * 32}").encode()
 
     def run_of(self, state=None):
         """A run of ORDER on the net, from the run file's `state` where
@@ -214,12 +320,17 @@ class Net:
                                      self.network, ORDER, 3)
         return order_run.Run(ORDER, "bucket", 0, self.order_end, chain, self.store, Containers(),
                              sends.Sender(self.queue, self.network), lambda t: None, LOG, clock=self.clock,
-                             state=state, rows=self.node)
+                             state=state if state is not None else order_run.run_state(ORDER, "bucket", POX),
+                             rows=self.node)
 
     def answer(self):
         pox, chain = self.pox.address, self.chain
-        chain.answer(pox, "_getOrder", {"downer": REQUESTER, "dproc": ACCOUNT.address, "doRequest": 3,
-                                        "dpRequest": 0, "status": 1})
+        posted = lambda block: self.result_block is not None and block >= self.result_block
+        chain.answer(pox, "_getOrder", lambda args, block: {"downer": REQUESTER, "dproc": ACCOUNT.address,
+                                                            "doRequest": 3, "dpRequest": 0,
+                                                            "status": 2 if posted(block) else 1})
+        chain.answer(pox, "gasTableCount", 1)
+        chain.answer(pox, "gasTableOf", {"first": GAS_FIRST, "second": 0, "third": 0})
         chain.answer(pox, "orderTerminatedAt", 0)
         chain.answer(pox, "sessionOf", self.session.view)
         chain.answer(pox, "orderTerms", {"pricePerCuHourWei": 0, "gflops": 0, "chainFeeWei": 0, "gasPriceCapWei": 0,
@@ -227,7 +338,9 @@ class Net:
         chain.answer(pox, "getDORequestImages", lambda args, block: {
             "trustedZoneIndex": 0, "secureLockIndex": 0, "trustedZoneKey": bytes(32), "session": self.is_session,
             "pinnedNode": REQUESTER})
-        chain.answer(pox, "orderResultAt", {"at": 0, "blockNumber": 0})
+        chain.answer(pox, "orderResultAt", lambda args, block: {
+            "at": chain.time_of(self.result_block) if posted(block) else 0,
+            "blockNumber": self.result_block if posted(block) else 0})
         chain.answer(pox, "settlementOutcome", 0)
         params = {e["name"]: 0 for e in next(f for f in abi_of("pricing") if f.get("name") == "params")["outputs"][0][
             "components"]}

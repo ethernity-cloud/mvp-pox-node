@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import order_rows
 import order_run
 import utils
 from litvm_spec import spec_json
@@ -34,7 +35,7 @@ def test_the_figures_of_the_window_are_the_specifications():
     window = spec_json("verdict-word.json")["memberRecords"]["servedFiles"]["window"]
     assert "half a second for each 262,144 bytes or part of them" in window
     assert "validatorCount() at the judged block and one" in window and "limitSeconds" in window
-    assert order_run.SEND_SECONDS == 0.5 and order_run.FILE_CHUNK_BYTES == utils.BLOCK_SIZE == spec_json(
+    assert order_rows.SEND_SECONDS == 0.5 and order_rows.FILE_CHUNK_BYTES == utils.BLOCK_SIZE == spec_json(
         "output-seal.json")["pointer"]["blockBytes"]
     assert order_run.LIMIT_SECONDS_UNSET == max(limits().values())
 

@@ -1,0 +1,280 @@
+"""An order's output rows (order_rows.Service, ticked by order_run.Run): the
+frames of the vectors read by the grammar, the order and the position alone
+and sent as addOutput with their calldata (agent-objects.json
+vectors.outputs, the nine refused and binHolds whole); a frame above 2,048
+bytes is one not there; a .bin not there holds its row back and those
+behind it; the pin of a row's object waited for at most 30 s; rows strictly
+in position order, eight out at once, each landing once; a row whose send
+is lost is handed again; a process ended between a row's send and its
+receipt sends the row once; a session closed with frames left asks none;
+the result waits for the rows its cover counts; the rows' files enter the
+members' running count. On rows_net's stand-ins with the real queue."""
+import hashlib
+import json
+from pathlib import Path
+
+from web3 import Web3
+
+import order_rows
+import order_run
+import sends
+import utils
+from litvm_spec import spec_json
+from rows_net import ACCOUNT, LOG, Net, START_HEAD
+from test_order_run_tick import ORDER
+
+NODE = Path(__file__).resolve().parents[1]
+PIECE = [b"the answer of step %d" % n for n in range(12)]
+
+
+def vectors():
+    return spec_json("agent-objects.json")["vectors"]["outputs"]
+
+
+def stored_object():
+    return spec_json("output-seal.json")["vectors"]["rows"][0]["storedObject"]
+
+
+def until(net, done, ticks=60, mine=True):
+    for _ in range(ticks):
+        if done():
+            return True
+        net.tick(mine=mine)
+    return done()
+
+
+def rows_sent(net):
+    return [net.signed[bytes(list(net.decoded(t).values())[1])] for t in net.sent("addOutput")]
+
+
+def test_the_frames_of_the_vectors_are_read_and_sent_as_their_calldata():
+    v = vectors()
+    pox = Web3().eth.contract(abi=json.loads((NODE / "docker" / "pox.abi").read_text()))
+    chain = order_run.OrderChain(None, pox, None, None, ORDER)
+    assert len(v["frames"]) == 3
+    for case in v["frames"]:
+        frame, why = order_rows.frame_of(case["object"].encode(), ORDER, case["position"])
+        assert len(case["object"].encode()) == case["objectBytes"] and why is None, case["name"]
+        expected = case["expected"]
+        assert ("0x" + frame.row.hex(), "0x" + frame.signature.hex(), frame.kind, "0x" + frame.digest.hex()) == (
+            expected["row"], expected["signature"], expected["kind"], expected["digest"]), case["name"]
+        call = chain.output_call(frame.row, frame.signature)
+        assert call._encode_transaction_data() == case["calldata"]["data"], case["name"]
+    assert len(v["refused"]) == 9
+    for case in v["refused"]:
+        assert order_rows.frame_of(case["object"].encode(), ORDER, case["position"]) == (
+            None, case["expected"]["why"]), case["name"]
+
+
+def test_the_bound_of_a_frame_and_the_rows_a_tick_are_the_specifications():
+    objects = spec_json("agent-objects.json")
+    assert objects["output"]["agentBounds"]["proof"] == order_rows.FRAME_BOUND
+    assert "at most 256 rows a call" in objects["output"]["reader"] and order_rows.ROWS_A_TICK == 256
+    assert "times.pinWaitSeconds" in objects["output"]["checks"]
+    figures = {f["name"]: f.get("seconds") for f in spec_json("session-rows.json")["times"]["figures"]}
+    assert figures["pinWaitSeconds"] == order_rows.PIN_WAIT_SECONDS
+
+
+def test_a_bin_that_gives_the_frames_pointer_is_pinned_and_one_that_does_not_is_not_and_both_rows_go(tmp_path):
+    holds = vectors()["binHolds"]
+    assert [case["name"] for case in holds] == ["bin-of-frame", "bin-changed"]
+    text = stored_object()
+    assert len(text) == holds[0]["binBytes"] and "0x" + hashlib.sha256(text.encode()).hexdigest() == holds[0][
+        "binSha256"]
+    changed = [text[:100] + c + text[101:] for c in "0123456789abcdef"
+               if c != text[100] and "0x" + hashlib.sha256((text[:100] + c + text[101:]).encode()).hexdigest()
+               == holds[1]["binSha256"]]
+    assert len(changed) == 1
+    for case, data in zip(holds, (text.encode(), changed[0].encode())):
+        net = Net(tmp_path / case["name"])
+        net.stage(0, data=text.encode())
+        net.store.objects["session.output.0.bin"] = data
+        assert utils.unixfs_cid(data) == case["cidOfAdd"]
+        assert until(net, lambda: len(net.sent("addOutput")) == 1)
+        assert ([cid for cid, _ in net.node.pins] == [case["cidOfAdd"]]) is case["expected"]["pinned"], case["name"]
+        assert case["expected"]["rowSent"] is True and rows_sent(net) == [0]
+
+
+def test_a_bin_whose_bytes_give_another_cid_is_read_again_at_each_tick_while_its_row_waits(tmp_path):
+    net = Net(tmp_path)
+    net.stage(0, data=PIECE[0])
+    net.store.objects["session.output.0.bin"] = PIECE[1]
+    net.tick(mine=False)
+    reads = net.store.reads.count("session.output.0.bin")
+    for _ in range(3):
+        net.tick(mine=False)
+    assert net.store.reads.count("session.output.0.bin") == reads + 3
+    assert net.node.pins == []
+    net.store.objects["session.output.0.bin"] = PIECE[0]
+    net.tick(mine=False)
+    assert [cid for cid, _ in net.node.pins] == [utils.unixfs_cid(PIECE[0])]
+
+
+def test_a_frame_above_2048_bytes_is_one_not_there(tmp_path):
+    net = Net(tmp_path)
+    net.stage(0)
+    net.store.objects["session.output.0.proof"] += b"0" * (2049 - len(net.store.objects["session.output.0.proof"]))
+    for _ in range(3):
+        net.tick()
+    assert net.run.rows.pending == {} and net.queue.status(f"row:{ORDER}:0") is None
+
+
+def test_a_bin_not_there_holds_its_row_back_and_the_rows_behind_it(tmp_path):
+    net = Net(tmp_path)
+    net.stage(0, data=PIECE[0])
+    net.stage(1)
+    del net.store.objects["session.output.0.bin"]
+    for _ in range(4):
+        net.tick()
+    assert net.sent("addOutput") == [] and net.queue.status(f"row:{ORDER}:1") is None
+    net.store.objects["session.output.0.bin"] = PIECE[0]
+    assert until(net, lambda: len(net.sent("addOutput")) == 2)
+    assert rows_sent(net) == [0, 1]
+
+
+def test_the_pin_of_a_rows_object_is_waited_for_at_most_30_s(tmp_path):
+    net = Net(tmp_path)
+    net.node.record = False
+    net.stage(0, data=PIECE[0])
+    begun = net.clock()
+    assert until(net, lambda: net.queue.status(f"row:{ORDER}:0") is not None, mine=False)
+    assert net.clock() - begun >= order_rows.PIN_WAIT_SECONDS
+    other = Net(tmp_path / "recorded")
+    other.stage(0, data=PIECE[0])
+    other.tick(mine=False)
+    assert other.queue.status(f"row:{ORDER}:0") is not None
+
+
+def test_rows_go_in_position_order_eight_out_at_once_each_landing_once(tmp_path):
+    net = Net(tmp_path)
+    for position in range(10):
+        net.stage(position, data=PIECE[position])
+    for _ in range(3):
+        net.tick(mine=False)
+    out = [s for s in net.queue.sends.values() if s.state == sends.OUT]
+    assert len(out) == sends.MAX_OUT == 8
+    assert [int(s.key.rsplit(":", 1)[1]) for s in sorted(out, key=lambda s: s.nonce)] == list(range(8))
+    assert until(net, lambda: len(net.session.outputs) == 10)
+    assert rows_sent(net) == list(range(10))
+    assert [row for _, row in net.session.outputs] == sorted(net.signed, key=net.signed.get)
+
+
+def test_a_rows_send_lost_from_the_pool_is_handed_again_and_lands(tmp_path):
+    net = Net(tmp_path)
+    net.stage(0, data=PIECE[0])
+    net.tick(mine=False)
+    net.tick(mine=False)
+    assert net.queue.status(f"row:{ORDER}:0").state == sends.OUT
+    net.chain.pool.clear()
+    net.chain.mine()
+    assert net.sent("addOutput") == []
+    assert until(net, lambda: len(net.sent("addOutput")) == 1, ticks=20)
+    assert len(net.session.outputs) == 1
+
+
+def test_a_process_ended_between_a_rows_send_and_its_receipt_sends_the_row_once(tmp_path):
+    net = Net(tmp_path)
+    path = str(tmp_path / "sends_31337.json")
+    net.queue.take_up(path)
+    net.stage(0, data=PIECE[0])
+    net.stage(1, data=PIECE[1])
+    net.tick(mine=False)
+    net.tick(mine=False)
+    assert net.queue.status(f"row:{ORDER}:1").state == sends.OUT
+    state = order_run.run_of(order_run.run_text(net.run.state).encode(), ORDER, net.network.contract_address)
+    assert state["rows"]["next"] == 2 and state["sends"] == []
+    queue = sends.Sends(31337, ACCOUNT.address, LOG, net.clock)
+    queue.take_up(path)
+    queue.attach(net.w3, ACCOUNT, net.network)
+    net.queue = queue
+    net.run = net.run_of(state)
+    assert until(net, lambda: len(net.session.outputs) == 2)
+    assert rows_sent(net) == [0, 1]
+    assert len(net.node.pins) == 2
+
+
+def test_a_session_closed_with_frames_left_asks_for_none_of_them(tmp_path):
+    net = Net(tmp_path)
+    net.stage(0, data=PIECE[0])
+    net.session.closed_at = 900
+    for _ in range(4):
+        net.tick()
+    assert net.queue.status(f"row:{ORDER}:0") is None and net.chain.handed == []
+
+
+def test_a_row_the_estimate_refuses_is_asked_again_while_the_session_runs_and_never_once_it_is_closed(tmp_path):
+    other = Net(tmp_path)
+    other.stage(0)
+    other.signed.clear()
+    other.chain.mine(10)
+    for _ in range(4):
+        other.tick(mine=False)
+
+    def estimates():
+        return sum(1 for method, _ in other.chain.requests if method == "eth_estimateGas")
+    assert other.queue.status(f"row:{ORDER}:0").state == sends.REFUSED and estimates() >= 3
+    other.session.closed_at = other.chain.head
+    other.tick(mine=False)
+    asked = estimates()
+    for _ in range(3):
+        other.tick(mine=False)
+    assert estimates() == asked and other.chain.handed == [] and other.run.rows.closed
+
+
+def test_the_result_waits_for_the_rows_its_cover_counts_and_goes_after_them(tmp_path):
+    net = Net(tmp_path)
+    for position in range(2):
+        net.stage(position, data=PIECE[position])
+    net.finish(2)
+    end = None
+    for _ in range(80):
+        end = net.tick(mine=True)
+        if end is not None:
+            break
+    assert end is not None and end.kind == order_run.POSTED
+    names = [t["name"] for t in net.chain.mined if t["status"] == 1]
+    assert names == ["addOutput", "addOutput", "_addResultToOrderV2"]
+    assert rows_sent(net) == [0, 1]
+
+
+def test_the_rows_files_enter_the_running_count_and_the_window_ends_after_the_result():
+    t = 1_800_000_000
+    done = order_rows.file_done(None, t, 262_145, 3)
+    assert done == t + 0.5 * 2 * 4
+    assert order_rows.file_done(done, t + 100, 1, 3) == t + 100 + 0.5 * 4
+    assert order_run.files_window([], 3, 600, done=done) == done + 600
+    assert order_run.files_window([(t + 1, 1)], 3, 600, done=done) == done + 0.5 * 4 + 600
+
+
+def test_the_landed_rows_files_are_counted_from_their_blocks(tmp_path):
+    net = Net(tmp_path)
+    net.stage(0, data=PIECE[0])
+    net.stage(1)
+    net.stage(2, data=PIECE[2] * 20_000)
+    assert until(net, lambda: len(net.session.outputs) == 3)
+    net.tick()
+    blocks = [block for block, _ in net.session.outputs]
+    done = order_rows.file_done(None, net.chain.time_of(blocks[0]), len(PIECE[0]), 3)
+    done = order_rows.file_done(done, net.chain.time_of(blocks[2]), len(PIECE[2]) * 20_000, 3)
+    rows = net.run.state["rows"]
+    assert (rows["done"], rows["validators"], rows["next"]) == (done, 3, 3)
+    assert rows["bytes"] == len(PIECE[0]) + len(PIECE[2]) * 20_000
+
+
+def test_a_run_file_of_the_rows_reads_back_and_one_of_another_form_is_none():
+    pox = "0x" + "ab" * 20
+    state = order_run.run_state(7, "bucket", pox)
+    state["rows"] = {"next": 4, "bytes": 12, "done": 1_800_000_010.5, "validators": 3}
+    assert order_run.run_of(order_run.run_text(state).encode(), 7, pox) == state
+    for bad in ({"next": 4, "bytes": 12, "done": None}, {"next": -1, "bytes": 12, "done": None, "validators": 3},
+                {"next": 4, "bytes": 12, "done": "x", "validators": None},
+                {"next": 4, "bytes": 12, "done": None, "validators": 1.5}):
+        state["rows"] = bad
+        assert order_run.run_of(order_run.run_text(state).encode(), 7, pox) is None
+
+
+def test_the_start_head_of_the_stand_in_folds_the_rows_the_session_holds(tmp_path):
+    net = Net(tmp_path)
+    row = net.stage(0)
+    assert until(net, lambda: len(net.session.outputs) == 1)
+    assert net.session.view(None, net.chain.head)["outputHead"] == order_rows.fold(START_HEAD, row)

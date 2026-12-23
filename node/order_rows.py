@@ -55,6 +55,8 @@ from collections import namedtuple
 
 from eth_utils import keccak
 
+import sends
+from constants import RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd
 from utils import BLOCK_SIZE, unixfs_file_cid
 
@@ -76,7 +78,9 @@ INPUT_OBJECT = 'session.input.{kind}.{digest}'
 # walk goes on from the blocks read at the next tick.
 INPUT_BLOCKS_A_TICK = 64
 ZERO_HEAD = bytes(32)
-# sessionOf's status of a closed session (session-rows.json heads.closeRule).
+# sessionOf's statuses of a running session, its inputs open or closed by a
+# close row, and of a closed one (session-rows.json heads.closeRule).
+RUNNING_STATUSES = (1, 2)
 CLOSED_STATUS = 3
 # The queue of files (agent-objects.json input.writer): the most files of
 # kind 2 that run at once; the most bytes of a raw block (output-seal.json
@@ -117,6 +121,25 @@ OUTPUT_VERSION = 0x02
 NO_ACK = (1 << 64) - 1
 REPLAY_ACK_BASE = 1 << 63
 OWN, REPLAY = 'own', 'replay'
+# An output row's stored object (agent-objects.json output.bin), the key of
+# its send in the wallet's queue (sends), and the folder of the order's
+# folder its objects are read into.
+OUTPUT_BIN = 'session.output.{position}.bin'
+ROW_KEY = 'row:{order}:{position}'
+ROWS_FOLDER = 'rows'
+# The most seconds a row's send, and the result's, waits for the pins of
+# its objects (session-rows.json times.pinWaitSeconds).
+PIN_WAIT_SECONDS = 30
+# The members' window of an order's files (verdict-word.json
+# memberRecords.servedFiles.window): each file is done SEND_SECONDS for each
+# FILE_CHUNK_BYTES or part of them its root states, times the registry's
+# validatorCount() and one, after the later of the count so far and the time
+# of its block (file_done).
+FILE_CHUNK_BYTES = BLOCK_SIZE
+SEND_SECONDS = 0.5
+# What a read of a row's object found: read and giving its CID, read and
+# giving another CID, above its bound, not in the bucket.
+GIVES, OTHER, ABOVE, ABSENT = 'gives', 'other', 'above', 'absent'
 
 
 def pointer_cid(kind, digest):
@@ -192,6 +215,15 @@ def ack_of(row):
     if ack >= REPLAY_ACK_BASE:
         return REPLAY, ack - REPLAY_ACK_BASE
     return OWN, ack
+
+
+def file_done(done, at, size, validators):
+    """The time the members' running count holds a file done: SEND_SECONDS
+    for each FILE_CHUNK_BYTES or part of them of its `size`, times
+    `validators` and one, after the later of the count so far `done` (None
+    for the first file) and the time `at` of its block."""
+    begin = int(at) if done is None else max(done, int(at))
+    return begin + SEND_SECONDS * -(-int(size) // FILE_CHUNK_BYTES) * (int(validators) + 1)
 
 
 def fold(head, row):
@@ -517,10 +549,66 @@ class Files:
                         f"input rows {', '.join(str(p) for p in file.positions)}")
 
 
+class _Object:
+    """An object of an output row the agent pins: its name in the bucket,
+    its CID, the file it is read into, the bytes it was read at (None
+    before), whether it is an answer's object (counted toward the session's
+    answers together), and what its last read found."""
+
+    def __init__(self, name, cid, path, answer):
+        self.name = name
+        self.cid = cid
+        self.path = path
+        self.answer = answer
+        self.size = None
+        self.found = None
+
+
+class _Row:
+    """An output row read from its frame and not seen landed: its position,
+    its Frame, its objects once read (None before), the run's clock at its
+    pins' ask, and whether its send's last end was a refusal at the
+    estimate."""
+
+    def __init__(self, position, frame):
+        self.position = position
+        self.frame = frame
+        self.objects = None
+        self.asked_at = None
+        self.refused = False
+
+
 class Service:
     """The service of the rows of the order of `run` (order_run.Run) while
     its enclaves run, one tick of it at each tick of the run (tick); `node`
-    is the agent's side of it (order_run.Run's `rows`, Files)."""
+    is the agent's side of it (order_run.Run's `rows`): Files' members, and
+    `file_max`, fileMaxBytes of the parameter set in force at the order's
+    approval; pin(path, name), the pin and announcement of a file asked
+    (utils.Storage.pin_file_deferred), its CID; pinned(cid), whether the pin
+    cache records `cid`; validators(), the registry's validatorCount(), None
+    where it gives no answer.
+
+    The output rows: their frames are read from sessionOf's count of
+    outputs on, at most ROWS_A_TICK a tick and while fewer than ROWS_A_TICK
+    rows wait to land. A row's stored object (kind 2 or 3) is read into a
+    file of the order's folder, its size first, within fileMaxBytes and the
+    session's answers together (SESSION_BYTES): not there yet, it holds the
+    row back; above that bound it is not pinned and the row goes; its bytes
+    held to the frame's pointer by the pointer rule (utils.unixfs_file_cid),
+    pinned and announced, else not pinned and read again at each tick, the
+    row going all the same. The pins of a row's objects are asked first and
+    waited for at most PIN_WAIT_SECONDS. The rows are asked of the wallet's
+    queue (order_run.Run._want) strictly in position order, one row a send,
+    addOutput(orderId, row, signature) as the frame holds them, under the key
+    ROW_KEY, its test sessionOf(orderId).outputs above its position, its gas
+    wait ending at the order's end; a send that ended is asked again while
+    sessionOf, read RPC_REPLICA_LAG_BLOCKS below the head, holds the session
+    running, and no row once it holds it closed. Each row seen landed enters
+    the members' running count of the order's files (file_done), its block's
+    time and its objects' sizes. The run's file keeps the next position to
+    ask, the answers' bytes read, the running count and the validators'
+    count it was made with; a run taken up reads the frames of the bucket
+    from sessionOf's count on and asks their sends again by their keys."""
 
     def __init__(self, run, node):
         self.run = run
@@ -528,20 +616,30 @@ class Service:
         self.inputs = InputRows(run.chain)
         self.files = Files(run, node, run.state['inputs'])
         self.session = None
-        self.frame_next = 0
+        self.head = None
+        self.frame_next = None
+        self.pending = {}
+        self.entries = []
+        self.unpinned = []
+        self.closed = False
+        if run.state['rows'] is None:
+            run.state['rows'] = {'next': 0, 'bytes': 0, 'done': None, 'validators': None}
+        self.kept = run.state['rows']
 
     def tick(self, now):
         """sessionOf at the newest header and the order's new input rows
         (InputRows.read), whose files join the queue; the queue closed once
         sessionOf answers the session closed; the output rows' frames from
         the next position on, whose acks answer the order's inputs; the
-        queue's tick; what the run's file keeps of the queue. A read that
-        gives no answer is said once and made again at the next tick."""
+        queue's tick; the output rows landed, read, prepared and asked
+        (_rows); what the run's file keeps of the queue. A read that gives
+        no answer is said once and made again at the next tick."""
         run = self.run
         taken = []
         try:
             head = run.chain.head()
             self.session = run.chain.view('sessionOf', head.number)
+            self.head = head
             taken = self.inputs.read(self.session, head)
         except ReadEnd as e:
             run._say('rows', f"Order {run.order_id}: its session's rows were not read ({e}); next tick")
@@ -554,17 +652,59 @@ class Service:
             self.files.add(position, row, now)
         if self.session is not None and int(self.session.status) == CLOSED_STATUS:
             self.files.close()
-        self._read_frames()
+        if self.session is not None:
+            if self.frame_next is None:
+                self.frame_next = int(self.session.outputs)
+            self._read_frames()
         self.files.tick(now)
+        self._rows(now)
         run.state['inputs'] = self.files.kept()
 
-    def _read_frames(self):
-        """The frames from the next position on, at most ROWS_A_TICK: each
-        read whole within FRAME_BOUND bytes, its ack answering the order's
-        input; the first not there, above its bound or outside its frame
-        (said once) ends the tick's read, and is read again at the next."""
+    def stop(self):
+        """The run ended: every fetch of the queue ended."""
+        self.files.close()
+
+    def holds_result(self, outputs):
+        """Whether the result's send waits for the order's rows below
+        position `outputs` (agent-objects.json result.agent.lastPass): one
+        read and not seen landed whose objects are not read or whose pins'
+        wait is not over, or that is not asked yet, or whose send is out,
+        mined and not seen landed, or waiting where its last end was no
+        refusal at its estimate. A row the PoX's estimate refused holds it
+        no more, nor any once the session is closed."""
+        if self.closed:
+            return False
         run = self.run
-        for _ in range(ROWS_A_TICK):
+        for position, row in self.pending.items():
+            if position >= int(outputs):
+                continue
+            key = self._key(position)
+            status = run.sender.status(key)
+            if row.objects is None or status is None or key not in run.asked:
+                return True
+            if status.state in (sends.OUT, sends.MINED) or (status.state == sends.WAITING and not row.refused):
+                return True
+        return False
+
+    def out(self):
+        """Whether a send of the order's rows is out."""
+        run = self.run
+        return any(run._state_of(self._key(position)) == sends.OUT for position in self.pending)
+
+    # ------------------------------------------------------------- inside
+
+    def _key(self, position):
+        return ROW_KEY.format(order=self.run.order_id, position=position)
+
+    def _read_frames(self):
+        """The frames from the next position on, at most ROWS_A_TICK and
+        while fewer than ROWS_A_TICK rows wait to land: each read whole
+        within FRAME_BOUND bytes, its ack answering the order's input, its
+        row waiting to land; the first not there, above its bound or outside
+        its frame (said once) ends the tick's read, and is read again at the
+        next."""
+        run = self.run
+        while len(self.pending) < ROWS_A_TICK:
             name = OUTPUT_FRAME.format(position=self.frame_next)
             try:
                 found, data = run.store(name, FRAME_BOUND)
@@ -583,4 +723,240 @@ class Service:
             ack = ack_of(frame.row)
             if ack is not None and ack[0] == OWN:
                 self.files.ack(ack[1])
+            self.pending[self.frame_next] = _Row(self.frame_next, frame)
             self.frame_next += 1
+
+    def _rows(self, now):
+        """The rows sessionOf holds leave the rows that wait, each into the
+        running count of the files; the files whose pins are recorded are
+        removed; the rows that wait are prepared in position order up to the
+        first held back, their objects read again where their bytes gave
+        another CID; then asked (_ask_rows)."""
+        if self.session is None:
+            return
+        if int(self.session.status) == CLOSED_STATUS and not self.closed:
+            self.closed = True
+            self.run.logger.info(f"Order {self.run.order_id}: its session is closed; no output row of it is sent "
+                                 f"any more")
+        landed = int(self.session.outputs)
+        for position in sorted(p for p in self.pending if p < landed):
+            self._landed(self.pending.pop(position))
+        self._count_files()
+        for cid, path in list(self.unpinned):
+            if self.node.pinned(cid):
+                self.unpinned.remove((cid, path))
+                _remove_file(path)
+        for position in sorted(self.pending):
+            row = self.pending[position]
+            if row.objects is None and not self._prepare(row, now):
+                break
+            for obj in row.objects:
+                if obj.found == OTHER:
+                    self._read_again(row, obj)
+        self._ask_rows(now)
+
+    def _objects_of(self, row):
+        """The objects of `row` the agent pins, in their order: its stored
+        object where its frame names one."""
+        folder = os.path.join(self.node.folder, ROWS_FOLDER)
+        if not row.frame.kind:
+            return []
+        name = OUTPUT_BIN.format(position=row.position)
+        return [_Object(name, pointer_cid(row.frame.kind, row.frame.digest), os.path.join(folder, f"{row.position}.bin"),
+                        True)]
+
+    def _prepare(self, row, now):
+        """Reads the objects of `row`: True once each is read or found above
+        its bound, their pins asked; False where one is not in the bucket or
+        the store gives no answer (said once), the row held back and its
+        objects read again at the next tick."""
+        run = self.run
+        objects = self._objects_of(row)
+        answers = 0
+        for obj in objects:
+            bound = int(self.node.file_max)
+            if obj.answer:
+                bound = min(bound, SESSION_BYTES - int(self.kept['bytes']) - answers)
+            try:
+                obj.found = self._read(obj, bound)
+            except Exception as e:
+                obj.found = None
+                why = f"its {obj.name} was not read ({e})"
+            else:
+                why = f"its {obj.name} is not in the bucket" if obj.found == ABSENT else None
+            if why is not None:
+                for done in objects:
+                    _remove_file(done.path)
+                run._say(f"row {row.position}", f"Order {run.order_id}: its output row {row.position} waits: {why}")
+                return False
+            if obj.answer and obj.found != ABOVE:
+                answers += obj.size
+        run.said.pop(f"row {row.position}", None)
+        self.kept['bytes'] = int(self.kept['bytes']) + answers
+        for obj in objects:
+            self._found(row, obj)
+        row.objects = objects
+        row.asked_at = now
+        return True
+
+    def _read(self, obj, bound):
+        """What a read of `obj` within `bound` bytes finds (GIVES, OTHER,
+        ABOVE, ABSENT), its size read first; raises where the store gives
+        no answer or the read does not end whole."""
+        size = self.node.has(obj.name)
+        if size is None:
+            return ABSENT
+        obj.size = int(size)
+        if obj.size > bound:
+            return ABOVE
+        os.makedirs(os.path.dirname(obj.path), exist_ok=True)
+        found, count = self.run.store(obj.name, bound, obj.path)
+        if not found:
+            raise Exception(f"{obj.name} {count}")
+        obj.size = int(count)
+        return GIVES if unixfs_file_cid(obj.path) == obj.cid else OTHER
+
+    def _found(self, row, obj):
+        """The pin of `obj` asked where its bytes give its CID and the pin
+        cache does not record it; one line where they do not or it is above
+        its bound."""
+        run = self.run
+        if obj.found == GIVES and self.node.pinned(obj.cid):
+            _remove_file(obj.path)
+        elif obj.found == GIVES:
+            self.node.pin(obj.path, f"{obj.name} of order {run.order_id}")
+            self.unpinned.append((obj.cid, obj.path))
+        elif obj.found == OTHER:
+            _remove_file(obj.path)
+            run._say(f"object {obj.name}", f"Order {run.order_id}: the bytes of its {obj.name} do not give {obj.cid}; "
+                                           f"it is not pinned and is read again at each tick, and its row is sent")
+        elif obj.found == ABOVE:
+            run.logger.warning(f"Order {run.order_id}: its {obj.name} holds {obj.size} bytes, above the bound it is "
+                               f"read within; it is not pinned, and its row is sent")
+
+    def _read_again(self, row, obj):
+        """`obj`, whose bytes gave another CID, read again: pinned once they
+        give its CID."""
+        try:
+            obj.found = self._read(obj, int(self.node.file_max))
+        except Exception as e:
+            self.run._say(f"object {obj.name}", f"Order {self.run.order_id}: its {obj.name} was not read again ({e})")
+            obj.found = OTHER
+            return
+        if obj.found == GIVES:
+            self.run.said.pop(f"object {obj.name}", None)
+        if obj.found != OTHER:
+            self._found(row, obj)
+        else:
+            _remove_file(obj.path)
+
+    def _pins_waited(self, row, now):
+        pins = [obj.cid for obj in row.objects if obj.found == GIVES]
+        return now - row.asked_at >= PIN_WAIT_SECONDS or all(self.node.pinned(cid) for cid in pins)
+
+    def _ask_rows(self, now):
+        """The rows that wait, in position order, asked of the queue up to
+        the first whose objects are not read or whose pins' wait is not
+        over: a send held that the run asked is left as it stands; one that
+        ended is asked again where sessionOf, read RPC_REPLICA_LAG_BLOCKS
+        below the head, holds the session running (no row is asked once it
+        holds it closed); every other is asked (_ask)."""
+        run = self.run
+        runs = None
+        for position in sorted(self.pending):
+            row = self.pending[position]
+            if self.closed or row.objects is None or not self._pins_waited(row, now):
+                return
+            key = self._key(position)
+            status = run.sender.status(key)
+            state = None if status is None else status.state
+            if state in (sends.OUT, sends.MINED):
+                row.refused = False
+            if state in sends.HELD and key in run.asked:
+                continue
+            if state in sends.ENDS and key in run.asked:
+                row.refused = state == sends.REFUSED
+                if runs is None:
+                    runs = self._session_runs()
+                if not runs:
+                    return
+                run._say(f"row send {position}", f"Order {run.order_id}: the send of its output row {position} "
+                                                 f"ended {state}{f' ({status.reason})' if status.reason else ''}; "
+                                                 f"it is sent again while the session runs")
+            if not self._ask(row):
+                return
+
+    def _session_runs(self):
+        """Whether sessionOf, read RPC_REPLICA_LAG_BLOCKS below the newest
+        header, holds the session running (status 1 or 2); where it holds it
+        closed no row is asked any more (said once). False where the read
+        gives no answer."""
+        run = self.run
+        try:
+            head = run.chain.head()
+            status = int(run.chain.view('sessionOf', max(0, int(head.number) - RPC_REPLICA_LAG_BLOCKS)).status)
+        except ReadEnd as e:
+            run._say('row gate', f"Order {run.order_id}: its session was not read ({e}); its rows wait")
+            return False
+        if status == CLOSED_STATUS and not self.closed:
+            self.closed = True
+            run.logger.info(f"Order {run.order_id}: its session is closed; no output row of it is sent any more")
+        return status in RUNNING_STATUSES
+
+    def _ask(self, row):
+        """Asks the queue for the send of `row` (order_run.Run._want), its
+        position named in the run's file first; whether it was asked."""
+        run = self.run
+        position = row.position
+        self.kept['next'] = max(int(self.kept['next']), position + 1)
+
+        def landed(block):
+            try:
+                return int(run.chain.view('sessionOf', block).outputs) > position
+            except ReadEnd:
+                return None
+        call = run.chain.output_call(row.frame.row, row.frame.signature)
+        return run._want(self._key(position), call, 'row', landed, gas_end=run.order_end) is not None
+
+    def _landed(self, row):
+        """`row` seen landed: its receipt's block kept among the run's
+        receipts, and its objects into the running count of the order's
+        files at the time of that block (the newest header's where the
+        queue holds no receipt of it)."""
+        run = self.run
+        status = run.sender.status(self._key(row.position))
+        block = status.block if status is not None and status.state == sends.MINED else None
+        at = None if self.head is None else int(self.head.timestamp)
+        if block is not None:
+            run.state['receipt'] = max(int(run.state['receipt'] or 0), int(block))
+            try:
+                at = int(run.chain.client.header(block).timestamp)
+            except ReadEnd:
+                pass
+        sizes = [obj.size for obj in row.objects or [] if obj.size is not None]
+        if sizes and at is not None:
+            self.entries.append((at, sizes))
+        run.logger.info(f"Order {run.order_id}: its output row {row.position} is on the chain"
+                        f"{f' (block {block})' if block is not None else ''}")
+
+    def _count_files(self):
+        """The rows' files seen landed into the running count, once the
+        registry's validatorCount() is read (kept for the run)."""
+        if not self.entries:
+            return
+        if self.kept['validators'] is None:
+            count = self.node.validators()
+            if count is None:
+                return
+            self.kept['validators'] = int(count)
+        for at, sizes in self.entries:
+            for size in sizes:
+                self.kept['done'] = file_done(self.kept['done'], at, size, self.kept['validators'])
+        self.entries = []
+
+
+def _remove_file(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass

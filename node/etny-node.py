@@ -2828,8 +2828,7 @@ class EtnyPoXNode:
             time.sleep(order_run.TICK_SECONDS)
             end = run.tick()
         self.__run_ended(order_id, end, logging.INFO if end.kind == order_run.POSTED else logging.WARNING)
-        if end.kind == order_run.POSTED:
-            self.__open_file_window(order_id, run, approved_at)
+        self.__open_file_window(order_id, run, approved_at)
         self.__enclave_environment_down()
 
     def __run_keep(self, order_id):
@@ -2932,44 +2931,58 @@ class EtnyPoXNode:
                     return False
 
     def __open_file_window(self, order_id, run, approved_at):
-        """The members' window of the result's file of order `order_id`,
-        whose result `run` posted: result.txt at the time the PoX records the
-        result (order_run.files_window, the registry's validatorCount() and
-        limitSeconds of the parameter set in force at `approved_at`,
-        LIMIT_SECONDS_UNSET where none is). Kubo's collection is held off
-        (utils.CollectionHold), the pin tried on and the validators' IPFS
-        nodes looked at every order_run.PEERS_SECONDS until it is over
-        (__file_windows_upkeep); nothing is held for a result that names no
-        file."""
-        result = run.state['result']
-        if result['cid'] is None:
-            self.logger.info(f"Order {order_id}: its result (task code {result['code']}) names no file; nothing is "
-                             f"held for it")
+        """The members' window of the files of order `order_id`, whose run
+        `run` ended: its output rows' objects as the run counted them (the
+        running count of order_rows.Service, from each row's block) and,
+        where its result is posted naming a file, result.txt after them at
+        the time the PoX records the result (order_run.files_window, the
+        registry's validatorCount() and limitSeconds of the parameter set in
+        force at `approved_at`, LIMIT_SECONDS_UNSET where none is). Kubo's
+        collection is held off (utils.CollectionHold), the pin of result.txt
+        tried on and the validators' IPFS nodes looked at every
+        order_run.PEERS_SECONDS until it is over (__file_windows_upkeep);
+        nothing is held where neither names a file."""
+        result = run.state['result'] if run.end.kind == order_run.POSTED else None
+        rows = run.state['rows'] or {}
+        named = result is not None and result['cid'] is not None
+        if not named and rows.get('done') is None:
+            if result is not None:
+                self.logger.info(f"Order {order_id}: its result (task code {result['code']}) names no file; nothing "
+                                 f"is held for it")
             return
         params = self.__matching.params(approved_at) if self.__matching is not None else None
         hold = CollectionHold()
         hold.take()
         window = SimpleNamespace(
-            order=order_id, at=int(run.state['posted_at']), size=os.path.getsize(run.result_path),
+            order=order_id, at=int(run.state['posted_at']) if named else int(time.time()),
+            size=os.path.getsize(run.result_path) if named else 0, rows=rows.get('done'),
+            validators=rows.get('validators'),
             limit=order_run.LIMIT_SECONDS_UNSET if params is None else int(params.limitSeconds), end=None,
-            half=None, hold=hold, pin=run.pin, path=run.result_path, cid=result['cid'], code=result['code'],
-            said=False)
+            half=None, hold=hold, pin=run.pin if named else None, path=run.result_path,
+            cid=result['cid'] if named else None, code=result['code'] if result is not None else None, said=False)
         self.__file_windows.append(window)
         self.__file_window_end(window)
         self.__last_ipfs_peer_sync_at = 0
 
     def __file_window_end(self, window):
         """The end of `window` once the registry's validatorCount() is read
-        (0 where the network names no registry), and half of it; logged once
-        with the result's task code."""
+        (0 where the network names no registry; the count the rows' running
+        count was made with where it was), and half of it; logged once with
+        the result's task code, or the rows' files alone."""
         if window.end is not None:
             return
-        count = self.__validator_count()
+        count = window.validators if window.validators is not None else self.__validator_count()
         if count is None:
             return
-        window.end = order_run.files_window([(window.at, window.size)], count, window.limit)
+        files = [(window.at, window.size)] if window.cid is not None else []
+        window.end = order_run.files_window(files, count, window.limit, done=window.rows)
         window.half = window.at + (window.end - window.at) / 2
         until = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(window.end))
+        if window.cid is None:
+            self.logger.info(f"Order {window.order}: the members may refund the order for the files of its output "
+                             f"rows until {until}, and Kubo's collection is held and the validators' IPFS nodes "
+                             f"looked at every {order_run.PEERS_SECONDS} s until then")
+            return
         self.logger.info(f"Order {window.order}: its result (task code {window.code}) is posted; the members may "
                          f"refund the order for its file ({window.size} bytes, {window.cid}) until {until}, and Kubo's "
                          f"collection is held and the validators' IPFS nodes looked at every "
@@ -3135,9 +3148,12 @@ class EtnyPoXNode:
         stated size and bytes of a file (Storage.stated_size,
         Storage.own_file), the bucket `bucket_name`'s objects
         (SwiftStreamService.object_size, upload_file, delete_file), the
-        order's folder, messageMaxBytes of the parameter set in force at
-        `approved_at` (__message_max_bytes) and a daemon thread for each
-        fetch."""
+        order's folder, messageMaxBytes and fileMaxBytes of the parameter
+        set in force at `approved_at` (__message_max_bytes,
+        __file_max_bytes), a daemon thread for each fetch; the pin and
+        announcement of a row's object (Storage.pin_file_deferred) and the
+        pin cache's record of its CID; the registry's validatorCount()
+        (__validator_count)."""
         store = self.swift_stream_service
 
         def spawn(target, name):
@@ -3148,7 +3164,11 @@ class EtnyPoXNode:
             has=lambda name: store.object_size(bucket_name, name),
             put=lambda name, path: store.upload_file(bucket_name, name, path),
             remove=lambda name: store.delete_file(bucket_name, name),
-            folder=self.order_path(order_id), message_max=self.__message_max_bytes(approved_at), spawn=spawn)
+            folder=self.order_path(order_id), message_max=self.__message_max_bytes(approved_at),
+            file_max=self.__file_max_bytes(approved_at), spawn=spawn,
+            pin=lambda path, name: self.storage.pin_file_deferred(path, name=name, attempts=order_run.PIN_ATTEMPTS,
+                                                                  delay=order_run.PIN_RETRY_SECONDS),
+            pinned=lambda cid: self.storage.cache.contains(cid), validators=self.__validator_count)
 
     @staticmethod
     def __image_limits():

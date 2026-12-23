@@ -18,6 +18,7 @@ from eth_account import Account
 from eth_utils import keccak
 from web3 import Web3
 
+import order_rows
 import order_run
 import pox20
 import pox_client
@@ -331,7 +332,7 @@ def test_the_result_waits_for_its_pin_until_it_is_recorded(tmp_path):
 def test_the_result_waits_at_most_30_s_for_its_pin_which_is_asked_again_once_its_attempts_are_over(tmp_path):
     pin, asked = session_result(tmp_path)
     figures = {f["name"]: f.get("seconds") for f in spec_json("session-rows.json")["times"]["figures"]}
-    assert asked == order_run.PIN_WAIT_SECONDS == figures["pinWaitSeconds"]
+    assert asked == order_rows.PIN_WAIT_SECONDS == figures["pinWaitSeconds"]
     assert pin.asks == [0, order_run.PIN_ATTEMPTS * order_run.PIN_RETRY_SECONDS]
 
 
