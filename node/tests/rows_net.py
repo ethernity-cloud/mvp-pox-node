@@ -101,6 +101,9 @@ class Node:
         self.pins = []
         self.recorded = set()
         self.record = True
+        # The names of the bucket's objects whose size the store gives no
+        # answer for.
+        self.unanswered = set()
         self.kubo = {}
         self.stated = {}
         self.given = {}
@@ -133,6 +136,8 @@ class Node:
         return len(data)
 
     def has(self, name):
+        if name in self.unanswered:
+            raise ConnectionError(f"the object store gave no answer for {name}")
         data = self.store.objects.get(name)
         return None if data is None else len(data)
 

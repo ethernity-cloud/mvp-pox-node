@@ -117,6 +117,7 @@ CALLS = {
         # order_run.Run's start, its output rows and the node's own closing.
         "start(uint256,address,bytes)",
         "addOutput(uint256,bytes,bytes)",
+        "addOutputWithCommits(uint256,bytes,bytes,(address,bytes32,uint8,bytes32,uint64,bytes)[])",
         "_addResultToOrderV2(uint256,string,(uint32,uint32,bytes32,bytes32))",
     ],
     # order_run.OrderChain's read of the pricing.

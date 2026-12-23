@@ -47,18 +47,20 @@ position, a predecessor's replayed position p by REPLAY_ACK_BASE + p, none
 by NO_ACK. The run's file keeps the positions acked and staged and the
 bytes staged (Files.kept), so that a run taken up stages no file twice."""
 import base64
+import decimal
 import hashlib
+import json
 import os
 import re
 import threading
 from collections import namedtuple
 
-from eth_utils import keccak
+from eth_utils import keccak, to_checksum_address
 
 import sends
 from constants import RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd
-from utils import BLOCK_SIZE, unixfs_file_cid
+from utils import BLOCK_SIZE, canonical_cid, cid_raw, unixfs_file_cid
 
 # The codecs of a pointer's kinds (session-rows.json pointerKinds: 2 a CIDv1
 # of codec raw, 3 a CIDv1 of codec dag-pb, each of a sha2-256 digest).
@@ -140,6 +142,25 @@ SEND_SECONDS = 0.5
 # What a read of a row's object found: read and giving its CID, read and
 # giving another CID, above its bound, not in the bucket.
 GIVES, OTHER, ABOVE, ABSENT = 'gives', 'other', 'above', 'absent'
+# A row's records (session-commits.json objects, record): the object
+# session.output.<p>.commits, read whole within COMMITS_BOUND bytes
+# (agent-objects.json output.agentBounds), the compact JSON array of 1 to
+# RECORDS_MAX records, each of the eight members RECORD_FIELDS in their
+# order and their forms (record.form, record.numberRule); the state object
+# of each record, state.<cid>.enc.
+OUTPUT_COMMITS = 'session.output.{position}.commits'
+COMMITS_BOUND = 32768
+RECORDS_MAX = 16
+RECORD_FIELDS = ('enclave', 'keyHash', 'cid', 'expectedVersion', 'previous', 'signature', 'callerUsed', 'owned')
+VERSION_MAX = (1 << 53) - 1
+SECP256K1_HALF = 0x7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0
+ADDRESS_TEXT = re.compile(r'0x[0-9a-f]{40}')
+KEY_TEXT = re.compile(r'0x[0-9a-f]{64}')
+SIGNATURE_TEXT = re.compile(r'0x[0-9a-f]{130}')
+STATE_OBJECT = 'state.{cid}.enc'
+# The pointer kind of a CIDv1's codec (session-rows.json pointerKinds); a
+# CIDv0 is kind 1.
+CODEC_KINDS = {codec: kind for kind, codec in POINTER_CODECS.items()}
 
 
 def pointer_cid(kind, digest):
@@ -215,6 +236,109 @@ def ack_of(row):
     if ack >= REPLAY_ACK_BASE:
         return REPLAY, ack - REPLAY_ACK_BASE
     return OWN, ack
+
+
+def cid_pointer(cid):
+    """(kind, digest) of `cid`, a CID in canonical text of a pointer kind
+    (session-rows.json pointerKinds): 1 a CIDv0, 2 a CIDv1 of codec raw, 3
+    a CIDv1 of codec dag-pb, each of a sha2-256 digest of 32 bytes; None for
+    any other value."""
+    if not isinstance(cid, str) or not canonical_cid(cid):
+        return None
+    raw = cid_raw(cid)
+    if cid.startswith('Qm'):
+        return 1, raw[2:]
+    if len(raw) == 36 and raw[0] == 0x01 and raw[1] in CODEC_KINDS and raw[2:4] == b'\x12\x20':
+        return CODEC_KINDS[raw[1]], raw[4:]
+    return None
+
+
+class _Members(list):
+    """The members of a JSON object as (name, value) pairs, in their
+    order."""
+
+
+def _no_constant(name):
+    raise ValueError(f"{name} is no JSON number")
+
+
+def _matches(pattern, value):
+    return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def record_why(item):
+    """The first test of the record form (session-commits.json record.form)
+    the record `item` (a _Members) fails, as session-commits.json's form
+    cases name it: 'not the eight members in their order', 'enclave',
+    'keyHash', 'cid' (a canonical CID of a pointer kind, cid_pointer),
+    'expectedVersion' (a whole JSON number of 0 to VERSION_MAX, whatever its
+    literal), 'previous' (the empty text where expectedVersion is 0, else a
+    canonical CID of a pointer kind), 'signature form' (0x, 130 lower-case
+    hex digits, v 1b or 1c), 'signature s' (s at most half the order of
+    secp256k1), 'callerUsed', 'owned'; None for a record of the form. Its
+    signature is not recovered."""
+    if not isinstance(item, _Members) or [name for name, _ in item] != list(RECORD_FIELDS):
+        return 'not the eight members in their order'
+    record = dict(item)
+    if not _matches(ADDRESS_TEXT, record['enclave']):
+        return 'enclave'
+    if not _matches(KEY_TEXT, record['keyHash']):
+        return 'keyHash'
+    if cid_pointer(record['cid']) is None:
+        return 'cid'
+    version = record['expectedVersion']
+    if (isinstance(version, bool) or not isinstance(version, (int, decimal.Decimal)) or version != int(version)
+            or not 0 <= version <= VERSION_MAX):
+        return 'expectedVersion'
+    previous = record['previous']
+    if (previous != '') if int(version) == 0 else (cid_pointer(previous) is None):
+        return 'previous'
+    signature = record['signature']
+    if not _matches(SIGNATURE_TEXT, signature) or signature[-2:] not in ('1b', '1c'):
+        return 'signature form'
+    if int(signature[66:130], 16) > SECP256K1_HALF:
+        return 'signature s'
+    if record['callerUsed'] != '' and not _matches(ADDRESS_TEXT, record['callerUsed']):
+        return 'callerUsed'
+    if not isinstance(record['owned'], bool):
+        return 'owned'
+    return None
+
+
+def records_of(data):
+    """(records, None) of the .commits object `data` (bytes): the records
+    of its JSON array, each a dict of RECORD_FIELDS, its expectedVersion a
+    whole number; (None, why) for an object outside its form: not UTF-8
+    JSON, no array, no record or more than RECORDS_MAX, a record outside
+    the record form (record_why)."""
+    try:
+        value = json.loads(bytes(data).decode('utf-8'), object_pairs_hook=_Members, parse_float=decimal.Decimal,
+                           parse_constant=_no_constant)
+    except (UnicodeDecodeError, ValueError):
+        return None, "it is no JSON"
+    if type(value) is not list:
+        return None, "it is no JSON array"
+    if not 1 <= len(value) <= RECORDS_MAX:
+        return None, f"it holds {len(value)} records, not 1 to {RECORDS_MAX}"
+    records = []
+    for index, item in enumerate(value):
+        why = record_why(item)
+        if why is not None:
+            return None, f"its record {index} is outside the record form ({why})"
+        record = dict(item)
+        record['expectedVersion'] = int(record['expectedVersion'])
+        records.append(record)
+    return records, None
+
+
+def commit_of(record):
+    """The StateCommit the PoX takes of `record` (agent-objects.json
+    output.sends): enclave, key (the keyHash), the kind and digest of its
+    cid, expectedVersion, signature; previous, callerUsed and owned are not
+    sent."""
+    kind, digest = cid_pointer(record['cid'])
+    return (to_checksum_address(record['enclave']), bytes.fromhex(record['keyHash'][2:]), kind, digest,
+            int(record['expectedVersion']), bytes.fromhex(record['signature'][2:]))
 
 
 def file_done(done, at, size, validators):
@@ -566,13 +690,14 @@ class _Object:
 
 class _Row:
     """An output row read from its frame and not seen landed: its position,
-    its Frame, its objects once read (None before), the run's clock at its
-    pins' ask, and whether its send's last end was a refusal at the
-    estimate."""
+    its Frame, its records once read ([] for none), its objects once read
+    (None before), the run's clock at its pins' ask, and whether its send's
+    last end was a refusal at the estimate."""
 
     def __init__(self, position, frame):
         self.position = position
         self.frame = frame
+        self.records = None
         self.objects = None
         self.asked_at = None
         self.refused = False
@@ -597,9 +722,17 @@ class Service:
     held to the frame's pointer by the pointer rule (utils.unixfs_file_cid),
     pinned and announced, else not pinned and read again at each tick, the
     row going all the same. The pins of a row's objects are asked first and
-    waited for at most PIN_WAIT_SECONDS. The rows are asked of the wallet's
-    queue (order_run.Run._want) strictly in position order, one row a send,
-    addOutput(orderId, row, signature) as the frame holds them, under the key
+    waited for at most PIN_WAIT_SECONDS. A row's records are read from its
+    .commits object first (records_of; none where the bucket holds none,
+    the row and those behind it held back where it is not read or is
+    outside its form), and the state object of each record is a file of the
+    row after its stored object, read and pinned as it is within
+    fileMaxBytes. The rows are asked of the wallet's queue
+    (order_run.Run._want) strictly in position order, one row a send,
+    addOutput(orderId, row, signature) as the frame holds them, or, for a
+    row with records, addOutputWithCommits(orderId, row, signature,
+    commits), its records in their order (commit_of), its gas limit the
+    table's figure by its records (sends.table_figure); each under the key
     ROW_KEY, its test sessionOf(orderId).outputs above its position, its gas
     wait ending at the order's end; a send that ended is asked again while
     sessionOf, read RPC_REPLICA_LAG_BLOCKS below the head, holds the session
@@ -757,20 +890,58 @@ class Service:
 
     def _objects_of(self, row):
         """The objects of `row` the agent pins, in their order: its stored
-        object where its frame names one."""
+        object where its frame names one, then the state object of each of
+        its records, each CID once (agent-objects.json output.stateObjects)."""
         folder = os.path.join(self.node.folder, ROWS_FOLDER)
-        if not row.frame.kind:
-            return []
-        name = OUTPUT_BIN.format(position=row.position)
-        return [_Object(name, pointer_cid(row.frame.kind, row.frame.digest), os.path.join(folder, f"{row.position}.bin"),
-                        True)]
+        objects = []
+        if row.frame.kind:
+            objects.append(_Object(OUTPUT_BIN.format(position=row.position),
+                                   pointer_cid(row.frame.kind, row.frame.digest),
+                                   os.path.join(folder, f"{row.position}.bin"), True))
+        for cid in dict.fromkeys(record['cid'] for record in row.records):
+            objects.append(_Object(STATE_OBJECT.format(cid=cid), cid, os.path.join(folder, f"{cid}.enc"), False))
+        return objects
+
+    def _read_records(self, row):
+        """The records of `row` from its .commits object, [] where the
+        bucket holds none: True once read; False where the store gives no
+        answer, or the object is above COMMITS_BOUND or outside its form
+        (said once, the row and those behind it held back, read again at the
+        next tick)."""
+        run = self.run
+        name = OUTPUT_COMMITS.format(position=row.position)
+        try:
+            size = self.node.has(name)
+            if size is None:
+                row.records = []
+                return True
+            if int(size) > COMMITS_BOUND:
+                why = f"it holds {size} bytes, more than {COMMITS_BOUND}"
+            else:
+                found, data = run.store(name, COMMITS_BOUND)
+                if not found:
+                    raise Exception(f"{name} {data}")
+                row.records, why = records_of(data)
+        except Exception as e:
+            run._say(f"row {row.position}", f"Order {run.order_id}: its output row {row.position} waits: its {name} "
+                                            f"was not read ({e})")
+            return False
+        if why is not None:
+            run._say(f"row {row.position}", f"Order {run.order_id}: its {name} is outside its form ({why}); its row "
+                                            f"and those behind it wait, and it is read again at each tick")
+            row.records = None
+            return False
+        return True
 
     def _prepare(self, row, now):
-        """Reads the objects of `row`: True once each is read or found above
-        its bound, their pins asked; False where one is not in the bucket or
-        the store gives no answer (said once), the row held back and its
-        objects read again at the next tick."""
+        """Reads the records of `row` (_read_records) and then its objects:
+        True once each is read or found above its bound, their pins asked;
+        False where the records are not read, or one object is not in the
+        bucket or the store gives no answer (said once), the row held back
+        and its records and objects read again at the next tick."""
         run = self.run
+        if not self._read_records(row):
+            return False
         objects = self._objects_of(row)
         answers = 0
         for obj in objects:
@@ -915,8 +1086,13 @@ class Service:
                 return int(run.chain.view('sessionOf', block).outputs) > position
             except ReadEnd:
                 return None
-        call = run.chain.output_call(row.frame.row, row.frame.signature)
-        return run._want(self._key(position), call, 'row', landed, gas_end=run.order_end) is not None
+        if row.records:
+            call = run.chain.output_commits_call(row.frame.row, row.frame.signature,
+                                                 [commit_of(record) for record in row.records])
+        else:
+            call = run.chain.output_call(row.frame.row, row.frame.signature)
+        return run._want(self._key(position), call, 'row', landed, gas_end=run.order_end,
+                         records=row.records) is not None
 
     def _landed(self, row):
         """`row` seen landed: its receipt's block kept among the run's

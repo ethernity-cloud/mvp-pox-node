@@ -519,6 +519,11 @@ class OrderChain:
         bytes."""
         return self.pox.functions.addOutput(self.order_id, bytes(row), bytes(signature))
 
+    def output_commits_call(self, row, signature, commits):
+        """addOutputWithCommits(orderId, row, signature, commits), `commits`
+        the records' StateCommits in their order (order_rows.commit_of)."""
+        return self.pox.functions.addOutputWithCommits(self.order_id, bytes(row), bytes(signature), list(commits))
+
     def transaction(self, text):
         """(utils.ResultTransaction, rule) of transaction.txt `text` (bytes)
         by the strict reading for the order, the network's PoX and chain

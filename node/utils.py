@@ -1862,6 +1862,21 @@ def canonical_cid(value):
             and base64.b32encode(raw).decode().rstrip("=").lower() == body)
 
 
+def cid_raw(value):
+    """The binary form of `value`, a CID in canonical text (canonical_cid):
+    the 34 bytes of a CIDv0's multihash, the bytes of a CIDv1's base32.
+    Raises ValueError for any other text."""
+    if not canonical_cid(value):
+        raise ValueError(f"{str(value)[:80]!r} is no CID in canonical text")
+    if value.startswith("Qm"):
+        number = 0
+        for c in value:
+            number = number * 58 + _BASE58.index(c)
+        return number.to_bytes(34, "big")
+    body = value[1:]
+    return base64.b32decode(body.upper() + "=" * (-len(body) % 8))
+
+
 # What require_cid's message says of a call of Storage that hands a CID to
 # Kubo's API as its argument.
 KUBO_NOT_ASKED = "Kubo is not asked"
