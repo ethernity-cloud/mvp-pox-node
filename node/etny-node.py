@@ -3143,7 +3143,8 @@ class EtnyPoXNode:
         def spawn(target, name):
             threading.Thread(target=target, name=name, daemon=True).start()
         return SimpleNamespace(
-            stat=self.storage.stated_size, fetch=self.storage.own_file,
+            stat=lambda cid: self.storage.stated_size(cid),
+            fetch=lambda cid, path, max_bytes, stop: self.storage.own_file(cid, path, max_bytes, stop),
             has=lambda name: store.object_size(bucket_name, name),
             put=lambda name, path: store.upload_file(bucket_name, name, path),
             remove=lambda name: store.delete_file(bucket_name, name),
