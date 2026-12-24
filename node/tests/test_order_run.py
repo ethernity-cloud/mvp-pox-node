@@ -330,8 +330,26 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     node._EtnyPoXNode__start_enclave_environment = start
     node.storage = SimpleNamespace(fetch_file=fetch_file, fetch_bounds=fetch_bounds)
     node.swift_stream_service = Store(events)
+    # An image the node does not hold: the registry's record of TREE holds a
+    # certificate and COMPOSE, and the fetches of its compose and tree end
+    # at the order's deadline unless a test gives its own.
+    node._EtnyPoXNode__image_registry = registry_of({TREE: ("certificate", COMPOSE)})
+
+    def fetch_ended(cid, deadline):
+        raise utils.DeadlinePassed(f"the fetch of {cid}: the deadline passed")
+    node._EtnyPoXNode__placement_fetch_compose = fetch_ended
+    node._EtnyPoXNode__placement_fetch_tree = fetch_ended
     monkeypatch.chdir(cwd or base)
     return node, base, events, results
+
+
+def registry_of(records):
+    """The image registry as placement.image_record reads it: imageDetails
+    of a tree answers its record of `records` ({tree: (certPublicKey,
+    dockerComposeHash)}), empty texts for another."""
+    outputs = [{"name": "certPublicKey"}, {"name": "dockerComposeHash"}]
+    return SimpleNamespace(functions=SimpleNamespace(imageDetails=lambda tree: SimpleNamespace(
+        abi={"outputs": outputs}, call=lambda block_identifier=None: records.get(tree, ("", "")))))
 
 
 def run(node):
@@ -402,18 +420,72 @@ def test_an_order_whose_compose_is_outside_the_form_is_refused_before_its_files_
     assert not (base / "orders").exists()
 
 
-@pytest.mark.parametrize("missing", ["the compose", "the tree", "the compose's bytes"])
-def test_an_order_whose_image_is_not_held_ends_before_anything_is_fetched(agent, monkeypatch, tmp_path, missing):
-    """The compose stored under its CID whose bytes give it and the tree
-    named in the file of extracted trees are the image held; neither is
-    fetched by the run."""
+@pytest.mark.parametrize("missing, fetched", [("the compose", [("compose", COMPOSE)]), ("the tree", [("tree", TREE)]),
+                                              ("the compose's bytes", [("compose", COMPOSE)])])
+def test_an_image_the_node_does_not_hold_is_judged_and_fetched_within_the_orders_start_time_out(
+        agent, monkeypatch, tmp_path, missing, fetched):
+    """An order another party placed on the node's offer: its image, not
+    held (the compose stored under its CID whose bytes give it and the tree
+    named in the file of extracted trees), is judged by the registry's
+    record and fetched within the order's start deadline, the compose where
+    no stored file gives its CID, the tree where it is not held; the run
+    then goes on to the start of its environment."""
     held = {"the compose": {}, "the tree": None, "the compose's bytes": {COMPOSE: COMPOSE_TEXT.encode() + b"#"}}
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode(),
                                              held=held[missing])
     if missing == "the tree":
         utils.remove_tree(str(base / TREE))
+    asked = []
+
+    def fetch_compose(cid, deadline):
+        assert 0 < deadline - time.monotonic() <= START_TIMEOUT
+        asked.append(("compose", cid))
+        (base / cid).write_bytes(COMPOSE_TEXT.encode())
+        return True
+
+    def fetch_tree(cid, deadline):
+        assert 0 < deadline - time.monotonic() <= START_TIMEOUT
+        asked.append(("tree", cid))
+        (base / cid / utils.IMAGE_TREE_REGISTRY).mkdir(parents=True)
+        utils.record_extracted_image_tree(str(base), cid)
+        return True
+    node._EtnyPoXNode__placement_fetch_compose = fetch_compose
+    node._EtnyPoXNode__placement_fetch_tree = fetch_tree
     run(node)
-    assert results == [(ORDER, f"Order {ORDER}: its image (tree {TREE}, compose {COMPOSE}) is not held")]
+    assert results == [] and asked == fetched
+    assert events[-1][0] == "start" and events[-1][1] == TREE
+
+
+@pytest.mark.parametrize("record, refusal", [
+    (("", COMPOSE), "its image tree (metadata1 field 1) is not registered with a certificate"),
+    (("certificate", utils.unixfs_cid(b"another compose")),
+     "the image registry names another compose of its image tree than metadata1 field 3"),
+], ids=["no certificate", "another compose"])
+def test_an_image_not_held_whose_record_refuses_it_refuses_the_order_before_anything_is_fetched(
+        agent, monkeypatch, tmp_path, record, refusal):
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode(), held={})
+    node._EtnyPoXNode__image_registry = registry_of({TREE: record})
+    run(node)
+    assert results == [(ORDER, REFUSED + refusal)]
+    assert events == [] and not (base / "orders").exists()
+
+
+@pytest.mark.parametrize("ended, text", [
+    (utils.DeadlinePassed("the fetch: the deadline passed"), None),
+    (utils.ArchiveRefused(TREE, "a member is no regular file or directory"),
+     REFUSED + "its image names content the node refuses"),
+    (utils.BoundReached(TREE, f"{TREE} holds more than its bound"), REFUSED + f"{TREE} holds more than its bound"),
+], ids=["its deadline", "content refused", "its bound"])
+def test_an_image_not_held_whose_fetch_does_not_end_by_the_deadline_or_is_refused_closes_the_order(
+        agent, monkeypatch, tmp_path, ended, text):
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
+    utils.remove_tree(str(base / TREE))
+
+    def fetch_tree(cid, deadline):
+        raise ended
+    node._EtnyPoXNode__placement_fetch_tree = fetch_tree
+    run(node)
+    assert results == [(ORDER, text or DEADLINE_PASSED)]
     assert events == [] and not (base / "orders").exists()
 
 

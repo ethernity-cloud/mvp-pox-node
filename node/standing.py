@@ -587,6 +587,9 @@ class Standing:
         self.said = {}
         self.templates = None
         self.offer = None
+        # Whether others place orders on the offer the node keeps
+        # (others_place), as the last look read it.
+        self.others = False
         self.holding = ()
         # The offer whose announce is the last decision's step
         # (matching_node.Offer), which the heartbeat announces as the slot's
@@ -793,7 +796,8 @@ class Standing:
         cancelled by others: a drop (dropNode) where the node's last
         heartbeat is two slots old or more, said, else the validators'
         cancel, which holds back an add under the same record and templates;
-        then the offer kept (kept_offer) is the one held; with a record in
+        then the offer kept (kept_offer) is the one held, and whether others
+        place on it (others_place) is kept; with a record in
         force, a renewal whose version is passed ends, and the settings of a
         version first read in force are kept."""
         held = self.file['offer']
@@ -821,6 +825,7 @@ class Standing:
                 self.file.update(settings=[version, list(self.settings())])
         self.offer = None if kept is None else matching_node.Offer(kept[0], int(kept[1].status) == AVAILABLE,
                                                                    int(kept[1].tipPerCuHourWei))
+        self.others = kept is not None and r.params is not None and others_place(r, kept[1])
 
     # ------------------------------------------------------------ the sends
 

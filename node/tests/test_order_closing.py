@@ -73,7 +73,8 @@ CASES = [
      f"Refusing order {ORDER}: its image tree (metadata1 field 1) is not a CID in canonical text"),
     ("its trustedzone", lambda monkeypatch: another_trustedzone(monkeypatch), None,
      f"Refusing order {ORDER}: its trustedzone (metadata1 field 2) 'etny-other' is not a trustedzone of this network"),
-    ("its image", None, no_tree, f"Order {ORDER}: its image (tree {TREE}, compose {COMPOSE}) is not held"),
+    ("its image", None, no_tree, f"Order {ORDER}: Task execution failed, the enclave environment did not start "
+                                 f"within the order's start time-out of 900 s from its approval"),
     ("its code's bytes", None, refuse_code, f"Refusing order {ORDER}: no bytes of its code (metadata2 field 1) give "
                                             f"its CID"),
     ("the deadline", None, end_the_fetch, f"Order {ORDER}: Task execution failed, the enclave environment did not "
@@ -114,7 +115,8 @@ def test_nothing_is_sent_on_an_order_the_chain_holds_closed(agent, monkeypatch, 
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     no_tree(node, base)
     run(node)
-    assert results == [(ORDER, f"Order {ORDER}: its image (tree {TREE}, compose {COMPOSE}) is not held")]
+    assert results == [(ORDER, f"Order {ORDER}: Task execution failed, the enclave environment did not start within "
+                               f"the order's start time-out of 900 s from its approval")]
     assert closings(node) == []
 
 

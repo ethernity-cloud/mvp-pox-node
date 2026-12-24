@@ -2527,6 +2527,59 @@ class EtnyPoXNode:
                 return f"Order {order_id}: Task execution failed, {passed}"
         return None
 
+    def __fetch_order_image(self, order_id, tree, compose, deadline, passed):
+        """The image of order `order_id`, its tree `tree` and its compose
+        `compose`, where the node does not hold it at the run's start (an
+        order another party placed on its offer: placement.Images holds the
+        image of a request the node judged itself), judged as the placement
+        judges a request's image and fetched within the order's start
+        deadline `deadline` (time.monotonic()): the image registry's record
+        of the tree (placement.image_record) read until it answers; then the
+        compose, where no stored file gives its CID, and the tree, where it
+        is not held and the stored compose is in the form, each fetched again
+        (__placement_fetch_compose, __placement_fetch_tree) until it is.
+        None where the run goes on (the compose's form is read after it);
+        otherwise the line the run ends with: a refusal where the record
+        holds no certificate or names another compose, and where the compose
+        or the tree names content the node refuses or passes its bound in
+        bytes; `passed`, the run whose environment did not start, where the
+        deadline passes, the fetch's own line at INFO before it."""
+        logger = self.logger
+        logger.info(f"Order {order_id}: its image (tree {tree}, compose {compose}) is not held; it is judged and "
+                    f"fetched within its start time-out")
+        step = "the fetch of the order's image"
+        try:
+            while True:
+                try:
+                    record = placement.image_record(self.__image_registry, tree, 'latest')
+                    break
+                except Exception as e:
+                    logger.warning(f"Order {order_id}: the image registry gave no record of its image tree ({e}); it "
+                                   f"is read again")
+                    time.sleep(min(max(1, int(self.__network_config.block_time)), time_left(deadline, step)))
+            if not record['certPublicKey']:
+                return f"Refusing order {order_id}: its image tree (metadata1 field 1) is not registered with a certificate"
+            if record['dockerComposeHash'] != compose:
+                return (f"Refusing order {order_id}: the image registry names another compose of its image tree than "
+                        f"metadata1 field 3")
+            while self.__placement_compose(compose) is None:
+                time_left(deadline, step)
+                self.__placement_fetch_compose(compose, deadline)
+            if self.__placement_compose(compose)[1] is not None:
+                return None
+            while not self.__placement_tree_held(tree):
+                time_left(deadline, step)
+                self.__placement_fetch_tree(tree, deadline)
+        except BoundReached as reached:
+            return f"Refusing order {order_id}: {reached}"
+        except ArchiveRefused:
+            return f"Refusing order {order_id}: its image names content the node refuses"
+        except DeadlinePassed as ended:
+            logger.info(f"Order {order_id}: its image was not fetched ({ended})")
+            return f"Order {order_id}: Task execution failed, {passed}"
+        logger.info(f"Order {order_id}: its image (tree {tree}) is held")
+        return None
+
     def __params_in_force(self):
         """The parameter set in force at a time (MatchingNode.params), as a
         call of the time; None for every time without matching."""
@@ -2658,12 +2711,17 @@ class EtnyPoXNode:
         # (placement.Images): the compose stored under the base path whose
         # bytes give its CID, held to the form (__placement_compose), and
         # the tree a directory this agent extracted (__placement_tree_held).
-        # Neither is fetched here; an image not held ends the run, one whose
-        # compose is outside the form refuses the order.
+        # An image the node does not hold, an order another party placed on
+        # its offer, is judged and fetched within the order's start deadline
+        # (__fetch_order_image); one whose compose is outside the form
+        # refuses the order.
         held = self.__placement_compose(docker_compose_hash)
-        if held is None or not self.__placement_tree_held(enclave_image_hash):
-            return self.__close_order(order_id, f"Order {order_id}: its image (tree {enclave_image_hash}, compose "
-                                                f"{docker_compose_hash}) is not held")
+        if held is None or (held[1] is None and not self.__placement_tree_held(enclave_image_hash)):
+            ended = self.__fetch_order_image(order_id, enclave_image_hash, docker_compose_hash, fetch_deadline,
+                                             fetch_passed)
+            if ended is not None:
+                return self.__close_order(order_id, ended)
+            held = self.__placement_compose(docker_compose_hash)
         compose, refusal = held
         if refusal:
             return self.__close_order(order_id, f"Refusing order {order_id}: {refusal}")
@@ -4530,8 +4588,9 @@ class EtnyPoXNode:
         force of the matching standing, the trustedzones the node runs
         (__placement_trustedzone), the image registry, the network's images
         (placement.images_of), which fetch and read through this handle, the
-        task slot of the network (try_acquire_task_slot, release_task_slot)
-        and the run of an approved order (__placement_run). From the slot's
+        task slot of the network (try_acquire_task_slot, release_task_slot),
+        the run of an approved order (__placement_run) and whether others
+        place orders on the node's offer (standing.Standing.others). From the slot's
         taking for a placement to its release at the order's end, Kubo's
         garbage collection of the process, every network's, is held off
         (utils.CollectionHold). The slot the process's start took for the
@@ -4562,7 +4621,7 @@ class EtnyPoXNode:
             placement.PlacementFile(self.cache_config.placement_filepath, network.contract_address), self.logger,
             network.do_request_max_age_seconds, network.logs_chunk_blocks, lambda: self.__standing.offer,
             self.__matching.params, self.__placement_trustedzone, self.__image_registry, images, slot,
-            self.__placement_run)
+            self.__placement_run, others=lambda: self.__standing.others)
 
     def __placement_run(self, order_id, strings):
         """The run of the approved order `order_id` of the request whose

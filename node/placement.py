@@ -50,7 +50,13 @@ request out for good and frees the slot. A request pinned to this node is
 approved by its placement. The placement in flight and the order held
 stand in placement.json, and at the process's start an OPEN order of the
 node takes the slot by the same clock, and a PROCESSING one takes it and
-runs.
+runs. Where others place orders on the node's offer (standing.others_place:
+an offer that accepts reserved orders, a set with claims), each tick that
+holds neither a placement nor an order looks for an order of the node
+another party placed (ordersOfNode, _getOrder of its last order) and holds
+it as one found at the process's start: a reserved order, PROCESSING at its
+placement, runs at the next look, and the node sends no approval and no
+reject of it.
 
 A refusal of the placement's eth_call is decided by the request's own
 status, read at the same block, and then by its text (refusal_kind): a
@@ -137,6 +143,15 @@ def within_age(created_at, now, max_age):
     """Whether a request created at `created_at` is within `max_age` seconds
     of the time `now` (the newest block's)."""
     return int(created_at) >= int(now) - int(max_age)
+
+
+def image_record(registry, tree, block):
+    """The image registry `registry`'s record of the image tree `tree` at
+    `block` (imageDetails), {name: value} by the ABI's output names; raises
+    where the registry gives no answer."""
+    call = registry.functions.imageDetails(tree)
+    answer = call.call(block_identifier=block)
+    return dict(zip([o['name'] for o in call.abi['outputs']], answer))
 
 
 def refusal_kind(reason, status):
@@ -353,11 +368,12 @@ class Placement:
     where it runs it, `registry` the image registry (a web3 contract under
     image_registry.abi), `images` the images the node holds (Images), `slot`
     the task slot (take() tries it and answers whether it was taken, free()
-    gives it back) and `run(order_id, strings)` the run of an approved order
-    of the request whose strings are `strings`."""
+    gives it back), `run(order_id, strings)` the run of an approved order
+    of the request whose strings are `strings`, and `others()` whether
+    others place orders on the node's offer (standing.Standing.others)."""
 
     def __init__(self, node, client, sender, pox, file, logger, max_age, logs_chunk, offer, params,
-                 trustedzone, registry, images, slot, run):
+                 trustedzone, registry, images, slot, run, others=lambda: False):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
@@ -373,6 +389,7 @@ class Placement:
         self.images = images
         self.slot = slot
         self.run = run
+        self.others = others
         self.facts = {}
         self.booked = {}
         self.uncovered = {}
@@ -398,10 +415,12 @@ class Placement:
         order: at the process's first tick the placement and the order its
         file names, else an OPEN order of the node the chain shows, taken up
         (_take_up); then the placement in flight looked at
-        (_look_placing), else the order held looked at (_look_order), else a
-        pass, which judges no request up to its placement while a reason
-        stands, and the placement of the first request it took up where
-        none does (_place). Returns the Pass (None for none)."""
+        (_look_placing), else the order held looked at (_look_order), else,
+        where others place on the node's offer, an order of the node another
+        party placed held (_look_others), else a pass, which judges no
+        request up to its placement while a reason stands, and the placement
+        of the first request it took up where none does (_place). Returns
+        the Pass (None for none)."""
         if not self.taken_up:
             self.taken_up = self._take_up()
             if not self.taken_up:
@@ -411,6 +430,8 @@ class Placement:
             return None
         if self.order is not None:
             self._look_order()
+            return None
+        if self.others() and self._look_others():
             return None
         found = self.pass_(placing=not holding)
         if found is not None and found.taken and not holding:
@@ -453,24 +474,59 @@ class Placement:
             self.order = dict(self.file.order)
         else:
             try:
-                head = self._head()
-                orders = self.client.view('ordersOfNode', self.node, block=head.number)
-                if int(orders.liveOrders) and orders.found:
-                    order_id = int(orders.lastOrderId)
-                    order = self.client.view('_getOrder', order_id, block=head.number)
-                    if str(order.dproc).lower() == self.node and int(order.status) in (ORDER_OPEN, ORDER_PROCESSING):
-                        stamp = self.client.view('getDORequestStamp', int(order.doRequest), block=head.number)
-                        self.order = {'id': order_id, 'request': int(order.doRequest),
-                                      'created': int(stamp.createdAt)}
-                        self.file.hold(order=self.order)
+                self.order = self._node_order()
             except ReadEnd as e:
                 self._say('start', None, f"The placement waits: the node's orders were not read ({e})")
                 return False
+            if self.order is not None:
+                self.file.hold(order=self.order)
         if self.order is not None:
             self.logger.info(f"Order {self.order['id']} of DO request {self.order['request']} is this node's: it "
                              f"holds the task slot, and its status decides what follows")
         if self.placing is not None or self.order is not None:
             self._take_slot()
+        return True
+
+    def _node_order(self):
+        """The node's live order the chain shows, read at the head: its last
+        order (ordersOfNode, _getOrder) where liveOrders is above 0 and it is
+        the node's, OPEN or PROCESSING, {id, request, created} (its
+        request's createdAt); None for none. Raises ReadEnd where a read
+        gives no answer."""
+        head = self._head()
+        orders = self.client.view('ordersOfNode', self.node, block=head.number)
+        if not (int(orders.liveOrders) and orders.found):
+            return None
+        order_id = int(orders.lastOrderId)
+        order = self.client.view('_getOrder', order_id, block=head.number)
+        if str(order.dproc).lower() != self.node or int(order.status) not in (ORDER_OPEN, ORDER_PROCESSING):
+            return None
+        stamp = self.client.view('getDORequestStamp', int(order.doRequest), block=head.number)
+        return {'id': order_id, 'request': int(order.doRequest), 'created': int(stamp.createdAt)}
+
+    def _look_others(self):
+        """An order of the node another party placed on its offer, the
+        node holding neither a placement nor an order (_node_order): held as
+        one found at the process's start, in placement.json and with the
+        slot taken, its status deciding what follows at the next look (a
+        reserved order, PROCESSING at its placement, runs). Whether one is
+        held; a read that gives no answer is said once by the kind of its
+        end (its text at DEBUG), and looked at again at the next tick."""
+        try:
+            found = self._node_order()
+        except ReadEnd as e:
+            self.logger.debug(f"The node's orders were not read ({e})")
+            self._say('others', None, f"The node's orders were not read ({type(e).__name__}); they are read again "
+                                      f"at the next tick")
+            return False
+        self.said.pop('others', None)
+        if found is None:
+            return False
+        self.order = found
+        self.file.hold(order=self.order)
+        self.logger.info(f"Order {found['id']} of DO request {found['request']} is placed on the node's offer by "
+                         f"another party: it holds the task slot, and its status decides what follows")
+        self._take_slot()
         return True
 
     def _place(self, found, request_id):
@@ -834,13 +890,11 @@ class Placement:
         """The image registry's record of the image tree `tree` at `block`
         (imageDetails), {name: value} by the ABI's output names; None where
         the registry gave no answer."""
-        call = self.registry.functions.imageDetails(tree)
         try:
-            answer = call.call(block_identifier=int(block))
+            return image_record(self.registry, tree, int(block))
         except Exception as e:
             self.logger.debug(f"The image registry gave no record of {tree} ({e})")
             return None
-        return dict(zip([o['name'] for o in call.abi['outputs']], answer))
 
     def _say(self, topic, kind, why):
         """Logs the request's kind and why where they are not the last said

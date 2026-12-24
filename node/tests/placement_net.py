@@ -159,6 +159,9 @@ class Net:
         self.slot = Slot()
         self.runs = []
         self.receipt_events = True
+        # Whether others place orders on the node's offer (a reservation
+        # broker's placements among them).
+        self.others = False
         self.chain.outcome = self._outcome
         self.chain.included = self._included
         self._answers()
@@ -175,7 +178,7 @@ class Net:
                                    placement.PlacementFile(self.folder / "placement.json", POX), LOG, DAY, 9000,
                                    lambda: self.offer, lambda t: self.params,
                                    lambda metadata1: self.trustedzone(metadata1), REGISTRY_CONTRACT, self.held,
-                                   self.slot.of("this network"), self.run)
+                                   self.slot.of("this network"), self.run, others=lambda: self.others)
 
     def run(self, order_id, strings):
         """The run of an approved order: recorded, and the order CLOSED in
@@ -236,7 +239,7 @@ class Net:
             self.chain.emit(POX, "DORequestData", block, doRequestId=event["id"], metadata1=fields["strings"][0],
                             metadata2=fields["strings"][1], metadata3=fields["strings"][2],
                             metadata4=fields["strings"][3])
-        if kind == "place":
+        if kind in ("place", "broker"):
             event["order"] = len(self.state(block)["orders"])
         if kind == "reject":
             request_id = self.state(self.chain.head)["orders"][values["order"]]["request"]
@@ -333,6 +336,11 @@ class Net:
             s["requests"][e["request"]]["bid"] = e["bid"]
         elif kind == "place":
             self._placed(s, e["order"], e["request"], e.get("node", OTHER), e.get("offer", OTHER_OFFER), when)
+        elif kind == "broker":
+            # The reservation broker's placement on the node's offer (or the
+            # node `node`'s): approved at its placement.
+            self._placed(s, e["order"], e["request"], e.get("node", NODE), e.get("offer", OFFER), when)
+            s["orders"][e["order"]].update(status=placement.ORDER_PROCESSING, approved=when)
         elif kind == "approve":
             o = s["orders"][e["order"]]
             r = s["requests"][o["request"]]

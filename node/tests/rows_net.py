@@ -325,6 +325,8 @@ class Net:
     def included(self, transaction):
         if transaction["status"] != 1:
             return
+        if transaction["name"] == "start" and self.session.start_block is None:
+            self.session.start_block = transaction["block"]
         if transaction["name"] in ("addOutput", "addOutputWithCommits"):
             args = list(self.decoded(transaction).values())
             self.add_output(args[1], transaction["block"], signature=args[2])
