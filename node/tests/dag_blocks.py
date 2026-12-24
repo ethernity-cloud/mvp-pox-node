@@ -164,8 +164,10 @@ class BlockKubo:
     each call recorded in `calls` as (command, cid, params), and in `found`
     as (command, cid) where it answered a block held; `answers` the
     block/get answers given; `waits` the time-out each request was given.
-    A call waits `seconds`, really, before it answers; where that passes
-    the `timeout` option it carries, it waits that long and answers
+    Each wait below is made by `sleep`: time.sleep, really, where the test
+    gives no clock of its own. A call waits `seconds` before it answers;
+    where that passes the `timeout` option it carries, it waits that long
+    and answers
     `context deadline exceeded`, unless `honours` is False, when it waits
     `seconds` whatever the option. A call of a CID of `silent` gives no
     answer: it waits the time-out its request was given and raises
@@ -184,6 +186,7 @@ class BlockKubo:
         self.errors, self.sizes = {}, {}
         self.standing = self.most_standing = 0
         self.lock = threading.Lock()
+        self.sleep = time.sleep
 
     def block_calls(self, command=None):
         return [cid for name, cid, _ in self.calls if name == (command or name) and name.startswith("block/")]
@@ -202,15 +205,15 @@ class BlockKubo:
         try:
             self.waits.append(timeout)
             if cid in self.silent:
-                time.sleep(timeout)
+                self.sleep(timeout)
                 raise requests.exceptions.ReadTimeout(f"HTTPConnectionPool(host='127.0.0.1', port=5001): Read timed "
                                                       f"out. (read timeout={timeout})")
             if self.seconds:
                 limit = float(params["timeout"].rstrip("s"))
                 if self.honours and self.seconds > limit:
-                    time.sleep(limit)
+                    self.sleep(limit)
                     raise error(command, "context deadline exceeded")
-                time.sleep(self.seconds)
+                self.sleep(self.seconds)
             if cid in self.errors:
                 raise error(command, self.errors[cid])
             if cid not in self.held:

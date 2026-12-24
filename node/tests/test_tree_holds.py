@@ -47,8 +47,10 @@ test_pin_add_watched's stand-in streams it, fetching blocks of the tree at
 each progress line. The suite runs no Kubo. The watch's and the holds'
 tests run the real pin_add_watched, download, download_many, fetch_of and
 collect_garbage on the real clock with PIN_WATCH_SECONDS,
-DOWNLOAD_PIN_STALL_SECONDS and TREE_HOLDS_PASS_SECONDS set small. The same
-on Windows and on POSIX."""
+DOWNLOAD_PIN_STALL_SECONDS and TREE_HOLDS_PASS_SECONDS set small, but the
+test of the pass's bound, which runs on a clock the test holds (the
+agent's time.monotonic and the stand-in's waits). The same on Windows and
+on POSIX."""
 import json
 import logging
 import threading
@@ -566,21 +568,44 @@ def test_a_tree_whose_own_bytes_are_not_read_is_not_held_and_the_standing_holds_
     assert "files/cp" not in kubo.commands and held(kubo) == [b]
 
 
+class Clock:
+    """A clock the test holds: `monotonic` gives its time, which `sleep`
+    moves on by the seconds it is given, and nothing else does."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.lock = threading.Lock()
+
+    def monotonic(self):
+        with self.lock:
+            return self.now
+
+    def sleep(self, seconds):
+        with self.lock:
+            self.now += seconds
+
+
 def test_the_pass_ends_by_its_bound_and_the_holds_it_did_not_measure_end(small, monkeypatch):
-    monkeypatch.setattr(utils, "TREE_HOLDS_PASS_SECONDS", 0.5)
+    # The pass's bound and its calls run on the test's clock (the agent's
+    # time.monotonic and the stand-in's waits), in figures a binary fraction
+    # holds exactly: each call 0.25 s, the bound 1.125 s.
+    clock = Clock()
+    monkeypatch.setattr(utils.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(utils, "TREE_HOLDS_PASS_SECONDS", 1.125)
     kubo = Kubo({label: [655, 100] for label in "ABCD"})
+    kubo.sleep = clock.sleep
     a, b, c, d = kubo.roots(*"ABCD")
     storage = kubo_storage(kubo)
     now = time.time()
     for age, cid in enumerate((a, b, c, d)):
         hold_named(kubo, now - 100 + age, cid)
         kubo.fetch(cid, 2)
-    kubo.seconds = 0.1
-    begun = time.monotonic()
+    kubo.seconds = 0.25
     assert storage.collect_garbage() is True
-    assert time.monotonic() - begun < 0.5 + 0.1 + 0.3
-    # The newest two trees are counted in two calls each within 0.4 s; the
-    # third's first call is ended at the bound, and the fourth is not asked.
+    # The newest two trees are counted in two calls each by 1 s; the third's
+    # first call is ended at the bound, 0.125 s later, and the fourth is not
+    # asked: the pass ends at its bound.
+    assert clock.now == utils.TREE_HOLDS_PASS_SECONDS
     assert kubo.collected == [([c, d], 1510)] and len(kubo.block_calls()) == 5
     assert kubo.block_calls()[-1] == b and a not in kubo.block_calls()
     assert kubo.commands[-1] == "repo/gc"
