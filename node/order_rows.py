@@ -52,7 +52,11 @@ predecessor's inputs it reads no answer to are its replays (Replays,
 agent-objects.json input.replay): the predecessor's session and its input
 and output rows read at each tick's header, the set by the predecessor's
 positions (replay_set), each named session.replay.<seq> by its row's own
-seq (replay_name)."""
+seq (replay_name), its file in the one queue before every file of the
+order's own until an output row of the order answers an own input, asked
+for until an output row of the order acks REPLAY_ACK_BASE + p, a read of
+the predecessor shows its input answered, it is left or the run ends
+(Files)."""
 import base64
 import decimal
 import hashlib
@@ -546,14 +550,16 @@ class InputRows(RowLogs):
 
 class _File:
     """One file of the queue: its object's name, its pointer (kind, CID),
-    the positions of the rows that name it, its state, the event that ends
-    its fetch, the outcome its fetch left and the bytes its fetch holds
-    against the session's sum."""
+    the positions of the rows that name it (a replay's file: the
+    predecessor's positions, `replay`), its state, the event that ends its
+    fetch, the outcome its fetch left and the bytes its fetch holds against
+    the session's sum."""
 
-    def __init__(self, name, kind, digest):
+    def __init__(self, name, kind, digest, replay=False):
         self.name = name
         self.kind = kind
         self.cid = pointer_cid(kind, digest)
+        self.replay = replay
         self.positions = []
         self.state = WANTED
         self.stop = threading.Event()
@@ -573,7 +579,20 @@ class Files:
     messageMaxBytes of the parameter set in force at the order's approval;
     spawn(target, name), a thread of its own for `target`. Each raises
     where it gives no answer. `kept` is what the run's file keeps of it
-    (kept), None for a run that begins."""
+    (kept), None for a run that begins.
+
+    A replay's file (replay; agent-objects.json input.replay) stands in the
+    one queue before every file of the order's own, in the order of the
+    predecessor's positions, under the queue's one rule, until an output row
+    of the order answers an own input (end_precedence): from then on it
+    stands behind them and holds no own file and no state's fetch back. It
+    is asked for until an output row of the order answers its replay
+    (REPLAY_ACK_BASE + p, the notice 54 among them), a read of the
+    predecessor shows its input answered (end_replay), it is left, or the
+    run ends; it is fetched and bounded as an own input's file, its bytes
+    counted in no sum of the session's messages, and an object staged for it
+    stays in the bucket to the run's end. The run's file keeps nothing of
+    it."""
 
     def __init__(self, run, node, kept=None):
         self.run = run
@@ -588,6 +607,13 @@ class Files:
         self.said = set()
         self.closed = False
         self.lock = threading.Lock()
+        # The replays: the order succeeded, the object each of its positions
+        # names, the positions whose replay is answered, and whether their
+        # files stand before the order's own.
+        self.predecessor = None
+        self.replay_names = {}
+        self.replay_done = set()
+        self.precedence = True
 
     def kept(self):
         """What the run's file keeps of the queue: the positions acked and
@@ -642,6 +668,52 @@ class Files:
         elif file.state == WANTED:
             file.state = GONE
 
+    def replay(self, predecessor, position, name, kind, digest, now):
+        """The input at `position` of the predecessor `predecessor`, read
+        without an answer at `now` (the run's clock), whose file is the
+        object `name` of the pointer (`kind`, `digest`): it joins the queue
+        as a replay's file, unless its replay is answered already. A second
+        position of one name is one file."""
+        if position in self.replay_done or position in self.replay_names:
+            return
+        self.predecessor = int(predecessor)
+        file = self.files.get(name)
+        if file is None:
+            file = self.files[name] = _File(name, kind, digest, replay=True)
+            if self.closed:
+                file.state = GONE
+        file.positions.append(position)
+        self.replay_names[position] = name
+        self.read_at[(REPLAY, position)] = now
+
+    def end_replay(self, position):
+        """The replay of the predecessor's input at `position` answered (an
+        output row of the order acks it, or a read of the predecessor shows
+        the input answered): its file asked for no more where no other
+        position names it, its fetch ended; an object staged stays."""
+        if position in self.replay_done:
+            return
+        self.replay_done.add(position)
+        file = self.files.get(self.replay_names.get(position))
+        if file is None or self._live(file):
+            return
+        if file.state == RUNNING:
+            file.stop.set()
+        elif file.state == WANTED:
+            file.state = GONE
+
+    def end_precedence(self):
+        """An output row of the order answered an own input: the replays'
+        files stand behind the order's own from now on, said once where
+        one is asked for."""
+        if not self.precedence:
+            return
+        self.precedence = False
+        if any(f.replay and f.state in (WANTED, RUNNING) and self._live(f) for f in self.files.values()):
+            run = self.run
+            run.logger.info(f"Order {run.order_id}: an output row answers its own input: the files of the replays "
+                            f"still asked for stand behind its own and hold nothing back")
+
     def close(self):
         """The session closed: every fetch ended and no file asked for any
         more."""
@@ -655,8 +727,10 @@ class Files:
                 file.state = GONE
 
     def asked(self):
-        """Whether a file of the queue is asked for and not in hand."""
-        return not self.closed and any(f.state in (WANTED, RUNNING) and self._live(f) for f in self.files.values())
+        """Whether a file of the queue is asked for and not in hand, a
+        replay's while the replays stand before the order's own."""
+        return not self.closed and any(f.state in (WANTED, RUNNING) and self._live(f)
+                                       and (self.precedence or not f.replay) for f in self.files.values())
 
     def tick(self, now):
         """The outcomes of the fetches that ended, the removals due, the
@@ -672,12 +746,20 @@ class Files:
                 self._remove(file)
         if self.closed:
             return
-        live = sorted((f for f in self.files.values() if f.state != GONE and self._live(f)),
-                      key=lambda f: min(p for p in f.positions if not self.acked >> p & 1))
+        live = sorted((f for f in self.files.values() if f.state != GONE and self._live(f)), key=self._place)
         running = [f for f in self.files.values() if f.state == RUNNING]
-        kind2 = sum(1 for f in running if f.kind == 2)
-        kind3 = any(f.kind == 3 for f in running)
+        # The files the own ones are counted with: every running file while
+        # the replays stand first, the own ones alone once they stand
+        # behind; the replays behind them count every running file.
+        counted = [f for f in running if self.precedence or not f.replay]
+        kind2 = sum(1 for f in counted if f.kind == 2)
+        kind3 = any(f.kind == 3 for f in counted)
+        behind = False
         for file in live:
+            if not behind and file.replay and not self.precedence:
+                behind = True
+                kind2 += sum(1 for f in running if f.replay and f.kind == 2)
+                kind3 = kind3 or any(f.replay and f.kind == 3 for f in running)
             if file.state == RUNNING:
                 if file.kind == 3:
                     break
@@ -696,17 +778,36 @@ class Files:
             if file.state not in (WANTED, RUNNING):
                 continue
             for position in file.positions:
-                if (position not in self.said and not self.acked >> position & 1
-                        and now - self.read_at[position] >= NOT_IN_HAND_SECONDS):
-                    self.said.add(position)
-                    self.run.logger.warning(f"Order {self.run.order_id}: the file of its input row {position} "
-                                            f"({file.cid}) is not in hand {int(now - self.read_at[position])} s "
-                                            f"after its row was read")
+                key = (REPLAY, position) if file.replay else position
+                if (key not in self.said and not self._answered(file, position)
+                        and now - self.read_at[key] >= NOT_IN_HAND_SECONDS):
+                    self.said.add(key)
+                    self.run.logger.warning(f"Order {self.run.order_id}: the file of {self._rows(file, [position])} "
+                                            f"({file.cid}) is not in hand {int(now - self.read_at[key])} s after "
+                                            f"its row was read")
 
     # ------------------------------------------------------------- inside
 
+    def _answered(self, file, position):
+        return position in self.replay_done if file.replay else bool(self.acked >> position & 1)
+
     def _live(self, file):
-        return any(not self.acked >> p & 1 for p in file.positions)
+        return any(not self._answered(file, p) for p in file.positions)
+
+    def _place(self, file):
+        """The place of a live file in the queue: the replays' files before
+        the order's own while the replays stand first, else behind them;
+        each in the order of its first position not answered."""
+        first = min(p for p in file.positions if not self._answered(file, p))
+        if file.replay:
+            return (0 if self.precedence else 2), first
+        return 1, first
+
+    def _rows(self, file, positions):
+        """The rows a line names of `file`: its input rows, or the inputs of
+        the predecessor a replay's file stands for."""
+        listed = ', '.join(str(p) for p in positions)
+        return f"the input {listed} of order {self.predecessor}" if file.replay else f"its input row {listed}"
 
     def _start(self, file):
         file.state = RUNNING
@@ -723,7 +824,8 @@ class Files:
         try:
             size = self.node.has(file.name)
             if size is not None:
-                outcome = ('held', int(size), not any(self.staged >> p & 1 for p in file.positions))
+                outcome = ('held', int(size),
+                           not file.replay and not any(self.staged >> p & 1 for p in file.positions))
             else:
                 outcome = self._fetched(file, path)
         except Exception as e:
@@ -742,10 +844,11 @@ class Files:
             return 'left', f"its raw block states {stated} bytes, more than {RAW_BLOCK_BYTES}"
         if stated > int(self.node.message_max):
             return 'left', f"its root states {stated} bytes, more than the {self.node.message_max} of messageMaxBytes"
-        with self.lock:
-            if self.bytes + sum(f.reserved for f in self.files.values()) + stated > SESSION_BYTES:
-                return 'left', f"its {stated} bytes pass the {SESSION_BYTES} of the session's messages together"
-            file.reserved = stated
+        if not file.replay:
+            with self.lock:
+                if self.bytes + sum(f.reserved for f in self.files.values()) + stated > SESSION_BYTES:
+                    return 'left', f"its {stated} bytes pass the {SESSION_BYTES} of the session's messages together"
+                file.reserved = stated
         os.makedirs(os.path.dirname(path), exist_ok=True)
         count = self.node.fetch(file.cid, path, stated, file.stop.is_set)
         if count is None or file.stop.is_set():
@@ -753,34 +856,34 @@ class Files:
         if unixfs_file_cid(path) != file.cid:
             return 'left', f"its {count} bytes give another CID than the row's pointer"
         done, why = self.node.put(file.name, path)
-        return ('held', count, True) if done else ('again', f"the bucket did not take it ({why})")
+        return ('held', count, not file.replay) if done else ('again', f"the bucket did not take it ({why})")
 
     def _ended(self, file, outcome):
         run = self.run
-        positions = ', '.join(str(p) for p in file.positions)
+        rows = self._rows(file, file.positions)
         with self.lock:
             file.reserved = 0
         if outcome[0] == 'held':
             file.state = HELD
-            for position in file.positions:
-                self.staged |= 1 << position
+            if not file.replay:
+                for position in file.positions:
+                    self.staged |= 1 << position
             if outcome[2]:
                 self.bytes += outcome[1]
             run.said.pop(f"file {file.name}", None)
-            run.logger.info(f"Order {run.order_id}: the file of its input row {positions} ({file.cid}) is staged as "
-                            f"{file.name} ({outcome[1]} bytes)")
-            if not self._live(file):
+            run.logger.info(f"Order {run.order_id}: the file of {rows} ({file.cid}) is staged as {file.name} "
+                            f"({outcome[1]} bytes)")
+            if not file.replay and not self._live(file):
                 file.state = REMOVING
         elif outcome[0] == 'left':
             file.state = LEFT
-            run.logger.warning(f"Order {run.order_id}: the file of its input row {positions} ({file.cid}) is not "
-                               f"staged: {outcome[1]}")
+            run.logger.warning(f"Order {run.order_id}: the file of {rows} ({file.cid}) is not staged: {outcome[1]}")
         elif outcome[0] == 'stopped' or self.closed or not self._live(file):
             file.state = GONE
         else:
             file.state = WANTED
-            run._say(f"file {file.name}", f"Order {run.order_id}: the file of its input row {positions} "
-                                          f"({file.cid}) was not fetched ({outcome[1]}); it is asked again")
+            run._say(f"file {file.name}", f"Order {run.order_id}: the file of {rows} ({file.cid}) was not fetched "
+                                          f"({outcome[1]}); it is asked again")
 
     def _remove(self, file):
         run = self.run
@@ -1091,19 +1194,29 @@ class Replays:
     and each direction folds to its head of that read; else nothing more is
     staged and the read is made again at the next tick. The set
     (replay_set) is staged by the predecessor's positions, each row named by
-    its own seq (replay_name); a row that names no object is said once and
-    staged not. Where the trustedZoneKey of the two orders' requests
-    (getDORequestImages) differ, nothing is staged for the run, said once
-    (input.replay.otherTemplate). No tag, window, closure of the
-    predecessor's session or bound of toBlock is tested, and no switch
-    decided."""
+    its own seq (replay_name), its file joining the queue of files
+    (Files.replay); a row that names no object is said once and staged not;
+    a position staged that a later read shows answered by the predecessor
+    ends its replay (Files.end_replay). Where the trustedZoneKey of the two
+    orders' requests (getDORequestImages) differ, nothing is staged for the
+    run, said once (input.replay.otherTemplate). No tag, window, closure of
+    the predecessor's session or bound of toBlock is tested, and no switch
+    decided. A run taken up, whose first frame read stands past position 0,
+    stages nothing until the acks of the order's own output rows below it
+    are read from its OutputRow logs (RowLogs): a replay they answer is
+    asked for no more, and an own input they answer ends the replays'
+    precedence (Files.end_precedence)."""
 
     def __init__(self, service, predecessor):
         self.service = service
         self.predecessor = int(predecessor)
-        client = service.run.chain.client
+        client, order = service.run.chain.client, service.run.order_id
         self.inputs = RowLogs(lambda block, at: client.input_rows(self.predecessor, block, at), INPUT_SIDE)
         self.outputs = RowLogs(lambda block, at: client.output_rows(self.predecessor, block, at), OUTPUT_SIDE)
+        # The order's own output rows below the first frame read, read from
+        # their logs once (None once read, or where the first frame is 0).
+        self.landed = (RowLogs(lambda block, at: client.output_rows(order, block, at), OUTPUT_SIDE)
+                       if service.first_frame else None)
         # Whether the two orders' requests name one template (None: not
         # read yet); the set of the last read taken, [(position, row)]; the
         # positions of the set staged, {position: name}; the positions said.
@@ -1127,6 +1240,11 @@ class Replays:
                                        f"staged as its replay")
             if not self.template:
                 return
+            if self.landed is not None and not self._landed(head):
+                run._say('replays', f"Order {order}: the acks of its output rows below position "
+                                    f"{self.service.first_frame} are not read from their logs yet; nothing is "
+                                    f"staged as its replay meanwhile")
+                return
             session = run.chain.client.view('sessionOf', predecessor, block=head.number)
             if str(session.taskWallet).lower() == '0x' + '00' * 20:
                 run._say('replays', f"Order {order}: order {predecessor}, which it succeeds, holds no session at "
@@ -1143,7 +1261,14 @@ class Replays:
                                 f"{head.number}; they are read again at the next tick")
             return
         run.said.pop('replays', None)
+        files = self.service.files
         self.set = replay_set(self.inputs.rows, self.outputs.rows, predecessor)
+        unanswered = {position for position, _ in self.set}
+        for position in sorted(set(self.named) - unanswered):
+            if position not in files.replay_done:
+                run.logger.info(f"Order {order}: order {predecessor} answers its input {position}: its file is "
+                                f"asked for no more")
+            files.end_replay(position)
         for position, row in self.set:
             if position in self.named or position in self.said:
                 continue
@@ -1157,6 +1282,22 @@ class Replays:
             self.named[position] = name
             run.logger.info(f"Order {order}: the input {position} of order {predecessor} is read without an answer: "
                             f"its file is staged as {name}")
+            files.replay(predecessor, position, name, *input_pointer(row), now)
+
+    def _landed(self, head):
+        """Whether the acks of the order's own output rows below the first
+        frame read are read: its OutputRow logs, all of the count sessionOf
+        gave at the tick (Service.session) and folded to its output head,
+        each ack answering what it answers (Service._answer). A read that
+        gives no answer raises ReadEnd."""
+        service = self.service
+        self.landed.read(service.session, head)
+        if self.landed.held < service.first_frame:
+            return False
+        for row in self.landed.rows:
+            service._answer(ack_of(row))
+        self.landed = None
+        return True
 
     def _one_template(self, head):
         """Whether the request of the order and that of its predecessor name
@@ -1221,6 +1362,10 @@ class Service:
         self.files = Files(run, node, run.state['inputs'])
         self.wants = Wants(run, node)
         self.replays = None
+        # The first frame position read, sessionOf's count of outputs at the
+        # first read: a run taken up reads the acks of the rows below it from
+        # their logs (Replays).
+        self.first_frame = None
         self.session = None
         self.head = None
         self.frame_next = None
@@ -1262,16 +1407,16 @@ class Service:
             run.logger.info(f"Order {run.order_id}: its input row {position} is read"
                             f"{f', naming the file {name}' if name else ', naming no file'}")
             self.files.add(position, row, now)
+        if self.frame_next is None and self.session is not None:
+            self.frame_next = self.first_frame = int(self.session.outputs)
         windows = run.windows
         if self.replays is None and windows is not None and windows.predecessor is not None:
             self.replays = Replays(self, windows.predecessor)
-        if self.replays is not None and head is not None:
+        if self.replays is not None and head is not None and self.session is not None:
             self.replays.tick(head, now)
         if self.session is not None and int(self.session.status) == CLOSED_STATUS:
             self.files.close()
         if self.session is not None:
-            if self.frame_next is None:
-                self.frame_next = int(self.session.outputs)
             self._read_frames()
         self.files.tick(now)
         self.wants.tick(self.files.asked())
@@ -1326,8 +1471,9 @@ class Service:
     def _read_frames(self):
         """The frames from the next position on, at most ROWS_A_TICK and
         while fewer than ROWS_A_TICK rows wait to land: each read whole
-        within FRAME_BOUND bytes, its ack answering the order's input, its
-        row waiting to land; the first not there, above its bound or outside
+        within FRAME_BOUND bytes, its ack answering the order's input or a
+        replay (_answer), its row waiting to land; the first not there,
+        above its bound or outside
         its frame (said once) ends the tick's read, and is read again at the
         next."""
         run = self.run
@@ -1347,11 +1493,22 @@ class Service:
                                   f"at the next tick")
                 return
             run.said.pop('frame', None)
-            ack = ack_of(frame.row)
-            if ack is not None and ack[0] == OWN:
-                self.files.ack(ack[1])
+            self._answer(ack_of(frame.row))
             self.pending[self.frame_next] = _Row(self.frame_next, frame)
             self.frame_next += 1
+
+    def _answer(self, ack):
+        """What an output row of the order answers (ack_of's `ack`): an own
+        input's file asked for no more where its rows are answered, and the
+        replays' files behind the order's own from then on; a replay's file
+        asked for no more."""
+        if ack is None:
+            return
+        if ack[0] == OWN:
+            self.files.ack(ack[1])
+            self.files.end_precedence()
+        else:
+            self.files.end_replay(ack[1])
 
     def _rows(self, now):
         """The rows sessionOf holds leave the rows that wait, each into the
