@@ -49,10 +49,13 @@ def exchange(url, text, opener=OPENER, most=ANSWER_MAX_BYTES, seconds=EXCHANGE_S
     """(status, answer) of POST `text` (UTF-8, application/json) to `url`
     with `opener`: the HTTP status and the JSON the body holds, read in
     pieces within `seconds` from the request's start and `most` bytes
-    (json_bound.read_bounded) and parsed by json_bound.loads, a refusal's
-    status and body as an answer's. NoAnswer for a redirect, which is not
-    followed, for an answer not read within its time or its bytes, for a
-    body that is no JSON and for every failure of the connection."""
+    (json_bound.read_bounded) and parsed by json_bound.loads, an integer
+    literal of more than json_bound.WHOLE_DIGITS_MAX digits and a number
+    with a fraction or an exponent read as null and not converted
+    (json_bound.whole_number, json_bound.no_number), a refusal's status and
+    body as an answer's. NoAnswer for a redirect, which is not followed, for
+    an answer not read within its time or its bytes, for a body that is no
+    JSON and for every failure of the connection."""
     request = urllib.request.Request(url, data=text.encode('utf-8'), method='POST',
                                      headers={'Content-Type': 'application/json'})
     begun = time.monotonic()
@@ -67,7 +70,7 @@ def exchange(url, text, opener=OPENER, most=ANSWER_MAX_BYTES, seconds=EXCHANGE_S
         with answer:
             status = answer.getcode()
             body = json_bound.read_bounded(answer, url, most, seconds, begun)
-        return status, json_bound.loads(body)
+        return status, json_bound.loads(body, parse_int=json_bound.whole_number, parse_float=json_bound.no_number)
     except NoAnswer:
         raise
     except Exception as e:

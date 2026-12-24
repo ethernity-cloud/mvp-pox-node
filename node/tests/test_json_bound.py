@@ -381,6 +381,14 @@ def test_a_cas_answer_of_its_bound_is_read_and_one_byte_more_is_refused(monkeypa
                       ("http://past.example:9081/validator/identity", SECONDS)]
 
 
+def test_a_cas_answer_reads_a_number_of_more_than_twenty_digits_or_with_a_fraction_as_null(monkeypatch):
+    body = json.dumps(IDENTITY)[:-1].encode() + b',"t":' + b"9" * 50_000 + b',"u":1e999999,"v":12}'
+    serving(monkeypatch, {"at.example": Served(body)})
+    begun = time.monotonic()
+    assert cas_resolver._fetch_identity("at.example", SECONDS, 9081) == dict(IDENTITY, t=None, u=None, v=12)
+    assert time.monotonic() - begun < 1
+
+
 def test_a_cas_answer_whose_pieces_never_end_is_ended_at_its_bound_in_time(monkeypatch, small_identity):
     serving(monkeypatch, {"slow.example": Served(**ENDLESS)})
     begun = time.monotonic()

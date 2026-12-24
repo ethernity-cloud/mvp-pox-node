@@ -115,6 +115,16 @@ def test_an_answer_of_4096_bytes_is_read():
     assert record_request.exchange(URL, TEXT, Opener(Body(200, [padded]))) == (200, ANSWER)
 
 
+def test_a_number_of_more_than_twenty_digits_or_with_a_fraction_is_null_and_not_converted():
+    body = (b'{"refused":"expiry","latest":' + b"9" * 3900 + b',"reason":1.5,"version":1e999999,"setEpoch":'
+            + b"9" * 20 + b',"expiry":-' + b"9" * 20 + b"}")
+    begun = time.monotonic()
+    assert record_request.exchange(URL, TEXT, Opener(Body(403, [body]))) == (403, {
+        "refused": "expiry", "latest": None, "reason": None, "version": None, "setEpoch": 10 ** 20 - 1,
+        "expiry": -(10 ** 20 - 1)})
+    assert time.monotonic() - begun < 1
+
+
 def test_a_body_that_is_no_json_and_a_connection_that_fails_are_no_answer():
     with pytest.raises(record_request.NoAnswer, match="JSONDecodeError"):
         record_request.exchange(URL, TEXT, Opener(Body(200, [b"<html>"])))

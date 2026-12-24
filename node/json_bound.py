@@ -24,6 +24,13 @@ its time grows with the text's length.
 
 A text that nests deeper is refused before it is parsed.
 
+The parse converts a number literal with json.loads's own conversions
+(int() and float()) unless its caller gives hooks of its own: a member's
+answer to the record request and a CAS's identity are read with
+`whole_number` and `no_number`, so that no literal of more than
+WHOLE_DIGITS_MAX digits and none with a fraction or an exponent is
+converted.
+
 Each text but the pin cache's file reaches `loads` bounded in bytes by its
 caller: an image tree's manifest at most scone_image.MANIFEST_MAX_BYTES (1
 MiB); a capability's time statements as read from their bucket up to
@@ -58,11 +65,30 @@ class NestedTooDeep(ValueError):
     gives it the refusal it gives such a text."""
 
 
-def loads(raw):
+# The most digits of an integer literal whole_number converts: 20, those of
+# 2^64 - 1.
+WHOLE_DIGITS_MAX = 20
+
+
+def whole_number(literal):
+    """The integer literal `literal` (its text, as json.loads hands it to
+    parse_int) as an int where it holds at most WHOLE_DIGITS_MAX digits;
+    None, the parse's null, for a longer one, which is not converted."""
+    return int(literal) if len(literal) - literal.startswith('-') <= WHOLE_DIGITS_MAX else None
+
+
+def no_number(literal):
+    """None, the parse's null, for a number literal with a fraction or an
+    exponent (json.loads's parse_float), which is not converted."""
+    return None
+
+
+def loads(raw, **hooks):
     """json.loads of `raw` (a str, or bytes decoded as json.loads decodes
-    them) where its arrays and objects nest at most JSON_MAX_DEPTH deep
-    outside its strings; NestedTooDeep, raised before the parser runs,
-    where they nest deeper. Raises what json.loads raises otherwise."""
+    them) with json.loads's parse hooks `hooks` (parse_int, parse_float),
+    where its arrays and objects nest at most JSON_MAX_DEPTH deep outside
+    its strings; NestedTooDeep, raised before the parser runs, where they
+    nest deeper. Raises what json.loads raises otherwise."""
     text = raw.decode(json.detect_encoding(raw), 'surrogatepass') if isinstance(raw, (bytes, bytearray)) else raw
     depth, in_string, covered = 0, False, -1
     for found in _MARKS.finditer(text):
@@ -83,7 +109,7 @@ def loads(raw):
                 raise NestedTooDeep(f"the JSON text nests deeper than {JSON_MAX_DEPTH} levels")
         elif mark == ']' or mark == '}':
             depth -= 1
-    return json.loads(text)
+    return json.loads(text, **hooks)
 
 
 def load(stream):
@@ -114,15 +140,15 @@ def read_bounded(answer, url, most, seconds, begun):
     return bytes(body)
 
 
-def load_answer(url, most, seconds):
-    """loads of the answer of `url`, asked with urllib.request.urlopen and
-    the time-out `seconds`, read by read_bounded within `most` bytes and
-    `seconds` from the request's start and handed to loads as the bytes
-    that came. Each socket operation has the time-out the request was
-    opened with, so the call ends at most `seconds` and one operation's
-    time-out after it began. Raises what urlopen, the read and loads
-    raise."""
+def load_answer(url, most, seconds, **hooks):
+    """loads of the answer of `url` with the parse hooks `hooks`, asked with
+    urllib.request.urlopen and the time-out `seconds`, read by read_bounded
+    within `most` bytes and `seconds` from the request's start and handed to
+    loads as the bytes that came. Each socket operation has the time-out the
+    request was opened with, so the call ends at most `seconds` and one
+    operation's time-out after it began. Raises what urlopen, the read and
+    loads raise."""
     begun = time.monotonic()
     with urllib.request.urlopen(url, timeout=seconds) as answer:
         body = read_bounded(answer, url, most, seconds, begun)
-    return loads(body)
+    return loads(body, **hooks)

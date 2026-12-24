@@ -280,6 +280,26 @@ def _no_constant(name):
     raise ValueError(f"{name} is no JSON number")
 
 
+def _number(literal):
+    """The JSON number `literal` (its text) as a decimal.Decimal of its value
+    as written, nothing converted; None for a literal whose exponent passes
+    what a Decimal holds (decimal.InvalidOperation), which no member's form
+    admits."""
+    try:
+        return decimal.Decimal(literal)
+    except decimal.InvalidOperation:
+        return None
+
+
+def _version(value):
+    """Whether `value`, a number as records_of reads one (a decimal.Decimal),
+    is a whole number of 0 to VERSION_MAX: held finite, then compared with 0
+    and VERSION_MAX as a Decimal, then held integral (to_integral_value),
+    each test made on the Decimal, so that no test expands its literal."""
+    return (isinstance(value, decimal.Decimal) and value.is_finite() and 0 <= value <= VERSION_MAX
+            and value == value.to_integral_value())
+
+
 def _matches(pattern, value):
     return isinstance(value, str) and pattern.fullmatch(value) is not None
 
@@ -289,12 +309,13 @@ def record_why(item):
     the record `item` (a _Members) fails, as session-commits.json's form
     cases name it: 'not the eight members in their order', 'enclave',
     'keyHash', 'cid' (a canonical CID of a pointer kind, cid_pointer),
-    'expectedVersion' (a whole JSON number of 0 to VERSION_MAX, whatever its
-    literal), 'previous' (the empty text where expectedVersion is 0, else a
-    canonical CID of a pointer kind), 'signature form' (0x, 130 lower-case
-    hex digits, v 1b or 1c), 'signature s' (s at most half the order of
-    secp256k1), 'callerUsed', 'owned'; None for a record of the form. Its
-    signature is not recovered."""
+    'expectedVersion' (a JSON number whose value is a whole number of 0 to
+    VERSION_MAX, whatever its literal, tested by _version), 'previous' (the
+    empty text where expectedVersion is 0, else a canonical CID of a pointer
+    kind), 'signature form' (0x, 130 lower-case hex digits, v 1b or 1c),
+    'signature s' (s at most half the order of secp256k1), 'callerUsed',
+    'owned'; None for a record of the form. Its signature is not
+    recovered."""
     if not isinstance(item, _Members) or [name for name, _ in item] != list(RECORD_FIELDS):
         return 'not the eight members in their order'
     record = dict(item)
@@ -305,11 +326,10 @@ def record_why(item):
     if cid_pointer(record['cid']) is None:
         return 'cid'
     version = record['expectedVersion']
-    if (isinstance(version, bool) or not isinstance(version, (int, decimal.Decimal)) or version != int(version)
-            or not 0 <= version <= VERSION_MAX):
+    if not _version(version):
         return 'expectedVersion'
     previous = record['previous']
-    if (previous != '') if int(version) == 0 else (cid_pointer(previous) is None):
+    if (previous != '') if version == 0 else (cid_pointer(previous) is None):
         return 'previous'
     signature = record['signature']
     if not _matches(SIGNATURE_TEXT, signature) or signature[-2:] not in ('1b', '1c'):
@@ -326,12 +346,14 @@ def record_why(item):
 def records_of(data):
     """(records, None) of the .commits object `data` (bytes): the records
     of its JSON array, each a dict of RECORD_FIELDS, its expectedVersion a
-    whole number; (None, why) for an object outside its form: not UTF-8
-    JSON, no array, no record or more than RECORDS_MAX, a record outside
-    the record form (record_why)."""
+    whole number, converted once record_why has held it to its form;
+    (None, why) for an object outside its form: not UTF-8 JSON, no array,
+    no record or more than RECORDS_MAX, a record outside the record form
+    (record_why). Every number of the object is read by _number, a literal
+    with a fraction or an exponent and one of digits alike."""
     try:
-        value = json.loads(bytes(data).decode('utf-8'), object_pairs_hook=_Members, parse_float=decimal.Decimal,
-                           parse_constant=_no_constant)
+        value = json.loads(bytes(data).decode('utf-8'), object_pairs_hook=_Members, parse_float=_number,
+                           parse_int=_number, parse_constant=_no_constant)
     except (UnicodeDecodeError, ValueError):
         return None, "it is no JSON"
     if type(value) is not list:

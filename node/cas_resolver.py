@@ -170,10 +170,14 @@ CAS_IDENTITY_MAX_BYTES = 65536
 def _fetch_identity(host, timeout, rest_port=CAS_REST_PORT):
     """The identity document the CAS at `host` serves on its REST port, read
     within `timeout` seconds and CAS_IDENTITY_MAX_BYTES
-    (json_bound.load_answer): ValueError for an answer longer than that or
-    no JSON the reader takes, TimeoutError for one not read by then."""
+    (json_bound.load_answer), an integer literal of more than
+    json_bound.WHOLE_DIGITS_MAX digits and a number with a fraction or an
+    exponent read as null and not converted: ValueError for an answer longer
+    than that or no JSON the reader takes, TimeoutError for one not read by
+    then."""
     url = f'http://{host}:{rest_port}/validator/identity'
-    return json_bound.load_answer(url, CAS_IDENTITY_MAX_BYTES, timeout)
+    return json_bound.load_answer(url, CAS_IDENTITY_MAX_BYTES, timeout, parse_int=json_bound.whole_number,
+                                  parse_float=json_bound.no_number)
 
 
 def _chain(call, attempts=3, delay=2):
