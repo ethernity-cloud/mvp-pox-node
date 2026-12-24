@@ -502,6 +502,44 @@ def test_a_signature_record_json_holds_over_another_expiry_is_dropped_and_its_se
     assert stand.pox.sent("setRecord") == []
 
 
+@pytest.mark.parametrize("answer", [
+    refusal(403, "record", reason=[]), refusal(403, "record", reason={}), refusal(403, "record", reason=True),
+    refusal(403, "record", reason=1.5), refusal(403, "record", reason="13"), refusal(403, 7), refusal(403, ["form"]),
+    refusal(403, "expiry", latest=str(VECTORS["latest"] - 100)), lambda body: (403, ["refused", "expiry"]),
+    lambda body: (200, ["validator"]),
+], ids=["reason []", "reason {}", "reason true", "reason 1.5", "reason a text", "refused a number",
+        "refused a list", "latest a text", "an array", "an array answered 200"])
+def test_an_answer_of_other_types_from_the_seat_sorted_first_leaves_the_signatures_after_it_taken(tmp_path, answer):
+    stand = Stand(tmp_path)
+    stored_main(stand)
+    first, *after = sorted(MEMBERS)
+    stand.members.answers[first] = answer
+    stand.tick()
+    held = stand.file.load()
+    assert set(held["signatures"][3]) == set(after)
+    assert (held["word"], held["expiry"]) == (int(MAIN["word"], 16), MAIN["expiry"])
+    assert stand.step.refused == {} and stand.step.signed_elsewhere == set() and stand.measured == []
+
+
+def test_a_seat_whose_answer_raises_is_said_and_the_round_goes_on(tmp_path, monkeypatch, caplog):
+    caplog.set_level(logging.WARNING, logger=LOG.name)
+    stand = Stand(tmp_path)
+    stored_main(stand)
+    first, *after = sorted(MEMBERS)
+    taken = node_record.answer_signature
+
+    def answer_signature(answer, body, seat, digest):
+        if seat == first:
+            raise ValueError("a check of the answer raised")
+        return taken(answer, body, seat, digest)
+    monkeypatch.setattr(node_record, "answer_signature", answer_signature)
+    stand.tick()
+    assert set(stand.file.load()["signatures"][3]) == set(after)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and r.name == LOG.name]
+    assert warnings == [f"Record version 1: the answer of {first} was not taken (ValueError: a check of the answer "
+                        f"raised); the round's other answers are"]
+
+
 def test_a_signed_version_changes_never_and_a_refusal_of_it_keeps_the_member_from_it(tmp_path):
     stand = Stand(tmp_path)
     stand.members.answers[MEMBERS[1]] = silent

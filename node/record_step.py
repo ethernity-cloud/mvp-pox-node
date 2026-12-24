@@ -82,6 +82,31 @@ SAID_ONCE = ('form', 'signature', 'pox')
 # trustedzones it runs, its Kubo peer id, its geography, its readings, the
 # (image, record) of its trustedzone record and its bench record.
 Held = namedtuple('Held', 'names peer_id geography readings advertised bench')
+# The kinds of the members of a member's refusal (record-request.json
+# refusal and tests: `refused`, `error`, `record` and `word` texts;
+# `reason`, `latest`, `version` and `expiry` whole numbers), which _member
+# reads.
+TEXT, WHOLE = 'text', 'whole'
+
+
+def _member(answer, key, kind):
+    """The member `key` of a member's answer `answer` where it is of `kind`:
+    TEXT a str, WHOLE an int that is no bool; None for an answer that is no
+    JSON object, a member it does not hold and one of another type."""
+    value = answer.get(key) if isinstance(answer, dict) else None
+    if kind == TEXT:
+        return value if isinstance(value, str) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+class _Taken:
+    """What the answers of a round leave while RecordStep._take takes them:
+    its lines, whether a signature was written, the fields refusals lower,
+    the reason a refusal asks a new measurement for, and the latest expiry
+    _lower takes."""
+
+    def __init__(self):
+        self.lines, self.changed, self.lowered, self.again, self.latest = [], False, set(), None, None
 
 
 class RecordFile:
@@ -391,71 +416,90 @@ class RecordStep:
     def _take(self, ended):
         """The outcomes of the round `ended`: each signature that counts
         written to record.json under its epoch, each refusal taken by its
-        road. Nothing of the request is changed while the round's answers
-        are taken: the lowest `latest` of an `expiry` refusal that is later
-        than the round's head_time and earlier than the request's expiry is
-        kept, and _lower takes it with the fields refusals lower, once the
-        round's answers are taken, where neither this round nor an earlier
-        one holds a signature of the version."""
+        road (_answer), the seats in the order of their addresses. Nothing of
+        the request is changed while the round's answers are taken: the
+        lowest `latest` of an `expiry` refusal that is later than the round's
+        head_time and earlier than the request's expiry is kept, and _lower
+        takes it with the fields refusals lower, once the round's answers are
+        taken, where neither this round nor an earlier one holds a signature
+        of the version. An answer whose taking raises is said for its seat,
+        and the round's other answers are taken."""
         pending = self.file.load()
         if pending is None or pending['version'] != ended.version:
             return
         version = ended.version
         signed_before = any(pending['signatures'].values())
-        lines, changed, lowered, again, latest = [], False, set(), None, None
+        taken = _Taken()
         for seat in sorted(ended.outcomes):
             status, answer = ended.outcomes[seat]
-            if status is None:
-                lines.append(f"{seat} gave no answer ({answer})")
-                continue
-            if status == 200:
-                signature = node_record.answer_signature(answer, ended.body, seat, ended.digest)
-                if signature is None:
-                    lines.append(f"{seat} answered 200 with no signature that counts")
-                    continue
-                pending['signatures'].setdefault(ended.epoch, {})[seat] = signature
-                self.file.write(pending)
-                changed = True
-                lines.append(f"{seat} signed")
-                continue
-            refused = answer.get('refused') if isinstance(answer, dict) else None
-            lines.append(f"{seat} refused {refused} ({status})")
-            if refused in SAID_ONCE:
-                self.passed.setdefault(ended.digest, set()).add(seat)
-                self.logger.warning(f"Record version {version}: {seat} refused the request as `{refused}` "
-                                    f"({answer.get('error')}); it is not asked again for this request")
-            elif refused == 'signed':
-                if not self._is_ours(answer, pending):
-                    self.refused.setdefault(version, set()).add(seat)
-                    self.signed_elsewhere.add(version)
-            elif refused in ('record', 'expiry'):
-                if signed_before or changed:
-                    self.refused.setdefault(version, set()).add(seat)
-                elif refused == 'expiry':
-                    named = answer.get('latest')
-                    if (isinstance(named, int) and not isinstance(named, bool)
-                            and ended.head_time < named < pending['expiry'] and (latest is None or named < latest)):
-                        latest = named
-                elif answer.get('reason') in LOWERED:
-                    lowered.add(LOWERED[answer['reason']])
-                elif answer.get('reason') in MEASURED_AGAIN:
-                    again = answer['reason']
-        self.logger.info(f"Record version {version} at set epoch {ended.epoch}: " + "; ".join(lines))
-        if changed or signed_before:
+            try:
+                self._answer(seat, status, answer, pending, ended, signed_before, taken)
+            except Exception as e:
+                taken.lines.append(f"{seat}'s answer was not taken")
+                self.logger.warning(f"Record version {version}: the answer of {seat} was not taken "
+                                    f"({type(e).__name__}: {e}); the round's other answers are")
+        self.logger.info(f"Record version {version} at set epoch {ended.epoch}: " + "; ".join(taken.lines))
+        if taken.changed or signed_before:
             return
-        if again is not None:
-            self._measure_request_again(pending, again)
+        if taken.again is not None:
+            self._measure_request_again(pending, taken.again)
             return
-        if lowered or latest is not None:
-            self._lower(pending, lowered, latest)
+        if taken.lowered or taken.latest is not None:
+            self._lower(pending, taken.lowered, taken.latest)
+
+    def _answer(self, seat, status, answer, pending, ended, signed_before, taken):
+        """The outcome (`status`, `answer`) of `seat` in the round `ended`
+        taken into `taken` (_Taken): a signature that counts written to
+        record.json under the round's epoch; a refusal by its name, each of
+        its members read in the type the specification gives it (_member),
+        a member of another type read as one it does not hold."""
+        version = ended.version
+        if status is None:
+            taken.lines.append(f"{seat} gave no answer ({answer})")
+            return
+        if status == 200:
+            signature = node_record.answer_signature(answer, ended.body, seat, ended.digest)
+            if signature is None:
+                taken.lines.append(f"{seat} answered 200 with no signature that counts")
+                return
+            pending['signatures'].setdefault(ended.epoch, {})[seat] = signature
+            self.file.write(pending)
+            taken.changed = True
+            taken.lines.append(f"{seat} signed")
+            return
+        refused = _member(answer, 'refused', TEXT)
+        taken.lines.append(f"{seat} refused {refused} ({status})")
+        if refused in SAID_ONCE:
+            self.passed.setdefault(ended.digest, set()).add(seat)
+            self.logger.warning(f"Record version {version}: {seat} refused the request as `{refused}` "
+                                f"({_member(answer, 'error', TEXT)}); it is not asked again for this request")
+        elif refused == 'signed':
+            if not self._is_ours(answer, pending):
+                self.refused.setdefault(version, set()).add(seat)
+                self.signed_elsewhere.add(version)
+        elif refused in ('record', 'expiry'):
+            if signed_before or taken.changed:
+                self.refused.setdefault(version, set()).add(seat)
+            elif refused == 'expiry':
+                named = _member(answer, 'latest', WHOLE)
+                if (named is not None and ended.head_time < named < pending['expiry']
+                        and (taken.latest is None or named < taken.latest)):
+                    taken.latest = named
+            else:
+                reason = _member(answer, 'reason', WHOLE)
+                if reason in LOWERED:
+                    taken.lowered.add(LOWERED[reason])
+                elif reason in MEASURED_AGAIN:
+                    taken.again = reason
 
     @staticmethod
     def _is_ours(answer, pending):
         """Whether a `signed` refusal names the request itself as the one
-        signed."""
-        return (answer.get('version') == pending['version']
-                and answer.get('record') == '0x' + keccak(pending['record']).hex()
-                and answer.get('word') == '0x%032x' % pending['word'] and answer.get('expiry') == pending['expiry'])
+        signed, each member in its type (_member)."""
+        return (_member(answer, 'version', WHOLE) == pending['version']
+                and _member(answer, 'record', TEXT) == '0x' + keccak(pending['record']).hex()
+                and _member(answer, 'word', TEXT) == '0x%032x' % pending['word']
+                and _member(answer, 'expiry', WHOLE) == pending['expiry'])
 
     def _lower(self, pending, fields, latest=None):
         """The request with each field of `fields` one step lower (gflops,
