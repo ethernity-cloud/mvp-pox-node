@@ -13,7 +13,9 @@ next tick. The store's objects every tick; the start object
 (gas_ledger.gas_wait_active); the order's status, orderTerminatedAt and
 sessionOf every READ_SECONDS; the heartbeat every BEAT_SECONDS; the
 validators' IPFS nodes every PEERS_SECONDS; the service of the order's
-rows (order_rows.Service) every tick but where the node closes the order.
+rows (order_rows.Service) every tick but where the node closes the order;
+the windows of a reserved order (order_windows.Windows) at each tick until
+they are known, its own window with the order's reads.
 The wait for transaction.call
 is one: it ends WAIT_BEFORE_DEADLINE_SECONDS before the order's result
 deadline (result_deadline), counted by the newest header's time at each read
@@ -84,6 +86,7 @@ import time
 from collections import namedtuple
 
 import order_rows
+import order_windows
 import sends
 from constants import RPC_REPLICA_LAG_BLOCKS
 from gas_ledger import capped_fee_fields, gas_wait_active
@@ -493,6 +496,11 @@ class OrderChain:
         block `at` the newest (pox_client.PoxClient.input_rows)."""
         return self.client.input_rows(self.order_id, block, at)
 
+    def broker_view(self, name, block, at):
+        """The broker's view `name` of the order at `block`, of the contract
+        at `at` under the broker's ABI (the order's data owner)."""
+        return self.client.view(name, self.order_id, block=block, at=at)
+
     def base_fee(self):
         """The newest block's base fee, None on a chain without one."""
         try:
@@ -576,7 +584,10 @@ class Run:
     write of the run's file (run_text; None: no file is written); `rows`
     the agent's side of the service of the order's rows
     (order_rows.Service, ticked at each tick of the run; None: no row is
-    served).
+    served); `windows` whether the run reads the order's windows
+    (order_windows.Windows, its `windows`; None where it reads none). The
+    newest header the run or its rows' service read is `newest`
+    (saw).
     `state` is the run's data (run_state, the state of the run's file where a
     process started again takes it up): the order, the PoX, its bucket, what
     the agent staged, the start object read (and the block its start was
@@ -597,7 +608,7 @@ class Run:
 
     def __init__(self, order_id, bucket, deadline, order_end, chain, store, containers, sender, params, logger,
                  heartbeat=None, peers=None, clock=time.monotonic, state=None, result_path=None,
-                 file_max_bytes=None, pin=None, keep=None, rows=None):
+                 file_max_bytes=None, pin=None, keep=None, rows=None, windows=False):
         self.chain = chain
         self.store = store
         self.result_path = result_path
@@ -637,6 +648,8 @@ class Run:
         self.beat_at = clock()
         self.said = {}
         self.missing = None
+        self.newest = None
+        self.windows = order_windows.Windows(self) if windows else None
         self.rows = None if rows is None else order_rows.Service(self, rows)
 
     @property
@@ -688,6 +701,8 @@ class Run:
         self._note_receipts()
         if self.end is None:
             self._read_chain(now)
+        if self.end is None and self.windows is not None and not closing:
+            self.windows.tick()
         if self.end is None and self.rows is not None and not closing:
             self.rows.tick(now)
         if self.end is None and not closing and self.state['call'] is None:
@@ -732,9 +747,10 @@ class Run:
 
     def _read_chain(self, now):
         """The order's status, orderTerminatedAt and sessionOf at the newest
-        header, every READ_SECONDS, and the pricing's params once; the end of
-        the wait for transaction.call set anew from them where the order's
-        end is known. CLOSED or CANCELED ends the run."""
+        header, every READ_SECONDS, and the pricing's params once, with them
+        the own window of a reserved order (order_windows.Windows.read_own);
+        the end of the wait for transaction.call set anew from them where
+        the order's end is known. CLOSED or CANCELED ends the run."""
         if self.read_at is not None and now - self.read_at < READ_SECONDS:
             return
         try:
@@ -751,6 +767,9 @@ class Run:
         self.head_at = (now, int(head.timestamp))
         self.said.pop('chain', None)
         self.status = status
+        self.saw(head)
+        if self.windows is not None:
+            self.windows.read_own(head)
         if self.order_end is not None:
             deadline = result_deadline(self.order_end, self.terminated_at, self.pricing.epochSeconds)
             self.wait_end = now + deadline - WAIT_BEFORE_DEADLINE_SECONDS - int(head.timestamp)
@@ -900,6 +919,16 @@ class Run:
             self._say('gas wait', f"Order {self.order_id}: its sends wait: the base fee and the priority fee pass "
                                   f"its gas price cap of {cap} wei")
         return held
+
+    def saw(self, head):
+        """The header `head` a read of the run or of its rows' service was
+        made at: the newest kept (`newest`), and the own window of a
+        reserved order kept once a head reached its fromBlock
+        (order_windows.Windows.saw)."""
+        if self.newest is None or int(head.number) >= int(self.newest.number):
+            self.newest = head
+        if self.windows is not None:
+            self.windows.saw(head.number)
 
     def _chain_time(self, now):
         """The chain's time at the run's clock `now`, carried on from the

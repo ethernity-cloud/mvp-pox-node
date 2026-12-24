@@ -120,7 +120,8 @@ class Chain:
     the strings at the newest block, 1000; the order approved APPROVED_AGO
     seconds before the newest block's time and placed `placed_ago` seconds
     before it, its start time-out
-    START_TIMEOUT, no start recorded, no gas price cap, a plain task; its
+    START_TIMEOUT, no start recorded, no gas price cap, a plain task that is
+    no reserved order; its
     calls bound under the PoX's ABI (functions) and its newest block with no
     base fee (w3)."""
 
@@ -148,7 +149,8 @@ class Chain:
         return {"_getOrder": SimpleNamespace(status=self.status, doRequest=DO_REQUEST), "orderTerminatedAt": 0,
                 "sessionOf": self.session, "settlementOutcome": 0, "orderTerms": SimpleNamespace(gasPriceCapWei=0),
                 "getDORequestImages": SimpleNamespace(session=False),
-                "orderResultAt": SimpleNamespace(at=0, blockNumber=0)}[name]
+                "orderResultAt": SimpleNamespace(at=0, blockNumber=0),
+                "orderReport": SimpleNamespace(reserved=False, recorded=True, commits=0, newKeys=0)}[name]
 
     def gas_table(self, block):
         return SimpleNamespace(gStart=150_000, gStartSession=180_000, gResult=400_000, gResultSession=450_000)

@@ -1054,8 +1054,9 @@ class Service:
         self.kept = run.state['rows']
 
     def tick(self, now):
-        """sessionOf at the newest header and the order's new input rows
-        (InputRows.read), whose files join the queue; the queue closed once
+        """sessionOf at the newest header (order_run.Run.saw) and the
+        order's new input rows (InputRows.read), whose files join the queue;
+        the queue closed once
         sessionOf answers the session closed; the output rows' frames from
         the next position on, whose acks answer the order's inputs; the
         queue's tick; the states asked for (Wants.tick, blocked while a
@@ -1067,6 +1068,7 @@ class Service:
         taken = []
         try:
             head = run.chain.head()
+            run.saw(head)
             self.session = run.chain.view('sessionOf', head.number)
             self.head = head
             taken = self.inputs.read(self.session, head)

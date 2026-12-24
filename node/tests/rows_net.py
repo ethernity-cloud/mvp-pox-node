@@ -31,6 +31,9 @@ ORDER = 7
 ACCOUNT = Account.from_key(keccak(b"the rows' node"))
 TASK_WALLET = "0x569b7ab463dfef336b1c2e51beccd2a1f0e1f837"
 REQUESTER = "0x" + "0e" * 20
+# The data owner of a reserved order: the broker that posted its request.
+OWNER = "0x" + "b0" * 20
+NO_WINDOW = {"found": True, "predecessor": 0, "successorPlaced": False, "successor": 0, "fromBlock": 0, "toBlock": 0}
 POX = "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
 PRICING = "0x" + "c4" * 20
 NAMED = {"matching": "0x" + "c2" * 20, "broker": "0x" + "00" * 20}
@@ -222,9 +225,12 @@ class Net:
     """ORDER on the chain stand-in at block `head`, its session Session, the
     node's queue, and the run of the order with the agent's side of its
     rows' service a Node over the run's bucket and the order's folder
-    `folder`; `session` whether the order's request is a session's."""
+    `folder`; `session` whether the order's request is a session's,
+    `windows` whether the run reads the order's windows (no reserved order
+    unless reserve makes it one)."""
 
-    def __init__(self, folder, head=1000, session=True, state=None):
+    def __init__(self, folder, head=1000, session=True, state=None, windows=False):
+        self.windows = windows
         self.chain = Chain(chain_id=31337, head=head, block_seconds=5, start_time=TIME0 - 5000)
         self.pox = self.chain.deploy(POX, "pox")
         self.pricing = self.chain.deploy(PRICING, "pricing")
@@ -352,14 +358,42 @@ class Net:
         return order_run.Run(ORDER, "bucket", 0, self.order_end, chain, self.store, Containers(),
                              sends.Sender(self.queue, self.network), lambda t: None, LOG, clock=self.clock,
                              state=state if state is not None else order_run.run_state(ORDER, "bucket", POX),
-                             keep=self.keep, rows=self.node)
+                             keep=self.keep, rows=self.node, windows=self.windows)
+
+    def reserve(self, owner=OWNER, succeeded=None, own=None):
+        """ORDER a reserved order whose data owner is a broker at `owner`:
+        orderReport answers it reserved, _getOrder names `owner` its data
+        owner, and the broker there answers succeededHandoverOf and
+        handoverOf of the order by `succeeded` and `own`, each a callable of
+        the block giving the six values by name (NO_WINDOW where None)."""
+        self.succeeded = succeeded or (lambda block: dict(NO_WINDOW))
+        self.own = own or (lambda block: dict(NO_WINDOW))
+        if owner.lower() not in self.chain.contracts:
+            self.chain.deploy(owner, "broker")
+        self.chain.answer(POX, "orderReport", {"reserved": True, "recorded": True, "commits": 0, "newKeys": 0})
+        self.downer = owner
+        self.chain.answer(owner, "succeededHandoverOf", lambda args, block: self.succeeded(block))
+        self.chain.answer(owner, "handoverOf", lambda args, block: self.own(block))
+
+    def calls_to(self, address):
+        """The names of the eth_calls the RPC was asked of the contract at
+        `address`, in their order."""
+        contract = self.chain.contracts.get(address.lower())
+        found = []
+        for method, params in self.chain.requests:
+            if method == "eth_call" and str(params[0].get("to", "")).lower() == address.lower():
+                entry = contract.functions.get(bytes.fromhex(params[0]["data"][2:10])) if contract else None
+                found.append(entry["name"] if entry else None)
+        return found
 
     def answer(self):
         pox, chain = self.pox.address, self.chain
         posted = lambda block: self.result_block is not None and block >= self.result_block
-        chain.answer(pox, "_getOrder", lambda args, block: {"downer": REQUESTER, "dproc": ACCOUNT.address,
+        self.downer = REQUESTER
+        chain.answer(pox, "_getOrder", lambda args, block: {"downer": self.downer, "dproc": ACCOUNT.address,
                                                             "doRequest": 3, "dpRequest": 0,
                                                             "status": 2 if posted(block) else 1})
+        chain.answer(pox, "orderReport", {"reserved": False, "recorded": True, "commits": 0, "newKeys": 0})
         chain.answer(pox, "gasTableCount", 1)
         chain.answer(pox, "gasTableOf", gas_words())
         chain.answer(pox, "orderTerminatedAt", 0)

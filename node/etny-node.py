@@ -2824,7 +2824,8 @@ class EtnyPoXNode:
         store did not answer (SwiftStreamService.read_object). A trustedzone
         the CAS refused is started again for the registry's next member
         (__restart_trustedzone) where the compose `compose` names a CAS (None:
-        the image is not held, and it is not started again). Its heartbeat is
+        the image is not held, and it is not started again). The windows of
+        a reserved order are read (order_windows.Windows). Its heartbeat is
         what an order's run ticks (__in_order_tick). A run whose result is
         posted ends at INFO, and the members' window of its result's file is
         opened (__open_file_window); any other end of an order the chain
@@ -2844,7 +2845,7 @@ class EtnyPoXNode:
                             heartbeat=self.__in_order_tick, peers=self.__dial_validators, state=state,
                             result_path=os.path.join(self.order_folder, 'result.txt'),
                             file_max_bytes=self.__file_max_bytes(approved_at), pin=self.__result_pin(order_id),
-                            keep=keep, rows=self.__order_rows(order_id, bucket_name, approved_at))
+                            keep=keep, rows=self.__order_rows(order_id, bucket_name, approved_at), windows=True)
         end = run.tick()
         while end is None:
             time.sleep(order_run.TICK_SECONDS)
