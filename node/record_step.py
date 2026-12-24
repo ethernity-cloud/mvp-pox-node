@@ -24,7 +24,13 @@ again and the node's signature over the new digest. While no member has
 signed the version, `record` with reasons 1 to 6, 8 or 9 drops the request
 and its trustedzone record is measured again, `record` with 10 to 13 lowers
 the figure the reason names one step, and `expiry` takes the latest expiry
-the member names. `signed` for another record, and every refusal of a
+the member names where it is later than the time of the head the round's
+look read and earlier than the request's expiry; each once the round's
+answers are taken, nothing of the request changed while they are, and
+none where a signature of the version is held. Every signature record.json
+holds is recovered over the request as it stands before a certificate is
+built, and one that does not recover is dropped and its seat asked again.
+`signed` for another record, and every refusal of a
 signed version, keep that member from this version; `form`, `signature`
 and `pox` are said once and that member is not asked again for this
 request. A version that can no longer be used (its expiry passed, fewer
@@ -121,10 +127,12 @@ class RecordFile:
 
 class _Round:
     """The requests of one round: each member's URLs tried in turn by `ask`
-    in a thread of its own, its outcome (status, answer) or (None, why)."""
+    in a thread of its own, its outcome (status, answer) or (None, why);
+    `head_time` the time of the head the look that made it read."""
 
-    def __init__(self, asks, text, ask, version, epoch, digest, body):
+    def __init__(self, asks, text, ask, version, epoch, digest, body, head_time):
         self.version, self.epoch, self.digest, self.body = version, epoch, digest, body
+        self.head_time = head_time
         self.outcomes = {}
         self.threads = [threading.Thread(target=self._ask, args=(seat, urls, text, ask), daemon=True,
                                          name=f"record-{seat[:10]}") for seat, urls in asks]
@@ -304,8 +312,10 @@ class RecordStep:
         return pending
 
     def _pursue(self, pending, record, head, in_force, found, now):
-        """The pending request's road at this look: made anew, passed over,
-        set, or asked for."""
+        """The pending request's road at this look, once the signatures
+        record.json holds are held to it (_hold_signatures): made anew,
+        passed over, set, or asked for."""
+        self._hold_signatures(pending)
         version, seats = pending['version'], found.seats
         needed = node_record.threshold(len(seats))
         signed = any(pending['signatures'].values()) or version in self.signed_elsewhere
@@ -346,23 +356,53 @@ class RecordStep:
         body = node_record.request_body(self.pox.address, self.node, version, found.epoch, pending['record'],
                                         pending['word'], pending['expiry'],
                                         node_record.sign_digest(self.key, digest))
-        self.round = _Round(asks, node_record.body_text(body), self.ask, version, found.epoch, digest, body)
+        self.round = _Round(asks, node_record.body_text(body), self.ask, version, found.epoch, digest, body,
+                            head.timestamp)
         self.asked_at = now
         self._say(f"Record version {version} at set epoch {found.epoch}: {len(signatures)} of {needed} signatures; "
                   f"asks {len(asks)} members")
+
+    def _hold_signatures(self, pending):
+        """Each signature record.json holds recovered (node_record.recover)
+        over the typed digest of the request at the signature's set epoch,
+        as the request stands: one that does not recover to the seat it is
+        stored under is dropped from the file, all of them said in one line,
+        and its seat is not among those that signed."""
+        dropped = []
+        for epoch, signed in pending['signatures'].items():
+            digest = node_record.typed_digest(self.chain_id, self.approvals, self.pox.address, self.node,
+                                              pending['version'], epoch, pending['record'], pending['word'],
+                                              pending['expiry'])
+            for seat in [seat for seat, signature in signed.items() if node_record.recover(digest, signature) != seat]:
+                del signed[seat]
+                dropped.append(f"{seat} at set epoch {epoch}")
+        if not dropped:
+            return
+        pending['signatures'] = {epoch: signed for epoch, signed in pending['signatures'].items() if signed}
+        self.file.write(pending)
+        self.logger.warning(f"Record version {pending['version']}: "
+                            + (f"the signature of {dropped[0]} does not recover over the request record.json holds; "
+                               f"it is dropped and that seat is asked again" if len(dropped) == 1 else
+                               f"the signatures of {', '.join(dropped)} do not recover over the request record.json "
+                               f"holds; they are dropped and those seats are asked again"))
 
     # ------------------------------------------------------------- answers
 
     def _take(self, ended):
         """The outcomes of the round `ended`: each signature that counts
         written to record.json under its epoch, each refusal taken by its
-        road."""
+        road. Nothing of the request is changed while the round's answers
+        are taken: the lowest `latest` of an `expiry` refusal that is later
+        than the round's head_time and earlier than the request's expiry is
+        kept, and _lower takes it with the fields refusals lower, once the
+        round's answers are taken, where neither this round nor an earlier
+        one holds a signature of the version."""
         pending = self.file.load()
         if pending is None or pending['version'] != ended.version:
             return
         version = ended.version
         signed_before = any(pending['signatures'].values())
-        lines, changed, lowered, again = [], False, set(), None
+        lines, changed, lowered, again, latest = [], False, set(), None, None
         for seat in sorted(ended.outcomes):
             status, answer = ended.outcomes[seat]
             if status is None:
@@ -392,10 +432,10 @@ class RecordStep:
                 if signed_before or changed:
                     self.refused.setdefault(version, set()).add(seat)
                 elif refused == 'expiry':
-                    latest = answer.get('latest')
-                    if isinstance(latest, int) and not isinstance(latest, bool) and latest < pending['expiry']:
-                        pending['expiry'] = latest
-                        lowered.add('expiry')
+                    named = answer.get('latest')
+                    if (isinstance(named, int) and not isinstance(named, bool)
+                            and ended.head_time < named < pending['expiry'] and (latest is None or named < latest)):
+                        latest = named
                 elif answer.get('reason') in LOWERED:
                     lowered.add(LOWERED[answer['reason']])
                 elif answer.get('reason') in MEASURED_AGAIN:
@@ -406,8 +446,8 @@ class RecordStep:
         if again is not None:
             self._measure_request_again(pending, again)
             return
-        if lowered:
-            self._lower(pending, lowered)
+        if lowered or latest is not None:
+            self._lower(pending, lowered, latest)
 
     @staticmethod
     def _is_ours(answer, pending):
@@ -417,14 +457,14 @@ class RecordStep:
                 and answer.get('record') == '0x' + keccak(pending['record']).hex()
                 and answer.get('word') == '0x%032x' % pending['word'] and answer.get('expiry') == pending['expiry'])
 
-    def _lower(self, pending, fields):
+    def _lower(self, pending, fields, latest=None):
         """The request with each field of `fields` one step lower (gflops,
-        storage and EPC by one, enclave memory to the next listed size,
-        the expiry already taken), written to record.json; a field that would
-        reach 0 drops the request, and the proof that states it is measured
-        again."""
+        storage and EPC by one, enclave memory to the next listed size) and
+        its expiry `latest` where given, written to record.json; a field that
+        would reach 0 drops the request, and the proof that states it is
+        measured again."""
         values = node_record.fields_of(pending['word'])
-        for name in fields - {'expiry'}:
+        for name in fields:
             lower = node_record.listed_size(values[name] - 1) if name == 'enclaveGiB' else values[name] - 1
             if lower < 1:
                 self.file.drop()
@@ -435,8 +475,11 @@ class RecordStep:
                 return
             values[name] = lower
         pending['word'] = node_record.word_of(values)
+        if latest is not None:
+            pending['expiry'] = latest
         self.file.write(pending)
-        self.logger.info(f"Record version {pending['version']}: {', '.join(sorted(fields))} lowered; word "
+        named = sorted(fields | ({'expiry'} if latest is not None else set()))
+        self.logger.info(f"Record version {pending['version']}: {', '.join(named)} lowered; word "
                          f"{values}, expiry {pending['expiry']}")
 
     @staticmethod

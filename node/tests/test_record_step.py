@@ -446,6 +446,62 @@ def test_an_expiry_refused_takes_the_latest_the_member_names(tmp_path):
     assert stand.file.load()["expiry"] == latest
 
 
+def test_an_expiry_refused_by_the_seat_sorted_first_beside_the_rounds_signatures_changes_nothing_they_signed(
+        tmp_path):
+    stand = Stand(tmp_path)
+    stored_main(stand)
+    first, *after = sorted(MEMBERS)
+    stand.members.answers[first] = refusal(403, "expiry", latest=MAIN["expiry"] - 100)
+    stand.tick()
+    held = stand.file.load()
+    assert held["expiry"] == MAIN["expiry"] and set(held["signatures"][3]) == set(after)
+    assert stand.pox.sent("setRecord") == []
+    # The seat signs at the next round: the certificate is over the request
+    # record.json holds, the one the others signed.
+    del stand.members.answers[first]
+    stand.later()
+    (sent,) = stand.pox.sent("setRecord")
+    args = POX_SENDS.decode_function_input(sent["data"])[1]
+    assert args["expiry"] == MAIN["expiry"] == stand.file.load()["expiry"]
+    certificate = args["signatures"]
+    ordered = sorted(MEMBERS, key=lambda a: int(a, 16))
+    assert [node_record.recover(digest_of(MAIN), certificate[i * 65:(i + 1) * 65]) for i in range(3)] == ordered
+
+
+@pytest.mark.parametrize("latest", ["before the head", "at the head", "at the expiry", "after the expiry"])
+def test_a_latest_not_after_the_heads_time_or_not_before_the_expiry_lowers_nothing(tmp_path, latest):
+    stand = Stand(tmp_path)
+    head_time = stand.chain.time_of(stand.chain.head)
+    value = {"before the head": head_time - 1, "at the head": head_time, "at the expiry": VECTORS["latest"],
+             "after the expiry": VECTORS["latest"] + 1}[latest]
+    for seat in MEMBERS:
+        stand.members.answers[seat] = refusal(403, "expiry", latest=value)
+    stand.tick()
+    held = stand.file.load()
+    assert held["expiry"] == VECTORS["latest"] and held["signatures"] == {}
+    stand.members.asked.clear()
+    stand.later()
+    assert {body["expiry"] for body in stand.bodies()} == {VECTORS["latest"]}
+
+
+def test_a_signature_record_json_holds_over_another_expiry_is_dropped_and_its_seat_asked_again(tmp_path, caplog):
+    caplog.set_level(logging.WARNING, logger=LOG.name)
+    stand = Stand(tmp_path)
+    seat = MEMBERS[0]
+    other = node_record.sign_digest(MEMBER_KEYS[seat], digest_of(dict(MAIN, expiry=MAIN["expiry"] - 100)))
+    stored_main(stand, signatures={3: {seat: other}})
+    stand.members.answers[MEMBERS[1]] = silent
+    stand.tick()
+    assert seat in [s for s, _ in stand.members.asked]
+    held = stand.file.load()
+    assert set(held["signatures"][3]) == {seat, MEMBERS[2]}
+    assert node_record.recover(digest_of(MAIN), held["signatures"][3][seat]) == seat
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and r.name == LOG.name]
+    assert warnings == [f"Record version 1: the signature of {seat} at set epoch 3 does not recover over the request "
+                        f"record.json holds; it is dropped and that seat is asked again"]
+    assert stand.pox.sent("setRecord") == []
+
+
 def test_a_signed_version_changes_never_and_a_refusal_of_it_keeps_the_member_from_it(tmp_path):
     stand = Stand(tmp_path)
     stand.members.answers[MEMBERS[1]] = silent
