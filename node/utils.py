@@ -2393,6 +2393,25 @@ def revert_reason(error):
     return data if data not in ('', '0x') else None
 
 
+# The most characters of a text from outside the agent that a log line shows
+# of it (shown), a chosen bound.
+SHOWN_MAX_CHARACTERS = 160
+
+
+def shown(text, most=SHOWN_MAX_CHARACTERS):
+    """The text `text` from outside the agent (a member's answer, a string
+    a contract publishes, an object of an order's bucket, a customer's
+    request) as a log line shows it: the repr() of its first `most`
+    characters, in which a line break, a carriage return and every other
+    character str.isprintable() refuses is an escape, cut to `most` and two
+    characters, and ... after it where the text or its repr was longer: at
+    most `most` and five characters in all."""
+    form = repr(text[:most])
+    if len(text) <= most and len(form) <= most + 2:
+        return form
+    return form[:most + 2] + '...'
+
+
 def environment_failure(step, output):
     """The reason an order's enclave environment did not come up: `step` says
     what did not start, `output` is the failing docker command's output, of

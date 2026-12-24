@@ -60,7 +60,7 @@ from eth_utils import keccak, to_checksum_address
 import sends
 from constants import RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd
-from utils import BLOCK_SIZE, CID_TEXT_MAX_LENGTH, canonical_cid, cid_raw, unixfs_file_cid, write_beside
+from utils import BLOCK_SIZE, CID_TEXT_MAX_LENGTH, canonical_cid, cid_raw, shown, unixfs_file_cid, write_beside
 
 # The codecs of a pointer's kinds (session-rows.json pointerKinds: 2 a CIDv1
 # of codec raw, 3 a CIDv1 of codec dag-pb, each of a sha2-256 digest).
@@ -862,7 +862,7 @@ class Wants:
             try:
                 found, body = run.store(name, WANT_BOUND)
             except Exception as e:
-                run._say('wants', f"Order {run.order_id}: the state it asks for by {name[:80]} was not read ({e})")
+                run._say('wants', f"Order {run.order_id}: the state it asks for by {shown(name)} was not read ({e})")
                 return
             if not found:
                 return
@@ -955,9 +955,11 @@ class Wants:
             self._left(name, cid, outcome[1])
 
     def _left(self, name, cid, why):
+        """The want `name` left, said once: its body `cid`, as it was read,
+        shown as utils.shown shows a text from outside."""
         self.wants[want_key(name)] = WANT_LEFT
         self.answers[name] = f"left: {why}"
-        self.run.logger.warning(f"Order {self.run.order_id}: the state {cid[:80]} it asks for is left: {why}")
+        self.run.logger.warning(f"Order {self.run.order_id}: the state {shown(cid)} it asks for is left: {why}")
 
 
 class _Object:

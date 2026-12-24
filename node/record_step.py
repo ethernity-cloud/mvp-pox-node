@@ -55,7 +55,7 @@ import record_request
 import sends
 from constants import CU_REMEASURE_MARGIN_SECONDS
 from pox_client import ReadEnd
-from utils import revert_reason, write_beside
+from utils import revert_reason, shown, write_beside
 
 # How often a tick looks at the chain, and how long after a round of
 # requests the members are asked again, in seconds (record-request.json
@@ -447,7 +447,7 @@ class RecordStep:
             except Exception as e:
                 taken.lines.append(f"{seat}'s answer was not taken")
                 self.logger.warning(f"Record version {version}: the answer of {seat} was not taken "
-                                    f"({type(e).__name__}: {e}); the round's other answers are")
+                                    f"({type(e).__name__}: {shown(str(e))}); the round's other answers are")
         self.logger.info(f"Record version {version} at set epoch {ended.epoch}: " + "; ".join(taken.lines))
         if taken.changed or signed_before:
             return
@@ -462,10 +462,12 @@ class RecordStep:
         taken into `taken` (_Taken): a signature that counts written to
         record.json under the round's epoch; a refusal by its name, each of
         its members read in the type the specification gives it (_member),
-        a member of another type read as one it does not hold."""
+        a member of another type read as one it does not hold. The texts of
+        an answer, and the text of an exchange that gave none, are said as
+        utils.shown shows them."""
         version = ended.version
         if status is None:
-            taken.lines.append(f"{seat} gave no answer ({answer})")
+            taken.lines.append(f"{seat} gave no answer ({shown(answer)})")
             return
         if status == 200:
             signature = node_record.answer_signature(answer, ended.body, seat, ended.digest)
@@ -478,11 +480,14 @@ class RecordStep:
             taken.lines.append(f"{seat} signed")
             return
         refused = _member(answer, 'refused', TEXT)
-        taken.lines.append(f"{seat} refused {refused} ({status})")
+        taken.lines.append(f"{seat} refused {'with no refusal name' if refused is None else shown(refused)} "
+                           f"({status})")
         if refused in SAID_ONCE:
             self.passed.setdefault(ended.digest, set()).add(seat)
+            error = _member(answer, 'error', TEXT)
             self.logger.warning(f"Record version {version}: {seat} refused the request as `{refused}` "
-                                f"({_member(answer, 'error', TEXT)}); it is not asked again for this request")
+                                f"({'no error text' if error is None else shown(error)}); it is not asked again "
+                                f"for this request")
         elif refused == 'signed':
             if not self._is_ours(answer, pending):
                 self.refused.setdefault(version, set()).add(seat)

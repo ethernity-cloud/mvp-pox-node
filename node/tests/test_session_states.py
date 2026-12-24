@@ -71,7 +71,7 @@ def test_a_want_whose_name_is_not_its_cids_text_is_left_said_once(tmp_path, capl
     net.store.objects[WANT + "x" + cid] = cid.encode()
     ticks(net, 4)
     lines = [r.getMessage() for r in caplog.records if "is left" in r.getMessage()]
-    assert lines == [f"Order 7: the state {cid} it asks for is left: its name is not its CID"]
+    assert lines == [f"Order 7: the state {cid!r} it asks for is left: its name is not its CID"]
     assert net.node.stats == [] and f"state.{cid}.enc" not in net.store.objects
 
 

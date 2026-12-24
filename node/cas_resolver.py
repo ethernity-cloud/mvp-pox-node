@@ -53,6 +53,7 @@ import re
 import socket
 
 import json_bound
+from utils import shown
 
 # DCAP quote layout (fixed offsets, version 3 ECDSA quote):
 #   [0:48]    quote header
@@ -108,14 +109,19 @@ IPFS_ENDPOINTS_ABI = [
     {"name": "ipfsMultiaddrsOf", "type": "function", "stateMutability": "view",
      "inputs": [{"type": "address"}], "outputs": [{"type": "string[]"}]},
 ]
+# A validator's published IPFS multiaddr as validator_ipfs_multiaddrs takes
+# it: 1 to 256 characters of printable ASCII, no space among them, from a
+# slash on.
+IPFS_MULTIADDR_TEXT = re.compile(r'/[!-~]{0,255}')
 
 
 def validator_ipfs_multiaddrs(w3, registry_address, endpoints_address, logger):
     """The IPFS multiaddrs of every ACTIVE validator, in registry order, with
-    entries that carry no `/p2p/<id>` dropped. Several validators sharing one
-    Kubo publish the same multiaddr; the list keeps one copy. Raises on a
-    chain read that fails after retries, so the caller keeps its previous
-    peer set."""
+    entries outside IPFS_MULTIADDR_TEXT and entries that carry no
+    `/p2p/<id>` dropped, each said with its text as utils.shown shows it.
+    Several validators sharing one Kubo publish the same multiaddr; the list
+    keeps one copy. Raises on a chain read that fails after retries, so the
+    caller keeps its previous peer set."""
     reg = w3.eth.contract(address=w3.to_checksum_address(registry_address),
                           abi=VALIDATOR_REGISTRY_ABI)
     endpoints = w3.eth.contract(address=w3.to_checksum_address(endpoints_address),
@@ -128,8 +134,12 @@ def validator_ipfs_multiaddrs(w3, registry_address, endpoints_address, logger):
             continue
         for ma in _chain(lambda: endpoints.caller().ipfsMultiaddrsOf(v)):
             ma = str(ma).strip()
+            if not IPFS_MULTIADDR_TEXT.fullmatch(ma):
+                logger.warning(f"IPFS peers: validator {v} publishes {shown(ma)}, which is no multiaddr of at "
+                               f"most 256 printable characters; skipped")
+                continue
             if not re.search(r'/p2p/[^/]+$', ma):
-                logger.warning(f"IPFS peers: validator {v} publishes {ma!r}, which does not "
+                logger.warning(f"IPFS peers: validator {v} publishes {shown(ma)}, which does not "
                                f"end in /p2p/<peer id>; skipped")
                 continue
             if ma not in out:
@@ -297,11 +307,12 @@ def recheck_cas(selection, probe_timeout, logger, admit_private=False, resolve=s
     try:
         identity = _fetch_identity(addresses[0], probe_timeout, rp)
     except Exception as e:
-        logger.info(f"CAS resolver: {selection['host']} at {addresses[0]}:{rp} did not answer ({e}); resolving again")
+        logger.info(f"CAS resolver: {selection['host']} at {addresses[0]}:{rp} did not answer ({shown(str(e))}); "
+                    f"resolving again")
         return False
     reason = _attest(identity, selection['address'], selection['mrenclave'], selection['cert_hash'])
     if reason is not None:
-        logger.warning(f"CAS resolver: {selection['host']} FAILED attestation: {reason}; resolving again")
+        logger.warning(f"CAS resolver: {selection['host']} FAILED attestation: {shown(reason)}; resolving again")
         return False
     return True
 
@@ -359,10 +370,10 @@ def resolve_cas(w3, registry_address, logger, probe_timeout=10, start_at=None, a
             for name in _chain(lambda: store.caller().ensNamesOf(v)):
                 try:
                     resolved = w3.ens.address(name)  # noqa: F841
-                    logger.info(f"CAS resolver: ENS {name} resolvable but ENS "
+                    logger.info(f"CAS resolver: ENS {shown(str(name))} resolvable but ENS "
                                 f"multiaddr records are not defined yet; skipping")
                 except Exception:
-                    logger.debug(f"CAS resolver: no ENS resolution for {name}")
+                    logger.debug(f"CAS resolver: no ENS resolution for {shown(str(name))}")
             for _kind, host, port in order_endpoints(
                     _chain(lambda: store.caller().multiaddrsOf(v))):
                 rp = rest_port_for(port)
@@ -379,12 +390,12 @@ def resolve_cas(w3, registry_address, logger, probe_timeout=10, start_at=None, a
                         identity = _fetch_identity(address, probe_timeout, rp)
                     except Exception as e:
                         logger.info(f"CAS resolver: {host} at {address}:{rp} did not "
-                                    f"answer ({e}); trying next")
+                                    f"answer ({shown(str(e))}); trying next")
                         continue
                     reason = _attest(identity, v, mrenclave, cert_hash)
                     if reason is not None:
                         logger.warning(f"CAS resolver: {host} at {address} FAILED attestation: "
-                                       f"{reason}; trying next")
+                                       f"{shown(reason)}; trying next")
                         continue
                     # The port is always carried: SCONE defaults SCONE_CAS_ADDR
                     # to port 18765 when none is given, and the endpoints are

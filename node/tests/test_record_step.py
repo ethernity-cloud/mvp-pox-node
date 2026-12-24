@@ -398,7 +398,7 @@ def test_each_member_is_asked_at_the_address_its_name_resolves_to_and_none_at_on
                                                 for seat in MEMBERS[1:])
     lines = [r.getMessage() for r in caplog.records if "gave no answer" in r.getMessage()]
     assert len(lines) == 1 and lines[0].startswith("Record version 1 at set epoch 3: ")
-    assert f"{inner} gave no answer ({host(inner)} is at 10.0.0.5, in 10.0.0.0/8, which is not public)" in lines[0]
+    assert f"{inner} gave no answer ('{host(inner)} is at 10.0.0.5, in 10.0.0.0/8, which is not public')" in lines[0]
     # The setting admits it: asked at its first address.
     (tmp_path / "admitted").mkdir()
     stand = Stand(tmp_path / "admitted", admit_private=True)
@@ -581,8 +581,8 @@ def test_a_seat_whose_answer_raises_is_said_and_the_round_goes_on(tmp_path, monk
     stand.tick()
     assert set(stand.file.load()["signatures"][3]) == set(after)
     warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and r.name == LOG.name]
-    assert warnings == [f"Record version 1: the answer of {first} was not taken (ValueError: a check of the answer "
-                        f"raised); the round's other answers are"]
+    assert warnings == [f"Record version 1: the answer of {first} was not taken (ValueError: 'a check of the answer "
+                        f"raised'); the round's other answers are"]
 
 
 def test_a_signed_version_changes_never_and_a_refusal_of_it_keeps_the_member_from_it(tmp_path):

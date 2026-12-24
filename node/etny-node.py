@@ -26,7 +26,7 @@ from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
 from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
-from utils import container_look, trustedzone_refused, CollectionHold
+from utils import container_look, trustedzone_refused, CollectionHold, shown
 import scone_image
 import compose_form
 import pox20
@@ -1375,18 +1375,18 @@ class EtnyPoXNode:
                     body_cid = rec[4]
                     # A body is pinned only by a CID in canonical text.
                     if not canonical_cid(body_cid):
-                        self.logger.debug(f"cas-session-registry latest({name}): its body "
+                        self.logger.debug(f"cas-session-registry latest({shown(str(name))}): its body "
                                           f"{str(body_cid)[:80]!r} is not a CID in canonical text; not pinned")
                         continue
                     if self.__repl_pin(body_cid, "CAS session body"):
                         if body_cid not in kept:
                             self.logger.info(
-                                f"[cas-session-registry] pinned {name} "
+                                f"[cas-session-registry] pinned {shown(str(name))} "
                                 f"v{rec[3]} (latest) body {body_cid}")
                         kept.add(body_cid)
                 except Exception as e:
                     self.logger.debug(
-                        f"cas-session-registry latest({name}) failed ({e})")
+                        f"cas-session-registry latest({shown(str(name))}) failed ({e})")
         except Exception as e:
             self.logger.debug(f"cas-session-registry replication failed ({e})")
         return kept
@@ -1479,7 +1479,8 @@ class EtnyPoXNode:
                     images[ipfs_hash] = entry
                     self.logger.info(
                         f"[image-registry] {entry['name']!r} {entry['version']!r} registered as {ipfs_hash} "
-                        f"(compose {entry['compose'] or 'none'}, peer {entry['peer'] or 'none'})")
+                        f"(compose {entry['compose'] or 'none'}, peer "
+                        f"{shown(entry['peer']) if entry['peer'] else 'none'})")
                 frm = to + 1
             self.__image_registry_last_block = frm
 
@@ -1595,7 +1596,7 @@ class EtnyPoXNode:
             if not connected and not self.storage.reachable_provider(ipfs_hash):
                 self.__retry_registered_image_later(
                     ipfs_hash, entry,
-                    Exception(f"no source: its publisher {entry['peer']} is not reachable and no provider "
+                    Exception(f"no source: its publisher {shown(entry['peer'])} is not reachable and no provider "
                               f"of the tree takes a connection"))
                 return
             declared = self.storage.ipfs_cumulative_size(ipfs_hash)
@@ -1786,7 +1787,7 @@ class EtnyPoXNode:
             except Exception as e:
                 error = e
         if error is not None:
-            self.logger.info(f"[image-registry] publisher {multiaddr} not reachable in {PUBLISHER_DIALS} dials "
+            self.logger.info(f"[image-registry] publisher {shown(multiaddr)} not reachable in {PUBLISHER_DIALS} dials "
                              f"({str(error)[:200]})")
             return None, False
         try:
@@ -1797,7 +1798,8 @@ class EtnyPoXNode:
             self.esr_progress.add('registered_image_peerings', sorted(added))
             return self.storage.peering_add(multiaddr), True
         except Exception as e:
-            self.logger.info(f"[image-registry] publisher {multiaddr} connected but not peered ({str(e)[:200]})")
+            self.logger.info(f"[image-registry] publisher {shown(multiaddr)} connected but not peered "
+                             f"({str(e)[:200]})")
             return None, True
 
     def __unpeer_publisher(self, peer_id):
@@ -5737,9 +5739,9 @@ class EtnyPoXNode:
             return "its image metadata is not v3"
         requirement = self.__trustedzones.get(trustedzone)
         if requirement is None:
-            # The request's text is quoted up to REQUEST_TEXT_QUOTED_MAX
-            # characters.
-            return (f"its trustedzone (metadata1 field 2) {trustedzone[:REQUEST_TEXT_QUOTED_MAX]!r} is not a "
+            # The request's text is shown as utils.shown shows a text from
+            # outside, within REQUEST_TEXT_QUOTED_MAX characters.
+            return (f"its trustedzone (metadata1 field 2) {shown(trustedzone, REQUEST_TEXT_QUOTED_MAX)} is not a "
                     f"trustedzone of this network")
         if trustedzone not in self.__runnable_trustedzones():
             if trustedzone in self.__integration_images:
