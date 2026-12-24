@@ -110,7 +110,7 @@ class Listener:
         self.thread.start()
 
     def serve(self):
-        if self.stop.wait(self.listen_at):
+        if self.stop.wait(max(0.0, self.made + self.listen_at - time.monotonic())):
             return
         with socket.socket() as server:
             server.bind(("127.0.0.1", self.port))
@@ -140,7 +140,9 @@ def test_a_registry_that_resets_connections_and_then_answers_200_is_waited_for(a
     try:
         begun = time.monotonic()
         assert agent.registry_answers("127.0.0.1", listener.port, 10) is True
-        assert 0.7 <= time.monotonic() - begun < 0.7 + 1.0
+        answered = time.monotonic()
+        # late_at counts from the listener's making, which comes before `begun`.
+        assert answered - listener.made >= 0.7 and answered - begun < 0.7 + 1.0
         assert listener.taken >= 3
     finally:
         listener.close()
@@ -151,7 +153,10 @@ def test_a_port_that_refuses_until_the_registry_listens_is_waited_for(agent, loo
     try:
         begun = time.monotonic()
         assert agent.registry_answers("127.0.0.1", listener.port, 10) is True
-        assert 0.7 <= time.monotonic() - begun < 0.7 + agent.REGISTRY_ASK_SECONDS + 0.5
+        answered = time.monotonic()
+        # listen_at counts from the listener's making, which comes before
+        # `begun`.
+        assert answered - listener.made >= 0.7 and answered - begun < 0.7 + agent.REGISTRY_ASK_SECONDS + 0.5
     finally:
         listener.close()
 
