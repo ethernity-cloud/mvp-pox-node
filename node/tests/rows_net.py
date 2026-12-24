@@ -66,12 +66,19 @@ def pointer_of(data):
     return (2 if raw[1] == 0x55 else 3), raw[4:36]
 
 
-def input_row(position, data=None, pointer=None):
-    """An input row of version 2 of ORDER naming the file of the bytes
-    `data` (its pointer by the pointer rule), or `pointer` (kind, digest)."""
+def input_row(position, data=None, pointer=None, order=ORDER, seq=None):
+    """An input row of version 2 of `order`, its seq `seq` (its position
+    where None), naming the file of the bytes `data` (its pointer by the
+    pointer rule), or `pointer` (kind, digest)."""
     kind, digest = pointer if pointer is not None else pointer_of(data)
-    return (b"\x03" + position.to_bytes(8, "big") + ORDER.to_bytes(8, "big") + hashlib.sha256(b"%d" % position).digest()
+    seq = position if seq is None else seq
+    return (b"\x03" + seq.to_bytes(8, "big") + order.to_bytes(8, "big") + hashlib.sha256(b"%d" % position).digest()
             + bytes([kind]) + bytes(digest) + b"\xdd" * 32)
+
+
+def output_row(ack):
+    """An output row of 119 bytes whose ack is `ack`."""
+    return b"\x02" + ack.to_bytes(8, "big") + b"\x00" * 78 + b"\xee" * 32
 
 
 def frame(position, ack=order_rows.NO_ACK, row=None, kind=0, digest=bytes(32), order=ORDER):
@@ -185,11 +192,14 @@ class Node:
 
 
 class Session:
-    """The session of ORDER: started at `start_block` (None: not yet), its
-    input rows and output rows as (block, row), closed from `closed_at`
-    (None: running); `admitted` rows each way."""
+    """The session of `order` (ORDER by default): started at `start_block`
+    (None: not yet), its input rows and output rows as (block, row), closed
+    from `closed_at` (None: running); `admitted` rows each way; its start
+    head, START_HEAD for ORDER."""
 
-    def __init__(self, start_block=900):
+    def __init__(self, start_block=900, order=ORDER):
+        self.order = order
+        self.start_head = START_HEAD if order == ORDER else keccak(b"the start head of order %d" % order)
         self.start_block = start_block
         self.inputs = []
         self.outputs = []
@@ -208,7 +218,7 @@ class Session:
                     "outputHead": ZERO, "inputHead": ZERO, "node": ACCOUNT.address, "requester": REQUESTER}
         inputs = [(at, row) for at, row in self.inputs if at <= block]
         outputs = [(at, row) for at, row in self.outputs if at <= block]
-        input_head, output_head = ZERO, START_HEAD
+        input_head, output_head = ZERO, self.start_head
         for _, row in inputs:
             input_head = order_rows.fold(input_head, row)
         for _, row in outputs:
@@ -243,6 +253,7 @@ class Net:
         self.queue = sends.Sends(31337, ACCOUNT.address, LOG, self.clock)
         self.queue.attach(self.w3, ACCOUNT, self.network)
         self.session = Session()
+        self.sessions = {ORDER: self.session}
         self.is_session = session
         self.signed = {}
         self.result_block = None
@@ -311,7 +322,8 @@ class Net:
         if transaction["status"] != 1:
             return
         if transaction["name"] in ("addOutput", "addOutputWithCommits"):
-            self.session.outputs.append((transaction["block"], bytes(list(self.decoded(transaction).values())[1])))
+            args = list(self.decoded(transaction).values())
+            self.add_output(args[1], transaction["block"], signature=args[2])
         if transaction["name"] == "_addResultToOrderV2" and self.result_block is None:
             self.result_block = transaction["block"]
             self.session.closed_at = transaction["block"]
@@ -397,7 +409,8 @@ class Net:
         chain.answer(pox, "gasTableCount", 1)
         chain.answer(pox, "gasTableOf", gas_words())
         chain.answer(pox, "orderTerminatedAt", 0)
-        chain.answer(pox, "sessionOf", self.session.view)
+        chain.answer(pox, "sessionOf", lambda args, block: (self.sessions[args[0]] if args[0] in self.sessions
+                                                             else Session(None, args[0])).view(args, block))
         chain.answer(pox, "orderTerms", {"pricePerCuHourWei": 0, "gflops": 0, "chainFeeWei": 0, "gasPriceCapWei": 0,
                                          "gasAllocated": 0, "tokenPerPol": 0})
         chain.answer(pox, "getDORequestImages", lambda args, block: {
@@ -411,18 +424,38 @@ class Net:
             "components"]}
         chain.answer(self.pricing.address, "params", dict(params, epochSeconds=3600))
 
-    def add_input(self, row, block=None):
-        """The requester's input row `row` landed in `block` (the head where
-        None): its InputRow log and its place in the session."""
+    def add_input(self, row, block=None, order=ORDER):
+        """The requester's input row `row` of `order` landed in `block` (the
+        head where None): its InputRow log and its place in the session."""
         block = self.chain.head if block is None else block
-        rows = self.session.inputs
-        previous = rows[-1][0] if rows else self.session.start_block
+        session = self.sessions[order]
+        rows = session.inputs
+        previous = rows[-1][0] if rows else session.start_block
         head = ZERO
         for _, earlier in rows:
             head = order_rows.fold(head, earlier)
-        self.chain.emit(POX, "InputRow", block, orderId=ORDER, position=len(rows), previousBlock=previous,
+        self.chain.emit(POX, "InputRow", block, orderId=order, position=len(rows), previousBlock=previous,
                         previousHead=head, row=bytes(row))
         rows.append((block, bytes(row)))
+
+    def add_output(self, row, block, order=ORDER, signature=b"\x1b" * 65):
+        """The output row `row` of `order` landed in `block`: its OutputRow
+        log and its place in the session."""
+        session = self.sessions[order]
+        rows = session.outputs
+        previous = rows[-1][0] if rows else session.start_block
+        head = session.start_head
+        for _, earlier in rows:
+            head = order_rows.fold(head, earlier)
+        self.chain.emit(POX, "OutputRow", block, orderId=order, position=len(rows), previousBlock=previous,
+                        previousHead=head, row=bytes(row), signature=bytes(signature))
+        rows.append((block, bytes(row)))
+
+    def predecessor(self, order, start_block=800):
+        """The session of the order `order` that ORDER succeeds, started at
+        `start_block` (None: never)."""
+        self.sessions[order] = Session(start_block, order)
+        return self.sessions[order]
 
     def tick(self, mine=False):
         """A tick of the run, a pass of the queue, a block where `mine`, 5 s

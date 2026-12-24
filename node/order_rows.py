@@ -45,7 +45,14 @@ position (frame_of): bytes 1 to 8 of a row of OUTPUT_ROW_BYTES bytes whose
 first byte is OUTPUT_VERSION, as 64 bits (ack_of): an own input by its
 position, a predecessor's replayed position p by REPLAY_ACK_BASE + p, none
 by NO_ACK. The run's file keeps the positions acked and staged and the
-bytes staged (Files.kept), so that a run taken up stages no file twice."""
+bytes staged (Files.kept), so that a run taken up stages no file twice.
+
+On a reserved order that succeeded a window (order_windows.Windows) the
+predecessor's inputs it reads no answer to are its replays (Replays,
+agent-objects.json input.replay): the predecessor's session and its input
+and output rows read at each tick's header, the set by the predecessor's
+positions (replay_set), each named session.replay.<seq> by its row's own
+seq (replay_name)."""
 import base64
 import decimal
 import hashlib
@@ -123,6 +130,23 @@ OUTPUT_VERSION = 0x02
 NO_ACK = (1 << 64) - 1
 REPLAY_ACK_BASE = 1 << 63
 OWN, REPLAY = 'own', 'replay'
+# A predecessor's input row of the replay set (agent-objects.json
+# input.replay.set, session-rows.json suite2Inputs.reserved.predecessorRule):
+# REPLAY_ROW_BYTES bytes, REPLAY_ROW_VERSION first, the predecessor's order
+# at the ORDER_BYTES bytes from ORDER_AT (big-endian), a pointer kind of
+# REPLAY_KINDS at POINTER_AT; its own seq at the SEQ_BYTES bytes from SEQ_AT.
+# The object of a row of the set is REPLAY_OBJECT by its seq, for a seq
+# below REPLAY_NAMES whose pointer names an object (input_pointer;
+# input.replay.name, input.replay.bounds).
+REPLAY_ROW_BYTES = 114
+REPLAY_ROW_VERSION = 0x03
+SEQ_AT = 1
+SEQ_BYTES = 8
+ORDER_AT = 9
+ORDER_BYTES = 8
+REPLAY_KINDS = (1, 2, 3)
+REPLAY_NAMES = 256
+REPLAY_OBJECT = 'session.replay.{seq}'
 # An output row's stored object (agent-objects.json output.bin), the key of
 # its send in the wallet's queue (sends), and the folder of the order's
 # folder its objects are read into.
@@ -254,6 +278,43 @@ def ack_of(row):
     if ack >= REPLAY_ACK_BASE:
         return REPLAY, ack - REPLAY_ACK_BASE
     return OWN, ack
+
+
+def replay_set(input_rows, output_rows, predecessor):
+    """[(position, row)] of the replay set of the predecessor `predecessor`
+    (agent-objects.json input.replay.set), in the order of its positions:
+    each of its input rows `input_rows` (bytes, in their positions from 0)
+    of REPLAY_ROW_BYTES bytes, REPLAY_ROW_VERSION first, naming the
+    predecessor's order and holding a kind of REPLAY_KINDS, whose position
+    no output row of `output_rows` (bytes) of OUTPUT_ROW_BYTES bytes with
+    OUTPUT_VERSION first holds as its ack, the ack read as 64 bits: an ack of
+    REPLAY_ACK_BASE + p answered the predecessor's own replay of position p
+    and answers none of its inputs. No tag is read."""
+    acks = set()
+    for row in output_rows:
+        row = bytes(row)
+        if len(row) == OUTPUT_ROW_BYTES and row[0] == OUTPUT_VERSION:
+            acks.add(int.from_bytes(row[1:9], 'big'))
+    found = []
+    for position, row in enumerate(input_rows):
+        row = bytes(row)
+        if (len(row) == REPLAY_ROW_BYTES and row[0] == REPLAY_ROW_VERSION
+                and int.from_bytes(row[ORDER_AT:ORDER_AT + ORDER_BYTES], 'big') == int(predecessor)
+                and row[POINTER_AT] in REPLAY_KINDS and position not in acks):
+            found.append((position, row))
+    return found
+
+
+def replay_name(row):
+    """The object of the row `row` of a replay set, REPLAY_OBJECT by the
+    row's own seq (bytes SEQ_AT to 8, big-endian, as a plain decimal; not
+    its position); None for a seq of REPLAY_NAMES or above and for a row
+    whose pointer names no object (input_pointer: kind 1, the pointer of no
+    bytes)."""
+    seq = int.from_bytes(bytes(row)[SEQ_AT:SEQ_AT + SEQ_BYTES], 'big')
+    if seq >= REPLAY_NAMES or input_pointer(row) is None:
+        return None
+    return REPLAY_OBJECT.format(seq=seq)
 
 
 def cid_pointer(cid):
@@ -396,17 +457,31 @@ def fold(head, row):
     return keccak(bytes(head) + keccak(bytes(row)))
 
 
-class InputRows:
-    """The input rows of one order read from the chain: `rows` the rows
-    held, in their positions from 0, and `head` their fold from 32 zero
-    bytes. `chain` is the run's order_run.OrderChain."""
+# The two directions of a session's rows as sessionOf counts them
+# (spec/session-rows.json heads): the names of their count, of the block of
+# their last row and of their head, and whether their fold begins at the
+# previousHead of their row at position 0 (the outputs, from the start
+# head) or at 32 zero bytes (the inputs).
+Side = namedtuple('Side', 'count last head from_first')
+INPUT_SIDE = Side('inputs', 'lastInputBlock', 'inputHead', False)
+OUTPUT_SIDE = Side('outputs', 'lastOutputBlock', 'outputHead', True)
 
-    def __init__(self, chain):
-        self.chain = chain
+
+class RowLogs:
+    """The rows of one direction `side` (Side) of a session read from the
+    chain: `logs(block, at)` the logs of that direction of the session's
+    order in own block `block`, own block `at` the newest
+    (pox_client.PoxClient.input_rows, output_rows); `rows` the rows held,
+    in their positions from 0, and `head` their fold."""
+
+    def __init__(self, logs, side=INPUT_SIDE):
+        self.logs = logs
+        self.side = side
         self.rows = []
         self.head = ZERO_HEAD
         # The rows of the order each block answered, {block: [(position,
-        # previousBlock, row)]}, for the blocks whose logs answered any.
+        # previousBlock, previousHead, row)]}, for the blocks whose logs
+        # answered any.
         self.blocks = {}
 
     @property
@@ -417,9 +492,9 @@ class InputRows:
         """The rows of sessionOf `session` (read at the header `head`) past
         the last position held: the new rows, [(position, row)] in their
         order, once each of them is read and their fold is the session's
-        inputHead; [] otherwise, the walk going on at the next read. Raises
-        ReadEnd where a read of logs gives no answer."""
-        count, last = int(session.inputs), int(session.lastInputBlock)
+        head of the direction; [] otherwise, the walk going on at the next
+        read. Raises ReadEnd where a read of logs gives no answer."""
+        count, last = int(getattr(session, self.side.count)), int(getattr(session, self.side.last))
         if count <= self.held:
             return []
         found = {}
@@ -430,16 +505,16 @@ class InputRows:
                 if asked >= INPUT_BLOCKS_A_TICK:
                     return []
                 asked += 1
-                rows = [(int(log['position']), int(log['previousBlock']), bytes(log['row']))
-                        for log in self.chain.input_rows(block, head.number)]
+                rows = [(int(log['position']), int(log['previousBlock']), bytes(log['previousHead']),
+                         bytes(log['row'])) for log in self.logs(block, head.number)]
                 if rows:
                     self.blocks[block] = rows
             mine = [entry for entry in rows if self.held <= entry[0] < count]
             if not mine:
                 return []
-            for position, previous, row in mine:
-                found[position] = row
-            low, previous, _ = min(mine)
+            for position, _, previous_head, row in mine:
+                found[position] = (row, previous_head)
+            low, previous = min(mine)[:2]
             if low == self.held:
                 break
             if previous >= block:
@@ -447,16 +522,26 @@ class InputRows:
             block = previous
         if sorted(found) != list(range(self.held, count)):
             return []
-        head_now = self.head
+        head_now = found[0][1] if self.held == 0 and self.side.from_first else self.head
         for position in range(self.held, count):
-            head_now = fold(head_now, found[position])
-        if head_now != bytes(session.inputHead):
+            head_now = fold(head_now, found[position][0])
+        if head_now != bytes(getattr(session, self.side.head)):
             self.blocks.clear()
             return []
-        taken = [(position, found[position]) for position in range(self.held, count)]
+        taken = [(position, found[position][0]) for position in range(self.held, count)]
         self.rows.extend(row for _, row in taken)
         self.head = head_now
         return taken
+
+
+class InputRows(RowLogs):
+    """The input rows of one order read from the chain (RowLogs of its
+    InputRow logs): `rows` the rows held, in their positions from 0, and
+    `head` their fold from 32 zero bytes. `chain` is the run's
+    order_run.OrderChain."""
+
+    def __init__(self, chain):
+        super().__init__(chain.input_rows, INPUT_SIDE)
 
 
 class _File:
@@ -992,6 +1077,99 @@ class _Row:
         self.refused = False
 
 
+class Replays:
+    """The replays of the order of `service` (Service), which succeeded the
+    window of its predecessor `predecessor` (order_windows.Windows;
+    agent-objects.json input.replay). At each tick of the service, at the
+    tick's header, from the first tick of the order's service on: the
+    predecessor's session (sessionOf), its InputRow and its OutputRow logs
+    (RowLogs, each walked back from its last block by each row's
+    previousBlock, one block a query, at most INPUT_BLOCKS_A_TICK new blocks
+    a tick a direction, a block that answered kept). A zero task wallet is
+    no session: nothing is staged, and it is read again at the next tick.
+    The rows are taken only where every position of both directions is read
+    and each direction folds to its head of that read; else nothing more is
+    staged and the read is made again at the next tick. The set
+    (replay_set) is staged by the predecessor's positions, each row named by
+    its own seq (replay_name); a row that names no object is said once and
+    staged not. Where the trustedZoneKey of the two orders' requests
+    (getDORequestImages) differ, nothing is staged for the run, said once
+    (input.replay.otherTemplate). No tag, window, closure of the
+    predecessor's session or bound of toBlock is tested, and no switch
+    decided."""
+
+    def __init__(self, service, predecessor):
+        self.service = service
+        self.predecessor = int(predecessor)
+        client = service.run.chain.client
+        self.inputs = RowLogs(lambda block, at: client.input_rows(self.predecessor, block, at), INPUT_SIDE)
+        self.outputs = RowLogs(lambda block, at: client.output_rows(self.predecessor, block, at), OUTPUT_SIDE)
+        # Whether the two orders' requests name one template (None: not
+        # read yet); the set of the last read taken, [(position, row)]; the
+        # positions of the set staged, {position: name}; the positions said.
+        self.template = None
+        self.set = []
+        self.named = {}
+        self.said = set()
+
+    def tick(self, head, now):
+        """The predecessor read at the header `head` (the run's clock
+        `now`) and its set staged. A read that gives no answer is said once
+        and made again at the next tick."""
+        run = self.service.run
+        order, predecessor = run.order_id, self.predecessor
+        try:
+            if self.template is None:
+                self.template = self._one_template(head)
+                if not self.template:
+                    run.logger.warning(f"Order {order}: its request and that of order {predecessor} name other "
+                                       f"templates (trustedZoneKey); none of the inputs of order {predecessor} is "
+                                       f"staged as its replay")
+            if not self.template:
+                return
+            session = run.chain.client.view('sessionOf', predecessor, block=head.number)
+            if str(session.taskWallet).lower() == '0x' + '00' * 20:
+                run._say('replays', f"Order {order}: order {predecessor}, which it succeeds, holds no session at "
+                                    f"block {head.number}; nothing is staged as its replay")
+                return
+            self.inputs.read(session, head)
+            self.outputs.read(session, head)
+        except ReadEnd as e:
+            run._say('replays', f"Order {order}: the rows of order {predecessor} were not read ({e}); next tick")
+            return
+        if self.inputs.held != int(session.inputs) or self.outputs.held != int(session.outputs):
+            run._say('replays', f"Order {order}: of order {predecessor} {self.inputs.held} of {session.inputs} input "
+                                f"rows and {self.outputs.held} of {session.outputs} output rows are read at block "
+                                f"{head.number}; they are read again at the next tick")
+            return
+        run.said.pop('replays', None)
+        self.set = replay_set(self.inputs.rows, self.outputs.rows, predecessor)
+        for position, row in self.set:
+            if position in self.named or position in self.said:
+                continue
+            name = replay_name(row)
+            self.said.add(position)
+            if name is None:
+                run.logger.info(f"Order {order}: the input {position} of order {predecessor} is read without an "
+                                f"answer and names no object it stages (a seq of {REPLAY_NAMES} or above, a CIDv0, "
+                                f"or the pointer of no bytes)")
+                continue
+            self.named[position] = name
+            run.logger.info(f"Order {order}: the input {position} of order {predecessor} is read without an answer: "
+                            f"its file is staged as {name}")
+
+    def _one_template(self, head):
+        """Whether the request of the order and that of its predecessor name
+        one template: getDORequestImages' trustedZoneKey of each, the
+        requests _getOrder names, at `head`."""
+        client, order = self.service.run.chain.client, self.service.run.order_id
+        keys = []
+        for order_id in (order, self.predecessor):
+            request = int(client.view('_getOrder', order_id, block=head.number).doRequest)
+            keys.append(bytes(client.view('getDORequestImages', request, block=head.number).trustedZoneKey))
+        return keys[0] == keys[1]
+
+
 class Service:
     """The service of the rows of the order of `run` (order_run.Run) while
     its enclaves run, one tick of it at each tick of the run (tick); `node`
@@ -1042,6 +1220,7 @@ class Service:
         self.inputs = InputRows(run.chain)
         self.files = Files(run, node, run.state['inputs'])
         self.wants = Wants(run, node)
+        self.replays = None
         self.session = None
         self.head = None
         self.frame_next = None
@@ -1056,7 +1235,8 @@ class Service:
     def tick(self, now):
         """sessionOf at the newest header (order_run.Run.saw) and the
         order's new input rows (InputRows.read), whose files join the queue;
-        the queue closed once
+        on an order that succeeded a window, the predecessor's rows read at
+        that header (Replays); the queue closed once
         sessionOf answers the session closed; the output rows' frames from
         the next position on, whose acks answer the order's inputs; the
         queue's tick; the states asked for (Wants.tick, blocked while a
@@ -1066,6 +1246,7 @@ class Service:
         no answer is said once and made again at the next tick."""
         run = self.run
         taken = []
+        head = None
         try:
             head = run.chain.head()
             run.saw(head)
@@ -1081,6 +1262,11 @@ class Service:
             run.logger.info(f"Order {run.order_id}: its input row {position} is read"
                             f"{f', naming the file {name}' if name else ', naming no file'}")
             self.files.add(position, row, now)
+        windows = run.windows
+        if self.replays is None and windows is not None and windows.predecessor is not None:
+            self.replays = Replays(self, windows.predecessor)
+        if self.replays is not None and head is not None:
+            self.replays.tick(head, now)
         if self.session is not None and int(self.session.status) == CLOSED_STATUS:
             self.files.close()
         if self.session is not None:
