@@ -26,7 +26,10 @@ and no Progress (Kubo 0.43.1). The roots are a dag-cbor root, a dag-pb root
 whose Data is the one byte 0xff, no UnixFS message, and a directory whose
 links name one child (dag_blocks.many_links_tree). The suite
 runs no Kubo. Each test runs the real pin_add_watched on the real clock
-with PIN_WATCH_SECONDS and PIN_WATCH_ASK_SECONDS set small. The same on
+with PIN_WATCH_SECONDS and PIN_WATCH_ASK_SECONDS set small. A test that
+holds that an ask ends the pin gives a pin that does not land by itself,
+and reads that the close of the watch ended it, whatever the time the
+pin's blocks and the watch's asks take on the machine. The same on
 Windows and on POSIX."""
 import json
 import logging
@@ -46,29 +49,37 @@ ASK = 0.3
 class Pinning:
     """pin/add's streamed answer over `kubo`: where `order` is given, every
     `every` seconds one block of it the repository does not hold is fetched
-    and a progress line given, and once all are held the pin's line; where
-    `lines` is given, those lines one every `every` seconds. Then nothing
-    until it is closed, after which the read raises, as requests does."""
+    and a progress line given, and once all are held the pin's line where
+    `lands` (where not, the pin fetches nothing more); where `lines` is
+    given, those lines one every `every` seconds. Then nothing until it is
+    closed, after which the read raises, as requests does. `ended` is
+    "closed" once a close ended the answer, "not closed" where its last
+    wait of 30 s passed with none, None while it runs or once it landed."""
 
-    def __init__(self, kubo, root, order=None, lines=None, every=0.01):
+    def __init__(self, kubo, root, order=None, lines=None, every=0.01, lands=True):
         self.kubo, self.root, self.order, self.lines, self.every = kubo, root, order, lines, every
+        self.lands = lands
         self.closed = threading.Event()
+        self.ended = None
 
     def iter_lines(self):
         if self.order is None:
             for line in self.lines:
                 if self.closed.wait(self.every):
+                    self.ended = "closed"
                     raise ConnectionError("the answer was closed")
                 yield json.dumps(line).encode()
         else:
             for index, block in enumerate(self.order):
                 if self.closed.wait(self.every):
+                    self.ended = "closed"
                     raise ConnectionError("the answer was closed")
                 self.kubo.held.add(block)
                 yield json.dumps({"Progress": index + 1}).encode()
-            yield json.dumps({"Pins": [self.root]}).encode()
-            return
-        self.closed.wait(30)
+            if self.lands:
+                yield json.dumps({"Pins": [self.root]}).encode()
+                return
+        self.ended = "closed" if self.closed.wait(30) else "not closed"
         raise ConnectionError("the answer was closed")
 
     def close(self):
@@ -77,13 +88,15 @@ class Pinning:
 
 class Kubo(BlockKubo):
     """dag_blocks.BlockKubo over `blocks`, holding nothing at first, whose
-    pin/add of the root fetches `order` (Pinning) or streams `lines`; every
-    command is recorded in `commands`."""
+    pin/add of the root fetches `order` (Pinning, landing where `lands`) or
+    streams `lines`; every command is recorded in `commands`, every pin's
+    answer in `pinnings`."""
 
-    def __init__(self, blocks, order=None, lines=None, every=0.01):
+    def __init__(self, blocks, order=None, lines=None, every=0.01, lands=True):
         super().__init__(blocks, held=())
-        self.order, self.lines, self.every = order, lines, every
+        self.order, self.lines, self.every, self.lands = order, lines, every, lands
         self.commands = []
+        self.pinnings = []
 
     def __call__(self, command, params=None, stream=False, timeout=None, session=None, **kwargs):
         self.commands.append(command)
@@ -91,7 +104,8 @@ class Kubo(BlockKubo):
 
     def other(self, command, params, stream, timeout):
         if command == "pin/add":
-            return Pinning(self, params["arg"], self.order, self.lines, self.every)
+            self.pinnings.append(Pinning(self, params["arg"], self.order, self.lines, self.every, self.lands))
+            return self.pinnings[-1]
         raise AssertionError(f"no stand-in for {command}")
 
 
@@ -154,13 +168,13 @@ def refused_root(blocks):
 def test_the_first_ask_of_a_dag_the_walk_does_not_read_ends_the_pin(tmp_path, monkeypatch, road):
     blocks = Blocks()
     root, order = (cbor_root if road == "a dag-cbor root" else refused_root)(blocks)
-    kubo = Kubo(blocks, order=order)
+    kubo = Kubo(blocks, order=order, lands=False)
     storage, calls = asking_storage(tmp_path, monkeypatch, kubo)
     limit = tree_limit()
-    begun = time.monotonic()
     with pytest.raises(utils.PinUncounted) as ended:
         storage._download_through_kubo(root, str(tmp_path / root), utils.DIRECTORY_KIND, set(), set(), None, limit)
-    assert time.monotonic() - begun < 3 * Storage.PIN_WATCH_SECONDS
+    # The pin does not land by itself: the close of the watch's ask ended it.
+    assert [pinning.ended for pinning in kubo.pinnings] == ["closed"]
     assert not isinstance(ended.value, utils.ArchiveRefused) and "no count" in str(ended.value)
     assert calls.count("pin/add") == 1 and "redial True" not in calls and "get" not in calls
     # The dag-cbor root is asked nothing; the refused root is read once.
@@ -226,15 +240,17 @@ def test_an_ask_whose_calls_wait_past_its_bound_ends_the_pin_as_one_that_raised(
     # hold).
     blocks = Blocks()
     root = file_dag(blocks, "slow", 20, 1_000)
-    kubo = Kubo(blocks, order=blocks.reached(root, set(blocks.blocks)), every=0.1)
+    kubo = Kubo(blocks, order=blocks.reached(root, set(blocks.blocks)), every=0.1, lands=False)
     kubo.seconds = 2.0
     storage, calls = asking_storage(tmp_path, monkeypatch, kubo)
     limit = tree_limit()
     begun = time.monotonic()
     with pytest.raises(utils.PinUncounted):
         storage._download_through_kubo(root, str(tmp_path / root), utils.DIRECTORY_KIND, set(), set(), None, limit)
-    # The first block comes 0.1 s in; the first ask after it.
-    assert ASK <= time.monotonic() - begun < 0.1 + ASK + 3 * Storage.PIN_WATCH_SECONDS
+    # The first block comes 0.1 s in, the first ask after it; the ask waits
+    # for its call to the call's bound, and its close ends the pin, which
+    # does not land by itself.
+    assert time.monotonic() - begun >= ASK and [pinning.ended for pinning in kubo.pinnings] == ["closed"]
     assert len(kubo.calls) == 1 and float(kubo.calls[0][2]["timeout"].rstrip("s")) <= ASK
     assert "redial True" not in calls and limit.uncounted == {root}
 
