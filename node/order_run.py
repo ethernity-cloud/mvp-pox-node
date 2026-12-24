@@ -49,7 +49,14 @@ SENDS_OF_ONE_MAX times, no further row of it is sent and its result goes
 without them (rows_stop). A send refused at its estimate goes at the gas
 table's figure behind the send of the order it follows alone (a row the
 row before it or the start, the result the last row of its cover:
-sends.Sends.want `after`). A refusal at its estimate
+sends.Sends.want `after`). Inside a reserved order's own hand-over window
+(order_windows.Windows, from its fromBlock to its toBlock) no gas wait
+holds a send of the order and each takes the network's price whatever the
+order's cap, the sends waiting or out at the first head inside it priced
+anew (_price_in_window); above toBlock the cap and the wait stand again.
+Once the kept window's toBlock is passed no output row not signed yet is
+signed until transaction.call is read, and then none at or above its count
+of outputs (rows_held). A refusal at its estimate
 (or a revert) ends nothing until sessionOf, read at a block at least
 RPC_REPLICA_LAG_BLOCKS past the last receipt of the order's own sends,
 contradicts the call: a start of another task wallet, or another cover with
@@ -527,13 +534,14 @@ class OrderChain:
         session = bool(self.view('getDORequestImages', block, self.request_id).session)
         return cap, session, self.client.gas_table(block)
 
-    def fees(self, cap, priority):
+    def fees(self, cap, priority, in_window=False):
         """The fee fields of an order's send: the capped fields of an
         EIP-1559 network under a cap above 0 (gas_ledger.capped_fee_fields,
         the operator's MAX_FEE_PER_GAS the ceiling), else None, the
-        network's price."""
+        network's price (sends.network_price); the network's price inside
+        the order's own hand-over window (`in_window`), whatever the cap."""
         network = self.network
-        if not cap or not getattr(network, 'eip1559', False):
+        if in_window or not cap or not getattr(network, 'eip1559', False):
             return None
         ceiling = int(self.client.w3.to_wei(network.max_fee_per_gas, network.gas_price_measure))
         return capped_fee_fields(cap, priority, ceiling)[1]
@@ -650,6 +658,9 @@ class Run:
         self.missing = None
         self.newest = None
         self.windows = order_windows.Windows(self) if windows else None
+        # Whether the order's sends were priced at the first head inside its
+        # own window (_price_in_window).
+        self.window_priced = False
         self.rows = None if rows is None else order_rows.Service(self, rows)
 
     @property
@@ -705,6 +716,8 @@ class Run:
             self.windows.tick()
         if self.end is None and self.rows is not None and not closing:
             self.rows.tick(now)
+        if self.end is None and self.windows is not None:
+            self._price_in_window()
         if self.end is None and not closing and self.state['call'] is None:
             self._look_store()
         if (self.end is None and self.state['closing'] is None and self.state['call'] is not None
@@ -905,16 +918,23 @@ class Run:
                 return None
         return self.facts
 
+    def _in_window(self):
+        """Whether the newest head the run read is inside the order's own
+        hand-over window (order_windows.Windows.inside: from its fromBlock to
+        its toBlock)."""
+        return self.windows is not None and self.newest is not None and self.windows.inside(self.newest.number)
+
     def _held(self, cap, pricing, now, until):
         """Whether the order's gas wait holds its sends at `now`
         (gas_ledger.gas_wait_active), none from `until` on (the chain's time;
-        None: no end); True where the base fee is not read."""
+        None: no end) and none inside the order's own hand-over window
+        (_in_window); True where the base fee is not read."""
         try:
             base_fee = self.chain.base_fee()
         except ReadEnd as e:
             self._say('gas wait', f"Order {self.order_id}: the gas wait was not read ({e}); next tick")
             return True
-        held = gas_wait_active(base_fee, pricing, cap, now, until)
+        held = gas_wait_active(base_fee, pricing, cap, now, until, in_window=self._in_window())
         if held:
             self._say('gas wait', f"Order {self.order_id}: its sends wait: the base fee and the priority fee pass "
                                   f"its gas price cap of {cap} wei")
@@ -940,8 +960,9 @@ class Run:
     def _want(self, key, call, kind, test, gas_end=None, records=(), after=None):
         """Asks the queue for the send `key` of `kind`, its gas limit the
         newest gas table's figure for a plain task or a session request
-        (sends.Table; a row's by its `records`) and its fees the order's,
-        where no gas wait holds it (none from `gas_end` on, by the chain's
+        (sends.Table; a row's by its `records`) and its fees the order's
+        (OrderChain.fees, the network's price inside the order's own
+        window), where no gas wait holds it (none from `gas_end` on, by the chain's
         time; None: no end), once the run's file names it (_keep: its key,
         a row its position, which the service of the rows names), behind
         the send `after` of the order it follows (sends.Sends.want); its
@@ -968,7 +989,8 @@ class Run:
         self.asked.add(key)
         self.counted.discard(key)
         params = self.params(time.time())
-        return self.sender.want(key, call, kind, test, fees=self.chain.fees(cap, int(pricing.priorityFeeWei)),
+        fees = self.chain.fees(cap, int(pricing.priorityFeeWei), self._in_window())
+        return self.sender.want(key, call, kind, test, fees=fees,
                                 gas=sends.Table(sends.table_figure(table, kind, session=session, records=records)),
                                 percent=int(params.fullBlockPercent) if params is not None else 0, after=after)
 
@@ -988,6 +1010,42 @@ class Run:
                                       f"{sends.SENDS_OF_ONE_MAX} times; it is not sent again")
             return False
         return kind != 'row' or self.rows_stop() is None
+
+    def _price_in_window(self):
+        """At the first head inside the order's own hand-over window
+        (_in_window), each send of the order the queue holds waiting or out,
+        its start, its rows, its result and its closing, priced from then on
+        at the network's price (sends.Sender.reprice), one out signed again
+        at that price at the queue's next pass where it is above its own,
+        with no wait for full blocks; said once."""
+        if self.window_priced or not self._in_window():
+            return
+        self.window_priced = True
+        keys = [self.start_key, self.result_key, self.close_key] + (self.rows.keys() if self.rows is not None else [])
+        priced = [key for key in keys if self.sender.reprice(key, None)]
+        if priced:
+            self.logger.info(f"Order {self.order_id}: block {self.newest.number} is inside its own hand-over window: "
+                             f"its sends {', '.join(priced)} take the network's price")
+
+    def rows_held(self):
+        """(position, why) from which no output row of the order not signed
+        yet is sent, on an order whose own hand-over window is kept
+        (order_windows.Windows.kept); None on any other order, and before:
+        once transaction.call is read, the rows from its count of outputs on
+        (the PoX takes a result only where its cover is the session's), the
+        rows below it sent before the result; before the call, from the
+        first head above the window's toBlock, every row."""
+        windows = self.windows
+        if windows is None or not windows.kept:
+            return None
+        if self.state['call'] is not None:
+            outputs = self.call_cover[0]
+            return outputs, (f"its {CALL_OBJECT} covers {outputs} output rows: no row from position {outputs} on is "
+                             f"sent, its frame staying in the bucket")
+        if self.newest is not None and windows.passed(self.newest.number):
+            return 0, (f"its own hand-over window passed its toBlock {windows.own.toBlock} with no {CALL_OBJECT} "
+                       f"read: no output row not signed yet is signed until it is read")
+        return None
 
     def rows_stop(self):
         """Why no further output row of the order is sent, None while they

@@ -770,3 +770,43 @@ def test_bytes_the_file_does_not_hold_are_not_handed(monkeypatch, tmp_path):
     stand.clock.t += sends.HAND_AGAIN_SECONDS
     stand.step()
     assert len(stand.chain.handed) == 1 and "row:4101:0" in (tmp_path / "sends_8995.json").read_text()
+
+
+# ---------------------------------------------- a send priced anew, taken out
+
+def test_a_waiting_send_is_taken_out_and_one_out_or_mined_is_not():
+    stand = Stand()
+    stand.want(f"row:{ORDER}:0", stand.row(0), "row")
+    stand.step()
+    stand.want(f"row:{ORDER}:1", stand.row(1), "row")
+    assert stand.queue.drop(f"row:{ORDER}:1") is True and stand.queue.status(f"row:{ORDER}:1") is None
+    assert stand.queue.drop(f"row:{ORDER}:0") is False and state(stand, f"row:{ORDER}:0") == sends.OUT
+    stand.step()
+    assert [t["nonce"] for t in stand.chain.handed] == [0]
+    assert stand.want(f"row:{ORDER}:1", stand.row(1), "row").state == sends.WAITING
+    stand.step()
+    assert [t["nonce"] for t in stand.chain.handed] == [0, 1]
+
+
+def test_a_send_out_priced_anew_is_signed_again_at_its_nonce_at_the_next_pass_where_the_price_is_higher():
+    net = network(eip1559=True, max_fee_per_gas=10**12, max_priority_fee_per_gas=3 * 10**9)
+    stand = Stand(net)
+    stand.chain.header_fields["all"] = {"baseFeePerGas": hex(2 * 10**9)}
+    capped = {"type": 2, "maxFeePerGas": 5 * 10**9, "maxPriorityFeePerGas": 10**9}
+    stand.want(f"row:{ORDER}:0", stand.row(0), "row", fees=capped)
+    stand.step()
+    assert [t["price"] for t in stand.chain.handed] == [5 * 10**9]
+    assert stand.queue.reprice(f"row:{ORDER}:0", None) is True
+    stand.step()
+    prices = [t["price"] for t in stand.chain.handed]
+    assert prices == [5 * 10**9, int(2 * 10**9 * 1.1) + 3 * 10**9]
+    assert len({t["nonce"] for t in stand.chain.handed}) == 1
+    # A price not above its own signs nothing again; a key not held is not
+    # priced.
+    assert stand.queue.reprice(f"row:{ORDER}:0", capped) is True
+    stand.step()
+    assert len({t["hash"] for t in stand.chain.handed}) == 2
+    assert stand.queue.reprice(f"row:{ORDER}:9", None) is False
+    stand.chain.mine()
+    stand.step()
+    assert state(stand, f"row:{ORDER}:0") == sends.MINED and stand.queue.reprice(f"row:{ORDER}:0", None) is False

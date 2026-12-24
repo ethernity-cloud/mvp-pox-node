@@ -97,7 +97,7 @@ class Chain:
         return self.cap, False, SimpleNamespace(gStart=150_000, gStartSession=180_000, gResult=400_000,
                                                 gResultSession=450_000)
 
-    def fees(self, cap, priority):
+    def fees(self, cap, priority, in_window=False):
         return None
 
     def start_call(self, wallet, attestation):

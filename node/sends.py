@@ -7,7 +7,10 @@ A caller asks for a send by a key of its own (want: `beat:<slot>`,
 `row:<order>:<position>`), with the bound contract call, its kind and a
 test that reads at a block whether the chain holds what the send carries.
 It is answered at once with the send's Status and looks again at its next
-tick; a key that is waiting or out is never sent twice. The queue alone
+tick; a key that is waiting or out is never sent twice. A caller prices a
+send it asked anew (reprice: an order's send inside its own hand-over
+window) and takes a waiting one out (drop: an output row no longer sent).
+The queue alone
 reads the wallet's count, picks the nonce, signs, hands the bytes to the
 RPC, hands them again and settles them (step, which the queue's thread
 runs every PASS_SECONDS while a send is held). The sends out and mined
@@ -137,6 +140,8 @@ class _Send:
         self.handed_at = now
         self.logged_at = now
         self.ended_at = None
+        # Whether its caller priced it anew while it is out (Sends.reprice).
+        self.repriced = False
 
     def status(self):
         return Status(self.state, self.nonce, self.versions[-1][1] if self.versions else None, self.block,
@@ -253,6 +258,32 @@ class Sends:
             send = self.sends.get(key)
             return None if send is None else send.status()
 
+    def reprice(self, key, fees):
+        """The send `key`, waiting or out, priced by `fees` from now on (an
+        order's fee fields, None for its network's price): a waiting one is
+        signed at that price; one out is signed again at its nonce at the
+        next pass where that price is above its own, with no wait for full
+        blocks (_reprice). Whether the queue holds it waiting or out."""
+        with self.lock:
+            send = self.sends.get(key)
+            if send is None or send.state not in (WAITING, OUT):
+                return False
+            send.fees = fees
+            send.repriced = send.state == OUT
+            return True
+
+    def drop(self, key):
+        """Takes the send `key` out of the queue where it is waiting, nothing
+        of it signed, once the pass that runs is over; whether it was. Its
+        caller may ask for it again."""
+        with self.stepping:
+            with self.lock:
+                send = self.sends.get(key)
+                if send is None or send.state != WAITING:
+                    return False
+                del self.sends[key]
+                return True
+
     def last_mined(self, to):
         """The last block in which a send of the wallet to the contract at
         `to` was mined, None for none in the process: a read of what the
@@ -297,7 +328,9 @@ class Sends:
                 if send.state in (OUT, MINED):
                     self._settle(send, head, count)
             for send in held:
-                if send.state == OUT:
+                if send.state == OUT and send.repriced:
+                    self._reprice(send, head)
+                elif send.state == OUT:
                     self._raise(send, head)
             if count is not None:
                 self._hand_waiting(head, count)
@@ -475,6 +508,32 @@ class Sends:
         self.dirty = True
         self.logger.info(f"{send.label()}: {full} full blocks since it was signed at block {signed}; signed again "
                          f"at nonce {send.nonce} as transaction {tx_hash}, {_price_text(fields)}")
+        self._hand(send)
+
+    def _reprice(self, send, head):
+        """Signs `send`, out and priced anew by its caller (reprice), at its
+        nonce at its price at `head` (_price), where that is above its own,
+        and hands the new bytes; its older bytes stay its own, and whichever
+        is mined ends it. Nothing where that price stands above its
+        network's ceiling; a header not read is tried at the next pass."""
+        try:
+            fields = self._price(send, head)
+        except Exception as e:
+            send.note = f"the header of block {head} was not read ({e})"
+            return
+        send.repriced = False
+        if fields is None or _fee(fields) <= _fee(send.fields):
+            return
+        try:
+            raw, tx_hash = self._sign(send, send.nonce, fields)
+        except Exception as e:
+            send.note = f"it was not signed again ({e})"
+            return
+        send.fields, send.signed_head = fields, head
+        send.versions.append((raw, tx_hash))
+        self.dirty = True
+        self.logger.info(f"{send.label()}: priced anew at block {head}; signed again at nonce {send.nonce} as "
+                         f"transaction {tx_hash}, {_price_text(fields)}")
         self._hand(send)
 
     def _streak(self, head, percent):
@@ -728,6 +787,14 @@ class Sender:
 
     def status(self, key):
         return self.queue.status(key)
+
+    def reprice(self, key, fees):
+        """Sends.reprice."""
+        return self.queue.reprice(key, fees)
+
+    def drop(self, key):
+        """Sends.drop."""
+        return self.queue.drop(key)
 
     def last_mined(self, to):
         return self.queue.last_mined(to)

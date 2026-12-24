@@ -1463,6 +1463,10 @@ class Service:
         run = self.run
         return any(run._state_of(self._key(position)) == sends.OUT for position in self.pending)
 
+    def keys(self):
+        """The keys of the sends of the rows that wait to land."""
+        return [self._key(position) for position in sorted(self.pending)]
+
     # ------------------------------------------------------------- inside
 
     def _key(self, position):
@@ -1685,13 +1689,17 @@ class Service:
         holds it closed), at most sends.SENDS_OF_ONE_MAX sends of a row
         where each before ended refused or reverted; every other is asked
         (_ask). None is asked once the order's rows stop
-        (order_run.Run.rows_stop), said once."""
+        (order_run.Run.rows_stop), said once; on an order whose own window
+        is kept, none from the position order_run.Run.rows_held names on
+        that is not signed yet, a waiting send of it taken out of the queue
+        (sends.Sender.drop), said once."""
         run = self.run
         stop = run.rows_stop()
         if stop is not None:
             run._say('rows stop', f"Order {run.order_id}: {stop}; no output row of it is sent any more, and its "
                                   f"result is sent without them")
             return
+        held = run.rows_held()
         runs = None
         for position in sorted(self.pending):
             row = self.pending[position]
@@ -1700,6 +1708,12 @@ class Service:
             key = self._key(position)
             status = run.sender.status(key)
             state = None if status is None else status.state
+            if held is not None and position >= held[0] and state not in (sends.OUT, sends.MINED):
+                for later in sorted(p for p in self.pending if p >= position):
+                    if run.sender.drop(self._key(later)):
+                        run.asked.discard(self._key(later))
+                run._say('window rows', f"Order {run.order_id}: {held[1]}")
+                return
             if state in (sends.OUT, sends.MINED):
                 row.refused = False
             if state in sends.HELD and key in run.asked:
