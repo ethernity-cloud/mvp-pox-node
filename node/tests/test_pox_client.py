@@ -241,3 +241,73 @@ def test_a_set_with_a_field_the_agent_does_not_know_is_refused():
 def test_the_client_reads_the_abis_of_the_release():
     assert ABIS["pox"] == json.loads(Path(config.abi_filepath).read_text())
     assert ABIS["matching"] == json.loads(Path(config.matching_abi_filepath).read_text())
+
+
+# ------------------------------------------------------------ the broker
+
+def broker_chain(*addresses):
+    chain = stand_in()
+    for address in addresses:
+        chain.deploy(address, "broker")
+    return chain
+
+
+def test_the_brokers_params_are_read_by_the_names_of_their_28_fields():
+    components = entry("params", "broker")["outputs"][0]["components"]
+    assert len(components) == 28
+    values = {c["name"]: value_of(c["type"], place) for place, c in enumerate(components)}
+    chain = broker_chain(BROKER)
+    chain.answer(BROKER, "params", values)
+    found = client_on(chain).view("params", block=1000)
+    assert found._fields == tuple(c["name"] for c in components)
+    assert (found.blockMillis, found.brokerGraceSeconds, found.commitMinSeconds) == (
+        values["blockMillis"], values["brokerGraceSeconds"], values["commitMinSeconds"])
+    assert [c["name"] for c in components].index("blockMillis") == 13
+    assert [c["name"] for c in components].index("brokerGraceSeconds") == 24
+
+
+def test_a_view_of_the_broker_is_read_at_the_address_its_caller_names_under_the_brokers_abi():
+    owner = "0x" + "d0" * 20
+    chain = broker_chain(BROKER, owner)
+    window = {"found": True, "predecessor": 4100, "successorPlaced": True, "successor": 4101,
+              "fromBlock": 52646661, "toBlock": 52646961}
+    chain.answer(owner, "succeededHandoverOf", lambda args, block: dict(window) if args[0] == 4101 else
+                 dict(window, found=False))
+    chain.answer(BROKER, "succeededHandoverOf", dict(window, found=False))
+    client = client_on(chain)
+    found = client.view("succeededHandoverOf", 4101, block=1000, at=owner)
+    assert (found.found, found.predecessor, found.fromBlock, found.toBlock) == (True, 4100, 52646661, 52646961)
+    assert client.view("succeededHandoverOf", 4101, block=1000).found is False
+    called = [params[0]["to"].lower() for method, params in chain.requests if method == "eth_call"]
+    assert called == [owner, BROKER.lower()]
+    # A PoX that names no broker: its data owner's views are read all the same.
+    none = pox_client.PoxClient(Web3(chain), POX, dict(NAMED, broker="0x" + "00" * 20), ABIS)
+    assert none.view("succeededHandoverOf", 4101, block=1000, at=owner).found is True
+    with pytest.raises(pox_client.NoAnswer):
+        none.view("succeededHandoverOf", 4101, block=1000)
+    with pytest.raises(pox_client.NoAnswer):
+        none.view("succeededHandoverOf", 4101, block=1000, at="0x" + "00" * 20)
+
+
+def test_the_output_rows_of_an_order_in_one_block_are_read_and_a_log_of_another_address_is_left_out():
+    chain = stand_in()
+    other = "0x" + "e1" * 20
+    chain.deploy(other, "pox")
+    row, signature = b"\x02" + bytes(118), b"\x1b" * 65
+    chain.emit(POX, "OutputRow", 995, orderId=4100, position=0, previousBlock=990, previousHead=b"\x11" * 32,
+               row=row, signature=signature)
+    chain.emit(other, "OutputRow", 995, orderId=4100, position=1, previousBlock=995, previousHead=b"\x22" * 32,
+               row=row, signature=signature)
+    chain.emit(POX, "OutputRow", 995, orderId=4101, position=0, previousBlock=990, previousHead=bytes(32), row=row,
+               signature=signature)
+    chain.emit(POX, "OutputRow", 996, orderId=4100, position=1, previousBlock=995, previousHead=bytes(32), row=row,
+               signature=signature)
+    client = client_on(chain)
+    found = client.output_rows(4100, 995, 1000)
+    assert [(log["orderId"], log["position"], log["previousBlock"], bytes(log["previousHead"]), bytes(log["row"]),
+             bytes(log["signature"])) for log in found] == [(4100, 0, 990, b"\x11" * 32, row, signature)]
+    queries = [params[0] for method, params in chain.requests if method == "eth_getLogs"]
+    assert [(int(q["fromBlock"], 16), int(q["toBlock"], 16)) for q in queries] == [(995, 995)]
+    assert client.output_rows(4100, 0, 1000) == []
+    with pytest.raises(pox_client.NotYet):
+        client.output_rows(4100, 1001, 1000)

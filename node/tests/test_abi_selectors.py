@@ -143,7 +143,12 @@ CALLS = {
         "farmOf(address)",
         "joinFarm(address,uint64,bytes)",
         "supportsInterface(bytes4)",
+        # pox_client.VIEWS of the broker.
         "templateVersionOf(uint256,uint16)",
+        "handoverOf(uint256)",
+        "succeededHandoverOf(uint256)",
+        "params()",
+        "commitmentOf(address)",
     ],
     config.matching_abi_filepath: [
         "slotSeconds()",
@@ -180,7 +185,8 @@ UNCOVERED_CALLS = {
 # {ABI file: [event signature the agent scans]}
 EVENTS = {
     config.abi_filepath: ["DORequestData(uint256,string,string,string,string)", "OrderRejected(uint256,uint256)",
-                          "_orderPlacedEV(uint256,uint256,uint256)", "InputRow(uint256,uint32,uint64,bytes32,bytes)"],
+                          "_orderPlacedEV(uint256,uint256,uint256)", "InputRow(uint256,uint32,uint64,bytes32,bytes)",
+                          "OutputRow(uint256,uint32,uint64,bytes32,bytes,bytes)"],
     config.broker_abi_filepath: ["TemplateLogged(uint256,uint16,bytes32,string,string,string)"],
     config.esr_abi_filepath: ["StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)"],
     config.image_registry_abi_filepath: ["ImageRegistered(string,string,string,address,string)",

@@ -8,9 +8,13 @@ never read by position; an answer of one value is that value (a struct a
 named tuple of its fields' names). A read that gives no value ends in one of
 three typed ends: Refused, the contract's refusal with its reason; NotYet,
 the RPC's head behind the block asked for, or a state the chain has not
-shown yet; NoAnswer, no answer of the RPC. A placement is read as the PoX
-answers it by eth_call from the node at a block (simulate), and the PoX's
-OrderRejected logs over a range of blocks (rejections).
+shown yet; NoAnswer, no answer of the RPC. A view is read of the contract
+its VIEWS entry names, or under that contract's ABI at an address its caller
+names (`at`: the broker's views of an order's data owner). A placement is
+read as the PoX answers it by eth_call from the node at a block (simulate),
+the PoX's OrderRejected logs over a range of blocks (rejections), and the
+InputRow and OutputRow logs of any order in one block (input_rows,
+output_rows).
 
 The strings of a DO request stand in one event of one block alone:
 DORequestData, in the block getDORequestStamp's createdBlock names; a
@@ -61,7 +65,8 @@ STRINGS_KEPT = 4096
 # The views of the client, each with the contract it is read of: the PoX's
 # of a node, of a request, of an order, of its verdict and of the gas table;
 # the reader's settlement of an order; PoxMatching's parameter sets and a
-# node's standing; the reservation broker's template versions; the token's
+# node's standing; the reservation broker's template versions, the windows
+# of an order, its parameters and a node's commitment; the token's
 # allowance and balance.
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
@@ -74,7 +79,8 @@ VIEWS = {
     'gasTableCount': 'pox', 'gasTableOf': 'pox',
     'settlementOf': 'reader',
     'parameterSetCount': 'matching', 'parameterSet': 'matching', 'nodeStanding': 'matching',
-    'templateVersionOf': 'broker',
+    'templateVersionOf': 'broker', 'handoverOf': 'broker', 'succeededHandoverOf': 'broker', 'params': 'broker',
+    'commitmentOf': 'broker',
     'allowance': 'token', 'balanceOf': 'token',
 }
 # The sends of the PoX the client reads by eth_call from a sender
@@ -224,8 +230,9 @@ class PoxClient:
     config.abi_filepath, matching_abi_filepath, broker_abi_filepath,
     reader_abi_filepath and erc20_abi_filepath). `delay_seconds`, the
     network's rpc_delay, is slept before each request. The broker's reads
-    raise NoAnswer where the PoX names none, the reader's where `abis` holds
-    no 'reader', the token's where it holds no 'token'."""
+    raise NoAnswer where the PoX names none and no other address is named
+    (view's `at`), the reader's where `abis` holds no 'reader', the token's
+    where it holds no 'token'."""
 
     def __init__(self, w3, pox_address, named, abis, delay_seconds=0.0):
         self.w3 = w3
@@ -240,6 +247,9 @@ class PoxClient:
                                     else None)}
         self.answers = {}
         self.strings = OrderedDict()
+        # The contracts bound at an address a caller names, by (what, address
+        # in lower case).
+        self.named = {}
 
     # ------------------------------------------------------------ the blocks
 
@@ -259,13 +269,16 @@ class PoxClient:
 
     # ------------------------------------------------------------- the views
 
-    def view(self, name, *args, block):
+    def view(self, name, *args, block, at=None):
         """The answer of view `name` (VIEWS) with `args` at `block`, by the
-        ABI's own names; Refused, NotYet or NoAnswer where there is none."""
-        what = f"{name} at block {block}"
-        contract = self.contracts[VIEWS[name]]
+        ABI's own names, of the contract VIEWS names or, where `at` is
+        given, of the contract at that address under the same ABI; Refused,
+        NotYet or NoAnswer where there is none."""
+        what = f"{name} at block {block}" + (f" of {at}" if at is not None else "")
+        contract = self.contracts[VIEWS[name]] if at is None else self._at(VIEWS[name], at)
         if contract is None:
-            raise NoAnswer(f"{what}: the PoX names no {VIEWS[name]} contract")
+            raise NoAnswer(f"{what}: the PoX names no {VIEWS[name]} contract" if at is None
+                           else f"{what}: the zero address holds no contract")
         inputs = self._entry(VIEWS[name], name)['inputs']
         args = [self.w3.to_checksum_address(a) if i['type'] == 'address' else a for i, a in zip(inputs, args)]
         fn = getattr(contract.functions, name)(*args)
@@ -307,6 +320,17 @@ class PoxClient:
         if blocks is None:
             return []
         return self._logs('pox', 'InputRow', (int(order_id),), blocks)
+
+    def output_rows(self, order_id, block, at):
+        """The args (orderId, position, previousBlock, previousHead, row,
+        signature) of the PoX's OutputRow logs of order `order_id` in own
+        block `block`, read with own block `at` as the newest, in one
+        eth_getLogs of that block alone: none for block 0; NotYet where
+        `block` is above `at`."""
+        blocks = own_range(block, at)
+        if blocks is None:
+            return []
+        return self._logs('pox', 'OutputRow', (int(order_id),), blocks)
 
     def gas_table(self, block):
         """The newest gas table at `block` (gasTableCount, gasTableOf) as its
@@ -374,6 +398,14 @@ class PoxClient:
     def _wait(self):
         if self.delay_seconds > 0:
             time.sleep(self.delay_seconds)
+
+    def _at(self, what, address):
+        """The contract at `address` under the ABI of `what` (a key of the
+        client's contracts), bound once; None at the zero address."""
+        key = (what, str(address).lower())
+        if key not in self.named:
+            self.named[key] = pox20.bind(self.w3, str(address), self.abis[what], decode_tuples=True)
+        return self.named[key]
 
     def _entry(self, contract, name, kind='function'):
         return next(e for e in self.abis[contract] if e.get('type') == kind and e.get('name') == name)
