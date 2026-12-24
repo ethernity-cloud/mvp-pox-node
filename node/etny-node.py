@@ -4240,11 +4240,12 @@ class EtnyPoXNode:
             import cas_resolver
             kept = self.__cas_selection
             if kept is not None and time.time() - kept['at'] < CAS_SELECTION_TTL_SECONDS \
-                    and cas_resolver.recheck_cas(kept['selection'], config.cas_resolver_probe_timeout, self.logger):
+                    and cas_resolver.recheck_cas(kept['selection'], config.cas_resolver_probe_timeout, self.logger,
+                                                 config.members_private_addresses):
                 return kept['selection']
             selection = cas_resolver.resolve_cas(
                 self.__w3, reg_address, self.logger,
-                probe_timeout=config.cas_resolver_probe_timeout)
+                probe_timeout=config.cas_resolver_probe_timeout, admit_private=config.members_private_addresses)
             self.__cas_selection = {'selection': selection, 'at': time.time()} if selection else None
             return selection
         except Exception as e:
@@ -4267,7 +4268,8 @@ class EtnyPoXNode:
             import cas_resolver
             start_at = None if refused is None else int(refused['index']) + 1
             selection = cas_resolver.resolve_cas(self.__w3, reg_address, self.logger,
-                                                 probe_timeout=config.cas_resolver_probe_timeout, start_at=start_at)
+                                                 probe_timeout=config.cas_resolver_probe_timeout, start_at=start_at,
+                                                 admit_private=config.members_private_addresses)
             self.__cas_selection = {'selection': selection, 'at': time.time()} if selection else None
             return selection
         except Exception as e:
@@ -4632,7 +4634,8 @@ class EtnyPoXNode:
             approvals = pox20.bind(self.__w3, self.__approvals_address, f.read())
         return record_step.RecordStep(
             self.__address, self.__etny, self.__network_config.chain_id, self.__approvals_address, self.__pox_client,
-            record_request.Members(self.__w3, approvals), self.__sender, bytes(self.__acct.key),
+            record_request.Members(self.__w3, approvals, config.members_private_addresses), self.__sender,
+            bytes(self.__acct.key),
             record_step.RecordFile(self.cache_config.record_filepath, self.__network_config.contract_address),
             self.__record_held, self.__measure_again, self.logger)
 

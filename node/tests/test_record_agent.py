@@ -64,6 +64,7 @@ def test_a_handle_binds_the_step_on_the_approvals_contract_its_pox_names(agent, 
     assert [address for address, _ in bound] == [APPROVALS]
     assert bound[0][1] == Path(config.approvals_abi_filepath).read_text()
     assert isinstance(step.members, record_request.Members) and step.members.approvals.address == APPROVALS
+    assert step.members.admit_private is config.members_private_addresses is False
     assert step.approvals == APPROVALS and step.pox.address == POX and step.chain_id == 80002
     assert step.client == "client" and step.sender == "sender" and step.key == b"\x01" * 32
     assert step.file.path == str(tmp_path / "record.json") and step.file.pox == POX

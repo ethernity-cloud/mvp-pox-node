@@ -424,10 +424,10 @@ class Registry:
 # byte past the bound, an answer whose pieces never end, an answer nested
 # one level past the reader's depth, and one that attests.
 ENDPOINTS = {
-    "10.0.0.1": lambda: Served(padded(IDENTITY, IDENTITY_MOST + 1)),
-    "10.0.0.2": lambda: Served(**ENDLESS),
-    "10.0.0.3": lambda: Served(nested(JSON_MAX_DEPTH + 1).encode()),
-    "10.0.0.4": lambda: Served(padded(IDENTITY, IDENTITY_MOST)),
+    "198.51.100.1": lambda: Served(padded(IDENTITY, IDENTITY_MOST + 1)),
+    "198.51.100.2": lambda: Served(**ENDLESS),
+    "198.51.100.3": lambda: Served(nested(JSON_MAX_DEPTH + 1).encode()),
+    "198.51.100.4": lambda: Served(padded(IDENTITY, IDENTITY_MOST)),
 }
 
 
@@ -436,7 +436,7 @@ def test_resolve_cas_passes_over_an_answer_too_long_too_late_or_too_deep_and_sel
     opened = serving(monkeypatch, {host: answer() for host, answer in ENDPOINTS.items()})
     selection = cas_resolver.resolve_cas(Registry([f"/ip4/{host}/tcp/19765" for host in ENDPOINTS]), "0xregistry",
                                          logging.getLogger("json-bound"), probe_timeout=SECONDS, start_at=0)
-    assert selection["host"] == "10.0.0.4" and selection["address"] == ADDRESS and selection["index"] == 0
+    assert selection["host"] == "198.51.100.4" and selection["address"] == ADDRESS and selection["index"] == 0
     assert [urllib.parse.urlsplit(url).hostname for url, _ in opened] == list(ENDPOINTS)
 
 
@@ -444,7 +444,7 @@ def test_resolve_cas_passes_over_an_answer_too_long_too_late_or_too_deep_and_sel
 def test_recheck_cas_keeps_a_selection_only_while_its_answer_is_read(monkeypatch, small_identity, host):
     serving(monkeypatch, {host: ENDPOINTS[host]()})
     kept = dict(SELECTION, host=host, port=19765, mrenclave=MRENCLAVE, cert_hash=CERT)
-    assert cas_resolver.recheck_cas(kept, SECONDS, logging.getLogger("json-bound")) is (host == "10.0.0.4")
+    assert cas_resolver.recheck_cas(kept, SECONDS, logging.getLogger("json-bound")) is (host == "198.51.100.4")
 
 
 LOCATION = {"ip": "192.0.2.1", "city": "Cluj-Napoca", "loc": "46.7712,23.6236", "timezone": "Europe/Bucharest"}

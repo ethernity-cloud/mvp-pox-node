@@ -11,7 +11,9 @@ and no record of the node is in force with more than
 CU_REMEASURE_MARGIN_SECONDS left. The request's bytes, word and expiry are
 written to record.json before it is first asked for, and asked for
 unchanged until they are admitted or can no longer be. Every seated member
-is asked at once, in a thread each (record_request.exchange), again
+is asked at once, in a thread each (record_request.exchange), at the
+addresses its published endpoints are asked at (record_request.Members.urls,
+which resolves their names in that thread), again
 ASK_AGAIN_SECONDS after the last round while fewer than T signatures over
 one digest are held; each signature is written to record.json under its
 set epoch. With T, setRecord is tried by eth_call and then asked of the
@@ -151,29 +153,37 @@ class RecordFile:
 
 
 class _Round:
-    """The requests of one round: each member's URLs tried in turn by `ask`
-    in a thread of its own, its outcome (status, answer) or (None, why);
-    `head_time` the time of the head the look that made it read."""
+    """The requests of one round: each member's REST endpoints held to the
+    URLs `urls` gives (record_request.Members.urls: the addresses an
+    endpoint is asked at), each URL tried in turn by `ask`, in a thread of
+    its own, its outcome (status, answer) or (None, why); `head_time` the
+    time of the head the look that made it read."""
 
-    def __init__(self, asks, text, ask, version, epoch, digest, body, head_time):
+    def __init__(self, asks, text, ask, urls, version, epoch, digest, body, head_time):
         self.version, self.epoch, self.digest, self.body = version, epoch, digest, body
         self.head_time = head_time
         self.outcomes = {}
-        self.threads = [threading.Thread(target=self._ask, args=(seat, urls, text, ask), daemon=True,
-                                         name=f"record-{seat[:10]}") for seat, urls in asks]
+        self.threads = [threading.Thread(target=self._ask, args=(seat, endpoints, text, ask, urls), daemon=True,
+                                         name=f"record-{seat[:10]}") for seat, endpoints in asks]
         for thread in self.threads:
             thread.start()
 
-    def _ask(self, seat, urls, text, ask):
+    def _ask(self, seat, endpoints, text, ask, urls):
         outcome = (None, "it publishes no REST address")
-        for url in urls:
+        for endpoint in endpoints:
             try:
-                outcome = ask(url, text)
-                break
+                held = urls(endpoint)
             except record_request.NoAnswer as e:
                 outcome = (None, str(e))
-            except Exception as e:
-                outcome = (None, f"{type(e).__name__}: {e}")
+                continue
+            for url in held:
+                try:
+                    self.outcomes[seat] = ask(url, text)
+                    return
+                except record_request.NoAnswer as e:
+                    outcome = (None, str(e))
+                except Exception as e:
+                    outcome = (None, f"{type(e).__name__}: {e}")
         self.outcomes[seat] = outcome
 
     def done(self):
@@ -373,7 +383,7 @@ class RecordStep:
             self.look_at = self.asked_at + ASK_AGAIN_SECONDS
             return
         passed = self.passed.get(digest, set())
-        asks = [(seat, found.urls.get(seat, [])) for seat in seats
+        asks = [(seat, found.endpoints.get(seat, [])) for seat in seats
                 if seat not in signatures and seat not in away and seat not in passed]
         if not asks:
             self._say(f"Record version {version}: {len(signatures)} of {needed} signatures, no member left to ask")
@@ -381,8 +391,8 @@ class RecordStep:
         body = node_record.request_body(self.pox.address, self.node, version, found.epoch, pending['record'],
                                         pending['word'], pending['expiry'],
                                         node_record.sign_digest(self.key, digest))
-        self.round = _Round(asks, node_record.body_text(body), self.ask, version, found.epoch, digest, body,
-                            head.timestamp)
+        self.round = _Round(asks, node_record.body_text(body), self.ask, self.members.urls, version, found.epoch,
+                            digest, body, head.timestamp)
         self.asked_at = now
         self._say(f"Record version {version} at set epoch {found.epoch}: {len(signatures)} of {needed} signatures; "
                   f"asks {len(asks)} members")

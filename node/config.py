@@ -625,8 +625,10 @@ registered_image_verify_timeout_seconds = int(os.environ.get('REGISTERED_IMAGE_V
 # ethernity-cas ValidatorRegistry (validator identity + governance + endpoints)
 # of each network whose section of networks.ini holds
 # VALIDATOR_REGISTRY_ADDRESS: the node RESOLVES that network's CAS from chain
-# before each v3 task: enumerate active validators, dial their published
-# multiaddrs (onion first), attest the answerer against its on-chain record,
+# before each v3 task: enumerate active validators, ask their published
+# /ip4 and /dns4 endpoints at the addresses MEMBERS_PRIVATE_ADDRESSES
+# admits (cas_resolver.endpoint_addresses), attest the answerer against its
+# on-chain record,
 # and rewrite SCONE_CAS_ADDR in the order's compose. A network without one
 # keeps the compose's baked-in CAS address. An -unsafe network's entry only
 # enumerates the validators for IPFS peering: its trustedzones' composes name
@@ -689,6 +691,12 @@ ipfs_intake_body_bytes_per_second = int(os.environ.get('IPFS_INTAKE_BODY_BYTES_P
 ipfs_intake_read_seconds = int(os.environ.get('IPFS_INTAKE_READ_SECONDS', 30))
 # Probe timeout per endpoint, seconds.
 cas_resolver_probe_timeout = int(os.environ.get('CAS_RESOLVER_PROBE_TIMEOUT', 10))
+# MEMBERS_PRIVATE_ADDRESSES=True lets the agent ask a member (the record
+# request, the read of a CAS's identity) at an address that is not public
+# (cas_resolver.NOT_PUBLIC: loopback, private, link-local, carrier-grade
+# NAT, unspecified, multicast, broadcast), for a network whose members
+# stand on the node's own private net; unset, no such address is asked.
+members_private_addresses = bool(strtobool(os.environ.get('MEMBERS_PRIVATE_ADDRESSES', "False")))
 
 # How far back to scan for StateCommitted events on the first pass, in blocks.
 # After that the node continues from the last block it processed.

@@ -12,6 +12,8 @@ version signed; a record the members cancelled; and the cases in which
 nothing is asked."""
 import json
 import logging
+import socket
+import urllib.parse
 from types import SimpleNamespace
 
 import pytest
@@ -69,6 +71,11 @@ NETWORK_PRICE = SimpleNamespace(name="local", eip1559=False, gas_price=1_000_000
 
 def host(seat):
     return f"m{SEATS.index(seat)}.example" if seat in SEATS else f"{seat}.example"
+
+
+def addresses_of(seat):
+    """The address the name of `seat` resolves to here."""
+    return [f"198.51.100.{11 + SEATS.index(seat)}"] if seat in SEATS else []
 
 
 class Clock:
@@ -130,16 +137,27 @@ class Pox:
 class Members:
     """The members as they answer: each seat's answer of a request's body
     (a callable of the body, or None: it signs the body's digest with its
-    key); every request recorded as (seat, body)."""
+    key); every request recorded as (seat, body), and its URL. `names` are
+    the addresses each name resolves to (resolve, socket.getaddrinfo as the
+    test's DNS answers it), a seat known by the address of its name."""
 
     def __init__(self):
         self.answers = {}
         self.asked = []
+        self.urls = []
+        self.names = {host(seat): addresses_of(seat) for seat in SEATS}
+
+    def resolve(self, name, port, family=0, kind=0, *rest):
+        if name not in self.names:
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 0)) for address in self.names[name]]
 
     def ask(self, url, text):
-        seat = next(s for s in SEATS if host(s) in url)
+        address = urllib.parse.urlsplit(url).hostname
+        seat = next(s for s in SEATS if address in self.names.get(host(s), []))
         body = json.loads(text)
         self.asked.append((seat, body))
+        self.urls.append(url)
         answer = self.answers.get(seat)
         if answer is not None:
             outcome = answer(body)
@@ -175,7 +193,7 @@ class Stand:
     store, the members, the wallet's queue and a RecordStep of the node,
     its record.json under `folder`; `held` what the node holds."""
 
-    def __init__(self, folder, epoch=BASE["setEpoch"], seats=SEATS, queue_file=None, **pox):
+    def __init__(self, folder, epoch=BASE["setEpoch"], seats=SEATS, queue_file=None, admit_private=False, **pox):
         self.chain = Chain(chain_id=CHAIN_ID, head=HEAD, block_seconds=BLOCK_SECONDS,
                            start_time=BASE["headTime"] - HEAD * BLOCK_SECONDS)
         for address, kind in ((POX, "pox"), (APPROVALS, "approvals")):
@@ -193,6 +211,7 @@ class Stand:
         W3.provider = self.chain
         self.pox = Pox(self.chain, **pox)
         self.members = Members()
+        self.admit_private = admit_private
         self.clock = Clock()
         self.queue = sends.Sends(CHAIN_ID, ACCOUNT.address, LOG, self.clock)
         if queue_file is not None:
@@ -213,7 +232,8 @@ class Stand:
 
     def new_step(self):
         return record_step.RecordStep(NODE, POX_SENDS, CHAIN_ID, APPROVALS, CLIENT,
-                                      record_request.Members(W3, APPROVALS_CONTRACT),
+                                      record_request.Members(W3, APPROVALS_CONTRACT, self.admit_private,
+                                                             self.members.resolve),
                                       sends.Sender(self.queue, NETWORK_PRICE), NODE_KEY, self.file,
                                       lambda: self.holding, self.measure_again, LOG, self.clock, self.members.ask)
 
@@ -362,6 +382,31 @@ def test_a_fresh_node_writes_its_request_before_it_asks_and_sets_its_record(tmp_
     assert "Record version 1 at set epoch 3: 0 of 3 signatures; asks 4 members" in lines
     assert "Record version 1: setRecord waiting" in lines
     assert f"Record version 1 is in force until {VECTORS['latest']}" in lines
+
+
+# --------------------------------------------------- the members' addresses
+
+def test_each_member_is_asked_at_the_address_its_name_resolves_to_and_none_at_one_not_public(tmp_path, caplog):
+    caplog.set_level(logging.INFO, logger=LOG.name)
+    stand = Stand(tmp_path)
+    stored_main(stand)
+    inner = MEMBERS[0]
+    stand.members.names[host(inner)] = ["198.51.100.40", "10.0.0.5"]
+    stand.tick()
+    assert sorted(seat for seat, _ in stand.members.asked) == sorted(MEMBERS[1:])
+    assert sorted(stand.members.urls) == sorted(f"http://{addresses_of(seat)[0]}:9081/validator/record"
+                                                for seat in MEMBERS[1:])
+    lines = [r.getMessage() for r in caplog.records if "gave no answer" in r.getMessage()]
+    assert len(lines) == 1 and lines[0].startswith("Record version 1 at set epoch 3: ")
+    assert f"{inner} gave no answer ({host(inner)} is at 10.0.0.5, in 10.0.0.0/8, which is not public)" in lines[0]
+    # The setting admits it: asked at its first address.
+    (tmp_path / "admitted").mkdir()
+    stand = Stand(tmp_path / "admitted", admit_private=True)
+    stored_main(stand)
+    stand.members.names[host(inner)] = ["10.0.0.5", "198.51.100.40"]
+    stand.tick()
+    assert sorted(seat for seat, _ in stand.members.asked) == sorted(MEMBERS)
+    assert "http://10.0.0.5:9081/validator/record" in stand.members.urls
 
 
 # ------------------------------------------------------------ the epochs

@@ -1,8 +1,10 @@
 """record_request: the members of the approvals contract and the request
 POST /validator/record (pox-smart-contract-litvm spec/record-request.json).
 The members are the approvals contract's seats, its registry's set epoch
-and each seat's REST address as cas_resolver finds a CAS's, read on the
-chain stand-in; the exchange posts the request's JSON, follows no
+and each seat's REST endpoints as cas_resolver takes a CAS's, read on the
+chain stand-in, each endpoint's URL naming the address it is asked at
+(test_member_addresses holds those addresses); the exchange posts the
+request's JSON, follows no
 redirect, takes a refusal's status and body as an answer's, and ends an
 answer that passes its bytes or its time."""
 import email.message
@@ -184,21 +186,27 @@ def members_chain():
     return chain
 
 
-def test_the_members_are_the_seats_their_set_epoch_and_their_rest_addresses():
+def test_the_members_are_the_seats_their_set_epoch_and_their_rest_endpoints():
     chain = members_chain()
     w3 = Web3(chain)
     approvals = w3.eth.contract(address=Web3.to_checksum_address(APPROVALS), abi=abi_of("approvals"))
-    found = record_request.Members(w3, approvals).read(chain.head)
+    names = {"m2.example": ["203.0.113.9"]}
+    members = record_request.Members(w3, approvals, resolve=lambda host, *rest: [
+        (2, 1, 6, "", (address, 0)) for address in names[host]])
+    found = members.read(chain.head)
     assert found.seats == [s.lower() for s in SEATS] and found.epoch == 3
     # The REST port pairs with each enclave port (cas_resolver.rest_port_for);
-    # an onion address and a port that pairs with none are passed over, and
-    # a published address names the route.
-    assert found.urls == {
-        SEATS[0]: ["http://198.51.100.7:9081/validator/record", "http://m2.example:9082/validator/record"],
-        SEATS[1]: ["http://198.51.100.8:8081/validator/record"],
+    # an onion address, one of a /p2p suffix and a port that pairs with none
+    # are passed over.
+    assert found.endpoints == {
+        SEATS[0]: [("198.51.100.7", 9081), ("m2.example", 9082)],
+        SEATS[1]: [("198.51.100.8", 8081)],
         SEATS[2]: [],
         SEATS[3]: [],
     }
+    # Each endpoint's URL names the address it is asked at and the route.
+    assert [members.urls(endpoint) for endpoint in found.endpoints[SEATS[0]]] == [
+        ["http://198.51.100.7:9081/validator/record"], ["http://203.0.113.9:9082/validator/record"]]
     # Every read is made at the block asked for.
     calls = [params for method, params in chain.requests if method == "eth_call"]
     assert calls and all(params[1] == hex(chain.head) for params in calls)

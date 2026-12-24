@@ -134,7 +134,7 @@ def test_the_trustedzone_is_started_again_with_a_compose_written_anew_for_the_ne
         b"networks:\n  ethernity:\n    external: true\n")[0]
     swept = []
 
-    def resolve_cas(w3, registry, logger, probe_timeout=10, tor_available=False, start_at=None):
+    def resolve_cas(w3, registry, logger, probe_timeout=10, start_at=None, admit_private=False):
         swept.append(start_at)
         index = (start_at or 0) % len(MEMBERS)
         return {"address": f"0x{index:040x}", "host": MEMBERS[index].split(":")[0], "port": 19765,

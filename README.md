@@ -311,6 +311,7 @@ the agent as an option it does not define.
 | `ENCLAVE_IMAGE_TREES_KEPT`: the image trees whose images docker keeps; a value that is no whole number of at least 1 is read as 5, with one warning | none | 5 |
 | `COMPOSE_API_VERSION`: handed to docker-compose where it is `auto` or a version number | none | unset |
 | `OFFER_MEMORY_RESERVE_GIB`, `OFFER_STORAGE_RESERVE_GIB`: the memory and the storage an offer on a network with PoX 2.0 matching keeps back, in GiB; a value that is no whole number of at least 0 is read as the default, with one warning | none | 1, 20 |
+| `MEMBERS_PRIVATE_ADDRESSES`: `True` lets the agent ask the validators' members, for the record request and the read of a CAS's identity, at addresses that are not public (loopback, private, link-local, carrier-grade NAT), for a network whose members stand on the node's own private net | none | False |
 
 The mirror's settings (`REPLICATION_ONLY`, `IPFS_INTAKE_BIND`) and the
 replication's (`ESR_REPLICATION_INTERVAL_SECONDS`, `ESR_MIN_FREE_STORAGE_GB`,
