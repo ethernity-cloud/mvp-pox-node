@@ -45,7 +45,7 @@ class Pox:
         self.mined = []
         self.statuses = {}
 
-    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0):
+    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0, after=None):
         chain = self.chain
         self.wanted.append(key)
         block = chain.head().number

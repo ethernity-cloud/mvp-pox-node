@@ -236,9 +236,10 @@ def test_a_run_file_of_the_inputs_reads_back_and_one_of_another_form_is_none():
         state["inputs"] = bad
         assert order_run.run_of(order_run.run_text(state).encode(), 7, "0x" + "ab" * 20) is None
     before = {name: value for name, value in order_run.run_state(7, "bucket", "0x" + "ab" * 20).items()
-              if name not in order_run.ROWS_MEMBERS}
+              if name not in order_run.ROWS_MEMBERS + (order_run.ENDS_MEMBER,)}
     assert len(before) == 15
-    assert order_run.run_of(json.dumps(before).encode(), 7, "0x" + "ab" * 20)["inputs"] is None
+    taken = order_run.run_of(json.dumps(before).encode(), 7, "0x" + "ab" * 20)
+    assert taken["inputs"] is None and taken[order_run.ENDS_MEMBER] == {}
 
 
 def test_the_figures_of_the_queue_are_the_specifications():

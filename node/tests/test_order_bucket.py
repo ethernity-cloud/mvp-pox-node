@@ -251,7 +251,7 @@ class Mined:
         self.wanted = []
         self.statuses = {}
 
-    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0):
+    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0, after=None):
         self.wanted.append((key, call.args[1], call.args[2], kind, gas.figure))
         if self.on_want is not None:
             self.on_want(key)

@@ -119,7 +119,7 @@ class Sender:
         self.wanted = []
         self.statuses = {}
 
-    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0):
+    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0, after=None):
         self.wanted.append((key, call, kind, gas, percent))
         self.statuses[key] = sends.Status(sends.WAITING, None, None, None, None, None)
         self.test = test

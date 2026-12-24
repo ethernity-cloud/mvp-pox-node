@@ -65,6 +65,13 @@ FULL_BLOCKS_TO_RAISE = 2
 # their gas limits take together at most: half (one alone may take more).
 MAX_OUT = 8
 OUT_GAS_DIVISOR = 2
+# The most sends of one start, one row or one result of an order, each after
+# the first asked because the one before it ended refused or reverted
+# (order_run.Run._want); and the ends refused or reverted of an order's
+# sends in all from which no further row of the order is sent
+# (order_run.Run.rows_stop).
+SENDS_OF_ONE_MAX = 3
+ORDER_ENDS_MAX = 8
 
 # What a caller is answered: the send's state, its nonce and the hash of
 # its newest bytes once signed, the block it was mined in, its receipt
@@ -73,7 +80,8 @@ OUT_GAS_DIVISOR = 2
 Status = namedtuple('Status', 'state nonce tx_hash block receipt reason')
 # The gas limit of a start, a row or a result: the larger of the gas
 # table's `figure` (table_figure) and the send's estimate, the figure alone
-# where the estimate is refused behind a send still out.
+# where the estimate is refused behind the send it follows in its order
+# (Sends._follows).
 Table = namedtuple('Table', 'figure')
 
 
@@ -98,10 +106,12 @@ def table_figure(table, kind, session=False, records=()):
 class _Send:
     """One send of the queue: what its caller gave and what the queue holds
     of it. `versions` are its signed bytes at its nonce, (raw, hash), the
-    newest last."""
+    newest last; `after` the key of the send it follows in its order, None
+    for none."""
 
-    def __init__(self, key, kind, call, test, network, fees, gas_rule, urgent, percent, seq, now):
+    def __init__(self, key, kind, call, test, network, fees, gas_rule, urgent, percent, seq, now, after=None):
         self.key = key
+        self.after = after
         self.kind = kind
         self.call = call
         self.test = test
@@ -201,7 +211,7 @@ class Sends:
         with self.lock:
             self.w3, self.account, self.network, self.on_mined = w3, account, network, on_mined
 
-    def want(self, key, call, kind, test, network=None, fees=None, gas=None, urgent=False, percent=0):
+    def want(self, key, call, kind, test, network=None, fees=None, gas=None, urgent=False, percent=0, after=None):
         """The Status of the send `key`: of the one the queue holds under it
         while it is waiting, out or mined, which is never sent twice (where
         `urgent`, a waiting one becomes urgent); else a new send of the
@@ -213,9 +223,13 @@ class Sends:
         `gas` sets its gas limit (_Send.limit): a Table, a callable of the
         estimate, or None. `urgent` marks a heartbeat in the last quarter of
         its slot; `percent` is fullBlockPercent of the parameter set in
-        force (0: no block counts as full). A send taken up from the
-        queue's file takes the call, the test and the rest of its first
-        want."""
+        force (0: no block counts as full). `after` is the key of the send
+        of the same order this one follows in the order's sequence (a row
+        the row before it or the start, the result the last row), None for
+        none: a send with a Table whose estimate is refused goes at the
+        table's figure behind that send alone (_follows). A send taken up
+        from the queue's file takes the call, the test and the rest of its
+        first want."""
         now = self.clock()
         with self.lock:
             self._forget_ended(now)
@@ -225,10 +239,10 @@ class Sends:
                     send.urgent = True
                 if send.call is None:
                     send.call, send.test, send.network, send.fees = call, test, network, fees
-                    send.gas_rule, send.percent = gas, int(percent or 0)
+                    send.gas_rule, send.percent, send.after = gas, int(percent or 0), after
                 return send.status()
             self.seq += 1
-            send = _Send(key, kind, call, test, network, fees, gas, urgent, percent, self.seq, now)
+            send = _Send(key, kind, call, test, network, fees, gas, urgent, percent, self.seq, now, after)
             self.sends.pop(key, None)
             self.sends[key] = send
             return send.status()
@@ -360,10 +374,12 @@ class Sends:
         takes any); the first that does not fit ends the pass's hands. Each
         is priced (_price; one whose price stands above the ceiling waits; a
         send with a deadline starts at matching_rules.full_block_price over
-        the full blocks up to `head`) and estimated: a refusal is its end,
-        REFUSED, where no send is out; where one is, a send with a Table
-        goes at the table's figure and any other waits. An estimate that
-        gives no answer ends the pass's hands. Its gas limit is
+        the full blocks up to `head`) and estimated. A refusal of a send with
+        a Table is its end, REFUSED, but where the send it follows in its
+        order stands in the queue before it (_follows): then it goes at the
+        table's figure. A refusal of any other send is its end where no send
+        is out, and it waits where one is. An estimate that gives no answer
+        ends the pass's hands. Its gas limit is
         _Send.limit's, its nonce the higher of the wallet's count and the
         last one signed plus one."""
         with self.lock:
@@ -388,14 +404,16 @@ class Sends:
             try:
                 send.gas = send.limit(self._ask(lambda: send.call.estimate_gas({'from': self.address})))
             except exceptions.ContractLogicError as e:
-                if not self._out():
+                table = isinstance(send.gas_rule, Table)
+                if table and self._follows(send):
+                    send.gas = int(send.gas_rule.figure)
+                elif table or not self._out():
                     send.reason = revert_reason(e)
                     self._end(send, REFUSED, f"refused at its estimate ({send.reason}); nothing is sent")
                     continue
-                if not isinstance(send.gas_rule, Table):
+                else:
                     send.note = f"its estimate is refused behind a send still out ({revert_reason(e)})"
                     continue
-                send.gas = int(send.gas_rule.figure)
             except Exception as e:
                 send.note = f"its estimate was not read ({e})"
                 return
@@ -494,6 +512,18 @@ class Sends:
     def _out(self):
         with self.lock:
             return any(send.state == OUT for send in self.sends.values())
+
+    def _follows(self, send):
+        """Whether the send `send` follows in its order's sequence (`after`)
+        stands in the queue before it, to the same contract: out, mined, or
+        waiting ahead of it (_Send.rank). No other send of the wallet, of
+        another order, another network, a heartbeat or a record's, counts."""
+        if send.after is None:
+            return False
+        with self.lock:
+            before = self.sends.get(send.after)
+        return (before is not None and str(before.to).lower() == str(send.to).lower()
+                and (before.state in (OUT, MINED) or (before.state == WAITING and before.rank() < send.rank())))
 
     def _receipt(self, tx_hash):
         """The receipt of `tx_hash`, None where the RPC holds none."""
@@ -691,10 +721,10 @@ class Sender:
         self.queue = queue
         self.network = network
 
-    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0):
+    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0, after=None):
         """Sends.want with the handle's network."""
         return self.queue.want(key, call, kind, test, network=self.network, fees=fees, gas=gas, urgent=urgent,
-                               percent=percent)
+                               percent=percent, after=after)
 
     def status(self, key):
         return self.queue.status(key)

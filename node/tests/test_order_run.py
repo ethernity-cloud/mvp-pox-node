@@ -184,7 +184,7 @@ class Closings:
         self.wanted = []
         self.statuses = {}
 
-    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0):
+    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0, after=None):
         self.wanted.append((key, call.args[1], call.args[2], kind, gas.figure))
         self.statuses[key] = sends.Status(sends.MINED, len(self.wanted), "0x01", 1000, None, None)
         if self.chain is not None:

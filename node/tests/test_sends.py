@@ -392,15 +392,15 @@ def test_the_figures_of_a_start_a_result_and_a_row_of_sixteen_first_records():
         sends.table_figure(table, "beat")
 
 
-def test_an_estimate_refused_behind_an_open_send_takes_the_tables_figure_or_waits():
+def test_an_estimate_refused_behind_the_row_it_follows_takes_the_tables_figure_and_another_send_waits():
     stand = Stand()
-    stand.want("row:4101:0", stand.row(0), "row", gas=sends.Table(200_000))
+    stand.want("row:4101:0", stand.row(0), "row", gas=sends.Table(200_000), after="start:4101")
     stand.step()
     pox = stand.chain.contracts[POX.lower()]
     matching = stand.chain.contracts[MATCHING.lower()]
     pox.estimates["addOutput"] = Revert("position not reached")
     matching.estimates["beat"] = Revert("not yet")
-    stand.want("row:4101:1", stand.row(1), "row", gas=sends.Table(200_000))
+    stand.want("row:4101:1", stand.row(1), "row", gas=sends.Table(200_000), after="row:4101:0")
     stand.want("beat:41550", stand.beat(), "beat")
     stand.step()
     assert state(stand, "row:4101:1") == sends.OUT and handed_gas(stand, "row:4101:1") == 200_000
@@ -410,6 +410,58 @@ def test_an_estimate_refused_behind_an_open_send_takes_the_tables_figure_or_wait
     stand.step()
     stand.step()
     assert state(stand, "beat:41550") == sends.REFUSED and stand.queue.status("beat:41550").reason == "not yet"
+
+
+@pytest.mark.parametrize("before", ["a heartbeat", "another order's row", "a row of its key on another PoX",
+                                    "nothing"])
+def test_an_estimate_refused_behind_any_send_but_the_one_it_follows_ends_refused_and_sends_nothing(before):
+    stand = Stand()
+    other = "0x" + "c7" * 20
+    stand.chain.deploy(other, "pox")
+    other_pox = stand.w3.eth.contract(address=Web3.to_checksum_address(other), abi=entries("pox", SENT["pox"]))
+    if before == "a heartbeat":
+        stand.want("beat:41550", stand.beat(), "beat")
+    elif before == "another order's row":
+        stand.want("row:4102:0", stand.pox.functions.addOutput(4102, b"\x02" * 8, b"\x01" * 65), "row",
+                   gas=sends.Table(200_000), after="start:4102")
+    elif before == "a row of its key on another PoX":
+        stand.want(f"row:{ORDER}:0", other_pox.functions.addOutput(ORDER, b"\x00" * 8, b"\x01" * 65), "row",
+                   gas=sends.Table(200_000), after=f"start:{ORDER}")
+    stand.step()
+    handed = len(stand.chain.handed)
+    assert handed == (0 if before == "nothing" else 1)
+    stand.chain.contracts[POX.lower()].estimates["addOutput"] = Revert("row signature invalid")
+    stand.want(f"row:{ORDER}:1", stand.row(1), "row", gas=sends.Table(200_000), after=f"row:{ORDER}:0")
+    stand.step()
+    refused = stand.queue.status(f"row:{ORDER}:1")
+    assert (refused.state, refused.reason, refused.nonce) == (sends.REFUSED, "row signature invalid", None)
+    assert len(stand.chain.handed) == handed
+
+
+def test_an_estimate_refused_behind_the_row_it_follows_mined_and_not_past_the_lag_takes_the_tables_figure():
+    stand = Stand()
+    stand.want(f"row:{ORDER}:0", stand.row(0), "row", gas=sends.Table(200_000), after=f"start:{ORDER}")
+    stand.step()
+    stand.chain.mine()
+    stand.step()
+    assert state(stand, f"row:{ORDER}:0") == sends.MINED
+    stand.chain.contracts[POX.lower()].estimates["addOutput"] = Revert("position not reached")
+    stand.want(f"row:{ORDER}:1", stand.row(1), "row", gas=sends.Table(200_000), after=f"row:{ORDER}:0")
+    stand.step()
+    assert state(stand, f"row:{ORDER}:1") == sends.OUT and handed_gas(stand, f"row:{ORDER}:1") == 200_000
+    # Row 0 past the lag leaves the queue; row 1, mined a block later, stands.
+    for _ in range(RPC_REPLICA_LAG_BLOCKS):
+        stand.chain.mine()
+    stand.step()
+    stand.step()
+    assert stand.queue.status(f"row:{ORDER}:0") is None and state(stand, f"row:{ORDER}:1") == sends.MINED
+    stand.want(f"row:{ORDER}:2", stand.row(2), "row", gas=sends.Table(200_000), after=f"row:{ORDER}:1")
+    stand.step()
+    assert state(stand, f"row:{ORDER}:2") == sends.OUT
+
+
+def test_the_two_bounds_of_an_orders_ended_sends_stand_beside_max_out():
+    assert (sends.SENDS_OF_ONE_MAX, sends.ORDER_ENDS_MAX, sends.MAX_OUT) == (3, 8, 8)
 
 
 def test_a_heartbeat_takes_beat_gas_limit_and_any_other_send_its_estimate_and_a_quarter():

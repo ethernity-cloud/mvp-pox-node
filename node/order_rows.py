@@ -1023,9 +1023,13 @@ class Service:
     commits), its records in their order (commit_of), its gas limit the
     table's figure by its records (sends.table_figure); each under the key
     ROW_KEY, its test sessionOf(orderId).outputs above its position, its gas
-    wait ending at the order's end; a send that ended is asked again while
-    sessionOf, read RPC_REPLICA_LAG_BLOCKS below the head, holds the session
-    running, and no row once it holds it closed. Each row seen landed enters
+    wait ending at the order's end, behind the row before it (the start for
+    position 0: sends.Sends.want `after`); a send that ended is asked again
+    while sessionOf, read RPC_REPLICA_LAG_BLOCKS below the head, holds the
+    session running, at most sends.SENDS_OF_ONE_MAX sends of a row where
+    each before ended refused or reverted, and no row once it holds it
+    closed or once the order's sends ended so sends.ORDER_ENDS_MAX times
+    (order_run.Run.rows_stop). Each row seen landed enters
     the members' running count of the order's files (file_done), its block's
     time and its objects' sizes. The run's file keeps the next position to
     ask, the answers' bytes read, the running count and the validators'
@@ -1099,15 +1103,22 @@ class Service:
         wait is not over, or that is not asked yet, or whose send is out,
         mined and not seen landed, or waiting where its last end was no
         refusal at its estimate. A row the PoX's estimate refused holds it
-        no more, nor any once the session is closed."""
+        no more, nor any once the session is closed; once the order's rows
+        stop (order_run.Run.rows_stop) a row holds it only while its send is
+        waiting, out, or mined and not seen landed."""
         if self.closed:
             return False
         run = self.run
+        stopped = run.rows_stop() is not None
         for position, row in self.pending.items():
             if position >= int(outputs):
                 continue
             key = self._key(position)
             status = run.sender.status(key)
+            if stopped:
+                if status is not None and status.state in sends.HELD and key in run.asked:
+                    return True
+                continue
             if row.objects is None or status is None or key not in run.asked:
                 return True
             if status.state in (sends.OUT, sends.MINED) or (status.state == sends.WAITING and not row.refused):
@@ -1326,8 +1337,16 @@ class Service:
         over: a send held that the run asked is left as it stands; one that
         ended is asked again where sessionOf, read RPC_REPLICA_LAG_BLOCKS
         below the head, holds the session running (no row is asked once it
-        holds it closed); every other is asked (_ask)."""
+        holds it closed), at most sends.SENDS_OF_ONE_MAX sends of a row
+        where each before ended refused or reverted; every other is asked
+        (_ask). None is asked once the order's rows stop
+        (order_run.Run.rows_stop), said once."""
         run = self.run
+        stop = run.rows_stop()
+        if stop is not None:
+            run._say('rows stop', f"Order {run.order_id}: {stop}; no output row of it is sent any more, and its "
+                                  f"result is sent without them")
+            return
         runs = None
         for position in sorted(self.pending):
             row = self.pending[position]
@@ -1371,7 +1390,8 @@ class Service:
 
     def _ask(self, row):
         """Asks the queue for the send of `row` (order_run.Run._want), its
-        position named in the run's file first; whether it was asked."""
+        position named in the run's file first, behind the row before it or,
+        for position 0, the start; whether it was asked."""
         run = self.run
         position = row.position
         self.kept['next'] = max(int(self.kept['next']), position + 1)
@@ -1386,8 +1406,9 @@ class Service:
                                                  [commit_of(record) for record in row.records])
         else:
             call = run.chain.output_call(row.frame.row, row.frame.signature)
+        after = self._key(position - 1) if position else run.start_key
         return run._want(self._key(position), call, 'row', landed, gas_end=run.order_end,
-                         records=row.records) is not None
+                         records=row.records, after=after) is not None
 
     def _landed(self, row):
         """`row` seen landed: its receipt's block kept among the run's

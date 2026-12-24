@@ -128,7 +128,7 @@ class Refusing:
         self.wanted = []
         self.statuses = {}
 
-    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0):
+    def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0, after=None):
         self.wanted.append(key)
         if len(self.wanted) == 1:
             self.statuses[key] = sends.Status(sends.REFUSED, None, None, None, None, "result does not cover the outputs")

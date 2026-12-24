@@ -38,8 +38,16 @@ of its rows holds the result (order_rows.Service.holds_result); then
 _addResultToOrderV2(orderId,
 stored, the call's cover) asked of the queue under result:<order>, held by
 the gas wait alone (none from the order's end on, from a session's hard
-deadline on for a session), asked again at every tick, with no count and
-late too, until the PoX holds another status. A refusal at its estimate
+deadline on for a session), asked again at every tick, late too, until the
+PoX holds another status. A start, a row, a result or a closing that ended
+refused or reverted is asked again at most twice, sends.SENDS_OF_ONE_MAX
+sends of it in all, the ends counted by key in the run's file (ends); once
+the order's sends ended so sends.ORDER_ENDS_MAX times, or one row's
+SENDS_OF_ONE_MAX times, no further row of it is sent and its result goes
+without them (rows_stop). A send refused at its estimate goes at the gas
+table's figure behind the send of the order it follows alone (a row the
+row before it or the start, the result the last row of its cover:
+sends.Sends.want `after`). A refusal at its estimate
 (or a revert) ends nothing until sessionOf, read at a block at least
 RPC_REPLICA_LAG_BLOCKS past the last receipt of the order's own sends,
 contradicts the call: a start of another task wallet, or another cover with
@@ -163,11 +171,15 @@ Trustedzone = namedtuple('Trustedzone', 'running refused')
 RUN_FILE = 'run.json'
 RUN_FILE_MAX_BYTES = 65536
 RUN_MEMBERS = ('order', 'pox', 'bucket', 'staged', 'start', 'restarts', 'call', 'result', 'receipt', 'posted',
-               'posted_at', 'closing', 'closed', 'sends', 'end', 'inputs', 'rows')
+               'posted_at', 'closing', 'closed', 'sends', 'end', 'inputs', 'rows', 'ends')
 # The members the service of the order's rows keeps (order_rows.Service);
 # a file of the other members alone is the file of a run that served no
-# row, and reads with them None.
+# row, and reads with them None and no end counted.
 ROWS_MEMBERS = ('inputs', 'rows')
+# The member that counts the ends of the order's sends, refused or reverted,
+# by key (Run._want); a file of the other members alone reads with none
+# counted.
+ENDS_MEMBER = 'ends'
 WALLET_TEXT = re.compile(r'0x[0-9a-f]{40}')
 # A set of positions below order_rows.SESSION_ROW_BOUND as the bits of a
 # number in lower-case hex.
@@ -262,11 +274,12 @@ def run_state(order_id, bucket, pox=None, staged=None):
     and the files of the order's folder, None for none), and nothing of its
     start, its restarts for the registry's next member, its transaction.call,
     its stored result, its receipts, its result posted, its closing, its
-    sends, its end, and nothing of the service of its rows."""
+    sends, its end, nothing of the service of its rows and no end of its
+    sends counted."""
     return {'order': int(order_id), 'pox': None if pox is None else str(pox).lower(), 'bucket': bucket,
             'staged': staged, 'start': None, 'restarts': 0, 'call': None, 'result': None, 'receipt': None,
             'posted': None, 'posted_at': None, 'closing': None, 'closed': None, 'sends': [], 'end': None,
-            'inputs': None, 'rows': None}
+            'inputs': None, 'rows': None, ENDS_MEMBER: {}}
 
 
 def run_text(state):
@@ -330,6 +343,12 @@ def _inputs_form(value):
                              and _count(value['bytes']))
 
 
+def _ends_form(value):
+    return isinstance(value, dict) and all(
+        isinstance(key, str) and type(count) is int and 1 <= count <= sends.SENDS_OF_ONE_MAX
+        for key, count in value.items())
+
+
 def _rows_form(value):
     done = None if value is None or not isinstance(value, dict) else value.get('done')
     return value is None or (isinstance(value, dict) and set(value) == {'next', 'bytes', 'done', 'validators'}
@@ -344,21 +363,25 @@ MEMBER_FORMS = {
     'restarts': _count, 'call': _call_form, 'result': _result_form, 'receipt': _count_or_none,
     'posted': _count_or_none, 'posted_at': _count_or_none, 'closing': lambda v: v is None or _text(v),
     'closed': _count_or_none, 'sends': lambda v: isinstance(v, list) and all(_text(key) for key in v),
-    'end': _end_form, 'inputs': _inputs_form, 'rows': _rows_form}
+    'end': _end_form, 'inputs': _inputs_form, 'rows': _rows_form, ENDS_MEMBER: _ends_form}
 
 
 def run_of(data, order_id, pox):
     """The state the bytes `data` of a run file hold of order `order_id` on
     the PoX `pox`; None where they do not read as one: JSON of an object of
-    the members RUN_MEMBERS alone, or of them but ROWS_MEMBERS (then None),
-    each of its form (MEMBER_FORMS), its order `order_id` and its PoX
-    `pox`, in any case."""
+    the members RUN_MEMBERS alone, or of them but ENDS_MEMBER (then none
+    counted), or but ROWS_MEMBERS and ENDS_MEMBER (then None and none
+    counted), each of its form (MEMBER_FORMS), its order `order_id` and its
+    PoX `pox`, in any case."""
     try:
         state = json.loads(data)
     except ValueError:
         return None
-    if isinstance(state, dict) and set(state) == set(RUN_MEMBERS) - set(ROWS_MEMBERS):
-        state.update({name: None for name in ROWS_MEMBERS})
+    if isinstance(state, dict):
+        missing = set(RUN_MEMBERS) - set(state)
+        if missing in ({ENDS_MEMBER}, set(ROWS_MEMBERS) | {ENDS_MEMBER}):
+            state.update({name: None for name in missing - {ENDS_MEMBER}})
+            state[ENDS_MEMBER] = {}
     if not isinstance(state, dict) or set(state) != set(RUN_MEMBERS):
         return None
     if not all(MEMBER_FORMS[name](state[name]) for name in RUN_MEMBERS):
@@ -569,7 +592,8 @@ class Run:
     positions acked and staged and the bytes staged (order_rows.Files), of
     its output rows the next position to ask, the answers' bytes read, the
     running count of their files and the validators' count it was made with
-    (order_rows.Service)."""
+    (order_rows.Service), and the ends of its sends, refused or reverted,
+    by key (ends, _may_ask)."""
 
     def __init__(self, order_id, bucket, deadline, order_end, chain, store, containers, sender, params, logger,
                  heartbeat=None, peers=None, clock=time.monotonic, state=None, result_path=None,
@@ -596,10 +620,12 @@ class Run:
         self.state = state if state is not None else run_state(order_id, bucket)
         self.order_id = self.state['order']
         self.keep = keep
-        # The text of the run's file last written, and the keys of the sends
-        # this run asked of the queue; the lock a tick holds (keep_running).
+        # The text of the run's file last written, the keys of the sends this
+        # run asked of the queue, and those whose last end is counted in the
+        # state's ends; the lock a tick holds (keep_running).
         self.kept = None
         self.asked = set()
+        self.counted = set()
         self.lock = threading.Lock()
         self.facts = None
         self.pricing = None
@@ -882,17 +908,18 @@ class Run:
             return time.time()
         return self.head_at[1] + (now - self.head_at[0])
 
-    def _want(self, key, call, kind, test, gas_end=None, records=()):
+    def _want(self, key, call, kind, test, gas_end=None, records=(), after=None):
         """Asks the queue for the send `key` of `kind`, its gas limit the
         newest gas table's figure for a plain task or a session request
         (sends.Table; a row's by its `records`) and its fees the order's,
         where no gas wait holds it (none from `gas_end` on, by the chain's
         time; None: no end), once the run's file names it (_keep: its key,
-        a row its position, which the service of the rows names); its
-        Status, None where it waits. A send the queue holds that this run
-        did not ask itself (one a process started again took up from the
-        queue's file) is asked once all the same, which gives it its call
-        and its test and sends nothing again."""
+        a row its position, which the service of the rows names), behind
+        the send `after` of the order it follows (sends.Sends.want); its
+        Status, None where it waits or is not asked (_may_ask). A send the
+        queue holds that this run did not ask itself (one a process started
+        again took up from the queue's file) is asked once all the same,
+        which gives it its call and its test and sends nothing again."""
         facts = self._order_facts()
         if facts is None:
             return None
@@ -901,6 +928,8 @@ class Run:
         held = status is not None and status.state in sends.HELD
         if held and key in self.asked:
             return status
+        if not held and not self._may_ask(key, kind, status):
+            return None
         if gas_end is not None and session:
             gas_end -= HARD_DEADLINE_SECONDS
         if not held and self._held(cap, pricing, self._chain_time(self.clock()), gas_end):
@@ -908,15 +937,49 @@ class Run:
         if not self._keep(None if kind == 'row' else key):
             return None
         self.asked.add(key)
+        self.counted.discard(key)
         params = self.params(time.time())
         return self.sender.want(key, call, kind, test, fees=self.chain.fees(cap, int(pricing.priorityFeeWei)),
                                 gas=sends.Table(sends.table_figure(table, kind, session=session, records=records)),
-                                percent=int(params.fullBlockPercent) if params is not None else 0)
+                                percent=int(params.fullBlockPercent) if params is not None else 0, after=after)
+
+    def _may_ask(self, key, kind, status):
+        """Whether the send `key` of `kind`, whose Status in the queue is
+        `status`, is asked: an end of it this run asked, refused or
+        reverted, is counted once in the state's ends; a key whose sends
+        ended so sends.SENDS_OF_ONE_MAX times is asked no more (said once),
+        nor a row once the order's rows stop (rows_stop)."""
+        ends = self.state[ENDS_MEMBER]
+        if (status is not None and status.state in (sends.REFUSED, sends.REVERTED) and key in self.asked
+                and key not in self.counted):
+            self.counted.add(key)
+            ends[key] = ends.get(key, 0) + 1
+        if ends.get(key, 0) >= sends.SENDS_OF_ONE_MAX:
+            self._say(f"ended {key}", f"Order {self.order_id}: its send {key} ended refused or reverted "
+                                      f"{sends.SENDS_OF_ONE_MAX} times; it is not sent again")
+            return False
+        return kind != 'row' or self.rows_stop() is None
+
+    def rows_stop(self):
+        """Why no further output row of the order is sent, None while they
+        are: its sends ended refused or reverted sends.ORDER_ENDS_MAX times
+        in all, or one row's sends.SENDS_OF_ONE_MAX times, which no row
+        behind it can land past."""
+        ends = self.state[ENDS_MEMBER]
+        if sum(ends.values()) >= sends.ORDER_ENDS_MAX:
+            return f"its sends ended refused or reverted {sends.ORDER_ENDS_MAX} times"
+        prefix = order_rows.ROW_KEY.format(order=self.order_id, position='')
+        for key, count in ends.items():
+            if key.startswith(prefix) and count >= sends.SENDS_OF_ONE_MAX:
+                return f"its output row {key[len(prefix):]} ended refused or reverted {count} times"
+        return None
 
     def _want_start(self):
         """The start sent while the chain records none: a send that ended
         (refused at its estimate among them) is asked again at the next tick
-        while no start is recorded; a start of another task wallet stops it."""
+        while no start is recorded, at most sends.SENDS_OF_ONE_MAX sends where
+        each before ended refused or reverted (_may_ask); a start of another
+        task wallet stops it."""
         start = self.state['start']
         wallet = start['wallet']
         session = self.session
@@ -956,9 +1019,11 @@ class Run:
         waited for at most order_rows.PIN_WAIT_SECONDS (the pin asked again while the
         run lasts where it is not recorded); a start not recorded sent first,
         where the start object is read; then _addResultToOrderV2(orderId,
-        stored, the call's cover) asked under result_key, the gas wait
-        ending at the order's end, asked again at every tick where it ended,
-        with no count, until the PoX holds a result (orderResultAt). A
+        stored, the call's cover) asked under result_key behind the last row
+        the cover counts (the start for none), the gas wait ending at the
+        order's end, asked again at the next tick where it ended, at most
+        sends.SENDS_OF_ONE_MAX sends where each before ended refused or
+        reverted (_may_ask), until the PoX holds a result (orderResultAt). A
         refusal at its estimate or a revert ends nothing until sessionOf,
         read as _refuted reads it, contradicts the call; the node then
         closes the order."""
@@ -994,9 +1059,10 @@ class Run:
                            f"{f' ({status.reason})' if status.reason else ''} and {refuted}")
                 return
             self._say('result send', f"Order {self.order_id}: its result was {status.state}"
-                                     f"{f' ({status.reason})' if status.reason else ''}; it is sent again at every "
-                                     f"tick until sessionOf, read {RPC_REPLICA_LAG_BLOCKS} blocks past the order's "
-                                     f"last receipt, contradicts its call")
+                                     f"{f' ({status.reason})' if status.reason else ''}; it is sent again, "
+                                     f"{sends.SENDS_OF_ONE_MAX} sends in all at most, until sessionOf, read "
+                                     f"{RPC_REPLICA_LAG_BLOCKS} blocks past the order's last receipt, contradicts its "
+                                     f"call")
         elif status is not None and status.state not in sends.HELD:
             self._say('result send', f"Order {self.order_id}: its result ended {status.state}; it is sent again")
 
@@ -1005,8 +1071,10 @@ class Run:
                 return int(self.chain.view('orderResultAt', block).at) != 0
             except ReadEnd:
                 return None
+        outputs = self.call_cover[0]
+        after = order_rows.ROW_KEY.format(order=self.order_id, position=outputs - 1) if outputs else self.start_key
         self._want(self.result_key, self.chain.result_call(result['stored'], self.call_cover), 'result', posted,
-                   gas_end=self.order_end)
+                   gas_end=self.order_end, after=after)
 
     def _refuted(self):
         """What contradicts the call, read at the newest header once it is

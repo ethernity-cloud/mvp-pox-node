@@ -1,15 +1,16 @@
 """The result's send (order_run.Run._post, _refuted, ResultPin): the pin of
 result.txt asked first and waited for at most 30 s; a start not recorded
 sent before the result; _addResultToOrderV2(orderId, stored, the call's
-cover) through the wallet's queue, held by the gas wait alone, asked again at
-every tick with no count, late too, until the PoX holds a result; a refusal
+cover) through the wallet's queue behind the start, held by the gas wait
+alone, asked again at the next tick, three sends at most where each before
+ended refused or reverted, late too, until the PoX holds a result; a refusal
 at its estimate or a revert ends nothing until sessionOf, read at least
 RPC_REPLICA_LAG_BLOCKS past the last receipt of the order's sends,
 contradicts the call. On the chain stand-in (chain_stand_in.Chain) with the
 release's reads (pox_client.PoxClient), a real queue (sends.Sends) and the
 PoX's estimate and effects as the tests set them: a replica one block
-behind, an estimate refused for ten minutes, an RPC silent for ten minutes,
-a wallet funded meanwhile, a reverted send; and with test_order_run_tick's
+behind, a result reverted twice past the wait's end, an RPC silent for ten
+minutes, a wallet funded meanwhile, a reverted send; and with test_order_run_tick's
 stand-ins for the pin's wait and the gas wait."""
 import logging
 from types import SimpleNamespace
@@ -192,36 +193,49 @@ def test_the_start_goes_first_and_the_result_after_it_with_the_calls_cover():
     assert net.run.state["closing"] is None
 
 
-def test_a_replica_one_block_behind_refuses_the_result_and_the_next_tick_sends_it_again():
+def test_a_replica_one_block_behind_refuses_the_results_estimate_and_it_goes_at_the_tables_figure_behind_the_start():
     """The estimate is answered by a replica one block behind the one that
-    answered the start's receipt: it refuses the result once; sessionOf is
-    not read as a refusal before RPC_REPLICA_LAG_BLOCKS, and the result goes
-    again at the next tick and is mined."""
+    answered the start's receipt: it refuses the result, which follows the
+    start, mined and within RPC_REPLICA_LAG_BLOCKS of the head: the result
+    goes at the gas table's figure (gResult) at once and is mined."""
     net = Net()
     net.refuse = lambda args: "result does not cover the outputs" if net.chain.head - 2 < net.start_block else None
     end, seen = net.until_end()
-    assert seen[0] == sends.REFUSED and seen[-1] == sends.MINED
+    assert seen[0] == sends.OUT and seen[-1] == sends.MINED and sends.REFUSED not in seen
     assert end.kind == order_run.POSTED and net.run.state["closing"] is None
-    assert len(net.sent("_addResultToOrderV2")) == 1
+    (sent,) = net.sent("_addResultToOrderV2")
+    assert sent["gas"] == 400_000 and net.run.state["ends"] == {}
 
 
-def test_an_estimate_refused_for_ten_minutes_while_the_session_holds_the_calls_cover_ends_nothing_and_is_late_too():
+def test_a_result_reverted_twice_while_the_session_holds_the_calls_cover_ends_nothing_and_its_third_send_lands_late():
     """The order of one hour ends; the wait for transaction.call ends 300 s
-    before its result deadline meanwhile: the result taken is sent again at
-    every tick, with no count, and mined once the estimate takes it."""
+    before its result deadline meanwhile, the start not yet mined: the result
+    taken is sent once the start lands, past the wait's end, reverted twice
+    and asked again at the next ticks, its third send mined."""
     net = Net(order_end=0)
     net.run.order_end = net.chain.time_of(1000) + 600 - 3600
-    taken_at = []
+    reverted = []
 
-    def refuse(args):
-        taken_at.append(net.clock.t)
-        return "result does not cover the outputs" if net.clock.t - taken_at[0] < 600 else None
-    net.refuse = refuse
+    def outcome(transaction):
+        if transaction["name"] == "_addResultToOrderV2" and len(reverted) < 2:
+            reverted.append(transaction["hash"])
+            return 0
+        return 1
+    net.chain.outcome = outcome
+    for _ in range(200):
+        if net.run.wait_end is not None and net.clock.t > net.run.wait_end:
+            break
+        # Blocks are made and the start is not taken into them.
+        assert net.run.tick() is None
+        net.queue.step()
+        net.chain.mine(take=False)
+        net.clock.t += 5
+    assert net.clock.t > net.run.wait_end and net.queue.status(net.run.result_key) is None
+    assert net.run.state["result"] is not None and net.run.state["closing"] is None
     end, seen = net.until_end()
     assert end.kind == order_run.POSTED and net.run.state["closing"] is None
-    gaps = [(a, b - a) for a, b in zip(taken_at, taken_at[1:]) if b - a > 5]
-    assert taken_at[-1] - taken_at[0] >= 600 and gaps == []
-    assert net.clock.t > net.run.wait_end
+    assert len(reverted) == 2 and len(net.sent("_addResultToOrderV2")) == 1
+    assert net.run.state["ends"] == {net.run.result_key: 2}
 
 
 def test_an_rpc_silent_for_ten_minutes_ends_nothing():
