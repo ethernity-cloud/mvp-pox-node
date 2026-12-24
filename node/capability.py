@@ -171,8 +171,14 @@ def closing_check(statements, bodies, chain_id, registry, node, validator, n0, s
 
 
 def _time_answer(raw, index):
+    """The time statement `raw`, the line at `index` of a time object, as
+    the dict of its six keys. Its numbers are read by json_bound's
+    whole_number and no_number: an integer literal of more than
+    json_bound.WHOLE_DIGITS_MAX digits and a number with a fraction or an
+    exponent are read as null, not converted, and refused as t or block.
+    Raises ValueError naming the first rule the statement fails."""
     try:
-        answer = json_bound.loads(raw)
+        answer = json_bound.loads(raw, parse_int=json_bound.whole_number, parse_float=json_bound.no_number)
     except ValueError:
         raise ValueError(f'time statement {index} is not JSON')
     if not isinstance(answer, dict) or set(answer) != set(TIME_ANSWER_KEYS):

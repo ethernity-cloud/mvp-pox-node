@@ -26,10 +26,10 @@ A text that nests deeper is refused before it is parsed.
 
 The parse converts a number literal with json.loads's own conversions
 (int() and float()) unless its caller gives hooks of its own: a member's
-answer to the record request and a CAS's identity are read with
-`whole_number` and `no_number`, so that no literal of more than
-WHOLE_DIGITS_MAX digits and none with a fraction or an exponent is
-converted.
+answer to the record request, a CAS's identity and a capability's time
+statements are read with `whole_number` and `no_number`, so that no
+literal of more than WHOLE_DIGITS_MAX digits and none with a fraction or
+an exponent is converted.
 
 Each text but the pin cache's file reaches `loads` bounded in bytes by its
 caller: an image tree's manifest at most scone_image.MANIFEST_MAX_BYTES (1

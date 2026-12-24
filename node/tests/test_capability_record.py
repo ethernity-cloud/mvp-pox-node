@@ -6,6 +6,7 @@ closing statement over n1, the salt in field 8): its closing checks run in
 closingChecks' order and its GFLOPS within the rate bound of rateBound; the
 v1 record of legacyV1 is refused."""
 import json
+import re
 
 import pytest
 
@@ -82,6 +83,29 @@ def test_capability_time_etny_parses_into_the_two_statements():
     t0, t1 = capability.parse_capability_time_etny(CAPABILITY_TIME)
     assert t0 == FIXTURE["capabilityTimeEtny"]["t0"]
     assert t1 == FIXTURE["capabilityTimeEtny"]["t1"]
+
+
+def time_written(key, literal):
+    """CAPABILITY_TIME with the number `key` (t or block) of its first
+    statement written as `literal`."""
+    first, second = CAPABILITY_TIME.split("\n")[:2]
+    found = re.search(r'"%s":[0-9]+' % key, first)
+    assert found is not None
+    return first.replace(found.group(0), f'"{key}":{literal}', 1) + "\n" + second + "\n"
+
+
+@pytest.mark.parametrize("key", ["t", "block"])
+@pytest.mark.parametrize("literal", ["9" * 21, "9" * 300, "1e400", "1.0", "7e0"], ids=lambda value: value[:24])
+def test_a_time_number_of_more_than_twenty_digits_or_with_a_fraction_or_an_exponent_is_refused_unconverted(key,
+                                                                                                        literal):
+    with pytest.raises(ValueError, match=f"^time statement 0: {key} is not a non-negative integer$"):
+        capability.parse_capability_time_etny(time_written(key, literal))
+
+
+@pytest.mark.parametrize("key", ["t", "block"])
+def test_a_time_number_of_twenty_digits_is_read_as_a_whole_number(key):
+    t0, _ = capability.parse_capability_time_etny(time_written(key, str(2 ** 64 - 1)))
+    assert t0[key] == 2 ** 64 - 1 and type(t0[key]) is int
 
 
 def test_each_statement_recovers_to_the_fixture_validator():
