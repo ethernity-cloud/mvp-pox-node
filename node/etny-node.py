@@ -588,6 +588,9 @@ class EtnyPoXNode:
     # (__bind_acceptance).
     __acceptance = None
     __acceptor_place = None
+    # The node's place on a reservation in which it holds no acceptance
+    # (keeper_place.ReservationLook), None on a replication-only handle.
+    __reservation_look = None
 
     def close(self):
         """Close the HTTP sessions this handle opened.
@@ -4769,8 +4772,10 @@ class EtnyPoXNode:
         (__placement_trustedzone) and the image a template's strings name
         (__acceptance_image); and the node's place as its acceptor
         (keeper_place.AcceptorPlace) with the offer the standing keeps, held
-        back while the placement holds an order or a placement of its
-        own."""
+        back while the placement holds an order or a placement of its own;
+        beside them the node's place on a reservation in which it holds no
+        acceptance (keeper_place.ReservationLook) over keeper.json in the
+        network's folder."""
         network = self.__network_config
         held = acceptance.Acceptance(
             self.__address, self.__pox_client, self.__sender,
@@ -4779,9 +4784,15 @@ class EtnyPoXNode:
             accept_reserved=network.accept_reserved, broker=None if self.__broker is None else self.__broker.address,
             offer=lambda: self.__standing.offer, trustedzone=self.__placement_trustedzone,
             image=self.__acceptance_image)
+        busy = lambda: self.__placement.placing is not None or self.__placement.order is not None
         place = keeper_place.AcceptorPlace(
-            self.__address, self.__pox_client, self.__sender, held, lambda: self.__standing.offer,
-            lambda: self.__placement.placing is not None or self.__placement.order is not None, self.logger)
+            self.__address, self.__pox_client, self.__sender, held, lambda: self.__standing.offer, busy, self.logger)
+        self.__reservation_look = keeper_place.ReservationLook(
+            self.__address, self.__pox_client, self.__sender,
+            keeper_place.KeeperFile(self.cache_config.keeper_filepath, network.contract_address), self.logger,
+            None if self.__broker is None else self.__broker.address, network.accept_reserved,
+            lambda: self.__standing.reserved_offer, busy, lambda: held.record is not None,
+            self.__placement_trustedzone, self.__acceptance_image, time.monotonic)
         return held, place
 
     def __acceptance_image(self, strings):
@@ -4808,13 +4819,15 @@ class EtnyPoXNode:
     def __keeper_tick(self):
         """The node's acceptance of a hand-over (acceptance.Acceptance: its
         sends looked at, its look with the reasons the node takes no order
-        and its leave) and its place as the acceptor
-        (keeper_place.AcceptorPlace.tick); a pass that raises is logged and
-        the next runs again."""
+        and its leave), its place as the acceptor
+        (keeper_place.AcceptorPlace.tick) and its place on a reservation in
+        which it holds no acceptance (keeper_place.ReservationLook.tick); a
+        pass that raises is logged and the next runs again."""
         try:
             self.__acceptance.tick()
             self.__acceptance.look(self.__matching_hold_reasons, self.__standing.leaving)
             self.__acceptor_place.tick()
+            self.__reservation_look.tick(self.__matching_hold_reasons, self.__standing.leaving)
         except Exception as e:
             self.logger.warning(f"The acceptor's place: the pass failed ({e}); next pass")
 
@@ -4885,8 +4898,9 @@ class EtnyPoXNode:
         """The handle's idle loop, a pass every block time until the
         network's stop (stop_of): the tick of matching (__matching_tick),
         whose standing ticks the node's record (__record_tick), the
-        placement's tick (__placement_tick), the node's place as the acceptor
-        of a hand-over (__keeper_tick), the farm's join (__farm_tick),
+        placement's tick (__placement_tick), the node's acceptance of a
+        hand-over and its keeper's places (__keeper_tick), the farm's join
+        (__farm_tick),
         the minute's read of the ended
         orders' outcomes (__verdicts_tick), the IPFS
         cleanup and peering, the storage's connection state and,

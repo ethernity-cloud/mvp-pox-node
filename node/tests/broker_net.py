@@ -84,14 +84,19 @@ class Broker:
     block)` a node's commitmentOf (the broker's own record where None), the
     reservation's hoursLeft `hours_left`, its versions' orderHours
     `order_hours`; `excluded` ({node: until}) and `bands` ({node: band}),
-    where a test sets them, a node's exclusion and the band of its score."""
+    where a test sets them, a node's exclusion and the band of its score.
+    Of the reservations the broker holds beside RESERVATION, `reservations`
+    in all (ids from 0): each with a current order and the current version,
+    its strings logged, and the place answering it the refusal `elsewhere`
+    holds for its id, "nothing to place" where it holds none."""
 
     def __init__(self, chain, address, pox, pricing, orders, current, window, successor=None, base_fee=False,
                  params=None, notice_seconds=0, caps=None, table=None, factor=10**9, source=10**24,
                  pox_answers=True, end=0, time_of_day=0, end_slots=None, order_ends=None, farms=None,
                  pull=lambda node, amount, block: None, acceptor=None, version=1, versions=None, logged=1,
                  offers=None, gflops=None, faults=None, allocation=10**30, escrow=0, assigned=ASSIGNED,
-                 placed=None, next_order=None, results=False, commitment=None, hours_left=10**6, order_hours=24):
+                 placed=None, next_order=None, results=False, commitment=None, hours_left=10**6, order_hours=24,
+                 reservations=RESERVATION + 1):
         self.chain = chain
         self.address = Web3.to_checksum_address(address)
         self.pox = pox
@@ -123,6 +128,8 @@ class Broker:
         self.order_hours = order_hours
         self.excluded = {}
         self.bands = {}
+        self.reservations = reservations
+        self.elsewhere = {}
         if self.address.lower() not in chain.contracts:
             chain.deploy(self.address, "broker")
         if self.pricing.lower() not in chain.contracts:
@@ -138,9 +145,10 @@ class Broker:
         self.outer_outcome, self.outer_included = chain.outcome, chain.included
         chain.outcome = self.outcome
         chain.included = self.included
-        for v, strings in self.versions.items():
-            chain.emit(self.address, "TemplateLogged", logged, id=RESERVATION, version=v, digest=self.digest(v),
-                       metadata1=strings[0], metadata2=strings[1], metadata3=strings[2])
+        for rid in range(reservations):
+            for v, strings in self.versions.items():
+                chain.emit(self.address, "TemplateLogged", logged, id=rid, version=v, digest=self.digest(v),
+                           metadata1=strings[0], metadata2=strings[1], metadata3=strings[2])
         self._answers(pox_answers, results)
 
     @staticmethod
@@ -298,7 +306,8 @@ class Broker:
         chain.answer(self.address, "orderReservation", lambda a, b: {
             "found": int(a[0]) in self.state(b)["orders"], "id": RESERVATION if int(a[0]) in self.state(b)["orders"]
             else 0})
-        chain.answer(self.address, "reservationOf", lambda a, b: self._reservation(self.state(b)))
+        chain.answer(self.address, "reservationOf", lambda a, b: self._reservation(self.state(b), int(a[0])))
+        chain.answer(self.address, "reservationCount", lambda a, b: self.reservations)
         chain.answer(self.address, "handoverOf", lambda a, b: self._handover(self.state(b), int(a[0])))
         chain.answer(self.address, "params", lambda a, b: dict(self.params))
         chain.answer(self.address, "pricing", self.pricing)
@@ -362,7 +371,12 @@ class Broker:
         return {"found": True, "predecessor": order, "successorPlaced": s["successor"] is not None,
                 "successor": s["successor"] or 0, "fromBlock": window["fromBlock"], "toBlock": window["toBlock"]}
 
-    def _reservation(self, s):
+    def _reservation(self, s, rid=RESERVATION):
+        if rid != RESERVATION:
+            values = {name: 0 for name in RESERVATION_FIELDS}
+            values.update(holder=ZERO, handoverAcceptedBy=ZERO, broker=self.assigned, state=ACTIVE, end=self.end,
+                          hasOrder=True, currentOrder=1000 + rid, templateVersion=s["version"], successorPlaced=False)
+            return values
         current = s["current"]
         window = s["windows"].get(current, {}) if current is not None else {}
         if window.get("switched"):
@@ -483,6 +497,8 @@ class Broker:
         offer placed on, the state before the placement), in the contract's
         order."""
         if int(rid) != RESERVATION:
+            if int(rid) < self.reservations:
+                return "revert", self.elsewhere.get(int(rid), "nothing to place"), None
             return "revert", "unknown reservation", None
         s = copy.deepcopy(self.state(block))
         acted = self._sync(s, block)

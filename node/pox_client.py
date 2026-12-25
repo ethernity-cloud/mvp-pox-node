@@ -72,8 +72,8 @@ STRINGS_KEPT = 4096
 # windows of an order, its parameters, a node's commitment, the reservation
 # of an order and its state, its current template, an order's end slot, a
 # node's farm, the broker's pricing, the offers it ranks for a reservation's
-# placement, a node's exclusion from a reservation and a reservation's hours
-# left; the pricing's flag of a chain with a base fee; the token's allowance
+# placement, a node's exclusion from a reservation, a reservation's hours
+# left and the count of reservations; the pricing's flag of a chain with a base fee; the token's allowance
 # and balance.
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
@@ -89,7 +89,7 @@ VIEWS = {
     'templateVersionOf': 'broker', 'handoverOf': 'broker', 'succeededHandoverOf': 'broker', 'params': 'broker',
     'commitmentOf': 'broker', 'orderReservation': 'broker', 'reservationOf': 'broker', 'pricing': 'broker',
     'templateOf': 'broker', 'orderEndSlot': 'broker', 'farmOf': 'broker', 'rankedOffers': 'broker',
-    'excludedUntil': 'broker', 'remainingHours': 'broker',
+    'excludedUntil': 'broker', 'remainingHours': 'broker', 'reservationCount': 'broker',
     'reservedOffer': 'reader', 'keysOf': 'reader',
     'hasBaseFee': 'pricing',
     'allowance': 'token', 'balanceOf': 'token',

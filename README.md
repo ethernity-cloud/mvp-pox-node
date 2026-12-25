@@ -360,7 +360,7 @@ This 4.x line of the agent runs PoX 2.0 alone; the 3.8 line runs PoX 1.0. `-n`/`
 
 `bloxberg_testnet_pox20` names the PoX deployed on the bloxberg testnet with its image registry, SessionRegistry, ValidatorRegistry, IPFS endpoints contract and Enclave State Registry; its twin and every other network of the table name none (`CONTRACT_ADDRESS` is empty): at its start a handle of such a network logs that the PoX is not named, sends nothing on the network and reads its table again every 10 minutes, while the other networks go on (section "The 2.0 PoX"). A twin that names no PoX beside its network that names one is not joined to it: it is loaded under its own name.
 
-A network's settings and files are kept under its name: `<NAME>_<SETTING>` in the operator's `config` and the service's environment, the argument `--<name>_<setting>`, its section of `networks.ini` and the directory `node/<name>/`. The state the agent keeps in that directory belongs to the PoX its `contract.txt` names: where that names another PoX than the network's, the agent removes, at a handle's construction and before it reads any of them, `esr_progress.json`, `capability.json`, `bench.json`, `gas_profile.json`, `farm.json`, `record.json`, `verdicts.json`, `acceptance.json`, the tested LAS files and the folder `orders/` with all it holds (`CacheConfig.pox_state_paths`), and `contract.txt` then names the network's PoX; the pin cache (`ipfs_cache.txt`), the files and trees it names, the spool of pending pins and the records of the enclave images stay. A directory without `contract.txt` keeps its state and takes one. The payload intake takes a network's requests under the runners' name of the network, its name without `_pox20` (`/payload/polygon_amoy/`). The installer's list (`networks.ini`) writes the names into the `NETWORK` line of the node's `config`.
+A network's settings and files are kept under its name: `<NAME>_<SETTING>` in the operator's `config` and the service's environment, the argument `--<name>_<setting>`, its section of `networks.ini` and the directory `node/<name>/`. The state the agent keeps in that directory belongs to the PoX its `contract.txt` names: where that names another PoX than the network's, the agent removes, at a handle's construction and before it reads any of them, `esr_progress.json`, `capability.json`, `bench.json`, `gas_profile.json`, `farm.json`, `record.json`, `verdicts.json`, `acceptance.json`, `keeper.json`, the tested LAS files and the folder `orders/` with all it holds (`CacheConfig.pox_state_paths`), and `contract.txt` then names the network's PoX; the pin cache (`ipfs_cache.txt`), the files and trees it names, the spool of pending pins and the records of the enclave images stay. A directory without `contract.txt` keeps its state and takes one. The payload intake takes a network's requests under the runners' name of the network, its name without `_pox20` (`/payload/polygon_amoy/`). The installer's list (`networks.ini`) writes the names into the `NETWORK` line of the node's `config`.
 
 A testnet comes in two kinds. `polygon_amoy_pox20`, `bloxberg_testnet_pox20` and `litvm_liteforge_pox20` run trustedzones provisioned by a CAS (`ecld-pynithy-amoy-pox20`, `ecld-nodenithy-amoy-pox20`; `etny-pynithy-testnet-pox20`, `etny-nodenithy-testnet-pox20`; `ecld-pynithy-litvm-testnet-pox20`, `ecld-nodenithy-litvm-testnet-pox20`), which need a platform that produces a DCAP quote (requirement `dcap`, the default for a name in `<NETWORK>_TRUSTEDZONE_IMAGES`). Their `-unsafe` twins have the chain of the network they are named after and run only that network's `-unsafe` trustedzones (each name above with `-unsafe`), which are debug-signed, self-sign their certificate from their measurement and contact no CAS: any platform with hardware SGX runs them (requirement `sgx`, written `name:sgx`), EPID-only and SGX1 with or without FLC included. Loaded together with the network it is named after, an `-unsafe` network joins it as one handle on their shared contract, from the same wallet, on the same chain and RPC, under that network's `MINIMUM_GAS_AT_START`; a twin whose chain or protocol contract is not its network's stops the start with an error, but for a twin that names no protocol contract beside a network that names one, which is loaded alone.
 
@@ -741,6 +741,26 @@ the agent ticks the node's standing there as below.
   `HandoverAcceptanceVoided` log, a `NodeSwapped` log of
   `HANDOVER_NOT_SERVED` (at ERROR), another acceptor, or the window closed
   with no hand-over to the node.
+  With `<NETWORK>_ACCEPT_RESERVED` true, on a network whose PoX names a
+  broker, while the node keeps an AVAILABLE offer that accepts reserved
+  orders and holds no order, no placement of its own and no acceptance, and
+  no reason to take no order and no leave stands, the agent looks at most
+  once a minute at the broker's reservations (`node/keeper_place.py`):
+  `reservationCount`, every reservation it follows and eight ids from a
+  cursor that wraps at the count, each read by `place(id, [its offer],
+  <the strings of the reservation's current template version>)` by
+  `eth_call` (the three versions below where the broker refuses the
+  strings). One that answers an order is followed, in
+  `node/<network>/keeper.json`, a file of the PoX: from the first look
+  more than `brokerGraceSeconds` past its first sight by the broker's count,
+  four blocks later for each offer `rankedOffers` names before the node's,
+  and once the version's image is held, the agent sends that place
+  (`keeperPlace:<id>:<the first sight's block>`, its estimate and a quarter,
+  the network's price, three sends at most where it reverts), and the order
+  it places runs as an order another party placed; the following ends where
+  another sender placed it, the image or the strings are refused, or the
+  broker answers a reason of the node's offer, `allocation exhausted` or
+  `offers invalid`; an answer of no order sends nothing.
   `etny-node.py --withdraw --network <name>` and `etny-node.py --unbond
   --network <name>` take the node's money out on the operator's command.
   Each writes its request,

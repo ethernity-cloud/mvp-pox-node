@@ -950,8 +950,10 @@ class Standing:
         self.wallet_short = False
         self.run = None
         # Whether others place orders on the offer the node keeps
-        # (others_place), as the last look read it.
+        # (others_place), and its id where it is AVAILABLE and accepts
+        # reserved orders (None else), as the last look read it.
         self.others = False
+        self.reserved_offer = None
         self.holding = ()
         # The offer whose announce is the last decision's step
         # (matching_node.Offer), which the heartbeat announces as the slot's
@@ -1328,6 +1330,8 @@ class Standing:
         self.offer = None if kept is None else matching_node.Offer(kept[0], int(kept[1].status) == AVAILABLE,
                                                                    int(kept[1].tipPerCuHourWei))
         self.others = kept is not None and r.params is not None and others_place(r, kept[1])
+        self.reserved_offer = (kept[0] if kept is not None and int(kept[1].status) == AVAILABLE
+                               and bool(kept[1].acceptsReservedOrders) else None)
 
     # ------------------------------------------------------------ the sends
 

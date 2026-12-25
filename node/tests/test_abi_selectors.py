@@ -175,6 +175,8 @@ CALLS = {
         # acceptance.Acceptance's reads and sends.
         "excludedUntil(uint256,address)",
         "remainingHours(uint256)",
+        # keeper_place.ReservationLook's count of reservations.
+        "reservationCount()",
         "acceptHandover(uint256)",
         "withdrawAcceptance(uint256)",
     ],
