@@ -7,7 +7,10 @@ payoutAddressOf; PoxMatchingNodes.sol announce).
 decide is one function from what was read at one block (Reading) and what
 the node holds beside the chain (Held) to at most one step, in this order:
 the operator's money command (--withdraw, --unbond: a request file the
-running agent answers once its sends are mined; command_step); while no
+running agent answers once its sends are mined; command_step) or its
+hand-over (--handover: the announcement of a window of the reserved order
+the node runs, a request file the running agent answers once its sends are
+mined; handover_step); while no
 parameter set is in force, the bond and the record alone; a ban,
 under which the AVAILABLE offer is cancelled and nothing else is sent; a
 leave (--leave, a request file the running agent answers), under which the
@@ -47,9 +50,10 @@ standing.json names, decides, and asks the wallet's queue of sends for the
 step's send, under a key the state it was decided on gives, so that a
 process started again asks for the same send. While that send is waiting
 or out it is the step: nothing else is decided until it is mined or
-ended. In an order's run the same tick is made (Standing.requests_tick)
-where an operator's request stands unanswered or the standing's send is
-out, and nothing otherwise."""
+ended. In an order's run the same tick is made (Standing.requests_tick),
+with what the run hands it of its order (RunFacts), where an operator's
+request stands unanswered or the standing's send is out, and nothing
+otherwise."""
 import argparse
 import json
 import os
@@ -65,9 +69,9 @@ import matching_node
 import matching_rules as rules
 import node_record
 import sends
-from constants import CU_REMEASURE_MARGIN_SECONDS
+from constants import CU_REMEASURE_MARGIN_SECONDS, RPC_REPLICA_LAG_BLOCKS
 from offer_shape import OFFER_RESOURCE_MAX
-from pox_client import ReadEnd
+from pox_client import ReadEnd, Refused
 from utils import GFLOPS_PER_CU, shown, write_beside
 
 # The states of a DP request (offerOf's status).
@@ -106,20 +110,33 @@ TEMPLATES_READ_SECONDS = 3600
 # node/<network>/<command>.json (request_path) that the command writes and
 # the running agent answers: the leave of the network (--leave), the
 # withdrawal of the bond whose time has come and of the ledger balances
-# (--withdraw), the unbonding of the bond (--unbond).
+# (--withdraw), the unbonding of the bond (--unbond), the announcement of a
+# hand-over window of the reserved order the node runs (--handover).
 LEAVE = 'leave'
 WITHDRAW = 'withdraw'
 UNBOND = 'unbond'
-COMMANDS = (LEAVE, WITHDRAW, UNBOND)
-# The money commands, in the order a look takes their requests, one at a
-# time, and the kinds of their sends.
+HANDOVER = 'handover'
+COMMANDS = (LEAVE, WITHDRAW, UNBOND, HANDOVER)
+# The money commands and the kinds of their sends; the commands whose
+# request a look takes before any other step, one at a time, in this order;
+# the kinds of the hand-over's sends.
 MONEY_COMMANDS = (WITHDRAW, UNBOND)
 MONEY_SENDS = ('unbond', 'withdrawBond', 'withdrawFor')
+ASKED_COMMANDS = MONEY_COMMANDS + (HANDOVER,)
+HANDOVER_SENDS = ('handoverApprove', 'requestHandover')
 # How often a command reads its request file for the running agent's
 # answer, and for how long, in seconds: a leave is answered at the look
-# that takes it, a money command once its sends are mined.
+# that takes it, a money command and a hand-over once their sends are mined.
 ANSWER_POLL_SECONDS = 1.0
-ANSWER_SECONDS = {LEAVE: 180, WITHDRAW: 900, UNBOND: 900}
+ANSWER_SECONDS = {LEAVE: 180, WITHDRAW: 900, UNBOND: 900, HANDOVER: 900}
+# The seconds of a day, of whose times a reservation's hand-over slot is one
+# (its template's handoverTimeOfDay, seconds since midnight UTC).
+DAY_SECONDS = 86400
+# The seconds the agent's count of a hand-over window gives the
+# requestHandover asked at a look to be mined (handover_margin): the queue
+# signs it at its next pass, last among the sends waiting.
+HANDOVER_MINED_SECONDS = 60
+ZERO_ADDRESS = '0x' + '00' * 20
 # The kind of the node's own withdrawal (withdraw_step), which is none of
 # MONEY_SENDS: its send is written into no request file.
 WITHDRAWAL = 'withdrawal'
@@ -138,10 +155,25 @@ WITHDRAWAL = 'withdrawal'
 # where a look of the idle loop reads for the node's own withdrawal
 # (<NETWORK>_WITHDRAW_ABOVE_WEI above 0), the node's payout address
 # (payoutAddressOf), that address's balanceOfLedger and whether a farm's
-# join is stored for the node (farmJoinOf's joined), None else.
+# join is stored for the node (farmJoinOf's joined), None else; where a
+# --handover request stands, what its step is decided on (HandoverReading,
+# None where no reserved order runs).
 Reading = namedtuple('Reading', 'head params record offers bond terms ledger allowance tokens standing period orders '
-                                'paid payout payout_ledger commitment broker account account_ledger joined',
-                     defaults=(None,) * 7)
+                                'paid payout payout_ledger commitment broker account account_ledger joined handover',
+                     defaults=(None,) * 8)
+# What an order's run hands the standing (Standing.requests_tick): its
+# order, its windows (order_windows.Windows, None for none), its end by the
+# chain's time (orderPlacedAt plus its hours, None for unknown) and the
+# newest header it read (pox_client.Header, None for none).
+RunFacts = namedtuple('RunFacts', 'order windows end head')
+# What a hand-over of the reserved order the node runs is decided on, read
+# of its data owner `owner` but the token's: the order, the reservation's
+# id (orderReservation; None where it names none) and reservationOf, the
+# current template (templateOf), orderEndSlot, the node's commitmentOf, the
+# broker's params(), farmOf the node, the token's allowance of the owner and
+# balance of the node, and the order's end (RunFacts).
+HandoverReading = namedtuple('HandoverReading', 'order owner id reservation template end_slot commitment params farm '
+                                                'allowance tokens end', defaults=(None,) * 10)
 # What the node holds beside the chain for a decision: the id of the offer
 # it holds (standing.json, None for none), the record and templates under
 # which a cancel of its offer for a reason of the validators holds it back
@@ -172,13 +204,16 @@ Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts d
 # whether the wallet holds less than MINIMUM_GAS_AT_START, and the refusal
 # standing.json keeps ([reason, payee, balance], None for none).
 Withdrawal = namedtuple('Withdrawal', 'node above idle short refused')
-# A money command's request as its file holds it: the command (WITHDRAW or
-# UNBOND), its send asked of the queue and not yet seen mined (None for
-# none), and its sends mined. A send is {key, send, to, payee, amount}: its
-# key in the queue, its kind, whom a withdrawFor pays ('node' or 'payout',
-# None for another kind) and that address, and the amount the reading it was
-# decided on showed; one mined carries its block too.
-Asked = namedtuple('Asked', 'command out sent')
+# A command's request as its file holds it: the command (of ASKED_COMMANDS),
+# its send asked of the queue and not yet seen mined (None for none), its
+# sends mined, and what the request names (a --handover's appointee). A
+# money command's send is {key, send, to, payee, amount}: its key in the
+# queue, its kind, whom a withdrawFor pays ('node' or 'payout', None for
+# another kind) and that address, and the amount the reading it was decided
+# on showed; a hand-over's {key, send, amount} for the token's approve of
+# the deposit, {key, send, window} for requestHandover (handover_window and
+# what the answer states); one mined carries its block too.
+Asked = namedtuple('Asked', 'command out sent request', defaults=({},))
 # What the tip of an offer is computed from (offer_tip): the operator's tip
 # in token weis per CU-hour (<NETWORK>_TIP_PER_CU_HOUR_WEI), the gas of the
 # node's placement (gas_profile.GasProfile), and the reader's quote() of the
@@ -206,8 +241,8 @@ def tip_moved(stated, computed, keep_percent):
 # A step: its kind ('cancel', 'approve', 'bond', 'record', 'add', 'tip',
 # 'announce', 'pause', 'renew': the cancel of the offer a renewal's word
 # does not cover; 'commit': the commitment to reserved orders; of
-# MONEY_SENDS; WITHDRAWAL: the node's own withdrawal; 'answer': a money
-# command's answer, which sends nothing) and its arguments.
+# MONEY_SENDS or HANDOVER_SENDS; WITHDRAWAL: the node's own withdrawal;
+# 'answer': a command's answer, which sends nothing) and its arguments.
 Step = namedtuple('Step', 'kind args')
 # A line a decision says: its topic and its text, said where the text is
 # not the topic's last, and again every `every` seconds where that is set.
@@ -402,8 +437,9 @@ def leave_step(r, held, lines):
 
 
 def command_step(r, held):
-    """The step of the money command held.command (Asked), decided on the
-    state alone, each send on the state the one before left. --withdraw:
+    """The step of the command held.command (Asked), decided on the state
+    alone, each send on the state the one before left: --handover's
+    (handover_step); of a money command, --withdraw:
     withdrawBond where the amount being unbonded is above 0 and its time
     (withdrawableAt) has come, then withdrawFor of the node's ledger balance
     and of its payout address's (r.payout) where each is above 0, then the
@@ -413,6 +449,8 @@ def command_step(r, held):
     mined, a refusal where no --leave was taken in this process or recordOf
     lists an offer of the node; else unbond of the whole bonded amount."""
     asked = held.command
+    if asked.command == HANDOVER:
+        return handover_step(r, held)
     answer = {'sent': list(asked.sent), 'unbonding': int(r.bond.unbonding),
               'withdrawableAt': int(r.bond.withdrawableAt)}
     if asked.command == WITHDRAW:
@@ -431,6 +469,119 @@ def command_step(r, held):
         if r.offers:
             return Step('answer', ({'refused': 'offer', 'offers': [[int(i), int(o.status)] for i, o in r.offers]},))
     return Step('unbond', (int(r.bond.amount),))
+
+
+def handover_margin(block_millis):
+    """The blocks the agent's count of a hand-over window adds to the head
+    for the block that mines its requestHandover: the larger of
+    RPC_REPLICA_LAG_BLOCKS (the head a look reads may stand that far behind
+    the chain's) and the blocks of HANDOVER_MINED_SECONDS at `block_millis`,
+    rounded up."""
+    return max(RPC_REPLICA_LAG_BLOCKS, -(-HANDOVER_MINED_SECONDS * 1000 // int(block_millis)))
+
+
+def project_time(number, head_number, head_time, block_millis):
+    """The time block `number` is projected to from the head (number
+    `head_number`, time `head_time`) at `block_millis` a block, as the
+    broker projects it (ReservationSlots.projectTime): the head's time plus
+    the blocks after it, less those before it, each time floored."""
+    number, head_number, head_time = int(number), int(head_number), int(head_time)
+    if number >= head_number:
+        return head_time + (number - head_number) * int(block_millis) // 1000
+    return max(0, head_time - (head_number - number) * int(block_millis) // 1000)
+
+
+def first_slot(at, time_of_day):
+    """The first time at or after `at` whose seconds since midnight UTC are
+    `time_of_day` (ReservationSlots.containsSlot)."""
+    slot = int(at) - int(at) % DAY_SECONDS + int(time_of_day)
+    return slot if slot >= int(at) else slot + DAY_SECONDS
+
+
+def handover_window(number, time, params, time_of_day, bound, order_end):
+    """(window, None) of the hand-over window the node announces at the head
+    (number `number`, time `time`) under the broker's params() `params`: the
+    first slot of the template's `time_of_day` whose window, centred on it
+    and handoverWindowBlocks long (ReservationSlots.centredWindow),
+    fromBlock = number + (slot - time) x 1000 / blockMillis -
+    handoverWindowBlocks / 2 floored, toBlock = fromBlock +
+    handoverWindowBlocks, opens at least handoverNoticeSeconds ahead of the
+    block that mines it, the head plus handover_margin blocks, as the broker
+    counts it; {fromBlock, toBlock, fromTime, toTime (their projected
+    times), slot}. (None, why) where the broker's checks of a window
+    (_checkWindow) refuse it by the head's projection, `why` {rule, slot,
+    ...}: "window span invalid" where handoverWindowBlocks is below
+    handoverWindowMinBlocks; "no slot in window" where the window holds no
+    slot below `bound` (the order's end slot, or the reservation's end for
+    the term's last order); "window past order end" where its toBlock's
+    time plus handoverSeconds passes `order_end`. A later slot fits no
+    better."""
+    millis, span = int(params.blockMillis), int(params.handoverWindowBlocks)
+    if span < int(params.handoverWindowMinBlocks):
+        return None, {'rule': 'window span invalid', 'span': span, 'least': int(params.handoverWindowMinBlocks)}
+    margin = handover_margin(millis)
+    slot = first_slot(time, time_of_day)
+    while True:
+        start = int(number) + (slot - int(time)) * 1000 // millis - span // 2
+        if (start - int(number) - margin) * millis // 1000 >= int(params.handoverNoticeSeconds):
+            break
+        slot += DAY_SECONDS
+    end = start + span
+    start_time, end_time = project_time(start, number, time, millis), project_time(end, number, time, millis)
+    inside = first_slot(start_time, time_of_day)
+    if inside > end_time or inside >= int(bound):
+        return None, {'rule': 'no slot in window', 'slot': slot, 'bound': int(bound)}
+    if end_time + int(params.handoverSeconds) > int(order_end):
+        return None, {'rule': 'window past order end', 'slot': slot, 'toTime': end_time, 'end': int(order_end)}
+    return {'fromBlock': start, 'toBlock': end, 'fromTime': start_time, 'toTime': end_time, 'slot': inside}, None
+
+
+def handover_step(r, held):
+    """The step of the --handover request held.command (Asked) on the
+    reserved order the node runs (r.handover, HandoverReading): its answer,
+    the window it announced, once its requestHandover is mined; as its
+    answer, why none is announced where no reserved order runs, the broker
+    names no reservation of the order, the order is not its reservation's
+    current order, a window is recorded on it, the node's
+    handoverAllowedAfter is ahead, no slot fits (handover_window) or the
+    wallet holds fewer tokens than handoverGasDepositWei, which the broker
+    pulls from it; else the token's approve of the data owner for exactly
+    the deposit where the allowance is below it, then requestHandover(order,
+    fromBlock, toBlock, the appointee or the zero address) of the window
+    computed at the reading's head."""
+    asked, h = held.command, r.handover
+    announced = [entry for entry in asked.sent if entry.get('send') == 'requestHandover']
+    if announced:
+        window = dict(announced[-1]['window'], block=announced[-1].get('block'))
+        return Step('answer', ({'announced': window, 'sent': list(asked.sent)},))
+    if h is None:
+        return Step('answer', ({'refused': 'none'},))
+    if h.id is None:
+        return Step('answer', ({'refused': 'reservation', 'order': h.order, 'owner': h.owner},))
+    reservation = h.reservation
+    if not (reservation.hasOrder and int(reservation.currentOrder) == h.order):
+        return Step('answer', ({'refused': 'current', 'order': h.order, 'reservation': h.id},))
+    if int(reservation.handoverToBlock):
+        return Step('answer', ({'refused': 'recorded', 'order': h.order,
+                                'fromBlock': int(reservation.handoverFromBlock),
+                                'toBlock': int(reservation.handoverToBlock)},))
+    if int(r.head.timestamp) < int(h.commitment.handoverAllowedAfter):
+        return Step('answer', ({'refused': 'cooldown', 'after': int(h.commitment.handoverAllowedAfter)},))
+    bound = int(h.end_slot) or int(reservation.end)
+    window, why = handover_window(r.head.number, r.head.timestamp, h.params, int(h.template.handoverTimeOfDay),
+                                  bound, h.end)
+    if window is None:
+        return Step('answer', (dict(why, refused='slot', order=h.order),))
+    deposit = int(h.params.handoverGasDepositWei)
+    if int(h.tokens) < deposit:
+        return Step('answer', ({'refused': 'tokens', 'tokens': int(h.tokens), 'deposit': deposit},))
+    if int(h.allowance) < deposit:
+        return Step('handoverApprove', (deposit,))
+    appointee = str(asked.request.get('appoint') or ZERO_ADDRESS)
+    farmless = str(h.farm).lower() == ZERO_ADDRESS
+    return Step('requestHandover', (dict(window, order=h.order, reservation=h.id, appointee=appointee,
+                                         deposit=deposit, open=farmless and appointee == ZERO_ADDRESS,
+                                         suspension=int(h.params.openHandoverSuspensionSeconds)),))
 
 
 def renewal_due(r, changed, renewing):
@@ -728,10 +879,12 @@ class Standing:
         self.said = {}
         self.templates = None
         self.offer = None
-        # Whether the tick in progress is the idle loop's, and whether the
-        # wallet holds less than MINIMUM_GAS_AT_START, as its caller told it.
+        # Whether the tick in progress is the idle loop's, whether the wallet
+        # holds less than MINIMUM_GAS_AT_START, and the order's run it is
+        # made in (RunFacts, None in the idle loop), as its caller told it.
         self.idle = False
         self.wallet_short = False
+        self.run = None
         # Whether others place orders on the offer the node keeps
         # (others_place), as the last look read it.
         self.others = False
@@ -748,12 +901,15 @@ class Standing:
 
     # ------------------------------------------------------------- a tick
 
-    def tick(self, holding=(), idle=False, wallet_short=False):
-        """One call of the idle loop (`idle`), `holding` the reasons the node
-        takes no order and `wallet_short` whether the wallet holds less than
+    def tick(self, holding=(), idle=False, wallet_short=False, run=None):
+        """One call of the idle loop (`idle`), or of an order's run (`run`,
+        RunFacts), `holding` the reasons the node takes no order and
+        `wallet_short` whether the wallet holds less than
         MINIMUM_GAS_AT_START: the send still out is looked at ('sent' while
-        it is waiting or out; a money command's send that ended unmined ends
-        the command, answered); else, at its time, a look: the node's own
+        it is waiting or out, but a requestHandover the queue holds waiting
+        at the time of a look, which is taken out and asked anew on the
+        look's head; a command's send that ended unmined ends the command,
+        answered); else, at its time, a look: the node's own
         withdrawal standing.json names out that this process did not ask
         (_withdrawal_held), the money command whose request stands (_asked),
         whose send its file names out the look waits for while the queue
@@ -768,17 +924,20 @@ class Standing:
         self.holding = tuple(holding)
         self.idle = bool(idle)
         self.wallet_short = bool(wallet_short)
+        self.run = run
         now = self.clock()
         if self.out is not None:
             status = self.sender.status(self.out.key)
             if status is not None and status.state in (sends.WAITING, sends.OUT):
-                return 'sent'
-            out, self.out = self.out, None
-            if status is not None and status.state == sends.MINED:
-                self._mined(out, status)
+                if not self._asked_anew(status, now):
+                    return 'sent'
             else:
-                self._end(out, status)
-                return 'idle'
+                out, self.out = self.out, None
+                if status is not None and status.state == sends.MINED:
+                    self._mined(out, status)
+                else:
+                    self._end(out, status)
+                    return 'idle'
         elif self.look_at is not None and now < self.look_at:
             return 'idle'
         self.look_at = now + LOOK_SECONDS
@@ -817,7 +976,7 @@ class Standing:
         if step.kind == 'answer':
             self._answer(step.args[0])
             return 'answer'
-        if step.kind in MONEY_SENDS:
+        if step.kind in MONEY_SENDS + HANDOVER_SENDS:
             self._put_out(step, reading)
         key, status = self._ask(step, reading)
         self.out = Out(step, key, reading)
@@ -826,22 +985,39 @@ class Standing:
             self._mined(Out(step, key, reading), status)
         return step.kind
 
-    def requests_tick(self, holding):
-        """The standing's tick in an order's run, so that a command asked
-        during an order is taken within its wait: tick, with the reasons
-        `holding()` gives, where an operator's request stands unanswered in
-        its request file (--leave, --withdraw, --unbond; request_path) or a
-        send of the standing is out; None otherwise, nothing read."""
+    def requests_tick(self, holding, run=None):
+        """The standing's tick in an order's run (`run`, RunFacts), so that a
+        command asked during an order is taken within its wait: tick, with
+        the reasons `holding()` gives, where an operator's request stands
+        unanswered in its request file (--leave, --withdraw, --unbond,
+        --handover; request_path) or a send of the standing is out; None
+        otherwise, nothing read."""
         if self.out is None and (self.request_folder is None
                                  or all(read_request(self._path(command)) is None for command in COMMANDS)):
             return None
-        return self.tick(holding())
+        return self.tick(holding(), run=run)
+
+    def _asked_anew(self, status, now):
+        """Whether the standing's send, waiting or out (`status`), is a
+        requestHandover the queue holds waiting at the time of a look, taken
+        out (sends.Sender.drop) and out of its request file, so that the
+        look asks it anew on its head: a send the queue holds keeps the call
+        of its ask."""
+        if self.out.step.kind != 'requestHandover' or status.state != sends.WAITING:
+            return False
+        if self.look_at is not None and now < self.look_at:
+            return False
+        if not self.sender.drop(self.out.key):
+            return False
+        self.out = None
+        write_into(self._path(HANDOVER), out=None)
+        return True
 
     def _end(self, out, status):
         """What a send of the standing that ended unmined (`status`, None
         where the queue holds it no more) leaves: the line of an ended send,
-        and the next look in LOOK_SECONDS; a money command's answered
-        (_ended); a refusal of the commitment, or of the node's own
+        and the next look in LOOK_SECONDS; a command's answered (_ended); a
+        refusal of the commitment, or of the node's own
         withdrawal, refused at its estimate or reverted, kept in
         standing.json with what it was decided on; the node's own withdrawal
         no more out in standing.json."""
@@ -850,7 +1026,7 @@ class Standing:
                           f"{f' ({status.reason})' if status is not None and status.reason else ''}; "
                           f"the state is read again in {LOOK_SECONDS} s")
         refused = status is not None and status.state in (sends.REFUSED, sends.REVERTED)
-        if out.step.kind in MONEY_SENDS:
+        if out.step.kind in MONEY_SENDS + HANDOVER_SENDS:
             self._ended(out, status)
         if out.step.kind == 'commit' and refused:
             self.file.update(commitRefused=[status.reason or status.state] + commit_state(out.reading))
@@ -908,12 +1084,16 @@ class Standing:
         return max([int(b) for b in blocks if b is not None] + [int(self.file['block'])])
 
     def read(self):
-        """The Reading at the head, at or past seen(); pox_client.NotYet
+        """The Reading at the head, at or past seen() and the newest header
+        of the order's run the look is made in (RunFacts); pox_client.NotYet
         where the RPC's head is below it. The payout address and its ledger
         balance are read where the look found a --withdraw request standing,
         and at a look of the idle loop with WITHDRAW_ABOVE_WEI above 0, with
-        farmJoinOf the node, for its own withdrawal."""
+        farmJoinOf the node, for its own withdrawal; a --handover's reads
+        where its request stands (_handover_reading)."""
         seen = self.seen()
+        if self.run is not None and self.run.head is not None:
+            seen = max(seen, int(self.run.head.number))
         head = self.client.at_or_past(seen) if seen else self.client.header()
         block = head.number
         view = self.client.view
@@ -943,9 +1123,44 @@ class Standing:
         commitment = broker = None
         if self._reserved():
             commitment, broker = view('commitmentOf', self.node, block=block), view('params', block=block)
+        handover = (self._handover_reading(block) if self.asked is not None and self.asked.command == HANDOVER
+                    else None)
         return Reading(head, self.matching.params(head.timestamp), record, offers, bond, terms, ledger, allowance,
                        tokens, view('nodeStanding', self.node, block=block), self.matching.own_period(block),
-                       orders, paid, payout, payout_ledger, commitment, broker, account, account_ledger, joined)
+                       orders, paid, payout, payout_ledger, commitment, broker, account, account_ledger, joined,
+                       handover)
+
+    def _reserved_run(self):
+        """The order's run the look is made in where it is of a reserved
+        order whose windows are read (RunFacts), None otherwise."""
+        run = self.run
+        if (run is None or run.windows is None or run.windows.reserved is not True or run.windows.owner is None
+                or run.end is None):
+            return None
+        return run
+
+    def _handover_reading(self, block):
+        """The HandoverReading at `block` of the reserved order the look's
+        run runs, None where no reserved order runs: every read of its data
+        owner (orderReservation, reservationOf, templateOf, orderEndSlot,
+        commitmentOf, params, farmOf) but the token's allowance of it and
+        balance."""
+        run = self._reserved_run()
+        if run is None:
+            return None
+        owner, order, view = str(run.windows.owner), int(run.order), self.client.view
+        found = view('orderReservation', order, block=block, at=owner)
+        if not found.found:
+            return HandoverReading(order, owner)
+        rid = int(found.id)
+        return HandoverReading(order, owner, rid, view('reservationOf', rid, block=block, at=owner),
+                               view('templateOf', rid, block=block, at=owner),
+                               view('orderEndSlot', order, block=block, at=owner),
+                               view('commitmentOf', self.node, block=block, at=owner),
+                               view('params', block=block, at=owner),
+                               view('farmOf', self.node, block=block, at=owner),
+                               view('allowance', self.node, owner, block=block),
+                               view('balanceOf', self.node, block=block), int(run.end))
 
     def _reserved(self):
         """Whether the node's offers accept reserved orders: its
@@ -1118,6 +1333,20 @@ class Standing:
             key = f"{WITHDRAWAL}:{payee.lower()}:{self.file['withdrawals']}"
             self.file.update(withdrawal=[key, payee.lower(), int(balance)])
             return self._want(key, self.pox.functions.withdrawFor(payee), WITHDRAWAL, self._withdrawn(payee, balance))
+        if step.kind == 'handoverApprove':
+            deposit, owner = step.args[0], Web3.to_checksum_address(r.handover.owner)
+            return self._want(self._handover_key(step, r), self.token.functions.approve(owner, deposit),
+                              'handoverApprove', at(lambda b: int(view('allowance', node, owner, block=b)) >= deposit))
+        if step.kind == 'requestHandover':
+            window, owner = step.args[0], Web3.to_checksum_address(r.handover.owner)
+            broker = self.client.contract_at('broker', owner)
+            call = broker.functions.requestHandover(window['order'], window['fromBlock'], window['toBlock'],
+                                                    Web3.to_checksum_address(window['appointee']))
+
+            def recorded(block):
+                res = view('reservationOf', window['reservation'], block=block, at=owner)
+                return (int(res.handoverFromBlock), int(res.handoverToBlock)) == (window['fromBlock'], window['toBlock'])
+            return self._want(self._handover_key(step, r), call, 'requestHandover', at(recorded))
         resources, tip, templates, reserved = step.args
         before = {i for i, _ in r.offers}
         return self._want(f"offer:{self.file['adds']}", self.pox.functions.addDPRequestV2(
@@ -1156,7 +1385,7 @@ class Standing:
         elif kind == 'tip':
             self.file.update(block=block, tips=int(self.file['tips']) + 1,
                              tipSlot=rules.slot_of(int(out.reading.head.timestamp), self.matching.slot_seconds))
-        elif kind in MONEY_SENDS:
+        elif kind in MONEY_SENDS + HANDOVER_SENDS:
             self._count_out(int(status.block or 0))
         elif kind == 'commit':
             self.file.update(block=block, commitRefused=None)
@@ -1205,32 +1434,49 @@ class Standing:
 
     def _leave(self, r):
         """A --leave request standing in the leave file is taken (leaving)
-        and answered with what stays: the offer and the bond posted."""
+        and answered with what stays: the offer and the bond posted; where
+        the look is made in the run of a reserved order (_reserved_run), with
+        that order served to its end, the deposit of handoverGasDepositWei
+        that --handover would have the node's wallet pay the broker, and, for
+        a node of no farm, the open hand-over's suspension
+        (openHandoverSuspensionSeconds), read of its data owner. The leave
+        asks nothing of a broker."""
         if self.request_folder is None or read_request(self._path(LEAVE)) is None:
             return
+        answer = {'leaving': True, 'bond': int(r.bond.amount), 'unbonding': int(r.bond.unbonding)}
+        run = self._reserved_run()
+        if run is not None:
+            owner = str(run.windows.owner)
+            params = self.client.view('params', block=r.head.number, at=owner)
+            farm = str(self.client.view('farmOf', self.node, block=r.head.number, at=owner))
+            answer['reserved'] = {'order': int(run.order), 'deposit': int(params.handoverGasDepositWei),
+                                  'open': farm.lower() == ZERO_ADDRESS,
+                                  'suspension': int(params.openHandoverSuspensionSeconds)}
         with _leaving_lock:
             _leaving.add(self._path(LEAVE))
         kept = kept_offer(r.offers, self.file['offer'])
-        offer = None if kept is None else {'id': kept[0], 'status': int(kept[1].status)}
-        write_answer(self._path(LEAVE), {'leaving': True, 'offer': offer, 'bond': int(r.bond.amount),
-                                         'unbonding': int(r.bond.unbonding)})
+        answer['offer'] = None if kept is None else {'id': kept[0], 'status': int(kept[1].status)}
+        write_answer(self._path(LEAVE), answer)
         self.logger.info(f"A --leave request is taken: the node leaves this network until the agent ends; its "
-                         f"bond of {r.bond.amount} stays posted")
+                         f"bond of {r.bond.amount} stays posted"
+                         + (f"; reserved order {run.order} is served to its end" if run is not None else ""))
 
     def _asked(self):
-        """The Asked of the first money command (MONEY_COMMANDS) whose
-        request stands unanswered in its file, None for none."""
+        """The Asked of the first command of ASKED_COMMANDS whose request
+        stands unanswered in its file, None for none."""
         if self.request_folder is None:
             return None
-        for command in MONEY_COMMANDS:
+        for command in ASKED_COMMANDS:
             record = read_request(self._path(command))
             if record is not None:
-                return Asked(command, record.get('out'), list(record.get('sent', [])))
+                request = record.get('request')
+                return Asked(command, record.get('out'), list(record.get('sent', [])),
+                             request if isinstance(request, dict) else {})
         return None
 
     def _out_held(self):
-        """Whether the send the money command's request file names out, which
-        a handle or a process started again has not followed, is waiting or
+        """Whether the send the command's request file names out, which a
+        handle or a process started again has not followed, is waiting or
         out in the queue; mined, it is counted (_count_out); ended or not
         held, it is taken out of the file and the state decides again. The
         Asked is read again."""
@@ -1256,33 +1502,46 @@ class Standing:
         or the payout address of the reading `r`."""
         return Web3.to_checksum_address(self.node if step.args[0] == 'node' else r.payout)
 
+    def _handover_key(self, step, r):
+        """The key of a hand-over's send: its kind and the order, which no
+        key of the standing's other sends can be."""
+        return f"{step.kind}:{r.handover.order}"
+
     def _put_out(self, step, r):
-        """Writes the money command's send of `step` into its request file
-        as out, before it is asked of the queue; the first of a request is
-        said."""
-        to = step.args[0] if step.kind == 'withdrawFor' else None
-        write_into(self._path(self.asked.command), out={
-            'key': self._money_key(step, r), 'send': step.kind, 'to': to,
-            'payee': None if to is None else self._payee(step, r), 'amount': int(step.args[-1])})
+        """Writes the command's send of `step` into its request file as out,
+        before it is asked of the queue: a money command's with whom it pays
+        and the amount, a hand-over's approve with the deposit, its
+        requestHandover with the window; the first of a request is said."""
+        if step.kind in HANDOVER_SENDS:
+            entry = {'key': self._handover_key(step, r), 'send': step.kind}
+            entry.update({'amount': int(step.args[0])} if step.kind == 'handoverApprove' else {'window': step.args[0]})
+        else:
+            to = step.args[0] if step.kind == 'withdrawFor' else None
+            entry = {'key': self._money_key(step, r), 'send': step.kind, 'to': to,
+                     'payee': None if to is None else self._payee(step, r), 'amount': int(step.args[-1])}
+        write_into(self._path(self.asked.command), out=entry)
         if not self.asked.sent:
             self.logger.info(f"A --{self.asked.command} request is taken: its sends go one at a time, each on "
                              f"the state the one before left")
 
     def _count_out(self, block):
-        """The money command's send out, mined in `block`: counted in
-        standing.json (commands, its block the newest) and moved to its
-        request file's sends with its block."""
-        self.file.update(block=max(int(self.file['block']), int(block)), commands=int(self.file['commands']) + 1)
-        path = self._path(self.asked.command)
-        record = read_request(path)
-        if record is None or not isinstance(record.get('out'), dict):
+        """The command's send out, mined in `block`: a money command's
+        counted in standing.json (commands), its block the newest, and moved
+        to its request file's sends with its block."""
+        record = read_request(self._path(self.asked.command))
+        out = None if record is None else record.get('out')
+        money = not isinstance(out, dict) or out.get('send') in MONEY_SENDS
+        self.file.update(block=max(int(self.file['block']), int(block)),
+                         commands=int(self.file['commands']) + (1 if money else 0))
+        if not isinstance(out, dict):
             return
-        write_into(path, sent=list(record.get('sent', [])) + [dict(record['out'], block=int(block))], out=None)
+        write_into(self._path(self.asked.command), sent=list(record.get('sent', [])) + [dict(out, block=int(block))],
+                   out=None)
 
     def _answer(self, answer):
-        """Writes the money command's answer into its request file and says
-        it, the network named by its folder; the next look is made at the
-        next tick."""
+        """Writes the command's answer into its request file and says it,
+        the network named by its folder; the next look is made at the next
+        tick."""
         command = self.asked.command
         write_answer(self._path(command), answer)
         network = os.path.basename(self.request_folder)
@@ -1290,15 +1549,34 @@ class Standing:
         self.look_at = None
 
     def _ended(self, out, status):
-        """The answer of the money command whose send `out` ended unmined
+        """The answer of the command whose send `out` ended unmined
         (`status`, None where the queue holds it no more): the send, its end
-        and its reason, the sends mined before it and the amount being
-        unbonded of the reading it was decided on."""
+        and its reason (of a requestHandover that reverted, the broker's
+        reason of the same send read by eth_call at its block, where it
+        gives one), the sends mined before it and the amount being unbonded
+        of the reading it was decided on."""
         record = read_request(self._path(self.asked.command)) or {}
+        reason = None if status is None else status.reason
+        if out.step.kind == 'requestHandover' and status is not None and status.state == sends.REVERTED:
+            reason = self._reverted_reason(out.step.args[0], out.reading.handover.owner, status.block)
         self._answer({'sent': list(record.get('sent', [])), 'unbonding': int(out.reading.bond.unbonding),
                       'withdrawableAt': int(out.reading.bond.withdrawableAt),
                       'ended': {'send': out.key, 'state': status.state if status is not None else 'unknown',
-                                'reason': status.reason if status is not None else None}})
+                                'reason': reason}})
+
+    def _reverted_reason(self, window, owner, block):
+        """The broker's reason of requestHandover of `window` from the node
+        read by eth_call at `block` (the block that reverted it), None where
+        it answers or the read gives no answer."""
+        try:
+            self.client.simulate('requestHandover', window['order'], window['fromBlock'], window['toBlock'],
+                                 Web3.to_checksum_address(window['appointee']), sender=self.node, block=block,
+                                 at=owner)
+        except Refused as e:
+            return e.reason
+        except ReadEnd:
+            return None
+        return None
 
 
 # The leave files whose --leave request was taken in this process.
@@ -1312,9 +1590,10 @@ def request_path(base_path, command):
     return os.path.join(str(base_path), f'{command}.json')
 
 
-def write_request(path, requested_at):
-    """Writes a request, replacing any earlier file."""
-    write_beside(path, json.dumps({'request': {}, 'requested_at': int(requested_at)}))
+def write_request(path, requested_at, request=None):
+    """Writes a request, of what it names (`request`, a mapping: a
+    --handover's appointee), replacing any earlier file."""
+    write_beside(path, json.dumps({'request': dict(request or {}), 'requested_at': int(requested_at)}))
 
 
 def read_request(path):
@@ -1386,18 +1665,43 @@ COMMAND_HELP = {
                "balances of the node and of its payout address", 'the network of the PoX withdrawn from'),
     UNBOND: ("Asks the running agent to unbond the node's whole bond, on a network it leaves and holds no offer on",
              'the network of the PoX the bond is posted on'),
+    HANDOVER: ("Asks the running agent to announce a hand-over window of the reserved order it runs: the token's "
+               "approve of the deposit where needed, then requestHandover on the order's reservation broker",
+               'the network of the reserved order'),
 }
+
+
+def appointee(text):
+    """The appointee `text` of --appoint, 0x and 40 hex digits,
+    checksummed; argparse.ArgumentTypeError for another text."""
+    if not (isinstance(text, str) and len(text) == 42 and text[:2] in ('0x', '0X')
+            and all(c in '0123456789abcdefABCDEF' for c in text[2:])):
+        raise argparse.ArgumentTypeError(f"{text!r} is no address (0x and 40 hex digits)")
+    return Web3.to_checksum_address('0x' + text[2:].lower())
 
 
 def command_arguments(command, argv):
     """The arguments of `etny-node.py --<command> --network <name>`, the
-    command one of COMMANDS: a Namespace with network; SystemExit on
-    another command line, as argparse ends."""
+    command one of COMMANDS, and --handover's `--appoint <node>`: a
+    Namespace with network (and appoint, None where not given); SystemExit
+    with code 2 on another command line, an appointee that is no address
+    among it, as argparse ends."""
     description, network = COMMAND_HELP[command]
     parser = argparse.ArgumentParser(prog=f'etny-node.py --{command}', description=description)
     parser.add_argument(f'--{command}', action='store_true', required=True)
     parser.add_argument('-n', '--network', required=True, help=network)
+    if command == HANDOVER:
+        parser.add_argument('--appoint', type=appointee, default=None,
+                            help='the node appointed the successor (0x and 40 hex digits); none: no appointee')
     return parser.parse_args(argv)
+
+
+def command_request(command, arguments):
+    """What the request of `command` names, of its `arguments`
+    (command_arguments): a --handover's appointee, nothing else."""
+    if command == HANDOVER and arguments.appoint is not None:
+        return {'appoint': arguments.appoint}
+    return {}
 
 
 def utc(t):
@@ -1416,17 +1720,79 @@ def sent_text(entry):
     return f"withdrawFor paid {amount} to {whom} {entry['payee']} (block {block})"
 
 
+def open_text(reservation, suspension):
+    """What follows an open hand-over, of a node of no farm that names no
+    appointee."""
+    return (f"it is an open hand-over: after it the broker suspends the node from reserved orders for {suspension} s "
+            f"and excludes it from reservation {reservation} to its end")
+
+
+def handover_text(network, answer):
+    """The line of the running agent's answer `answer` to --handover on
+    `network`: the window announced, or why none is."""
+    window = answer.get('announced')
+    if window is not None:
+        whom = f"appointee {window['appointee']}" if window['appointee'] != ZERO_ADDRESS else "no appointee"
+        return (f"the hand-over of order {window['order']} is announced on {network} in block {window['block']}: "
+                f"blocks {window['fromBlock']} to {window['toBlock']}, projected to {utc(window['fromTime'])} and "
+                f"{utc(window['toTime'])}, about the slot {utc(window['slot'])}; {whom}; the node's wallet paid the "
+                f"broker a deposit of {window['deposit']} wei of the token"
+                + (f"; {open_text(window['reservation'], window['suspension'])}" if window['open'] else ""))
+    refused = answer.get('refused')
+    none = "; no hand-over is announced and the order is served to its end"
+    if refused == 'none':
+        return (f"no reserved order runs on {network} (none runs, a spot order runs, or the windows of the order that "
+                f"runs are not read yet); no hand-over is announced")
+    if refused == 'reservation':
+        return f"the broker {answer['owner']} names no reservation of order {answer['order']}{none}"
+    if refused == 'current':
+        return f"order {answer['order']} is not the current order of its reservation {answer['reservation']}{none}"
+    if refused == 'recorded':
+        return (f"a window is recorded for order {answer['order']}, blocks {answer['fromBlock']} to "
+                f"{answer['toBlock']}{none}")
+    if refused == 'cooldown':
+        return f"the broker admits no hand-over of the node before {utc(answer['after'])}{none}"
+    if refused == 'slot':
+        if answer['rule'] == 'window span invalid':
+            why = (f"the broker's handoverWindowBlocks {answer['span']} is below its handoverWindowMinBlocks "
+                   f"{answer['least']}")
+        elif answer['rule'] == 'no slot in window':
+            why = f"the slot {utc(answer['slot'])} is not below the order's end slot {utc(answer['bound'])}"
+        else:
+            why = (f"the window of the slot {utc(answer['slot'])} ends at {utc(answer['toTime'])}, and with the "
+                   f"broker's handoverSeconds after it past the order's end {utc(answer['end'])}")
+        return f"no slot fits order {answer['order']} ({answer['rule']}): {why}{none}"
+    if refused == 'tokens':
+        return (f"the wallet holds {answer['tokens']} wei of the token, fewer than the deposit of {answer['deposit']} "
+                f"the broker pulls from it; nothing is sent")
+    ended = answer.get('ended') or {}
+    reason = f" ({shown(str(ended['reason']))})" if ended.get('reason') else ""
+    return f"--handover on {network} ended: its send {ended.get('send')} ended {ended.get('state')}{reason}{none}"
+
+
 def answer_text(command, network, answer):
     """The line of the running agent's answer `answer` to the command
     `command` on `network`, the amounts in token weis: for --withdraw and
     --unbond the sends mined, a send that ended unmined, a refusal, and the
-    amount being unbonded with the time --withdraw takes it from."""
+    amount being unbonded with the time --withdraw takes it from; for
+    --handover handover_text; for --leave what stays, and where a reserved
+    order runs that it is served to its end and what --handover would
+    cost."""
+    if command == HANDOVER:
+        return handover_text(network, answer)
     if command == LEAVE:
         offer = answer.get('offer')
+        reserved = answer.get('reserved')
         return (f"the node leaves {network}: it takes no order; "
                 + (f"offer {offer['id']} is cancelled{' after its order' if offer['status'] == BOOKED else ''}; "
                    if offer else "it holds no offer; ")
-                + f"its bond of {answer.get('bond')} stays posted on the PoX; the leave holds until the agent ends")
+                + f"its bond of {answer.get('bond')} stays posted on the PoX; the leave holds until the agent ends"
+                + (f"; reserved order {reserved['order']} is served to its end, and --handover hands it over "
+                   f"sooner: the node's wallet pays the broker a deposit of {reserved['deposit']} wei of the token"
+                   + (f", and, the node being of no farm, naming no appointee makes it an open hand-over, after "
+                      f"which the broker suspends the node from reserved orders for {reserved['suspension']} s and "
+                      f"excludes it from the reservation to its end" if reserved['open'] else "")
+                   if reserved else ""))
     if answer.get('refused') == 'leave':
         return (f"--unbond is refused on {network}: the running agent took no --leave there; ask --leave first, "
                 f"then --unbond once the node holds no offer")

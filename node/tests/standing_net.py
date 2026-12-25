@@ -1,8 +1,9 @@
 """A PoX 2.0 network on the chain stand-in (chain_stand_in.Chain) for the
 node's standing: the PoX, PoxMatching and the token, whose views answer the
 state the node's mined transactions (bond, addDPRequestV2, _cancelDPRequest,
-setOfferTip, unbond, withdrawBond, withdrawFor, the token's approve,
-announce, pause, beat) and the test's events (a draw of the bond, a drop,
+setOfferTip, unbond, withdrawBond, withdrawFor, the token's approve of the
+PoX or of a broker, a broker's requestHandover, which pulls `deposit` of the
+node's tokens, announce, pause, beat) and the test's events (a draw of the bond, a drop,
 the validators' cancel, a ban, a new record, an order, a credit or a debit
 of a ledger balance) leave at a block, a mined withdrawFor's receipt
 holding the PoX's Withdrawn log of what it moved; with the wallet's real
@@ -136,9 +137,11 @@ class Net:
         if broker:
             self.chain.deploy(BROKER, "broker")
         self.chain.contracts[TOKEN.lower()] = Contract(TOKEN, ABIS["token"])
-        self.start = dict(bond=bond, ledger=ledger, tokens=tokens, allowance=allowance, offers=dict(offers),
-                          unbonding=unbonding, withdrawableAt=withdrawable_at, payout=payout or NODE,
-                          payout_ledger=payout_ledger,
+        # The deposit a mined requestHandover pulls from the node's tokens.
+        self.deposit = 0
+        self.start = dict(bond=bond, ledger=ledger, tokens=tokens, allowance=allowance, broker_allowance=0,
+                          offers=dict(offers), unbonding=unbonding, withdrawableAt=withdrawable_at,
+                          payout=payout or NODE, payout_ledger=payout_ledger,
                           commitment=dict(until=0, breachedAt=0, recommitAfter=0, lastHandoverAt=0,
                                           handoverAllowedAfter=0, suspendedUntil=0, since=0))
         self.events = []
@@ -270,7 +273,12 @@ class Net:
         args = decode([collapse_if_tuple(i) for i in entry["inputs"]], data[4:])
         name, when = t["name"], self.chain.time_of(at)
         if name == "approve":
-            s["allowance"] = args[1]
+            # The PoX's allowance, or another spender's (a broker's).
+            s["allowance" if str(args[0]).lower() == POX.lower() else "broker_allowance"] = args[1]
+        elif name == "requestHandover":
+            # The broker pulls the hand-over's deposit from the node's tokens.
+            s["tokens"] -= self.deposit
+            s["broker_allowance"] -= self.deposit
         elif name == "bond":
             from_ledger = min(s["ledger"], args[0])
             s["ledger"] -= from_ledger
@@ -416,7 +424,8 @@ class Net:
         chain.answer(POX, "orderLinkOf", at(link))
         chain.answer(POX, "settlementOutcome", at(lambda s, a, b: next(o["outcome"] for o in s["orders"]
                                                                        if o["id"] == a[0])))
-        chain.answer(TOKEN, "allowance", at(lambda s, a, b: s["allowance"]))
+        chain.answer(TOKEN, "allowance", at(lambda s, a, b: s["allowance"] if str(a[1]).lower() == POX.lower()
+                                            else s["broker_allowance"]))
         chain.answer(TOKEN, "balanceOf", at(lambda s, a, b: s["tokens"]))
         chain.answer(MATCHING, "slotSeconds", SLOT)
         chain.answer(MATCHING, "parameterSetCount", lambda a, b: len(self.sets))

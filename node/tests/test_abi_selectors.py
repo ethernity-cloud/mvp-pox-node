@@ -155,6 +155,11 @@ CALLS = {
         "orderReservation(uint256)",
         "reservationOf(uint256)",
         "pricing()",
+        "templateOf(uint256)",
+        "orderEndSlot(uint256)",
+        # standing.Standing's announcement of a hand-over, also by eth_call
+        # (pox_client.SIMULATED).
+        "requestHandover(uint256,uint64,uint64,address)",
         # standing.Standing's commitment to reserved orders.
         "commitReserved(uint64)",
         # missed_window.MissedWindow's sends, the notice also by eth_call
@@ -184,8 +189,8 @@ CALLS = {
 }
 
 # {ABI file abi-selectors.json does not cover: [signature the agent calls]}:
-# the token's approve of the PoX (standing.Standing) and pox_client.VIEWS of
-# the token.
+# the token's approve of the PoX and of a broker's hand-over deposit
+# (standing.Standing) and pox_client.VIEWS of the token.
 UNCOVERED_CALLS = {
     config.erc20_abi_filepath: [
         "approve(address,uint256)",

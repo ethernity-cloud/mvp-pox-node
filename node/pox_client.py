@@ -67,8 +67,9 @@ STRINGS_KEPT = 4096
 # the reader's settlement of an order; PoxMatching's parameter sets and a
 # node's standing; the reservation broker's template versions, the windows
 # of an order, its parameters, a node's commitment, the reservation of an
-# order and its state, and the broker's pricing; the pricing's flag of a
-# chain with a base fee; the token's allowance and balance.
+# order and its state, its current template, an order's end slot, a node's
+# farm, and the broker's pricing; the pricing's flag of a chain with a base
+# fee; the token's allowance and balance.
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
     'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox', 'payoutAddressOf': 'pox', 'farmJoinOf': 'pox',
@@ -82,13 +83,15 @@ VIEWS = {
     'parameterSetCount': 'matching', 'parameterSet': 'matching', 'nodeStanding': 'matching',
     'templateVersionOf': 'broker', 'handoverOf': 'broker', 'succeededHandoverOf': 'broker', 'params': 'broker',
     'commitmentOf': 'broker', 'orderReservation': 'broker', 'reservationOf': 'broker', 'pricing': 'broker',
+    'templateOf': 'broker', 'orderEndSlot': 'broker', 'farmOf': 'broker',
     'hasBaseFee': 'pricing',
     'allowance': 'token', 'balanceOf': 'token',
 }
 # The sends the client reads by eth_call from a sender (PoxClient.simulate):
 # what the PoX answers a placement of that sender at a block, and what the
-# reservation broker answers a keeper's notice.
-SIMULATED = {'_placeOrder': 'pox', 'notice': 'broker'}
+# reservation broker answers a keeper's notice and a node's announcement of
+# a hand-over.
+SIMULATED = {'_placeOrder': 'pox', 'notice': 'broker', 'requestHandover': 'broker'}
 
 # The constants of a gas table: the three words addGasTable writes, each
 # constant its bits at its place (spec/gas-table.json `layout`).

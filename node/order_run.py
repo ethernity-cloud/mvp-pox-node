@@ -604,8 +604,9 @@ class Run:
     the registry's next member, whether it was) and names_cas (whether the
     order's compose names a CAS); `sender` the wallet's queue
     (sends.Sender); `params(t)` the parameter set in force at time `t`;
-    `heartbeat()` the heartbeat's tick; `peers()` the look at the
-    validators' IPFS nodes; `pin` the ResultPin of result.txt (None: no
+    `heartbeat(run)` the heartbeat's tick, handed the run; `peers()` the
+    look at the validators' IPFS nodes; `pin` the ResultPin of result.txt
+    (None: no
     pin is asked); `clock` time.monotonic in the agent; `keep(text)` the
     write of the run's file (run_text; None: no file is written); `rows`
     the agent's side of the service of the order's rows
@@ -761,7 +762,7 @@ class Run:
             self._want_closing()
         if self.end is None and self.heartbeat is not None and now - self.beat_at >= BEAT_SECONDS:
             self.beat_at = now
-            self.heartbeat()
+            self.heartbeat(self)
         if self.end is None and self.peers is not None and (self.peers_at is None
                                                              or now - self.peers_at >= PEERS_SECONDS):
             self.peers_at = now

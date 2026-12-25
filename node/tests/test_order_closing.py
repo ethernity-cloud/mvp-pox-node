@@ -164,7 +164,7 @@ def test_the_closing_is_followed_until_the_chain_holds_the_order_closed_the_hear
     def sleep(seconds):
         clock[0] += 30
     end = order_run.close_order(ORDER, f"Order {ORDER}: Task execution failed, x", chain, sender, lambda t: None,
-                                logging.getLogger("closing"), heartbeat=lambda: beats.append(clock[0]), sleep=sleep,
+                                logging.getLogger("closing"), heartbeat=lambda run: beats.append(clock[0]), sleep=sleep,
                                 clock=lambda: clock[0])
     assert end.kind == order_run.CLOSED_OWN and sender.wanted == [f"close:{ORDER}", f"close:{ORDER}"]
     assert end.text.startswith(f"Order {ORDER}: the node's closing is posted in block 1003")

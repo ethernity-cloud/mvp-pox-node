@@ -2606,12 +2606,16 @@ class EtnyPoXNode:
             self.__verdicts.enter(order_id, end.kind)
         self.logger.log(level, end.text)
 
-    def __in_order_tick(self):
-        """What an order's run ticks every order_run.BEAT_SECONDS: matching's
-        tick in an order (__matching_tick), on a network with matching, and
-        the minute's read of the ended orders' outcomes (__verdicts_tick)."""
+    def __in_order_tick(self, run=None):
+        """What an order's run `run` (order_run.Run) ticks every
+        order_run.BEAT_SECONDS: matching's tick in an order
+        (__matching_tick), on a network with matching, handed the run's
+        order, its windows, its end and its newest header
+        (standing.RunFacts), and the minute's read of the ended orders'
+        outcomes (__verdicts_tick)."""
         if self.__matching is not None:
-            self.__matching_tick(in_order=True)
+            facts = None if run is None else standing.RunFacts(run.order_id, run.windows, run.order_end, run.newest)
+            self.__matching_tick(in_order=True, run=facts)
         self.__verdicts_tick()
 
     def __verdicts_tick(self):
@@ -4540,7 +4544,7 @@ class EtnyPoXNode:
                                                leaving=self.__standing is not None and self.__standing.leaving)
         return reasons, wallet_short
 
-    def __matching_tick(self, in_order=False):
+    def __matching_tick(self, in_order=False, run=None):
         """The tick of matching (7.2, 7.8): the parameter sets read again
         (MatchingNode.read_sets), the standing's tick (standing.Standing)
         with the reasons the node takes no order, as the idle loop's, with
@@ -4549,7 +4553,8 @@ class EtnyPoXNode:
         in an order's run (order_run.Run's heartbeat, every
         order_run.BEAT_SECONDS) the sets, the standing's tick only where an
         operator's request stands or the standing's send is out
-        (Standing.requests_tick), and the heartbeat. A duty
+        (Standing.requests_tick), handed the run's facts `run`
+        (standing.RunFacts, None for none), and the heartbeat. A duty
         that raises is logged and the next tick runs it again."""
         matching = self.__matching
         try:
@@ -4557,7 +4562,7 @@ class EtnyPoXNode:
             announcing, held = None, False
             if self.__standing is not None:
                 if in_order:
-                    ticked = self.__standing.requests_tick(self.__matching_hold_reasons)
+                    ticked = self.__standing.requests_tick(self.__matching_hold_reasons, run=run)
                 else:
                     reasons, wallet_short = self.__matching_hold_state()
                     ticked = self.__standing.tick(reasons, idle=True, wallet_short=wallet_short)
@@ -6645,14 +6650,16 @@ def install_sighup_handler():
 
 def operator_command(command, argv):
     """The operator's command `etny-node.py --<command> --network <name>`,
-    `command` one of standing.COMMANDS (--leave, --withdraw, --unbond):
-    writes its request into the network's <command>.json
+    `command` one of standing.COMMANDS (--leave, --withdraw, --unbond,
+    --handover with its --appoint): writes its request, of what it names
+    (standing.command_request), into the network's <command>.json
     (standing.request_path; an -unsafe twin's is the network's it is named
     after) where no request of it stands unanswered there, which the agent
     running that network takes at its standing's next look, and prints the
     answer it writes back (standing.answer_text) within
     standing.ANSWER_SECONDS of the command. Exits 0 on an answer, 2 for an
-    unknown network or without an answer, the request standing."""
+    unknown network, an --appoint that is no address (as argparse ends, no
+    request written) or without an answer, the request standing."""
     arguments = standing.command_arguments(command, argv)
     network = str(arguments.network).lower()
     if network not in config.available_networks():
@@ -6662,7 +6669,7 @@ def operator_command(command, argv):
         network = config.network_of_twin(network)
     path = standing.request_path(CacheConfig(network).base_path, command)
     if standing.read_request(path) is None:
-        standing.write_request(path, time.time())
+        standing.write_request(path, time.time(), standing.command_request(command, arguments))
         print(f"--{command} requested on {network}; waiting for the agent's answer")
     else:
         print(f"a --{command} request stands on {network}; waiting for the agent's answer")

@@ -511,8 +511,9 @@ The farm's join runs only on a network whose PoX names a broker
 (`reservationBrokerAddress` not the zero address). The node runs the
 reserved orders the broker places on an offer that accepts them
 (`<NETWORK>_ACCEPT_RESERVED`), stages their replays and hands over in an
-order's own window (section "An order's run"); it announces and accepts no
-handover. The systemd unit
+order's own window (section "An order's run"); it announces a hand-over on
+the operator's `--handover` alone (section "PoX 2.0 matching") and accepts
+none. The systemd unit
 sends SIGHUP on a stop (`KillSignal=SIGHUP`), on which the agent writes
 the file of the order's run once its tick in progress is over (at most
 120 s) and the files of its queues, and ends; the order's containers stay,
@@ -618,15 +619,64 @@ the agent ticks the node's standing there as below.
   it; a start of the service does) the node takes no order there, its
   AVAILABLE offer is cancelled, a BOOKED one once its order ends (paused
   before where others place on it), its heartbeats go on while an offer
-  stands, and nothing else is sent; its bond stays posted.
+  stands, and nothing else is sent; its bond stays posted. Taken in the run
+  of a reserved order, the leave asks nothing of a broker and pays no
+  deposit: the order is served to its end, and the leave's answer says so
+  and that `--handover` hands it over sooner, at the deposit the node's
+  wallet pays the broker and, for a node of no farm, the open hand-over's
+  suspension and exclusion (below).
+  `etny-node.py --handover --network <name> [--appoint <node>]` announces a
+  hand-over window of the reserved order the node runs on its
+  reservation's broker, the order's data owner, the appointee 0x and 40 hex
+  digits (another text ends the command with code 2 and writes no
+  request): it writes `node/<network>/handover.json`, which the running
+  agent takes in the order's run once a minute (while the node idles it
+  answers that no reserved order runs), and prints the answer within
+  900 s. Of the data owner it reads `orderReservation`, `reservationOf`,
+  `templateOf`, `orderEndSlot`, `commitmentOf`, `params` and `farmOf`, of
+  the token `allowance` and `balanceOf`; it sends, each through the
+  wallet's queue under a key of the order (`handoverApprove:<order>`,
+  `requestHandover:<order>`), written into the request file before it is
+  asked, the token's `approve` of the data owner for exactly
+  `handoverGasDepositWei` where the allowance is below it, then, once that
+  is mined, `requestHandover(order, fromBlock, toBlock, appointee or the
+  zero address)` of the window computed at that look's head; one the queue
+  still holds waiting at the next look is taken out and asked anew on that
+  look's head. The window is the broker's own centred window
+  (`ReservationSlots.centredWindow`) of the first daily slot of the
+  template's `handoverTimeOfDay` whose window opens at least
+  `handoverNoticeSeconds` ahead of the block that mines the send, as the
+  broker counts it, the agent taking that block as the head and a margin of
+  blocks, the larger of `RPC_REPLICA_LAG_BLOCKS` (8) and a minute of blocks
+  by `blockMillis` (one mined later reverts `notice too short`, which the
+  answer says): `fromBlock` the slot's projected block less half of
+  `handoverWindowBlocks`, `toBlock` `fromBlock` and `handoverWindowBlocks`.
+  The window fits where its slot is below the order's end slot (the
+  reservation's end for the term's last order) and its `toBlock`'s
+  projected time and `handoverSeconds` are at most the order's end; a later
+  slot fits no better, so where it does not fit nothing is announced and
+  the order is served to its end. The answer states the window (its
+  blocks, their projected times, the slot, the appointee and the deposit),
+  and for a node of no farm that names no appointee that it is an open
+  hand-over, after which the broker suspends the node from reserved orders
+  for `openHandoverSuspensionSeconds` and excludes it from the reservation
+  to its end; or why none is announced: no reserved order runs, the order
+  is not its reservation's current order, a window is recorded, the node's
+  `handoverAllowedAfter` is ahead (with its time), no slot fits (with the
+  slot and the bound), the wallet holds fewer tokens than the deposit
+  (nothing is sent: the broker pulls it from the wallet), the broker's
+  refusal by its text or the token's own, a send that ended reverted or
+  lost with its reason. `--handover` is taken under a leave as the other
+  commands are.
   `etny-node.py --withdraw --network <name>` and `etny-node.py --unbond
   --network <name>` take the node's money out on the operator's command.
   Each writes its request,
   `node/<network>/withdraw.json` or `unbond.json`, where none of it stands
   unanswered, which the running agent takes at its standing's next look
   before any other step (the standing looks in the idle loop, and while an
-  order runs once a minute where a request of `--leave`, `--withdraw` or
-  `--unbond` stands or the standing's send is out) and answers once its
+  order runs once a minute where a request of `--leave`, `--withdraw`,
+  `--unbond` or `--handover` stands or the standing's send is out) and
+  answers once its
   sends are mined; the command prints the answer within 900 s, or says that the
   request stands, whose answer the command run again waits for.
   `--withdraw` sends `withdrawBond` where the amount being unbonded is

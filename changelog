@@ -14,8 +14,8 @@ the state in node/<network>/, orders/ with it, is removed when contract.txt
   names another PoX; the pin cache and the records of the enclave images stay
 HEARTBEAT_CONTRACT_ADDRESS, TASK_EXECUTION_PRICE, NETWORK_FEE, ENCLAVE_FEE,
   REWARD_TYPE, ESR_RELAY_GAS_BUDGET_WEI, DO_REQUEST_SCAN_REQUESTS, --price,
-  IPFS_INTAKE_UNSIGNED_PER_REQUEST, IPFS_INTAKE_MAX_ROWS and --handover are no
-  settings of this release; a gas price cap of 0 bounds nothing
+  IPFS_INTAKE_UNSIGNED_PER_REQUEST and IPFS_INTAKE_MAX_ROWS are no settings; a
+  gas price cap of 0 bounds nothing; --handover hands a reserved order over
 the settings of PoX 2.0 matching, each <NETWORK>_<SETTING>: PAYOUT_ADDRESS
   (none), WITHDRAW_ABOVE_WEI (0), CLAIM_AHEAD_BLOCKS (networks.ini 2 on the
   bloxberg testnet pair, else 0), CLAIM_SPREAD_NODES (8), CLAIM_STAND_LIMIT

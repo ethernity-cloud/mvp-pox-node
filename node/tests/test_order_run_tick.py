@@ -181,7 +181,8 @@ def run_on(order_end=20_000, beats=None, deadline=900, result_path=None, file_ma
     chain, store, sender = Chain(clock), Store(), Sender()
     run = order_run.Run(ORDER, "etny-pynithy-testnet-v3", deadline, TIME0 + order_end, chain, store, Containers(),
                         sender, lambda t: SimpleNamespace(fullBlockPercent=95), LOGGER,
-                        heartbeat=None if beats is None else (lambda: beats.append(clock[0])), clock=lambda: clock[0],
+                        heartbeat=None if beats is None else (lambda run: beats.append(clock[0])),
+                        clock=lambda: clock[0],
                         result_path=None if result_path is None else str(result_path), file_max_bytes=file_max_bytes)
     return run, chain, store, sender, clock
 

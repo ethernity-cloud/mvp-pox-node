@@ -2,7 +2,8 @@
 section 7) and without it. __bind_matching binds a MatchingNode on the
 matching contract the PoX names. The tick of matching reads the parameter
 sets, ticks the standing where the handle holds one, sends the heartbeat
-and holds; the farm's join waits for the rewards wallet's approval."""
+and holds; in an order's run it hands the standing the run's facts; the
+farm's join waits for the rewards wallet's approval."""
 import importlib.util
 import logging
 from pathlib import Path
@@ -18,6 +19,7 @@ from web3 import Web3
 
 import config
 import matching_node
+import standing
 
 NODE = Path(__file__).resolve().parents[1]
 ADDRESS = Web3.to_checksum_address("0x" + "11" * 20)
@@ -104,13 +106,16 @@ class StubStanding:
         self.pause_held = True
         self.leaving = False
         self.requested = requested
+        # What each tick in an order was handed of the order's run.
+        self.runs = []
 
     def tick(self, reasons, idle=False, wallet_short=False):
         self.calls.append(('standing', tuple(reasons), idle, wallet_short))
         return 'idle'
 
-    def requests_tick(self, holding):
+    def requests_tick(self, holding, run=None):
         self.calls.append(('requests',) if self.requested is None else ('requests', tuple(holding())))
+        self.runs.append(run)
         return self.requested
 
 
@@ -143,6 +148,21 @@ def test_the_tick_reads_the_sets_ticks_the_standing_with_the_holds_and_beats_and
         assert stub.calls == [('sets',), ('standing', ("the task slot is taken on another network",), True,
                                           balance < 10**17),
                               ('heartbeat', matching_node.Offer(7, True, 0), True)]
+
+
+def test_an_orders_heartbeat_hands_the_standing_its_order_windows_end_and_newest_header(agent):
+    node = object.__new__(agent.EtnyPoXNode)
+    node.logger = logging.getLogger("test")
+    stub = StubMatching(reasons=[])
+    node._EtnyPoXNode__matching = stub
+    standing_stub = StubStanding(stub.calls)
+    node._EtnyPoXNode__standing = standing_stub
+    node._EtnyPoXNode__verdicts = None
+    run = SimpleNamespace(order_id=7, windows="the windows", order_end=1_800_007_200, newest="the newest header")
+    node._EtnyPoXNode__in_order_tick(run)
+    assert standing_stub.runs == [standing.RunFacts(7, "the windows", 1_800_007_200, "the newest header")]
+    node._EtnyPoXNode__in_order_tick()
+    assert standing_stub.runs[-1] is None
 
 
 # -------------------------------------------------------------- the farm
