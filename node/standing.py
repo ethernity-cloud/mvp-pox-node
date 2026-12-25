@@ -19,7 +19,12 @@ or after a changed setting, with no order and no test running (setRecord
 alone where the word the node states covers the offer, else the offer's
 cancel, setRecord, the add and the announce, each on the state of the one
 before; a BOOKED offer's after its order) and the offer replaced where the
-templates PoxMatching registers are not its own; the tip of an AVAILABLE
+templates PoxMatching registers are not its own, or whose flag of reserved
+orders (offerOf's acceptsReservedOrders) is not the node's (<NETWORK>_
+ACCEPT_RESERVED where the PoX names a broker, false where it names none);
+the node's commitment to reserved orders where its offers accept them
+(commit_step: commitReserved on the broker for twice its commitMinSeconds,
+made again where less than one of it is left); the tip of an AVAILABLE
 offer that the tip the node computes (offer_tip) is more than its
 TIP_KEEP_PERCENT percent from, changed once a slot at most: setOfferTip,
 which ends the offer's listing, then the announce; the announce of the offer
@@ -56,7 +61,7 @@ import sends
 from constants import CU_REMEASURE_MARGIN_SECONDS
 from offer_shape import OFFER_RESOURCE_MAX
 from pox_client import ReadEnd
-from utils import GFLOPS_PER_CU, write_beside
+from utils import GFLOPS_PER_CU, shown, write_beside
 
 # The states of a DP request (offerOf's status).
 AVAILABLE = 0
@@ -118,9 +123,10 @@ ANSWER_SECONDS = {LEAVE: 180, WITHDRAW: 900, UNBOND: 900}
 # node placed at or after its last top-up was paid (None where the bond is
 # held or no top-up stands), and, where a --withdraw request stands and
 # payoutAddressOf names another address than the node, that address and
-# its balanceOfLedger (None else).
+# its balanceOfLedger (None else); where the node's offers accept reserved
+# orders, the broker's commitmentOf the node and its params() (None else).
 Reading = namedtuple('Reading', 'head params record offers bond terms ledger allowance tokens standing period orders '
-                                'paid payout payout_ledger', defaults=(None, None))
+                                'paid payout payout_ledger commitment broker', defaults=(None, None, None, None))
 # What the node holds beside the chain for a decision: the id of the offer
 # it holds (standing.json, None for none), the record and templates under
 # which a cancel of its offer for a reason of the validators holds it back
@@ -137,10 +143,13 @@ Reading = namedtuple('Reading', 'head params record offers bond terms ledger all
 # whether the node leaves the network (--leave); <NETWORK>_TIP_KEEP_PERCENT,
 # the slot of the node's last tip change (standing.json, None for none) and
 # the slot of the reading; the money command whose request stands (Asked,
-# None for none).
+# None for none); whether the node's offers accept reserved orders
+# (<NETWORK>_ACCEPT_RESERVED where the PoX names a broker), and the broker's
+# refusal of its commitment with the state it was refused on
+# (standing.json, None for none).
 Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts due free stated renewing leaving '
-                          'keep tip_slot slot command',
-                  defaults=(False, True, None, None, False, 10, None, None, None))
+                          'keep tip_slot slot command reserved commit_refused',
+                  defaults=(False, True, None, None, False, 10, None, None, None, False, None))
 # A money command's request as its file holds it: the command (WITHDRAW or
 # UNBOND), its send asked of the queue and not yet seen mined (None for
 # none), and its sends mined. A send is {key, send, to, payee, amount}: its
@@ -174,8 +183,9 @@ def tip_moved(stated, computed, keep_percent):
     return abs(int(computed) - int(stated)) * 100 > int(keep_percent) * int(stated)
 # A step: its kind ('cancel', 'approve', 'bond', 'record', 'add', 'tip',
 # 'announce', 'pause', 'renew': the cancel of the offer a renewal's word
-# does not cover; of MONEY_SENDS; 'answer': a money command's answer, which
-# sends nothing) and its arguments.
+# does not cover; 'commit': the commitment to reserved orders; of
+# MONEY_SENDS; 'answer': a money command's answer, which sends nothing) and
+# its arguments.
 Step = namedtuple('Step', 'kind args')
 # A line a decision says: its topic and its text, said where the text is
 # not the topic's last, and again every `every` seconds where that is set.
@@ -263,6 +273,9 @@ def decide(r, held):
             return None, lines
         return add_step(r, held, lines), lines
     step = renewal_step(r, held, kept, lines)
+    if step is not None:
+        return step, lines
+    step = commit_step(r, held, lines)
     if step is not None:
         return step, lines
     offer_id, offer = kept
@@ -371,9 +384,10 @@ def renewal_step(r, held, kept, lines):
     states does not cover the offer, its cancel ('renew', the record set and
     the offer added and announced after it, each on the state of the one
     before), a BOOKED one after its order; where the templates PoxMatching
-    registers of the node's trustedzones are not the offer's, its cancel,
-    then the add and the announce. None where neither stands (said where
-    the renewal waits)."""
+    registers of the node's trustedzones are not the offer's, or its flag
+    of reserved orders is not the node's (held.reserved), its cancel, then
+    the add and the announce. None where none stands (said where the
+    renewal waits)."""
     offer_id, offer = kept
     available = int(offer.status) == AVAILABLE
     if held.due and not held.free:
@@ -396,7 +410,49 @@ def renewal_step(r, held, kept, lines):
                                      f"{held.templates} of the node's trustedzones: it is cancelled, added and "
                                      f"announced again"))
         return Step('cancel', (offer_id,))
+    if available and bool(offer.acceptsReservedOrders) != bool(held.reserved):
+        lines.append(Line('replace', f"Offer {offer_id} {'accepts' if offer.acceptsReservedOrders else 'accepts no'} "
+                                     f"reserved orders, and the node's offers "
+                                     f"{'accept them' if held.reserved else 'accept none'}: it is cancelled, added and "
+                                     f"announced again"))
+        return Step('cancel', (offer_id,))
     return None
+
+
+def commit_state(r):
+    """The state a refusal of the node's commitment stands on: the
+    commitment's until and recommitAfter (commitmentOf) and the broker's
+    commitMinSeconds (params()), at the reading `r`."""
+    return [int(r.commitment.until), int(r.commitment.recommitAfter), int(r.broker.commitMinSeconds)]
+
+
+def commit_step(r, held, lines):
+    """commitReserved(until) of the node's commitment to reserved orders,
+    where its offers accept them (held.reserved) and its commitment
+    (r.commitment) holds less than the broker's commitMinSeconds (r.broker)
+    past the reading's time: `until` twice commitMinSeconds past it. None,
+    said: while the commitment's recommitAfter is ahead; and while a
+    refusal of the broker (held.commit_refused: "commitment too short",
+    "window not shortened", "recommit delay running") stands on the state it
+    was refused on (commit_state)."""
+    if not held.reserved or r.commitment is None or r.broker is None:
+        return None
+    t, minimum = int(r.head.timestamp), int(r.broker.commitMinSeconds)
+    if t < int(r.commitment.recommitAfter):
+        lines.append(Line('commit', f"The node commits to reserved orders again from {r.commitment.recommitAfter}: "
+                                    f"the broker's recommit delay runs"))
+        return None
+    if int(r.commitment.until) - t >= minimum:
+        return None
+    refused = held.commit_refused
+    if refused is not None and list(refused[1:]) == commit_state(r):
+        lines.append(Line('commit', f"The broker refused the node's commitment ({shown(refused[0])}); it is not "
+                                    f"sent again before the commitment or the broker's commitMinSeconds changes"))
+        return None
+    until = t + 2 * minimum
+    lines.append(Line('commit', f"The node commits to reserved orders until {until}, twice the broker's "
+                                f"commitMinSeconds of {minimum}: commitReserved"))
+    return Step('commit', (until,))
 
 
 def others_place(r, offer):
@@ -472,7 +528,8 @@ def bond_step(r, held, lines):
 
 def add_step(r, held, lines):
     """addDPRequestV2 of the offer of the record in force at the tip the node
-    computes for the word's GFLOPS (offer_tip), or None (said):
+    computes for the word's GFLOPS (offer_tip), accepting reserved orders
+    where held.reserved, or None (said):
     the record's word with a field of OFFER_FIELDS at 0 carries none; the
     bond of one offer not held, no template of the record's trustedzones
     registered, and a cancel of the validators under the same record and
@@ -494,12 +551,13 @@ def add_step(r, held, lines):
         lines.append(Line('add', f"No offer is added under record version {r.record.version} and templates "
                                  f"{held.templates}: the validators cancelled the node's offer under them"))
         return None
-    return Step('add', (resources, offer_tip(held.tip, resources['gflops']), int(held.templates)))
+    return Step('add', (resources, offer_tip(held.tip, resources['gflops']), int(held.templates), bool(held.reserved)))
 
 
 class StandingFile:
     """standing.json of the PoX `pox`: {pox, offer, adds, posts, cancels,
-    refused, block, renewing, settings, tips, tipSlot, commands}: the id of
+    refused, block, renewing, settings, tips, tipSlot, commands,
+    commitRefused}: the id of
     the offer the node holds (None for none), how many adds of the node were
     mined, its bond posts mined ([time, amount], the time of the block the
     post was decided at), the offers it cancelled itself, the (version,
@@ -509,11 +567,14 @@ class StandingFile:
     settings]: the settings a record's word is made of as they stood when
     that version was first read in force, how many tip changes of the node
     were mined and the slot of the reading the last was decided at (None for
-    none), and how many sends of the money commands were mined. An absent
-    file, one that does not read or one of another PoX is a file of none."""
+    none), how many sends of the money commands were mined, and the broker's
+    refusal of the node's commitment, [reason, until, recommitAfter,
+    commitMinSeconds] of the reading it was decided on (None for none). An
+    absent file, one that does not read or one of another PoX is a file of
+    none."""
 
     FIELDS = {'offer': None, 'adds': 0, 'posts': [], 'cancels': [], 'refused': None, 'block': 0, 'renewing': None,
-              'settings': None, 'tips': 0, 'tipSlot': None, 'commands': 0}
+              'settings': None, 'tips': 0, 'tipSlot': None, 'commands': 0, 'commitRefused': None}
 
     def __init__(self, path, pox):
         self.path = str(path)
@@ -559,11 +620,15 @@ class Standing:
     `busy()` whether a task runs (an order or a test) and `settings()` the
     settings a record's word is made of; `request_folder` the network's
     folder, where the operator's request files stand (request_path; None:
-    no request is taken). `clock` is time.monotonic in the agent."""
+    no request is taken); `broker` the reservation broker the PoX names (a
+    web3 contract under the broker's ABI, None for none) and
+    `accept_reserved` <NETWORK>_ACCEPT_RESERVED: where both stand the offer
+    accepts reserved orders and the node keeps its commitment to them.
+    `clock` is time.monotonic in the agent."""
 
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
                  clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple,
-                 request_folder=None, keep_percent=10):
+                 request_folder=None, keep_percent=10, broker=None, accept_reserved=False):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -580,6 +645,8 @@ class Standing:
         self.busy = busy
         self.settings = settings
         self.request_folder = None if request_folder is None else str(request_folder)
+        self.broker = broker
+        self.accept_reserved = bool(accept_reserved)
         self.logger = logger
         self.clock = clock
         self.out = None
@@ -634,6 +701,9 @@ class Standing:
                                   f"the state is read again in {LOOK_SECONDS} s")
                 if out.step.kind in MONEY_SENDS:
                     self._ended(out, status)
+                if out.step.kind == 'commit' and status is not None and status.state in (sends.REFUSED,
+                                                                                        sends.REVERTED):
+                    self.file.update(commitRefused=[status.reason or status.state] + commit_state(out.reading))
                 return 'idle'
         elif self.look_at is not None and now < self.look_at:
             return 'idle'
@@ -703,10 +773,10 @@ class Standing:
 
     def seen(self):
         """The block a reading stands at or past: the newest of the node's
-        last sends to the PoX, to PoxMatching and to the token mined and the
-        block standing.json names."""
-        blocks = [self.sender.last_mined(c.address) for c in (self.pox, self.matching.chain.matching, self.token)
-                  if c is not None]
+        last sends to the PoX, to PoxMatching, to the token and to the
+        broker mined and the block standing.json names."""
+        blocks = [self.sender.last_mined(c.address)
+                  for c in (self.pox, self.matching.chain.matching, self.token, self.broker) if c is not None]
         return max([int(b) for b in blocks if b is not None] + [int(self.file['block'])])
 
     def read(self):
@@ -734,9 +804,17 @@ class Standing:
             named = str(view('payoutAddressOf', self.node, block=block))
             if named.lower() != self.node:
                 payout, payout_ledger = named, view('balanceOfLedger', named, block=block)
+        commitment = broker = None
+        if self._reserved():
+            commitment, broker = view('commitmentOf', self.node, block=block), view('params', block=block)
         return Reading(head, self.matching.params(head.timestamp), record, offers, bond, terms, ledger, allowance,
                        tokens, view('nodeStanding', self.node, block=block), self.matching.own_period(block),
-                       orders, paid, payout, payout_ledger)
+                       orders, paid, payout, payout_ledger, commitment, broker)
+
+    def _reserved(self):
+        """Whether the node's offers accept reserved orders: its
+        <NETWORK>_ACCEPT_RESERVED, where the PoX names a broker."""
+        return self.accept_reserved and self.broker is not None
 
     def _paid_since(self, since, orders, block):
         """Whether an order of the node placed at or after time `since` was
@@ -767,8 +845,10 @@ class Standing:
         whether a renewal is due (renewal_due), whether no order and no test
         runs, the word the node states, TIP_KEEP_PERCENT, standing.json's
         slot of the last tip change, the reading's slot
-        (matching_rules.slot_of the matching's slot length) and the money
-        command the look found standing."""
+        (matching_rules.slot_of the matching's slot length), the money
+        command the look found standing, whether the node's offers accept
+        reserved orders (_reserved) and standing.json's refusal of its
+        commitment."""
         version, now = int(r.record.version), self.clock()
         if self.templates is None or self.templates[0] != version or now - self.templates[2] >= TEMPLATES_READ_SECONDS:
             self.templates = (version, self.matching.template_mask(sorted(self.names())), now)
@@ -781,7 +861,8 @@ class Standing:
         tip = self.tip() if self.asked is None else None
         return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], tip,
                     self.holding, self.post_bond, tuple(tuple(post) for post in self.file['posts']), due, free,
-                    stated, renewing, self.leaving, self.keep_percent, self.file['tipSlot'], slot, self.asked)
+                    stated, renewing, self.leaving, self.keep_percent, self.file['tipSlot'], slot, self.asked,
+                    self._reserved(), self.file['commitRefused'])
 
     def _changed(self, r):
         """Whether a setting a record's word is made of changed since the
@@ -886,10 +967,14 @@ class Standing:
             amount, payee = step.args[1], self._payee(step, r)
             return self._want(self._money_key(step, r), self.pox.functions.withdrawFor(payee), 'withdrawFor',
                               at(lambda b: int(view('balanceOfLedger', payee, block=b)) < amount))
-        resources, tip, templates = step.args
+        if step.kind == 'commit':
+            until = step.args[0]
+            return self._want(f"commit:{r.commitment.until}", self.broker.functions.commitReserved(until), 'commit',
+                              at(lambda b: int(view('commitmentOf', node, block=b).until) >= until))
+        resources, tip, templates, reserved = step.args
         before = {i for i, _ in r.offers}
         return self._want(f"offer:{self.file['adds']}", self.pox.functions.addDPRequestV2(
-            tuple(resources[name] for name in RESOURCE_FIELDS), tip, templates, False), 'offer',
+            tuple(resources[name] for name in RESOURCE_FIELDS), tip, templates, reserved), 'offer',
             at(lambda b: bool({int(i) for i in view('recordOf', node, block=b).offerIds} - before)))
 
     def _want(self, key, call, kind, test):
@@ -898,9 +983,9 @@ class Standing:
     def _mined(self, out, status):
         """What a send of the standing mined leaves in standing.json: its
         block, and an add counted, a bond post recorded, a tip change
-        counted with the slot of the reading it was decided at, or a money
-        command's send counted (_count_out); the next look is made at
-        once."""
+        counted with the slot of the reading it was decided at, a money
+        command's send counted (_count_out), or a commitment's refusal
+        cleared; the next look is made at once."""
         block = max(int(self.file['block']), int(status.block or 0))
         kind = out.step.kind
         if kind == 'bond':
@@ -913,6 +998,8 @@ class Standing:
                              tipSlot=rules.slot_of(int(out.reading.head.timestamp), self.matching.slot_seconds))
         elif kind in MONEY_SENDS:
             self._count_out(int(status.block or 0))
+        elif kind == 'commit':
+            self.file.update(block=block, commitRefused=None)
         else:
             self.file.update(block=block)
         self.look_at = None

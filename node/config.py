@@ -130,9 +130,10 @@ class NetworkConfig:
     # node's placement in the tip of its offer (<NETWORK>_TIP_PER_CU_HOUR_WEI;
     # standing.offer_tip).
     tip_per_cu_hour_wei: int = 0
-    # Whether the node's 2.0 DP request accepts reserved orders placed by the
-    # reservation broker (<NETWORK>_ACCEPT_RESERVED).
-    accept_reserved: bool = True
+    # Whether the node's offer accepts the reserved orders the reservation
+    # broker places and the node keeps a commitment to them, where the PoX
+    # names a broker (<NETWORK>_ACCEPT_RESERVED; standing.Standing).
+    accept_reserved: bool = False
     # Whether the node posts the bond its offer needs on the network's PoX
     # (<NETWORK>_POST_BOND); false: it posts none and, while its bond lacks,
     # serves nothing there.
@@ -142,7 +143,7 @@ class NetworkConfig:
     farm_invite: str = ''
     # Whether the node accepts the handovers its farm's members announce
     # (<NETWORK>_FARM_ACCEPT).
-    farm_accept: bool = True
+    farm_accept: bool = False
     # PoX 2.0 matching (MATCHING-DESIGN.md section 7), on a network whose
     # PoX names a matching contract: the settings below. Those of
     # MATCHING_SETTINGS are the operator's (matching_setting);

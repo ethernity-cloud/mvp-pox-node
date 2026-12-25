@@ -181,7 +181,8 @@ def farm_node(agent, monkeypatch, tmp_path, stub, payout, refuse):
     node._EtnyPoXNode__w3 = SimpleNamespace(to_checksum_address=lambda a: a)
     node.cache_config = SimpleNamespace(farm_refusal_filepath=tmp_path / "farm.json")
     sent = []
-    node._EtnyPoXNode__broker_tx = lambda key, fn, test: sent.append(key)
+    node._EtnyPoXNode__sender = SimpleNamespace(want=lambda key, call, kind, test, **fields: sent.append(key),
+                                                status=lambda key: None)
     return node, sent
 
 
@@ -191,17 +192,17 @@ def test_a_node_with_a_named_wallet_waits_for_its_approval_before_joining(agent,
     wallet = "0x" + "33" * 20
     stub = StubMatching(farm_ready=(False, wallet))
     node, sent = farm_node(agent, monkeypatch, tmp_path, stub, wallet, refuse=False)
-    node._EtnyPoXNode__join_farm_if_invited()
+    node._EtnyPoXNode__farm_tick()
     assert sent == [] and not (tmp_path / "farm.json").exists()
     assert ('farm', FARM) in stub.calls
     node, sent = farm_node(agent, monkeypatch, tmp_path, StubMatching(farm_ready=(True, wallet)), wallet,
                            refuse=False)
-    node._EtnyPoXNode__join_farm_if_invited()
+    node._EtnyPoXNode__farm_tick()
     assert sent == [f"joinFarm:{FARM}"]
 
 
 def test_a_node_without_a_wallet_joins_on_its_own_key(agent, monkeypatch, tmp_path):
     node, sent = farm_node(agent, monkeypatch, tmp_path, StubMatching(farm_ready=(True, ADDRESS)), ADDRESS,
                            refuse=False)
-    node._EtnyPoXNode__join_farm_if_invited()
+    node._EtnyPoXNode__farm_tick()
     assert sent == [f"joinFarm:{FARM}"]

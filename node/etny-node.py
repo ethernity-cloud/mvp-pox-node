@@ -237,11 +237,10 @@ REGISTRY_ID_FILE = os.path.join(str(config.base_path), 'registry-image.id')
 # The most characters of a request's text the agent quotes into a result or
 # a log line.
 REQUEST_TEXT_QUOTED_MAX = 64
-# How long the farm's join looks at its send (__broker_tx) before it gives
-# up, and the pause between two looks, in seconds; the send stays the
-# queue's (sends.Sends) and goes on.
-BROKER_SEND_SECONDS = 600
-BROKER_LOOK_SECONDS = 2
+# How often the farm's join reads the node's farm and its join's readiness
+# while no send of it is waiting or out (__farm_tick), in seconds; a chosen
+# value.
+FARM_LOOK_SECONDS = 60
 # How long the CAS selected for a task is kept for the next tasks, as long as
 # it answers and attests again before each (__resolve_cas_for_task).
 CAS_SELECTION_TTL_SECONDS = 900
@@ -569,6 +568,14 @@ class EtnyPoXNode:
     # The node's placement on the network's PoX (placement.Placement), None
     # on a replication-only handle (__bind_placement).
     __placement = None
+    # The reservation broker the PoX names (a web3 contract under the
+    # broker's ABI), None for none (__bind_pox).
+    __broker = None
+    # Whether the farm's join is over (joined, refused, the node in the farm,
+    # a malformed invitation) and the time.monotonic() of its next look
+    # (__farm_tick).
+    __farm_done = False
+    __farm_look_at = None
     # The orders of the node whose run has ended and whose outcome is not
     # read yet, and the minute's read of their outcomes (verdicts.Verdicts),
     # None on a replication-only handle.
@@ -888,10 +895,10 @@ class EtnyPoXNode:
             logger.info("This network's start integration tests gave way: they run once the task slot is free")
 
         # The farm's join on a contract with a reservation broker
-        # (__join_farm_if_invited) and the matching; a replication-only handle
-        # sends nothing.
+        # (__farm_tick, its send looked at in the idle loop) and the
+        # matching; a replication-only handle sends nothing.
         if not self.__replication_only:
-            self.__broker_start()
+            self.__farm_tick()
             self.__start_matching()
             self.__standing = self.__bind_standing()
             self.__placement = self.__bind_placement()
@@ -2403,82 +2410,75 @@ class EtnyPoXNode:
 
     # ------------------------------------------------------------ the broker
 
-    def __broker_tx(self, key, fn, test):
-        """Asks the queue for the send `key` of the bound call `fn`, whose
-        test is `test` (sends.Sends.want), and looks at it every
-        BROKER_LOOK_SECONDS until it ends or BROKER_SEND_SECONDS have passed;
-        the receipt once it is mined (None where it was found mined by the
-        wallet's count and its test). A refusal at the estimate raises with
-        the contract's reason, as does a send reverted or lost, and the end
-        of the looks."""
-        begun = time.monotonic()
-        status = self.__sender.want(key, fn, key.split(':', 1)[0], test)
-        while status.state in (sends.WAITING, sends.OUT):
-            if time.monotonic() - begun >= BROKER_SEND_SECONDS:
-                raise Exception(f"{key}: not mined within {BROKER_SEND_SECONDS} s; the send stays out")
-            time.sleep(BROKER_LOOK_SECONDS)
-            # A send the queue holds no more was mined and has left it.
-            status = self.__sender.status(key) or sends.Status(sends.MINED, None, None, None, None, None)
-        if status.state == sends.MINED:
-            return status.receipt
-        raise Exception(f"{key} {status.state}" + (f": {status.reason}" if status.reason else ""))
-
-    def __broker_start(self):
-        """The broker's start call on a contract with a reservation broker:
-        the farm joined on the configured invitation
-        (__join_farm_if_invited); a failure is logged."""
-        if self.__broker is None:
+    def __farm_tick(self):
+        """The farm's join on the configured invitation (<NETWORK>_FARM_INVITE,
+        broker.parse_farm_invite), on a network whose PoX names a broker, one
+        look a call: its send joinFarm:<farm> looked at in the wallet's
+        queue, mined said once, refused at its estimate or reverted recorded
+        in farm.json for this invitation and broker (never sent again: the
+        node stays farmless until a fresh invitation), waiting or out left to
+        the next call; else, every FARM_LOOK_SECONDS, where farmOf(node) is
+        not the farm and farm.json records no refusal of it, joinFarm asked
+        of the queue (its estimate and a quarter, the network's price). On a
+        network with matching a node whose wallet is another address than its
+        own joins only once that wallet's approveFarm names the farm
+        (MatchingNode.farm_join_ready): the join waits for it, said. A
+        malformed invitation is said once. A read that raises is said, and
+        made again at the next look."""
+        if self.__broker is None or self.__farm_done or not self.__network_config.farm_invite:
             return
-        try:
-            self.__join_farm_if_invited()
-        except Exception as e:
-            self.logger.warning(f"Broker start: join_farm_if_invited failed ({e})")
-
-    def __join_farm_if_invited(self):
-        """joinFarm once on the configured invitation (<NETWORK>_FARM_INVITE,
-        broker.parse_farm_invite) when farmOf(self) is not the farm yet; a
-        refusal is recorded in farm.json for this invitation and broker and
-        never sent again (the node stays farmless until a fresh invitation);
-        a malformed invitation is logged."""
         invite = self.__network_config.farm_invite
-        if self.__broker is None or not invite:
-            return
         parsed = broker.parse_farm_invite(invite)
         if parsed is None:
-            self.logger.error(f"The farm invitation of {self.__network} is malformed (expected <farm>:<expiresAt>:<signature>); not joined")
+            self.__farm_done = True
+            self.logger.error(f"The farm invitation of {self.__network} is malformed (expected "
+                              f"<farm>:<expiresAt>:<signature>); not joined")
             return
         farm, expires_at, signature = parsed
-        if str(self.__broker.caller().farmOf(self.__address)).lower() == farm:
-            return
+        key = f"joinFarm:{farm}"
         path = self.cache_config.farm_refusal_filepath
-        if broker.farm_join_refused(path, invite, self.__broker.address):
+        status = self.__sender.status(key)
+        if status is not None and status.state in (sends.WAITING, sends.OUT):
+            return
+        if status is not None and status.state == sends.MINED:
+            self.__farm_done = True
+            self.logger.info(f"Joined farm {farm} on {self.__network}")
+            return
+        if status is not None and status.state in (sends.REFUSED, sends.REVERTED):
+            self.__farm_done = True
+            reason = status.reason or status.state
+            broker.record_farm_join_refused(path, invite, self.__broker.address, reason)
+            self.logger.error(f"The farm invitation of {self.__network} was refused by the broker "
+                              f"({shown(reason)}); the node stays farmless until a fresh invitation is configured")
+            return
+        now = time.monotonic()
+        if self.__farm_look_at is not None and now < self.__farm_look_at:
+            return
+        self.__farm_look_at = now + FARM_LOOK_SECONDS
+        try:
+            if (str(self.__broker.caller().farmOf(self.__address)).lower() == farm
+                    or broker.farm_join_refused(path, invite, self.__broker.address)):
+                self.__farm_done = True
+                return
+            if self.__matching is not None:
+                ready, wallet = self.__matching.farm_join_ready(farm)
+                if not ready:
+                    self.logger.warning(f"The join of farm {farm} waits for the rewards wallet {wallet} to send "
+                                        f"approveFarm({self.__address}, {farm}) on the PoX")
+                    return
+        except Exception as e:
+            self.logger.warning(f"The farm's join: a read failed ({e}); next look")
             return
         join = self.__broker.functions.joinFarm(self.__w3.to_checksum_address(farm), int(expires_at),
                                                 bytes.fromhex(signature[2:]))
-        # On a network with matching a node whose wallet is another address
-        # than its own joins only once that wallet's approveFarm names the
-        # farm (D89, 7.13): the wallet is the payout stored at a join while
-        # one is stored, else its stored payout (farmJoinOf, payoutAddressOf),
-        # and its approval is read from farmApprovalOf; the join waits for it
-        # and is not recorded as refused.
-        if self.__matching is not None:
-            ready, wallet = self.__matching.farm_join_ready(farm)
-            if not ready:
-                self.logger.warning(f"The join of farm {farm} waits for the rewards wallet {wallet} to send "
-                                    f"approveFarm({self.__address}, {farm}) on the PoX")
-                return
         address = self.__address
 
         def joined(block):
-            return str(self.__broker.functions.farmOf(address).call(block_identifier=block)).lower() == farm
-        try:
-            self.__broker_tx(f"joinFarm:{farm}", join, joined)
-        except Exception as e:
-            broker.record_farm_join_refused(path, invite, self.__broker.address, str(e))
-            self.logger.error(f"The farm invitation of {self.__network} was refused by the broker ({e}); "
-                              f"the node stays farmless until a fresh invitation is configured")
-            return
-        self.logger.info(f"Joined farm {farm} on {self.__network}")
+            try:
+                return str(self.__broker.functions.farmOf(address).call(block_identifier=block)).lower() == farm
+            except Exception:
+                return None
+        self.__sender.want(key, join, 'joinFarm', joined)
 
     def __dial_validators(self):
         """The validators' IPFS nodes read and dialled again
@@ -4565,11 +4565,9 @@ class EtnyPoXNode:
         test runs) and the settings a record's word is made of (the
         bandwidth, ENCLAVE_MEMORY_GIB, EPC_MIB); the network's folder, where
         the request files of --leave, --withdraw and --unbond stand
-        (standing.request_path). A network whose
-        <NETWORK>_ACCEPT_RESERVED is true is told once that its offer accepts
-        no reserved order."""
-        if self.__network_config.accept_reserved:
-            self.logger.info("ACCEPT_RESERVED is read by nothing: the node's offer accepts no reserved order")
+        (standing.request_path); the reservation broker the PoX names (None
+        for none) and <NETWORK>_ACCEPT_RESERVED, by which the offer accepts
+        reserved orders and the node keeps its commitment to them."""
         network = self.__network_config
         return standing.Standing(
             self.__address, self.__etny, self.__token, self.__pox_client, self.__sender, self.__matching,
@@ -4578,7 +4576,8 @@ class EtnyPoXNode:
             stated=None if self.__record_step is None else self.__record_step.stated_word,
             busy=lambda: get_task_running_on() is not None,
             settings=lambda: (int(self.__bandwidth or 0), int(network.enclave_memory_gib), int(network.epc_mib)),
-            request_folder=self.cache_config.base_path, keep_percent=network.tip_keep_percent)
+            request_folder=self.cache_config.base_path, keep_percent=network.tip_keep_percent,
+            broker=self.__broker, accept_reserved=network.accept_reserved)
 
     def __bind_placement(self):
         """The node's placement on the network's PoX (placement.Placement):
@@ -4753,7 +4752,8 @@ class EtnyPoXNode:
         """The handle's idle loop, a pass every block time until the
         network's stop (stop_of): the tick of matching (__matching_tick),
         whose standing ticks the node's record (__record_tick), the
-        placement's tick (__placement_tick), the minute's read of the ended
+        placement's tick (__placement_tick), the farm's join (__farm_tick),
+        the minute's read of the ended
         orders' outcomes (__verdicts_tick), the IPFS
         cleanup and peering, the storage's connection state and,
         while no task runs, the start's integration tests where the slot
@@ -4776,6 +4776,7 @@ class EtnyPoXNode:
                     self.__matching_tick()
                 if self.__placement is not None:
                     self.__placement_tick()
+                self.__farm_tick()
                 self.__verdicts_tick()
                 # Reclaim expired pins, at most once per
                 # IPFS_CLEANUP_INTERVAL_MINUTES, and peer with the validators'

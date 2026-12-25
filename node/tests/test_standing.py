@@ -730,11 +730,12 @@ def agent():
 
 
 @pytest.mark.parametrize("accept", [True, False])
-def test_a_handle_binds_its_standing_and_says_once_that_its_offer_accepts_no_reserved_order(agent, tmp_path,
-                                                                                            caplog, accept):
+def test_a_handle_binds_its_standing_with_its_broker_and_its_setting_of_reserved_orders(agent, tmp_path, caplog,
+                                                                                         accept):
     caplog.set_level(logging.INFO)
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test-standing-agent")
+    node._EtnyPoXNode__broker = SimpleNamespace(address="0x" + "b7" * 20)
     node._EtnyPoXNode__address = NODE
     node._EtnyPoXNode__etny = SimpleNamespace(address=POX)
     node._EtnyPoXNode__token = SimpleNamespace(address="0x" + "c6" * 20)
@@ -758,8 +759,9 @@ def test_a_handle_binds_its_standing_and_says_once_that_its_offer_accepts_no_res
     assert bound.matching == "matching" and bound.file.path == str(tmp_path / "standing.json")
     assert bound.tip() == standing.TipFacts(25, 246589, 2_000_000, 3 * 10**18) and bound.keep_percent == 15
     assert bound.post_bond is (not accept)
-    said = "ACCEPT_RESERVED is read by nothing: the node's offer accepts no reserved order"
-    assert (said in caplog.messages) == accept
+    assert bound.broker is node._EtnyPoXNode__broker and bound.accept_reserved is accept
+    assert bound._reserved() is accept
+    assert not [m for m in caplog.messages if "ACCEPT_RESERVED" in m]
 
 
 # ------------------------------------------------------------ the table
@@ -798,7 +800,7 @@ def test_decide_gives_one_step_in_the_order_of_the_table():
     assert standing.decide(banned, HELD)[0] == standing.Step("cancel", (7,))
     none = reading(offers=(), record=reading().record._replace(offerIds=[]))
     resources = standing.offer_resources(WORD)
-    assert standing.decide(none, HELD._replace(offer=None))[0] == standing.Step("add", (resources, 0, MASK))
+    assert standing.decide(none, HELD._replace(offer=None))[0] == standing.Step("add", (resources, 0, MASK, False))
     # A hold pauses nothing where only the node places; under claims it
     # cancels the offer with no listing open, and pauses an open period. A
     # cancel of the validators under the same record and templates adds

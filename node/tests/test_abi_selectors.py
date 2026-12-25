@@ -149,6 +149,8 @@ CALLS = {
         "succeededHandoverOf(uint256)",
         "params()",
         "commitmentOf(address)",
+        # standing.Standing's commitment to reserved orders.
+        "commitReserved(uint64)",
     ],
     config.matching_abi_filepath: [
         "slotSeconds()",

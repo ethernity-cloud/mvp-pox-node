@@ -262,7 +262,7 @@ network's section of `networks.ini`, else from the agent's code
 | `GAS_PRICE`, `GAS_LIMIT`, `MAX_FEE_PER_GAS`, `MAX_PRIORITY_FEE_PER_GAS`: in `GAS_PRICE_MEASURE` | the table |
 | `LOGS_CHUNK_BLOCKS`: the blocks one `eth_getLogs` call reads | the table where it sets one, else 9000 |
 | `DO_REQUEST_MAX_AGE_SECONDS`: the age past which a DO request takes no order | `DO_REQUEST_MAX_AGE_SECONDS` (86400) |
-| `TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_INVITE`, `FARM_ACCEPT` | the code: 0, true, empty, true |
+| `TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_INVITE`, `FARM_ACCEPT` | the code: 0, false, empty, false |
 | `POST_BOND`: whether the node posts the bond its offer needs; false: none, and while the bond lacks the node serves nothing on the network | the code: true |
 | `PAYOUT_ADDRESS`: the rewards wallet named on a network with PoX 2.0 matching | the code: empty |
 | `CLAIM_AHEAD_BLOCKS`: the blocks before its step a mandated node claims | the table where it sets one (2 on the bloxberg testnet pair), else 0 |
@@ -276,16 +276,24 @@ The settings of PoX 2.0 matching, from `PAYOUT_ADDRESS` on, take any text as
 their argument: a value that is not of the setting's type (a whole number,
 or a boolean as `true` or `false`), or a number below 0, is read as the
 setting's default with one warning that names its variable, and the start
-goes on. This line sends no claim and runs no reserved order; its offer
+goes on. This line sends no claim; its offer
 states the tip `TIP_PER_CU_HOUR_WEI` and the gas of the node's placement
 (`node/gas_profile.py`, the average of its placements' receipts, seeded at
 246,589 on the bloxberg testnet pair) at the reader's average gas price and
 token rate, spread over one CU-hour of the offer and rounded up; while the
 tip it computes is more than `TIP_KEEP_PERCENT` percent from the tip of its
 AVAILABLE offer it sends `setOfferTip`, at most once a slot, and announces
-again. The offer accepts no reserved order
-(`ACCEPT_RESERVED` true is said once at start): `ACCEPT_RESERVED`,
-`FARM_ACCEPT`, `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
+again. With `ACCEPT_RESERVED` true, on a network whose PoX names a
+reservation broker, the offer is added accepting reserved orders (an
+offer of the other flag is cancelled, added and announced again, a BOOKED
+one after its order), the node keeps its commitment to them on the broker
+(`commitReserved` for twice the broker's `commitMinSeconds`, made again
+when less than one of it is left; nothing while its `recommitAfter` is
+ahead, and nothing again after a refusal of the broker, said once, until
+the commitment or `commitMinSeconds` changes), and it runs the reserved
+orders the broker places on its offer (section "The placement"); false,
+or where the PoX names no broker, the offer accepts none and no commitment
+is sent. `FARM_ACCEPT`, `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
 `CLAIM_AHEAD_BLOCKS`, `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`,
 `CLAIM_HOLD_BACK`, `CLAIM_MARKED_IMAGES` and `MATCHING_LAG_BLOCKS` are read
 and used by nothing.
@@ -483,16 +491,24 @@ Settings of a network for the broker (every one optional, read as the
 section "Configuration" says):
 
 - `<NETWORK>_FARM_INVITE` (empty): a farm owner's invitation
-  `<farm>:<expiresAt>:<signature>`, joined at start with `joinFarm`; a refused
-  invitation is logged once and the node stays farmless until a fresh one.
+  `<farm>:<expiresAt>:<signature>`, joined with `joinFarm` asked of the
+  wallet's queue (its estimate and a quarter, the network's price) and
+  looked at in the idle loop; a join out is looked at again, and one the
+  broker refused at its estimate or reverted is logged once and recorded,
+  and the node stays farmless until a fresh invitation.
+- `<NETWORK>_ACCEPT_RESERVED` (false): the offer accepts reserved orders and
+  the node keeps its commitment to them (section "Configuration").
+- `<NETWORK>_FARM_ACCEPT` (false): read by nothing.
 - `<NETWORK>_LOGS_CHUNK_BLOCKS` (9000; 3000 on `litvm_liteforge_pox20` and
   `litvm_liteforge_unsafe_pox20`): the blocks one `eth_getLogs` call reads,
   at most what the network's RPC serves in one call.
 
 The farm's join runs only on a network whose PoX names a broker
-(`reservationBrokerAddress` not the zero address). The node runs no reserved
-order and makes no handover: `<NETWORK>_ACCEPT_RESERVED` and
-`<NETWORK>_FARM_ACCEPT` are read and used by nothing. The systemd unit
+(`reservationBrokerAddress` not the zero address). The node runs the
+reserved orders the broker places on an offer that accepts them
+(`<NETWORK>_ACCEPT_RESERVED`), stages their replays and hands over in an
+order's own window (section "An order's run"); it announces and accepts no
+handover. The systemd unit
 sends SIGHUP on a stop (`KillSignal=SIGHUP`), on which the agent writes
 the file of the order's run once its tick in progress is over (at most
 120 s) and the files of its queues, and ends; the order's containers stay,
@@ -573,7 +589,8 @@ the agent ticks the node's standing there as below.
   taken back; the record (section "The 2.0 PoX"); one offer,
   `addDPRequestV2` with the record's word (the cores, memory, storage and
   bandwidth each at most 255), the tip, the templates of the node's
-  trustedzones that PoxMatching registers and no reserved orders, a second
+  trustedzones that PoxMatching registers and the flag of reserved orders
+  `ACCEPT_RESERVED` gives (section "Configuration"), a second
   AVAILABLE offer cancelled; the record's renewal from 72 hours before its
   end, and at once after a change of the bandwidth, `ENCLAVE_MEMORY_GIB` or
   `EPC_MIB`, with no order and no test running: `setRecord` alone where the

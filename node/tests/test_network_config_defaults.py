@@ -1,6 +1,6 @@
 """config.NetworkConfig's defaulted fields (PHASE-E-PLAN.md E7): a network
 loaded from the required variables alone carries tip_per_cu_hour_wei 0,
-accept_reserved True, farm_invite '' and farm_accept True;
+accept_reserved False, farm_invite '' and farm_accept False;
 <NETWORK>_<FIELD> sets each, a bool through strtobool."""
 import argparse
 from dataclasses import MISSING, fields
@@ -51,30 +51,30 @@ def load(monkeypatch, extra=None):
 def test_the_fields_from_the_required_values_alone_take_their_defaults():
     network = config.NetworkConfig(**{f.name: "" for f in fields(config.NetworkConfig) if f.default is MISSING})
     assert network.tip_per_cu_hour_wei == 0
-    assert network.accept_reserved is True
+    assert network.accept_reserved is False
     assert network.farm_invite == ""
-    assert network.farm_accept is True
+    assert network.farm_accept is False
 
 
 def test_a_network_without_the_variables_keeps_the_defaults(monkeypatch):
     network = load(monkeypatch)
     assert network.tip_per_cu_hour_wei == 0
-    assert network.accept_reserved is True
+    assert network.accept_reserved is False
     assert network.farm_invite == ""
-    assert network.farm_accept is True
+    assert network.farm_accept is False
 
 
 def test_the_variables_set_the_fields(monkeypatch):
     network = load(monkeypatch, {
         f"{PREFIX}_TIP_PER_CU_HOUR_WEI": "25000000000000000",
-        f"{PREFIX}_ACCEPT_RESERVED": "0",
+        f"{PREFIX}_ACCEPT_RESERVED": "1",
         f"{PREFIX}_FARM_INVITE": "0x" + "ab" * 20 + ":1800000000:0x" + "cd" * 65,
-        f"{PREFIX}_FARM_ACCEPT": "false",
+        f"{PREFIX}_FARM_ACCEPT": "true",
     })
     assert network.tip_per_cu_hour_wei == 25 * 10**15
-    assert network.accept_reserved is False
+    assert network.accept_reserved is True
     assert network.farm_invite == "0x" + "ab" * 20 + ":1800000000:0x" + "cd" * 65
-    assert network.farm_accept is False
+    assert network.farm_accept is True
 
 
 def test_a_bad_boolean_is_refused(monkeypatch):
@@ -95,13 +95,13 @@ def test_the_command_line_arguments_set_the_fields_as_bools(monkeypatch):
     config.add_network_override_arguments(parser, ["BLOXBERG"])
     arguments = parser.parse_args([
         "--network", NETWORK,
-        f"--{NETWORK}_accept_reserved", "0",
-        f"--{NETWORK}_farm_accept", "false",
+        f"--{NETWORK}_accept_reserved", "1",
+        f"--{NETWORK}_farm_accept", "true",
         f"--{NETWORK}_tip_per_cu_hour_wei", "7",
     ])
     (network,) = config.parse_networks(arguments, ["BLOXBERG"])
-    assert network.accept_reserved is False
-    assert network.farm_accept is False
+    assert network.accept_reserved is True
+    assert network.farm_accept is True
     assert network.tip_per_cu_hour_wei == 7
 
 

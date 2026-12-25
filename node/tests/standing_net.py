@@ -27,7 +27,7 @@ import pox20
 import pox_client
 import sends
 import standing
-from chain_stand_in import Chain, Contract, abi_of
+from chain_stand_in import Chain, Contract, Revert, abi_of
 from test_matching_node import params, period_words
 
 CHAIN_ID = 8995
@@ -58,6 +58,13 @@ W3 = Web3(Chain(chain_id=CHAIN_ID))
 ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("broker"),
         "token": json.loads(Path(config.erc20_abi_filepath).read_text())}
 CLIENT = pox_client.PoxClient(W3, POX, NAMED, ABIS)
+# A PoX that names a reservation broker, its client and the broker's
+# commitment send; the broker's commitMinSeconds of the bloxberg testnet.
+BROKER = "0x" + "b7" * 20
+CLIENT_BROKER = pox_client.PoxClient(W3, POX, dict(NAMED, broker=BROKER), ABIS)
+BROKER_SENDS = W3.eth.contract(address=Web3.to_checksum_address(BROKER),
+                               abi=[e for e in ABIS["broker"] if e.get("name") == "commitReserved"])
+COMMIT_MIN = 604800
 SENT = [e for e in ABIS["pox"] if e.get("type") == "function"
         and e["name"] in ("bond", "addDPRequestV2", "_cancelDPRequest", "setOfferTip", "unbond", "withdrawBond",
                           "withdrawFor")]
@@ -92,23 +99,37 @@ class Net:
 
     def __init__(self, folder, bond=0, ledger=0, tokens=10**21, allowance=0, sets=None, record=True,
                  offers=(), post_bond=True, network=NETWORK_PRICE, unbonding=0, withdrawable_at=0, payout=None,
-                 payout_ledger=0, unbond_seconds=0):
+                 payout_ledger=0, unbond_seconds=0, broker=False, accept_reserved=False):
         """`unbonding` and `withdrawable_at` the node's amount being unbonded
         and its time, `payout` the address payoutAddressOf names (None: the
         node) and `payout_ledger` its ledger balance, `unbond_seconds` the
-        end terms' unbonding delay."""
+        end terms' unbonding delay; `broker` whether the PoX names the
+        reservation broker BROKER, whose commitmentOf answers the node's
+        commitment (its until the last commitReserved mined, the test's
+        events beside) and whose params() commitMinSeconds is
+        `commit_min`, its estimate of commitReserved the reason
+        `commit_refusal` refuses it by (None: taken); `accept_reserved` the
+        node's <NETWORK>_ACCEPT_RESERVED."""
         self.folder = folder
         self.post_bond = post_bond
         self.network = network
         self.unbond_seconds = unbond_seconds
+        self.broker = broker
+        self.accept_reserved = accept_reserved
+        self.commit_min = COMMIT_MIN
+        self.commit_refusal = None
         self.chain = TimedChain()
         W3.provider = self.chain
         self.chain.deploy(POX, "pox")
         self.chain.deploy(MATCHING, "matching")
+        if broker:
+            self.chain.deploy(BROKER, "broker")
         self.chain.contracts[TOKEN.lower()] = Contract(TOKEN, ABIS["token"])
         self.start = dict(bond=bond, ledger=ledger, tokens=tokens, allowance=allowance, offers=dict(offers),
                           unbonding=unbonding, withdrawableAt=withdrawable_at, payout=payout or NODE,
-                          payout_ledger=payout_ledger)
+                          payout_ledger=payout_ledger,
+                          commitment=dict(until=0, breachedAt=0, recommitAfter=0, lastHandoverAt=0,
+                                          handoverAllowedAfter=0, suspendedUntil=0, since=0))
         self.events = []
         self.sets = [params(effectAt=0, claims=False)] if sets is None else sets
         self.record = dict(word=WORD, expiresAt=START + 10**7, version=1, admitted=record, reason=0, digest=DIGEST)
@@ -137,12 +158,14 @@ class Net:
         self.standing = self.new_standing()
 
     def new_standing(self):
-        return standing.Standing(NODE, POX_SENDS, TOKEN_SENDS, CLIENT, self.sender, self.matching, self.record_tick,
+        return standing.Standing(NODE, POX_SENDS, TOKEN_SENDS, CLIENT_BROKER if self.broker else CLIENT, self.sender,
+                                 self.matching, self.record_tick,
                                  standing.StandingFile(self.folder / "standing.json", POX), lambda: set(NAMES),
                                  lambda: self.tip_facts, LOG, self.clock, post_bond=self.post_bond,
                                  stated=lambda t: self.stated,
                                  busy=lambda: self.busy, settings=lambda: self.settings,
-                                 request_folder=self.folder)
+                                 request_folder=self.folder, broker=BROKER_SENDS if self.broker else None,
+                                 accept_reserved=self.accept_reserved)
 
     def restart(self):
         """The process ended and started again: a new queue taking up its
@@ -215,7 +238,8 @@ class Net:
         heartbeat's slot, ban's end, record and live orders; the payout
         address's ledger balance and what withdrawFor paid each address."""
         s = dict(self.start, offers={i: dict(o) for i, o in self.start["offers"].items()}, period=None, beat=None,
-                 banned=0, record=dict(self.record), live=0, next=100, orders=[], paid={})
+                 banned=0, record=dict(self.record), live=0, next=100, orders=[], paid={},
+                 commitment=dict(self.start["commitment"]))
         happenings = [(t["block"], 0, t) for t in self.chain.mined if t["status"] == 1 and t["to"]]
         happenings += [(e["block"], 1, e) for e in self.events]
         for at, _, h in sorted(happenings, key=lambda x: (x[0], x[1])):
@@ -242,11 +266,13 @@ class Net:
             s["allowance"] -= args[0] - from_ledger
             s["bond"] += args[0]
         elif name == "addDPRequestV2":
-            resources, tip, templates, _ = args
+            resources, tip, templates, reserved = args
             fields = dict(zip(standing.RESOURCE_FIELDS, resources))
             s["offers"][s["next"]] = dict(status=standing.AVAILABLE, resources=node_record.word_of(fields), tip=tip,
-                                          templates=templates)
+                                          templates=templates, reserved=reserved)
             s["next"] += 1
+        elif name == "commitReserved":
+            s["commitment"]["until"] = args[0]
         elif name == "_cancelDPRequest":
             self._cancel(s, args[0], at)
         elif name == "setOfferTip":
@@ -311,6 +337,8 @@ class Net:
             s["live"] = 0
         elif kind == "tokens":
             s["tokens"] = e["amount"]
+        elif kind == "commitment":
+            s["commitment"].update({k: v for k, v in e.items() if k not in ("kind", "block")})
         elif kind == "order":
             # An order of the node placed at the event's block, ended with
             # settlementOutcome `outcome`.
@@ -328,7 +356,7 @@ class Net:
         chain.answer(POX, "recordOf", at(lambda s, a, b: dict(s["record"], eventBlock=0, offerIds=standing_offers(s))))
         chain.answer(POX, "offerOf", at(lambda s, a, b: {
             "node": NODE, "resources": s["offers"][a[0]]["resources"], "tipPerCuHourWei": s["offers"][a[0]]["tip"],
-            "acceptsReservedOrders": False, "status": s["offers"][a[0]]["status"],
+            "acceptsReservedOrders": s["offers"][a[0]].get("reserved", False), "status": s["offers"][a[0]]["status"],
             "templates": s["offers"][a[0]]["templates"]}))
         chain.answer(POX, "bondOf", at(lambda s, a, b: {"amount": s["bond"], "unbonding": s["unbonding"],
                                                         "withdrawableAt": s["withdrawableAt"]}))
@@ -385,3 +413,10 @@ class Net:
         chain.answer(MATCHING, "recordOf", {"beats": 0, "claims": 0, "lates": 0, "misses": 0, "failures": 0,
                                             "pending": 0, "lastFailureSlot": 0})
         chain.answer(MATCHING, "minimumOn", False)
+        if self.broker:
+            chain.answer(BROKER, "commitmentOf", at(lambda s, a, b: dict(s["commitment"])))
+            fields = next(e for e in ABIS["broker"] if e.get("name") == "params")["outputs"][0]["components"]
+            chain.answer(BROKER, "params", lambda a, b: dict({f["name"]: 0 for f in fields},
+                                                             commitMinSeconds=self.commit_min))
+            chain.contracts[BROKER.lower()].estimates["commitReserved"] = (
+                lambda args: 50_000 if self.commit_refusal is None else Revert(self.commit_refusal))
