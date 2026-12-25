@@ -91,7 +91,7 @@ def test_the_idle_loop_ticks_the_standing_which_ticks_the_record_and_a_tick_that
         announcing = None
         pause_held = False
 
-        def tick(self, holding):
+        def tick(self, holding, idle=False, wallet_short=False):
             events.append("standing")
             node._EtnyPoXNode__record_tick()
 
@@ -99,7 +99,7 @@ def test_the_idle_loop_ticks_the_standing_which_ticks_the_record_and_a_tick_that
     node._EtnyPoXNode__standing = Standing()
     node._EtnyPoXNode__matching = SimpleNamespace(read_sets=lambda: events.append("sets"),
                                                   heartbeat_tick=lambda offer, holding: events.append("heartbeat"))
-    node._EtnyPoXNode__matching_hold_reasons = lambda: []
+    node._EtnyPoXNode__matching_hold_state = lambda: ([], False)
     node._EtnyPoXNode__network_config = SimpleNamespace(block_time=5)
     node._EtnyPoXNode__replication_only = False
     node._EtnyPoXNode__trustedzones = {}
