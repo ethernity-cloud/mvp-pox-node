@@ -88,7 +88,9 @@ class Broker:
     Of the reservations the broker holds beside RESERVATION, `reservations`
     in all (ids from 0): each with a current order and the current version,
     its strings logged, and the place answering it the refusal `elsewhere`
-    holds for its id, "nothing to place" where it holds none."""
+    holds for its id, "nothing to place" where it holds none. With
+    `succeeded`, succeededHandoverOf of an order a place made the successor
+    of a window answers that window."""
 
     def __init__(self, chain, address, pox, pricing, orders, current, window, successor=None, base_fee=False,
                  params=None, notice_seconds=0, caps=None, table=None, factor=10**9, source=10**24,
@@ -96,7 +98,7 @@ class Broker:
                  pull=lambda node, amount, block: None, acceptor=None, version=1, versions=None, logged=1,
                  offers=None, gflops=None, faults=None, allocation=10**30, escrow=0, assigned=ASSIGNED,
                  placed=None, next_order=None, results=False, commitment=None, hours_left=10**6, order_hours=24,
-                 reservations=RESERVATION + 1):
+                 reservations=RESERVATION + 1, succeeded=False):
         self.chain = chain
         self.address = Web3.to_checksum_address(address)
         self.pox = pox
@@ -137,7 +139,7 @@ class Broker:
         state = {"orders": {int(o): str(n).lower() for o, n in orders.items()}, "current": current,
                  "successor": successor, "windows": {}, "noticed": {}, "results": {}, "source": source,
                  "commitments": {}, "version": version, "allocation": allocation, "exhausted": False,
-                 "dueSince": 0, "switchFrom": None, "pending": 0, "booked": [], "state": ACTIVE}
+                 "dueSince": 0, "switchFrom": None, "pending": 0, "booked": [], "state": ACTIVE, "succeeds": {}}
         if window is not None:
             state["windows"][current] = self._window(window[0], window[1], version,
                                                      ZERO if acceptor is None else str(acceptor).lower())
@@ -149,7 +151,7 @@ class Broker:
             for v, strings in self.versions.items():
                 chain.emit(self.address, "TemplateLogged", logged, id=rid, version=v, digest=self.digest(v),
                            metadata1=strings[0], metadata2=strings[1], metadata3=strings[2])
-        self._answers(pox_answers, results)
+        self._answers(pox_answers, results, succeeded)
 
     @staticmethod
     def _window(first, last, version, acceptor=ZERO, announced_at=0, farm=ZERO, appointed=ZERO):
@@ -301,7 +303,7 @@ class Broker:
 
     # ------------------------------------------------------------ the views
 
-    def _answers(self, pox_answers, results):
+    def _answers(self, pox_answers, results, succeeded):
         chain = self.chain
         chain.answer(self.address, "orderReservation", lambda a, b: {
             "found": int(a[0]) in self.state(b)["orders"], "id": RESERVATION if int(a[0]) in self.state(b)["orders"]
@@ -309,6 +311,8 @@ class Broker:
         chain.answer(self.address, "reservationOf", lambda a, b: self._reservation(self.state(b), int(a[0])))
         chain.answer(self.address, "reservationCount", lambda a, b: self.reservations)
         chain.answer(self.address, "handoverOf", lambda a, b: self._handover(self.state(b), int(a[0])))
+        if succeeded:
+            chain.answer(self.address, "succeededHandoverOf", lambda a, b: self._succeeded(self.state(b), int(a[0])))
         chain.answer(self.address, "params", lambda a, b: dict(self.params))
         chain.answer(self.address, "pricing", self.pricing)
         chain.answer(self.pricing, "hasBaseFee", lambda a, b: self.base_fee)
@@ -370,6 +374,17 @@ class Broker:
                     "toBlock": 0}
         return {"found": True, "predecessor": order, "successorPlaced": s["successor"] is not None,
                 "successor": s["successor"] or 0, "fromBlock": window["fromBlock"], "toBlock": window["toBlock"]}
+
+    def _succeeded(self, s, order):
+        """succeededHandoverOf(order): the window of the order a place made
+        it the successor of, found with toBlock 0 for none."""
+        predecessor = s["succeeds"].get(order)
+        window = None if predecessor is None else s["windows"].get(predecessor)
+        if window is None:
+            return {"found": True, "predecessor": 0, "successorPlaced": False, "successor": 0, "fromBlock": 0,
+                    "toBlock": 0}
+        return {"found": True, "predecessor": predecessor, "successorPlaced": True, "successor": order,
+                "fromBlock": window["fromBlock"], "toBlock": window["toBlock"]}
 
     def _reservation(self, s, rid=RESERVATION):
         if rid != RESERVATION:
@@ -654,6 +669,7 @@ class Broker:
             order = self.placed(value, node, block) if self.placed is not None else max(s["orders"]) + 1
             s["orders"][order] = node
             s["booked"].append(value)
+            s["succeeds"][order] = s["current"] if s["current"] is not None else s["switchFrom"]
             if s["current"] is not None:
                 s["successor"] = order
             else:
