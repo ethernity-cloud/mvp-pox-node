@@ -1,23 +1,30 @@
 """A reservation broker on the chain stand-in (chain_stand_in.Chain) at the
 address an order's data owner names, as ReservationBroker's rules give it
-(pox-smart-contract-litvm ReservationKeepers.sol notice, fail;
-ReservationNodes.sol requestHandover, _checkWindow; ReservationHolders.sol;
-libraries/ReservationSlots.sol): one reservation, RESERVATION, with its
-current order, the window recorded on it, the notice of an order, its
-successor placed, the results the PoX holds of its orders, the nodes'
-commitments; the views the agent reads (orderReservation, reservationOf,
-handoverOf, params, pricing, templateOf, orderEndSlot, commitmentOf, farmOf)
-and the pricing's hasBaseFee; the estimates, the eth_call answers and the
-outcomes of notice, fail and requestHandover by the contract's checks in
+(pox-smart-contract-litvm ReservationKeepers.sol notice, fail, place,
+_placeHop, _sync; ReservationPlacements.sol placementStep, _due, _pick,
+_offerFault, rankedOffers; ReservationNodes.sol requestHandover,
+_checkWindow; ReservationHolders.sol; libraries/ReservationSlots.sol): one
+reservation, RESERVATION, with its current order, the window recorded on it
+and its acceptor, the notice of an order, its successor placed, the results
+the PoX holds of its orders, the nodes' commitments, its template versions
+and their strings (TemplateLogged), the offers a place may name, its
+allocation and its exhausted wait; the views the agent reads
+(orderReservation, reservationOf, handoverOf, params, pricing, templateOf,
+templateVersionOf, orderEndSlot, commitmentOf, farmOf, rankedOffers) and the
+pricing's hasBaseFee; the estimates, the eth_call answers and the outcomes
+of notice, fail, requestHandover and place by the contract's checks in
 their order and with its texts, from the chain's sender, a window checked
-on the projection of the block that mines it; a mined send's effects, the
-credit's KeeperRefunded (the keeper's gas table figure times `factor`, at
-most what the source holds), the notice's OrderNoticed and the
-announcement's HandoverRequested in its receipt. Its state at a block is the
-last one written at or below it."""
+on the projection of the block that mines it, a place's own _sync applying
+a result the PoX holds of the current order (the switch, with none placed
+the next placement due from its block) and a booking left to it; a mined
+send's effects, the credit's KeeperRefunded (the keeper's gas table figure
+times `factor`, at most what the source holds), the notice's OrderNoticed,
+the announcement's HandoverRequested, a place's OrderPlaced or Exhausted in
+its receipt. Its state at a block is the last one written at or below it."""
 import copy
 
-from eth_abi import decode
+from eth_abi import decode, encode
+from eth_utils import keccak
 from eth_utils.abi import collapse_if_tuple
 from web3 import Web3
 
@@ -28,6 +35,13 @@ RESERVATION = 1
 ACTIVE = 1
 HANDOVER_MISSED = 8
 ZERO = "0x" + "00" * 20
+# What a place answers that stands and places nothing.
+NONE = 2**256 - 1
+# The assigned broker of the reservation, whose place meets no grace.
+ASSIGNED = "0x" + "a5" * 20
+# The strings of the reservation's template version where a test names none.
+STRINGS = ("v3:template-tree:etny-nodenithy-testnet-pox20:template-compose:template-challenge:certificate",
+           "v3:template-code", "v4:template-input")
 # The fields of reservationOf's struct and of params(), by the ABI.
 BROKER_ABI = abi_of("broker")
 RESERVATION_FIELDS = [c["name"] for c in next(e for e in BROKER_ABI if e.get("name") == "reservationOf")["outputs"][0]
@@ -52,12 +66,28 @@ class Broker:
     where not named) and their ends on the PoX `order_ends`, the nodes'
     farms `farms`, and `pull(node, amount, block)`, the token's
     transferFrom of the deposit: None where it moves it, else its own
-    refusal's text."""
+    refusal's text. Of a place: the acceptor `acceptor` of the window
+    recorded on the current order (None for none); the reservation's
+    current template version `version`, the strings of its versions
+    `versions` ({version: (metadata1, metadata2, metadata3)}, STRINGS of
+    `version` where None) logged by TemplateLogged in block `logged`; the
+    offers a place may name `offers` ({offer: (node, gflops)}), the GFLOPS of
+    the offers the orders were placed on `gflops` ({order: gflops}), a
+    node's fault for the reservation `faults` ({node: text}); the
+    allocation `allocation` and the escrow of one order `escrow`; the
+    assigned broker `assigned`; `placed(offer, node, block)` the PoX's
+    placement of a mined place, answering the order's id, and
+    `next_order(block)` the id a place read at `block` answers (the
+    highest order and one where either is None); with `results`, the PoX's
+    orderResultAt answered of the results. `ranked`, where a test sets it,
+    is what rankedOffers answers."""
 
     def __init__(self, chain, address, pox, pricing, orders, current, window, successor=None, base_fee=False,
                  params=None, notice_seconds=0, caps=None, table=None, factor=10**9, source=10**24,
                  pox_answers=True, end=0, time_of_day=0, end_slots=None, order_ends=None, farms=None,
-                 pull=lambda node, amount, block: None):
+                 pull=lambda node, amount, block: None, acceptor=None, version=1, versions=None, logged=1,
+                 offers=None, gflops=None, faults=None, allocation=10**30, escrow=0, assigned=ASSIGNED,
+                 placed=None, next_order=None, results=False):
         self.chain = chain
         self.address = Web3.to_checksum_address(address)
         self.pox = pox
@@ -74,20 +104,45 @@ class Broker:
         self.order_ends = dict(order_ends or {})
         self.farms = {str(n).lower(): f for n, f in (farms or {}).items()}
         self.pull = pull
+        self.versions = dict(versions or {version: STRINGS})
+        self.logged = logged
+        self.offers = {int(o): (str(n).lower(), int(g)) for o, (n, g) in (offers or {}).items()}
+        self.gflops = dict(gflops or {})
+        self.faults = {str(n).lower(): t for n, t in (faults or {}).items()}
+        self.escrow = escrow
+        self.assigned = str(assigned).lower()
+        self.placed = placed
+        self.next_order = next_order
+        self.ranked = None
         if self.address.lower() not in chain.contracts:
             chain.deploy(self.address, "broker")
         if self.pricing.lower() not in chain.contracts:
             chain.deploy(self.pricing, "pricing")
         state = {"orders": {int(o): str(n).lower() for o, n in orders.items()}, "current": current,
                  "successor": successor, "windows": {}, "noticed": {}, "results": {}, "source": source,
-                 "commitments": {}}
+                 "commitments": {}, "version": version, "allocation": allocation, "exhausted": False,
+                 "dueSince": 0, "switchFrom": None, "pending": 0, "booked": [], "state": ACTIVE}
         if window is not None:
-            state["windows"][current] = {"fromBlock": window[0], "toBlock": window[1], "switched": False}
+            state["windows"][current] = self._window(window[0], window[1], version,
+                                                     ZERO if acceptor is None else str(acceptor).lower())
         self.states = [(0, state)]
         self.outer_outcome, self.outer_included = chain.outcome, chain.included
         chain.outcome = self.outcome
         chain.included = self.included
-        self._answers(pox_answers)
+        for v, strings in self.versions.items():
+            chain.emit(self.address, "TemplateLogged", logged, id=RESERVATION, version=v, digest=self.digest(v),
+                       metadata1=strings[0], metadata2=strings[1], metadata3=strings[2])
+        self._answers(pox_answers, results)
+
+    @staticmethod
+    def _window(first, last, version, acceptor=ZERO, announced_at=0):
+        return {"fromBlock": first, "toBlock": last, "switched": False, "version": version, "acceptedBy": acceptor,
+                "dropped": False, "provisional": False, "announcedAt": announced_at}
+
+    def digest(self, version):
+        """The stringsDigest of `version`: keccak256 of the ABI encoding of
+        its three strings."""
+        return keccak(encode(["string", "string", "string"], list(self.versions[version])))
 
     # ------------------------------------------------------------ the state
 
@@ -116,9 +171,39 @@ class Broker:
         """Another sender's fail of the current order mined in `block`."""
         self.write(block, self._switch)
 
+    def accept(self, node, block):
+        """`node` the acceptor of the window recorded on the current order
+        from `block` on."""
+        self.write(block, lambda s: s["windows"][s["current"]].__setitem__("acceptedBy", str(node).lower()))
+
+    def top_up(self, block, amount):
+        """A top-up of the allocation by `amount` in `block`: an exhausted
+        wait whose escrow it covers ends, the next placement due from that
+        block's time (_endWait)."""
+        def change(s):
+            s["allocation"] += amount
+            if s["exhausted"] and s["allocation"] >= self.escrow:
+                s["exhausted"] = False
+                s["dueSince"] = self.chain.time_of(block)
+        self.write(block, change)
+
+    def booking(self, block):
+        """A booking of a settled order left to the next send's _sync from
+        `block` on."""
+        self.write(block, lambda s: s.__setitem__("pending", s["pending"] + 1))
+
+    def place_by(self, block, offer, sender=ASSIGNED):
+        """Another sender's place of `offer` mined in `block`, with the
+        strings of the version due: its effects as a place of the node's
+        (included), nothing where it reverts."""
+        kind, value, s = self._place(RESERVATION, [offer], None, block, str(sender).lower())
+        if kind != "revert":
+            self._apply(kind, value, s, block, str(sender).lower())
+        return kind, value
+
     # ------------------------------------------------------------ the views
 
-    def _answers(self, pox_answers):
+    def _answers(self, pox_answers, results):
         chain = self.chain
         chain.answer(self.address, "orderReservation", lambda a, b: {
             "found": int(a[0]) in self.state(b)["orders"], "id": RESERVATION if int(a[0]) in self.state(b)["orders"]
@@ -135,6 +220,20 @@ class Broker:
         chain.answer(self.address, "templateOf", lambda a, b: dict(
             {name: 0 for name in template}, label=bytes(32), stringsDigest=bytes(32), preferredNode=ZERO,
             resources={name: 0 for name in resources}, handoverTimeOfDay=self.time_of_day))
+
+        def version_of(a, b):
+            if int(a[1]) not in self.versions:
+                return Revert("unknown version")
+            return dict({name: 0 for name in template}, label=bytes(32), stringsDigest=self.digest(int(a[1])),
+                        preferredNode=ZERO, resources={name: 0 for name in resources},
+                        handoverTimeOfDay=self.time_of_day, loggedBlock=self.logged)
+        chain.answer(self.address, "templateVersionOf", version_of)
+        chain.answer(self.address, "rankedOffers", lambda a, b: self._ranked(self.state(b), b, int(a[2]), int(a[3])))
+        if results:
+            def result_at(a, b):
+                block = self.state(b)["results"].get(int(a[0]))
+                return {"at": self.chain.time_of(block) if block else 0, "blockNumber": block or 0}
+            chain.answer(self.pox, "orderResultAt", result_at)
         chain.answer(self.address, "orderEndSlot", lambda a, b: self.end_slots.get(int(a[0]), 0))
         chain.answer(self.address, "farmOf", lambda a, b: self.farms.get(str(a[0]).lower(), ZERO))
         commitment = [c["name"] for c in next(e for e in BROKER_ABI if e.get("name") == "commitmentOf")["outputs"][0]
@@ -152,12 +251,14 @@ class Broker:
         for name in ("notice", "fail", "requestHandover"):
             contract.estimates[name] = lambda args, name=name: self._estimate(name, args)
             contract.answers[name] = lambda args, block, name=name: self._call(name, args, block)
+        contract.estimates["place"] = lambda args: self._place_estimate(args)
+        contract.answers["place"] = lambda args, block: self._place_call(args, block)
 
     def _handover(self, s, order):
         """handoverOf(order): the window recorded on it, found false for
-        none."""
+        none and for a window dropped."""
         window = s["windows"].get(order)
-        if window is None:
+        if window is None or window["dropped"]:
             return {"found": False, "predecessor": 0, "successorPlaced": False, "successor": 0, "fromBlock": 0,
                     "toBlock": 0}
         return {"found": True, "predecessor": order, "successorPlaced": s["successor"] is not None,
@@ -166,11 +267,14 @@ class Broker:
     def _reservation(self, s):
         current = s["current"]
         window = s["windows"].get(current, {}) if current is not None else {}
+        if window.get("switched"):
+            window = {}
         values = {name: 0 for name in RESERVATION_FIELDS}
-        values.update(holder=ZERO, handoverAcceptedBy=ZERO, broker=self.address, state=ACTIVE, end=self.end,
-                      hasOrder=current is not None, currentOrder=current or 0,
+        values.update(holder=ZERO, handoverAcceptedBy=window.get("acceptedBy", ZERO), broker=self.assigned,
+                      state=s["state"], end=self.end, hasOrder=current is not None, currentOrder=current or 0,
                       handoverFromBlock=window.get("fromBlock", 0), handoverToBlock=window.get("toBlock", 0),
-                      successorPlaced=s["successor"] is not None, successorOrder=s["successor"] or 0)
+                      successorPlaced=s["successor"] is not None, successorOrder=s["successor"] or 0,
+                      templateVersion=s["version"], allocationWei=s["allocation"])
         return values
 
     # ------------------------------------------------------------ the checks
@@ -269,6 +373,188 @@ class Broker:
         why = self.refusal(name, args, block, self.chain.sender)
         return () if why is None else Revert(why)
 
+    # ------------------------------------------------------------ a place
+
+    def _place(self, rid, offers, strings, block, sender):
+        """(kind, value, state) of place(rid, offers, *strings) from `sender`
+        in `block` (`strings` None: the version due's): ("revert", the
+        reason, None); ("none", "exhausted" or "acted", the state after it)
+        for a send that stands and places nothing (an allocation that does
+        not cover the order's escrow, recorded as the exhausted wait; a step
+        refused after the send's _sync applied a transition); ("order", the
+        offer placed on, the state before the placement), in the contract's
+        order."""
+        if int(rid) != RESERVATION:
+            return "revert", "unknown reservation", None
+        s = copy.deepcopy(self.state(block))
+        acted = self._sync(s, block)
+        why, due = self._due(s, block)
+        if why is None and not due["ready"]:
+            why = "not due"
+        if why is None and sender != self.assigned and self.chain.time_of(block) <= due["due"] + int(
+                self.params["brokerGraceSeconds"]):
+            why = "broker's grace"
+        if why is None and strings is not None and keccak(encode(["string", "string", "string"], list(strings))) != \
+                self.digest(due["version"]):
+            why = "strings do not match the template"
+        if why is None and s["allocation"] < self.escrow:
+            s["exhausted"] = True
+            return "none", "exhausted", s
+        if why is None:
+            why, offer = self._pick(s, due, offers)
+            if why is None:
+                return "order", offer, s
+        if acted:
+            return "none", "acted", s
+        return "revert", why, None
+
+    def _sync(self, s, block):
+        """Applies to `s` what the chain's facts give at `block` (_sync): a
+        booking left to it, which ends an exhausted wait; the current order's
+        result, which switches its window (dropped for a result before
+        fromBlock, the acceptor's provisional placement still due for one
+        inside it with none placed) and makes the placed successor current,
+        with none placed the next placement due from the block's time.
+        Whether it applied anything."""
+        acted = False
+        if s["pending"]:
+            s["pending"] = 0
+            if s["exhausted"]:
+                s["exhausted"] = False
+                s["dueSince"] = self.chain.time_of(block)
+            acted = True
+        current = s["current"]
+        if current is not None and s["results"].get(current, block + 1) <= block:
+            landed, window = s["results"][current], s["windows"].get(current)
+            if window is not None and not window["switched"]:
+                window["switched"] = True
+                window["dropped"] = landed < window["fromBlock"]
+                window["provisional"] = (window["fromBlock"] <= landed <= window["toBlock"] and s["successor"] is None
+                                         and window["acceptedBy"] != ZERO)
+            if s["successor"] is not None:
+                s["current"], s["successor"] = s["successor"], None
+            else:
+                s["current"], s["switchFrom"] = None, current
+                s["dueSince"] = self.chain.time_of(block)
+            acted = True
+        return acted
+
+    def _due(self, s, block):
+        """(why, due) of the placement due on `s` at `block` (_due): `why`
+        its reason where none is, else `due` {version, acceptor, due,
+        ready, predecessor}."""
+        if s["state"] != ACTIVE or self.assigned == ZERO:
+            return "nothing to place", None
+        current, now = s["current"], self.chain.time_of(block)
+        if current is not None:
+            if s["successor"] is not None:
+                return "nothing to place", None
+            if s["exhausted"]:
+                return "allocation exhausted", None
+            window = s["windows"].get(current)
+            if window is None:
+                slot = self.end_slots.get(current, 0)
+                if not slot:
+                    return "nothing to place", None
+                due = slot - int(self.params.get("slotLead", 0))
+                return None, {"version": s["version"], "acceptor": ZERO, "due": due, "ready": now >= due,
+                              "predecessor": current}
+            if window["switched"] or window["dropped"]:
+                return "nothing to place", None
+            prep = int(self.params["handoverPrepSeconds"]) * 1000 // max(1, int(self.params["blockMillis"]))
+            at = window["fromBlock"] - prep if window["fromBlock"] > prep else 0
+            return None, {"version": window["version"], "acceptor": window["acceptedBy"],
+                          "due": self.project(at, block), "ready": block >= at, "predecessor": current}
+        if now >= self.end:
+            return "nothing to place", None
+        if s["exhausted"]:
+            return "allocation exhausted", None
+        due = {"version": s["version"], "acceptor": ZERO, "due": s["dueSince"], "ready": True,
+               "predecessor": s["switchFrom"]}
+        window = s["windows"].get(s["switchFrom"])
+        if window is not None and window["provisional"] and window["acceptedBy"] != ZERO:
+            due.update(acceptor=window["acceptedBy"], version=window["version"])
+        return None, due
+
+    def _pick(self, s, due, offers):
+        """(why, offer): the first of `offers` that passes every test of a
+        named offer for `due` (_pick, _offerFault), else the last one's
+        reason; "offers invalid" for none or more than three."""
+        if not offers or len(offers) > 3:
+            return "offers invalid", None
+        why = None
+        for offer in offers:
+            why = self._offer_fault(s, due, int(offer))
+            if why is None:
+                return None, int(offer)
+        return why, None
+
+    def _offer_fault(self, s, due, offer):
+        """The reason the offer `offer` fails a test of a named offer for
+        `due`, in the contract's order; None where it passes."""
+        entry = self.offers.get(offer)
+        if entry is None or offer in s["booked"]:
+            return "offer does not fit"
+        node, gflops = entry
+        if due["acceptor"] != ZERO:
+            if node != str(due["acceptor"]).lower():
+                return "not the acceptor"
+            if due["predecessor"] is not None and gflops > int(self.gflops.get(due["predecessor"], 0)):
+                return "above the predecessor's gflops"
+        return self.faults.get(node)
+
+    def _ranked(self, s, block, first, count):
+        """rankedOffers: the offers that pass every test of a named offer for
+        the placement due (before its moment too), in their order, none
+        where nothing is due; `ranked` where a test sets it."""
+        if self.ranked is not None:
+            return list(self.ranked)[first:first + count]
+        why, due = self._due(copy.deepcopy(s), block)
+        if why is not None:
+            return []
+        return [o for o in self.offers if self._offer_fault(s, due, o) is None][first:first + count]
+
+    def _place_estimate(self, args):
+        kind, value, _ = self._place(args[0], args[1], args[2:5], self.chain.rpc_head, self.chain.sender)
+        return Revert(value) if kind == "revert" else 300_000
+
+    def _place_call(self, args, block):
+        kind, value, _ = self._place(args[0], args[1], args[2:5], block, self.chain.sender)
+        if kind == "revert":
+            return Revert(value)
+        if kind == "none":
+            return NONE
+        return self.next_order(block) if self.next_order is not None else max(self.state(block)["orders"]) + 1
+
+    def _apply(self, kind, value, s, block, sender):
+        """The state a place of `sender` mined in `block` leaves (`kind`,
+        `value`, `s` of _place), its logs: Exhausted, or the order the PoX
+        places on the offer (placed) made the successor or the current
+        order, OrderPlaced and the keeper's credit (gPlace)."""
+        logs = []
+        if kind == "none" and value == "exhausted":
+            logs.append(self.chain.emit(self.address, "Exhausted", block, id=RESERVATION,
+                                        allocationWei=s["allocation"], escrowWei=self.escrow, hourCostWei=0))
+        if kind == "order":
+            node, gflops = self.offers[value]
+            order = self.placed(value, node, block) if self.placed is not None else max(s["orders"]) + 1
+            s["orders"][order] = node
+            s["booked"].append(value)
+            if s["current"] is not None:
+                s["successor"] = order
+            else:
+                s["current"], s["switchFrom"] = order, None
+            logs.append(self.chain.emit(self.address, "OrderPlaced", block, id=RESERVATION, orderId=order, dproc=node,
+                                        doRequestId=0, dpRequestId=value, gflops=gflops, durationHours=0, endSlot=0,
+                                        escrowWei=self.escrow))
+        self.states.append((int(block), s))
+        if kind == "order":
+            credit = self._credit("gPlace", block)
+            if credit:
+                logs.append(self.chain.emit(self.address, "KeeperRefunded", block, id=RESERVATION, keeper=sender,
+                                            amountWei=credit))
+        return logs
+
     # ------------------------------------------------------------ a block
 
     def _decoded(self, transaction):
@@ -288,6 +574,9 @@ class Broker:
         if str(transaction["to"]).lower() != self.address.lower():
             return self.outer_outcome(transaction)
         name, args = self._decoded(transaction)
+        if name == "place":
+            return 0 if self._place(args[0], args[1], args[2:5], self.chain.head, transaction["from"])[0] == "revert" \
+                else 1
         transaction = dict(transaction, block=self.chain.head)
         return 0 if self.refusal(name, args, self.chain.head, transaction["from"], self._price(transaction)) else 1
 
@@ -302,6 +591,10 @@ class Broker:
         logs = []
         if name == "requestHandover":
             self.chain.receipt_logs[transaction["hash"]] = [self._announce(args, block, transaction["from"])]
+            return
+        if name == "place":
+            kind, value, s = self._place(args[0], args[1], args[2:5], block, transaction["from"])
+            self.chain.receipt_logs[transaction["hash"]] = self._apply(kind, value, s, block, transaction["from"])
             return
         if name == "notice":
             time = self.chain.time_of(block)
@@ -324,7 +617,7 @@ class Broker:
         after = self.project(last, block) + int(self.params["handoverCooldownSeconds"])
 
         def record(s):
-            s["windows"][order] = {"fromBlock": first, "toBlock": last, "switched": False}
+            s["windows"][order] = self._window(first, last, s["version"], announced_at=self.chain.time_of(block))
             s["commitments"].setdefault(sender.lower(), {})["handoverAllowedAfter"] = after
         self.write(block, record)
         return self.chain.emit(self.address, "HandoverRequested", block, id=RESERVATION, orderId=order, dproc=sender,
@@ -341,6 +634,8 @@ class Broker:
         """The keeper's credit of a send mined in `block`: the constant of
         the table times the factor, at most what the source holds, taken
         from it."""
+        if self.table is None:
+            return 0
         credit = min(int(getattr(self.table, constant)) * self.factor, self.state(block)["source"])
         self.write(block, lambda s: s.__setitem__("source", s["source"] - credit))
         return credit

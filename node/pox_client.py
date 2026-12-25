@@ -12,9 +12,11 @@ shown yet; NoAnswer, no answer of the RPC. A view is read of the contract
 its VIEWS entry names, or under that contract's ABI at an address its caller
 names (`at`: the broker's views of an order's data owner). A placement is
 read as the PoX answers it by eth_call from the node at a block (simulate),
-the PoX's OrderRejected logs over a range of blocks (rejections), and the
+the PoX's OrderRejected logs over a range of blocks (rejections), the
 InputRow and OutputRow logs of any order in one block (input_rows,
-output_rows).
+output_rows), and a broker's HandoverAcceptanceVoided and NodeSwapped logs
+of a hand-over's acceptance over a range of blocks (acceptances_voided,
+nodes_swapped).
 
 The strings of a DO request stand in one event of one block alone:
 DORequestData, in the block getDORequestStamp's createdBlock names; a
@@ -68,8 +70,9 @@ STRINGS_KEPT = 4096
 # node's standing; the reservation broker's template versions, the windows
 # of an order, its parameters, a node's commitment, the reservation of an
 # order and its state, its current template, an order's end slot, a node's
-# farm, and the broker's pricing; the pricing's flag of a chain with a base
-# fee; the token's allowance and balance.
+# farm, the broker's pricing and the offers it ranks for a reservation's
+# placement; the pricing's flag of a chain with a base fee; the token's
+# allowance and balance.
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
     'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox', 'payoutAddressOf': 'pox', 'farmJoinOf': 'pox',
@@ -83,15 +86,15 @@ VIEWS = {
     'parameterSetCount': 'matching', 'parameterSet': 'matching', 'nodeStanding': 'matching',
     'templateVersionOf': 'broker', 'handoverOf': 'broker', 'succeededHandoverOf': 'broker', 'params': 'broker',
     'commitmentOf': 'broker', 'orderReservation': 'broker', 'reservationOf': 'broker', 'pricing': 'broker',
-    'templateOf': 'broker', 'orderEndSlot': 'broker', 'farmOf': 'broker',
+    'templateOf': 'broker', 'orderEndSlot': 'broker', 'farmOf': 'broker', 'rankedOffers': 'broker',
     'hasBaseFee': 'pricing',
     'allowance': 'token', 'balanceOf': 'token',
 }
 # The sends the client reads by eth_call from a sender (PoxClient.simulate):
 # what the PoX answers a placement of that sender at a block, and what the
-# reservation broker answers a keeper's notice and a node's announcement of
-# a hand-over.
-SIMULATED = {'_placeOrder': 'pox', 'notice': 'broker', 'requestHandover': 'broker'}
+# reservation broker answers a keeper's notice, a node's announcement of a
+# hand-over and a keeper's place.
+SIMULATED = {'_placeOrder': 'pox', 'notice': 'broker', 'requestHandover': 'broker', 'place': 'broker'}
 
 # The constants of a gas table: the three words addGasTable writes, each
 # constant its bits at its place (spec/gas-table.json `layout`).
@@ -344,6 +347,22 @@ class PoxClient:
             return []
         return self._logs('pox', 'OutputRow', (int(order_id),), blocks)
 
+    def acceptances_voided(self, reservation_id, order_id, node, first, last, at):
+        """The args (id, orderId, successorNode) of the HandoverAcceptanceVoided
+        logs of the broker at `at` of the hand-over of order `order_id` of
+        reservation `reservation_id` to `node`, over the own blocks `first` to
+        `last`, in one eth_getLogs."""
+        return self._logs('broker', 'HandoverAcceptanceVoided', (int(reservation_id), int(order_id), int(node, 16)),
+                          (int(first), int(last)), at=at)
+
+    def nodes_swapped(self, reservation_id, order_id, node, first, last, at):
+        """The args (id, orderId, dproc, reason, excludedUntil) of the
+        NodeSwapped logs of the broker at `at` of `node` on order `order_id`
+        of reservation `reservation_id`, over the own blocks `first` to
+        `last`, in one eth_getLogs."""
+        return self._logs('broker', 'NodeSwapped', (int(reservation_id), int(order_id), int(node, 16)),
+                          (int(first), int(last)), at=at)
+
     def gas_table(self, block):
         """The newest gas table at `block` (gasTableCount, gasTableOf) as its
         named constants."""
@@ -387,18 +406,20 @@ class PoxClient:
             self.strings.popitem(last=False)
         return strings
 
-    def template_strings(self, reservation_id, version, at):
+    def template_strings(self, reservation_id, version, at, broker=None):
         """The TemplateStrings of `version` of reservation `reservation_id`:
         the broker's templateVersionOf read at own block `at`, then of the
         TemplateLogged logs of that version in its loggedBlock the one whose
         strings hash to its stringsDigest (keccak256 of the ABI encoding of
-        the three). NotYet where the block is above `at`, where the version
-        names block 0 and where no log of the block hashes to the digest."""
-        terms = self.view('templateVersionOf', int(reservation_id), int(version), block=at)
+        the three); of the broker the PoX names, or of the broker at the
+        address `broker` where it is given. NotYet where the block is above
+        `at`, where the version names block 0 and where no log of the block
+        hashes to the digest."""
+        terms = self.view('templateVersionOf', int(reservation_id), int(version), block=at, at=broker)
         blocks = own_range(terms.loggedBlock, at)
         if blocks is None:
             raise NotYet(f"template {version} of reservation {reservation_id}: it names block 0")
-        for log in self._logs('broker', 'TemplateLogged', (int(reservation_id), int(version)), blocks):
+        for log in self._logs('broker', 'TemplateLogged', (int(reservation_id), int(version)), blocks, at=broker):
             strings = [log['metadata1'], log['metadata2'], log['metadata3']]
             if keccak(encode(['string', 'string', 'string'], strings)) == bytes(terms.stringsDigest):
                 return TemplateStrings(**log)
@@ -463,14 +484,16 @@ class PoxClient:
                     return f"{entry['name']}({', '.join(str(v) for v in values)})"
         return data
 
-    def _logs(self, contract, event, ids, blocks):
-        """The args of the logs of `event` of `contract` whose indexed ids
-        are `ids`, over the own blocks `blocks` (first, last), in one
+    def _logs(self, contract, event, ids, blocks, at=None):
+        """The args of the logs of `event` of `contract` (or of the contract
+        at the address `at` under its ABI, where it is given) whose indexed
+        ids are `ids`, over the own blocks `blocks` (first, last), in one
         eth_getLogs; a log another address emitted or marked removed is no
         log of it."""
-        bound = self.contracts[contract]
+        bound = self.contracts[contract] if at is None else self.contract_at(contract, at)
         if bound is None:
-            raise NoAnswer(f"{event}: the PoX names no {contract} contract")
+            raise NoAnswer(f"{event}: the PoX names no {contract} contract" if at is None
+                           else f"{event}: the zero address holds no contract")
         entry = self._entry(contract, event, 'event')
         topics = ['0x' + _topic(entry).hex()] + ['0x' + int(i).to_bytes(32, 'big').hex() for i in ids]
         query = {'fromBlock': int(blocks[0]), 'toBlock': int(blocks[1]), 'address': bound.address, 'topics': topics}

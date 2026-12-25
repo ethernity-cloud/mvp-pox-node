@@ -166,6 +166,10 @@ CALLS = {
         # (pox_client.SIMULATED).
         "notice(uint256,uint256,uint8)",
         "fail(uint256,uint256,uint8)",
+        # keeper_place.AcceptorPlace's place, also by eth_call
+        # (pox_client.SIMULATED), and the offers the broker ranks.
+        "place(uint256,uint256[],string,string,string)",
+        "rankedOffers(uint256,bool,uint256,uint256)",
     ],
     config.matching_abi_filepath: [
         "slotSeconds()",
@@ -208,7 +212,12 @@ EVENTS = {
                           "Withdrawn(address,uint256)"],
     config.broker_abi_filepath: ["TemplateLogged(uint256,uint16,bytes32,string,string,string)",
                                  # The credit of a keeper's send (missed_window.MissedWindow).
-                                 "KeeperRefunded(uint256,address,uint256)"],
+                                 "KeeperRefunded(uint256,address,uint256)",
+                                 # The order of a keeper's place, and the ends of the
+                                 # node's acceptance of a hand-over (acceptance.Acceptance).
+                                 "OrderPlaced(uint256,uint256,address,uint256,uint256,uint32,uint16,uint64,uint256)",
+                                 "HandoverAcceptanceVoided(uint256,uint256,address)",
+                                 "NodeSwapped(uint256,uint256,address,uint8,uint64)"],
     config.esr_abi_filepath: ["StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)"],
     config.image_registry_abi_filepath: ["ImageRegistered(string,string,string,address,string)",
                                          "TrustedZoneImageRegistered(string,string,string,address,string)"],

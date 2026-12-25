@@ -79,6 +79,9 @@ class CacheConfig:
         # The orders whose run has ended and whose outcome is not read yet
         # (verdicts.Verdicts).
         self.verdicts_filepath = base_path / VERDICTS_FILE
+        # The node's acceptance of a hand-over of a reserved order
+        # (acceptance.AcceptanceFile).
+        self.acceptance_filepath = base_path / 'acceptance.json'
 
         # The files and folders of state under the base path that belong to
         # the PoX POX_FILE names, beside the tested LAS files
@@ -86,7 +89,7 @@ class CacheConfig:
         self.pox_state = (self.esr_progress_filepath, self.capability_filepath,
                           self.bench_filepath, self.gas_profile_filepath, self.farm_refusal_filepath,
                           self.orders_path, self.record_filepath, self.standing_filepath, self.placement_filepath,
-                          self.verdicts_filepath)
+                          self.verdicts_filepath, self.acceptance_filepath)
 
         # Define all cache limits
         self.ipfs_version_cache_limit = 10_000

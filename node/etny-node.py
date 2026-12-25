@@ -48,6 +48,8 @@ import standing
 import placement
 import order_run
 import verdicts
+import acceptance
+import keeper_place
 from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, SESSION_MESSAGE_MAX_BYTES,INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN
 from models import *
 from error_messages import errorMessages
@@ -580,6 +582,12 @@ class EtnyPoXNode:
     # read yet, and the minute's read of their outcomes (verdicts.Verdicts),
     # None on a replication-only handle.
     __verdicts = None
+    # The node's acceptance of a hand-over of a reserved order
+    # (acceptance.Acceptance) and its place as the acceptor
+    # (keeper_place.AcceptorPlace), None on a replication-only handle
+    # (__bind_acceptance).
+    __acceptance = None
+    __acceptor_place = None
 
     def close(self):
         """Close the HTTP sessions this handle opened.
@@ -902,6 +910,7 @@ class EtnyPoXNode:
             self.__start_matching()
             self.__standing = self.__bind_standing()
             self.__placement = self.__bind_placement()
+            self.__acceptance, self.__acceptor_place = self.__bind_acceptance()
             # The orders whose run has ended and whose outcome is not read
             # yet, verdicts.json of the network's folder as the last process
             # left it, read through the PoX's reads for the node's address.
@@ -4706,6 +4715,33 @@ class EtnyPoXNode:
         except Exception as e:
             self.logger.warning(f"The placement: the pass failed ({e}); next pass")
 
+    def __bind_acceptance(self):
+        """(acceptance, place): the node's acceptance of a hand-over of a
+        reserved order (acceptance.Acceptance) over acceptance.json in the
+        network's folder, through the PoX's reads and the handle's sends, the
+        network's logs_chunk_blocks; and the node's place as its acceptor
+        (keeper_place.AcceptorPlace) with the offer the standing keeps, held
+        back while the placement holds an order or a placement of its
+        own."""
+        network = self.__network_config
+        held = acceptance.Acceptance(
+            self.__address, self.__pox_client, self.__sender,
+            acceptance.AcceptanceFile(self.cache_config.acceptance_filepath, network.contract_address), self.logger,
+            network.logs_chunk_blocks)
+        place = keeper_place.AcceptorPlace(
+            self.__address, self.__pox_client, self.__sender, held, lambda: self.__standing.offer,
+            lambda: self.__placement.placing is not None or self.__placement.order is not None, self.logger)
+        return held, place
+
+    def __keeper_tick(self):
+        """The node's place as the acceptor of a hand-over
+        (keeper_place.AcceptorPlace.tick); a pass that raises is logged and
+        the next runs again."""
+        try:
+            self.__acceptor_place.tick()
+        except Exception as e:
+            self.logger.warning(f"The acceptor's place: the pass failed ({e}); next pass")
+
     def __bind_record(self):
         """The record step of the network's PoX (record_step.RecordStep):
         the PoX's reads (pox_client.PoxClient), the members of the approvals
@@ -4773,7 +4809,8 @@ class EtnyPoXNode:
         """The handle's idle loop, a pass every block time until the
         network's stop (stop_of): the tick of matching (__matching_tick),
         whose standing ticks the node's record (__record_tick), the
-        placement's tick (__placement_tick), the farm's join (__farm_tick),
+        placement's tick (__placement_tick), the node's place as the acceptor
+        of a hand-over (__keeper_tick), the farm's join (__farm_tick),
         the minute's read of the ended
         orders' outcomes (__verdicts_tick), the IPFS
         cleanup and peering, the storage's connection state and,
@@ -4797,6 +4834,8 @@ class EtnyPoXNode:
                     self.__matching_tick()
                 if self.__placement is not None:
                     self.__placement_tick()
+                if self.__acceptor_place is not None:
+                    self.__keeper_tick()
                 self.__farm_tick()
                 self.__verdicts_tick()
                 # Reclaim expired pins, at most once per
