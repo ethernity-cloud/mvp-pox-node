@@ -105,8 +105,8 @@ class StubStanding:
         self.leaving = False
         self.requested = requested
 
-    def tick(self, reasons):
-        self.calls.append(('standing', tuple(reasons)))
+    def tick(self, reasons, idle=False, wallet_short=False):
+        self.calls.append(('standing', tuple(reasons), idle, wallet_short))
         return 'idle'
 
     def requests_tick(self, holding):
@@ -114,10 +114,14 @@ class StubStanding:
         return self.requested
 
 
-@pytest.mark.parametrize("in_order,requested", [(False, None), (True, None), (True, 'answer')],
-                         ids=["the idle tick", "in an order", "in an order with a request standing"])
+@pytest.mark.parametrize("in_order,requested,balance", [(False, None, 10**18), (False, None, 10**16),
+                                                         (True, None, 10**18), (True, 'answer', 10**18)],
+                         ids=["the idle tick", "the idle tick with a wallet under its minimum", "in an order",
+                              "in an order with a request standing"])
 def test_the_tick_reads_the_sets_ticks_the_standing_with_the_holds_and_beats_and_in_an_order_where_a_request_stands(
-        agent, in_order, requested):
+        agent, in_order, requested, balance):
+    """The idle loop's tick tells the standing that it is the idle loop's
+    and whether the wallet holds less than MINIMUM_GAS_AT_START."""
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
     node._EtnyPoXNode__network = "polygon_amoy"
@@ -128,7 +132,7 @@ def test_the_tick_reads_the_sets_ticks_the_standing_with_the_holds_and_beats_and
     node._EtnyPoXNode__network_config = SimpleNamespace(eip1559=False, max_fee_per_gas=0,
                                                         fee_ceiling_pause_percent=80, minimum_gas_at_start=10**17)
     node._EtnyPoXNode__address = ADDRESS
-    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(get_balance=lambda address: 10**18))
+    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(get_balance=lambda address: balance))
     node._EtnyPoXNode__matching_tick(in_order=in_order)
     if in_order and requested is None:
         assert stub.calls == [('sets',), ('requests',), ('heartbeat', None, False)]
@@ -136,7 +140,8 @@ def test_the_tick_reads_the_sets_ticks_the_standing_with_the_holds_and_beats_and
         assert stub.calls == [('sets',), ('requests', ("the task slot is taken on another network",)),
                               ('heartbeat', matching_node.Offer(7, True, 0), True)]
     else:
-        assert stub.calls == [('sets',), ('standing', ("the task slot is taken on another network",)),
+        assert stub.calls == [('sets',), ('standing', ("the task slot is taken on another network",), True,
+                                          balance < 10**17),
                               ('heartbeat', matching_node.Offer(7, True, 0), True)]
 
 

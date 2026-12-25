@@ -70,7 +70,7 @@ STRINGS_KEPT = 4096
 # allowance and balance.
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
-    'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox', 'payoutAddressOf': 'pox',
+    'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox', 'payoutAddressOf': 'pox', 'farmJoinOf': 'pox',
     '_getDORequestsCount': 'pox', '_getDORequest': 'pox', 'getDORequestStamp': 'pox', 'getDORequestBid': 'pox',
     'doStamp': 'pox', 'doTerms': 'pox', 'doFees': 'pox', 'getDORequestImages': 'pox', 'imageOf': 'pox',
     '_getOrder': 'pox', 'getOrderStatus': 'pox', 'sessionOf': 'pox', 'orderTerms': 'pox', 'orderDeclared': 'pox',

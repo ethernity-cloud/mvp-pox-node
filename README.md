@@ -265,6 +265,7 @@ network's section of `networks.ini`, else from the agent's code
 | `TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_INVITE`, `FARM_ACCEPT` | the code: 0, false, empty, false |
 | `POST_BOND`: whether the node posts the bond its offer needs; false: none, and while the bond lacks the node serves nothing on the network | the code: true |
 | `PAYOUT_ADDRESS`: the rewards wallet named on a network with PoX 2.0 matching | the code: empty |
+| `WITHDRAW_ABOVE_WEI`: the token weis of the ledger balance of the node's payout address on the PoX above which the running agent withdraws that balance (section "PoX 2.0 matching"); 0 withdraws nothing | the code: 0 |
 | `CLAIM_AHEAD_BLOCKS`: the blocks before its step a mandated node claims | the table where it sets one (2 on the bloxberg testnet pair), else 0 |
 | `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`: the spread and the stand limit of a node that is not mandated | the code: 8, 2 |
 | `CLAIM_HOLD_BACK`, `CLAIM_MARKED_IMAGES` | the code: false, false |
@@ -605,7 +606,9 @@ the agent ticks the node's standing there as below.
   cancelled is not added again under the same record and templates (one
   line says so); after a drop (`dropNode`) the node posts its bond, adds and
   announces again. `node/<network>/standing.json`, a file of the PoX,
-  holds its offer, its adds' count, its bond posts and its cancels.
+  holds its offer, its adds' count, its bond posts and its cancels, the
+  count of its own withdrawals mined, the one asked and not yet ended, and
+  a refusal of one kept with the payee and the balance it was decided on.
   `etny-node.py --leave --network <name>` drains the node on that network
   for maintenance: it writes `node/<network>/leave.json`, which the running
   agent answers at its standing's next look, and prints the answer within
@@ -615,8 +618,8 @@ the agent ticks the node's standing there as below.
   before where others place on it), its heartbeats go on while an offer
   stands, and nothing else is sent; its bond stays posted.
   `etny-node.py --withdraw --network <name>` and `etny-node.py --unbond
-  --network <name>` take the node's money out on the operator's word
-  alone: the agent withdraws nothing by itself. Each writes its request,
+  --network <name>` take the node's money out on the operator's command.
+  Each writes its request,
   `node/<network>/withdraw.json` or `unbond.json`, where none of it stands
   unanswered, which the running agent takes at its standing's next look
   before any other step (the standing looks in the idle loop, and while an
@@ -641,7 +644,31 @@ the agent ticks the node's standing there as below.
   `commands`), written into the request file before it is asked, so that a
   handle or a process started again follows the send out and asks no
   second; a send that ends unmined ends its command, its answer naming
-  it. The standing's
+  it. With `<NETWORK>_WITHDRAW_ABOVE_WEI` above 0 the running agent sends
+  `withdrawFor` of the node's payout address (`payoutAddressOf`, the node
+  itself where it names none) once that address's ledger balance on the
+  PoX is above the setting (a balance equal to it stays): the PoX pays the
+  whole balance, everything that address holds in the ledger, in the token,
+  to that address, and the node's wallet pays the send's gas; several nodes
+  that name one payout address each send for the one balance, and a send
+  mined after another's moves nothing. The agent decides it at its
+  standing's looks in the idle loop where no other step is due (a bond
+  that lacks is posted first, out of the ledger balance), its gas limit
+  the estimate and a quarter, its price the network's (a price above
+  `MAX_FEE_PER_GAS` waits), under a key of the payee and the count of its
+  own withdrawals mined, written into `standing.json` before it is asked;
+  it sends no `unbond` and no `withdrawBond`, and withdraws nothing while a
+  farm's join is stored for the node (`farmJoinOf`), under a ban, a leave
+  or `MINIMUM_GAS_AT_START`, while an order of the node stands placed and
+  not yet run, while an operator's command stands, and in an order's run.
+  Its lines: `The ledger balance of <the node | its payout address
+  <address>> on the PoX holds <b> wei of the token, above
+  WITHDRAW_ABOVE_WEI (<a>): withdrawFor(<address>) is sent from the node's
+  wallet and pays that address its whole balance`, then `withdrawFor paid
+  <amount> wei of the token to <the node's wallet | the payout address>
+  <address> (block <n>)`, the amount the PoX's `Withdrawn` log names; a
+  send refused at its estimate or reverted is kept and not asked again
+  before the balance or the payout address changes. The standing's
   tick claims or places no request; the placement places (section "The
   placement"), and claims none.
 - The tick reads PoxMatching's

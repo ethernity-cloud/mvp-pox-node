@@ -150,11 +150,16 @@ class NetworkConfig:
     # beat_gas_allowance, matching_page_entries and probe_image are of
     # RELEASE_FIELDS. The node's standing (matching_node.Settings) reads
     # minimum_score_hold and beat_gas_allowance, standing.Standing
-    # tip_keep_percent; the claim settings, matching_page_entries and
-    # matching_lag_blocks are read by nothing.
+    # tip_keep_percent and withdraw_above_wei; the claim settings,
+    # matching_page_entries and matching_lag_blocks are read by nothing.
     # The wallet the node's earnings are paid to, named once while none is
     # named (<NETWORK>_PAYOUT_ADDRESS; 7.13, D34); empty for none.
     payout_address: str = ''
+    # The token weis of the ledger balance of the node's payout address on
+    # the PoX above which the running agent sends withdrawFor of it
+    # (<NETWORK>_WITHDRAW_ABOVE_WEI; standing.withdraw_step); 0 withdraws
+    # nothing.
+    withdraw_above_wei: int = 0
     # A mandated node sends its claim once it has read the block
     # claim_ahead_blocks + 1 blocks before its step's first block
     # (<NETWORK>_CLAIM_AHEAD_BLOCKS; 7.6): networks.ini gives the bloxberg
@@ -390,9 +395,10 @@ BLOCK_NUMBERS_KINDS = ("own", "parent")
 # The NetworkConfig fields of PoX 2.0 matching the operator sets: their
 # argument takes any text, and a text that is no value of the field's type
 # is read as the network's default with one warning (matching_setting).
-MATCHING_SETTINGS = ("payout_address", "claim_ahead_blocks", "claim_spread_nodes", "claim_stand_limit",
-                     "claim_hold_back", "claim_marked_images", "tip_keep_percent", "fee_ceiling_pause_percent",
-                     "minimum_score_hold", "matching_lag_blocks", "enclave_memory_gib", "epc_mib")
+MATCHING_SETTINGS = ("payout_address", "withdraw_above_wei", "claim_ahead_blocks", "claim_spread_nodes",
+                     "claim_stand_limit", "claim_hold_back", "claim_marked_images", "tip_keep_percent",
+                     "fee_ceiling_pause_percent", "minimum_score_hold", "matching_lag_blocks", "enclave_memory_gib",
+                     "epc_mib")
 # The keys of the addresses the table holds for a network beside its
 # NetworkConfig fields; a network without such an address has no key or an
 # empty one.

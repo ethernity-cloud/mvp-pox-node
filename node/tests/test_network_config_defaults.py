@@ -1,8 +1,10 @@
 """config.NetworkConfig's defaulted fields (PHASE-E-PLAN.md E7): a network
 loaded from the required variables alone carries tip_per_cu_hour_wei 0,
-accept_reserved False, farm_invite '' and farm_accept False;
-<NETWORK>_<FIELD> sets each, a bool through strtobool."""
+accept_reserved False, farm_invite '', farm_accept False and
+withdraw_above_wei 0; <NETWORK>_<FIELD> sets each, a bool through
+strtobool."""
 import argparse
+import logging
 from dataclasses import MISSING, fields
 
 import pytest
@@ -54,6 +56,7 @@ def test_the_fields_from_the_required_values_alone_take_their_defaults():
     assert network.accept_reserved is False
     assert network.farm_invite == ""
     assert network.farm_accept is False
+    assert network.withdraw_above_wei == 0
 
 
 def test_a_network_without_the_variables_keeps_the_defaults(monkeypatch):
@@ -62,6 +65,7 @@ def test_a_network_without_the_variables_keeps_the_defaults(monkeypatch):
     assert network.accept_reserved is False
     assert network.farm_invite == ""
     assert network.farm_accept is False
+    assert network.withdraw_above_wei == 0
 
 
 def test_the_variables_set_the_fields(monkeypatch):
@@ -70,11 +74,24 @@ def test_the_variables_set_the_fields(monkeypatch):
         f"{PREFIX}_ACCEPT_RESERVED": "1",
         f"{PREFIX}_FARM_INVITE": "0x" + "ab" * 20 + ":1800000000:0x" + "cd" * 65,
         f"{PREFIX}_FARM_ACCEPT": "true",
+        f"{PREFIX}_WITHDRAW_ABOVE_WEI": "2500000000000000000000",
     })
     assert network.tip_per_cu_hour_wei == 25 * 10**15
     assert network.accept_reserved is True
     assert network.farm_invite == "0x" + "ab" * 20 + ":1800000000:0x" + "cd" * 65
     assert network.farm_accept is True
+    assert network.withdraw_above_wei == 2500 * 10**18
+
+
+@pytest.mark.parametrize("text", ["-1", "1e18", "lots", "1.5"])
+def test_a_withdrawal_setting_that_is_no_whole_number_of_at_least_0_is_read_as_0_with_one_warning(monkeypatch,
+                                                                                                   caplog, text):
+    caplog.set_level(logging.INFO)
+    caplog.clear()
+    network = load(monkeypatch, {f"{PREFIX}_WITHDRAW_ABOVE_WEI": text})
+    assert network.withdraw_above_wei == 0
+    assert [r.getMessage() for r in caplog.records if "WITHDRAW_ABOVE_WEI" in r.getMessage()] == [
+        f"{PREFIX}_WITHDRAW_ABOVE_WEI is not a whole number of at least 0; it is read as 0"]
 
 
 def test_a_bad_boolean_is_refused(monkeypatch):
@@ -98,11 +115,13 @@ def test_the_command_line_arguments_set_the_fields_as_bools(monkeypatch):
         f"--{NETWORK}_accept_reserved", "1",
         f"--{NETWORK}_farm_accept", "true",
         f"--{NETWORK}_tip_per_cu_hour_wei", "7",
+        f"--{NETWORK}_withdraw_above_wei", "9",
     ])
     (network,) = config.parse_networks(arguments, ["BLOXBERG"])
     assert network.accept_reserved is True
     assert network.farm_accept is True
     assert network.tip_per_cu_hour_wei == 7
+    assert network.withdraw_above_wei == 9
 
 
 def test_a_bad_boolean_argument_is_refused():

@@ -4502,15 +4502,22 @@ class EtnyPoXNode:
             raise Exception("PoX 2.0 matching: the slot and the parameter sets were not read on the RPC")
 
     def __matching_hold_reasons(self):
-        """The reasons the node takes no order on this network, one list
-        (MatchingNode.hold_reasons): the task slot taken on another network,
-        docker holding no registry image (held_registry_image's last
-        answer), the object store's bucket of a runnable trustedzone or the
-        integration bucket not prepared (_buckets_unprepared), the enclave
-        environment not prepared (_environment_standing), the wallet under
-        MINIMUM_GAS_AT_START, the fee it would offer near the fee ceiling, a
-        leave (--leave), and under a set that serves by claims the score
-        below the runners' default minimum."""
+        """The reasons the node takes no order on this network
+        (__matching_hold_state)."""
+        return self.__matching_hold_state()[0]
+
+    def __matching_hold_state(self):
+        """(reasons, wallet short): the reasons the node takes no order on
+        this network, one list (MatchingNode.hold_reasons): the task slot
+        taken on another network, docker holding no registry image
+        (held_registry_image's last answer), the object store's bucket of a
+        runnable trustedzone or the integration bucket not prepared
+        (_buckets_unprepared), the enclave environment not prepared
+        (_environment_standing), the wallet under MINIMUM_GAS_AT_START, the
+        fee it would offer near the fee ceiling, a leave (--leave), and under
+        a set that serves by claims the score below the runners' default
+        minimum; and whether the wallet holds less than
+        MINIMUM_GAS_AT_START."""
         holder = get_task_running_on()
         fee = ceiling = 0
         if self.__network_config.eip1559 and self.__network_config.max_fee_per_gas:
@@ -4526,16 +4533,19 @@ class EtnyPoXNode:
             store = any(bucket in _buckets_unprepared for bucket in buckets)
         with _environment_standing_lock:
             environment = _environment_standing is not None
-        return self.__matching.hold_reasons(holder is not None and holder != self.__network, fee, ceiling,
-                                            self.__network_config.fee_ceiling_pause_percent, wallet_short,
-                                            no_registry_image=no_image, store_unprepared=store,
-                                            environment_unprepared=environment,
-                                            leaving=self.__standing is not None and self.__standing.leaving)
+        reasons = self.__matching.hold_reasons(holder is not None and holder != self.__network, fee, ceiling,
+                                               self.__network_config.fee_ceiling_pause_percent, wallet_short,
+                                               no_registry_image=no_image, store_unprepared=store,
+                                               environment_unprepared=environment,
+                                               leaving=self.__standing is not None and self.__standing.leaving)
+        return reasons, wallet_short
 
     def __matching_tick(self, in_order=False):
         """The tick of matching (7.2, 7.8): the parameter sets read again
         (MatchingNode.read_sets), the standing's tick (standing.Standing)
-        with the reasons the node takes no order, and the slot's heartbeat;
+        with the reasons the node takes no order, as the idle loop's, with
+        whether the wallet holds less than MINIMUM_GAS_AT_START
+        (__matching_hold_state), and the slot's heartbeat;
         in an order's run (order_run.Run's heartbeat, every
         order_run.BEAT_SECONDS) the sets, the standing's tick only where an
         operator's request stands or the standing's send is out
@@ -4546,8 +4556,11 @@ class EtnyPoXNode:
             matching.read_sets()
             announcing, held = None, False
             if self.__standing is not None:
-                ticked = (self.__standing.requests_tick(self.__matching_hold_reasons) if in_order
-                          else self.__standing.tick(self.__matching_hold_reasons()))
+                if in_order:
+                    ticked = self.__standing.requests_tick(self.__matching_hold_reasons)
+                else:
+                    reasons, wallet_short = self.__matching_hold_state()
+                    ticked = self.__standing.tick(reasons, idle=True, wallet_short=wallet_short)
                 if ticked is not None:
                     announcing, held = self.__standing.announcing, self.__standing.pause_held
             matching.heartbeat_tick(announcing, held)
@@ -4567,7 +4580,9 @@ class EtnyPoXNode:
         the request files of --leave, --withdraw and --unbond stand
         (standing.request_path); the reservation broker the PoX names (None
         for none) and <NETWORK>_ACCEPT_RESERVED, by which the offer accepts
-        reserved orders and the node keeps its commitment to them."""
+        reserved orders and the node keeps its commitment to them; and
+        <NETWORK>_WITHDRAW_ABOVE_WEI, above which it withdraws its payout
+        address's ledger balance."""
         network = self.__network_config
         return standing.Standing(
             self.__address, self.__etny, self.__token, self.__pox_client, self.__sender, self.__matching,
@@ -4577,7 +4592,8 @@ class EtnyPoXNode:
             busy=lambda: get_task_running_on() is not None,
             settings=lambda: (int(self.__bandwidth or 0), int(network.enclave_memory_gib), int(network.epc_mib)),
             request_folder=self.cache_config.base_path, keep_percent=network.tip_keep_percent,
-            broker=self.__broker, accept_reserved=network.accept_reserved)
+            broker=self.__broker, accept_reserved=network.accept_reserved,
+            withdraw_above=network.withdraw_above_wei)
 
     def __bind_placement(self):
         """The node's placement on the network's PoX (placement.Placement):

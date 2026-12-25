@@ -110,7 +110,8 @@ CALLS = {
         "addDPRequestV2((uint16,uint16,uint16,uint16,uint16,uint16,uint32),uint256,uint16,bool)",
         "_cancelDPRequest(uint256)",
         "setOfferTip(uint256,uint256)",
-        # The sends of the operator's --unbond and --withdraw.
+        # The sends of the operator's --unbond and --withdraw, and of the
+        # node's own withdrawal.
         "unbond(uint256)",
         "withdrawBond()",
         "withdrawFor(address)",
@@ -188,7 +189,9 @@ UNCOVERED_CALLS = {
 EVENTS = {
     config.abi_filepath: ["DORequestData(uint256,string,string,string,string)", "OrderRejected(uint256,uint256)",
                           "_orderPlacedEV(uint256,uint256,uint256)", "InputRow(uint256,uint32,uint64,bytes32,bytes)",
-                          "OutputRow(uint256,uint32,uint64,bytes32,bytes,bytes)"],
+                          "OutputRow(uint256,uint32,uint64,bytes32,bytes,bytes)",
+                          # The node's own withdrawal's receipt (standing.Standing).
+                          "Withdrawn(address,uint256)"],
     config.broker_abi_filepath: ["TemplateLogged(uint256,uint16,bytes32,string,string,string)"],
     config.esr_abi_filepath: ["StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)"],
     config.image_registry_abi_filepath: ["ImageRegistered(string,string,string,address,string)",

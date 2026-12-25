@@ -33,8 +33,12 @@ others place on the offer (the set's claims, an offer that takes reserved
 orders) a reason to take no order pauses its open period, or cancels it
 where no listing is open, and while it stands no offer is added that others
 would place on (the set's claims, or the flag of reserved orders the add
-would carry). A step with nothing to send gives way to the next. The
-heartbeat is matching_node's and waits for no step.
+would carry). A step with nothing to send gives way to the next. Where
+none of them gives a step, under no ban and no leave, at a look made in the
+idle loop: the node's own withdrawal (withdraw_step), withdrawFor of its
+payout address once that address's ledger balance on the PoX is above
+<NETWORK>_WITHDRAW_ABOVE_WEI. The heartbeat is matching_node's and waits
+for no step.
 
 Standing.tick, one call of the handle's idle loop, reads the node's state
 at a block at or past the node's last send to the PoX, to PoxMatching and
@@ -54,6 +58,7 @@ import time
 from collections import namedtuple
 
 from web3 import Web3
+from web3.logs import DISCARD
 
 import matching
 import matching_node
@@ -115,6 +120,9 @@ MONEY_SENDS = ('unbond', 'withdrawBond', 'withdrawFor')
 # that takes it, a money command once its sends are mined.
 ANSWER_POLL_SECONDS = 1.0
 ANSWER_SECONDS = {LEAVE: 180, WITHDRAW: 900, UNBOND: 900}
+# The kind of the node's own withdrawal (withdraw_step), which is none of
+# MONEY_SENDS: its send is written into no request file.
+WITHDRAWAL = 'withdrawal'
 
 # What the node's state is at one block: the block's header
 # (pox_client.Header), the parameter set in force at its time (None for
@@ -126,9 +134,14 @@ ANSWER_SECONDS = {LEAVE: 180, WITHDRAW: 900, UNBOND: 900}
 # held or no top-up stands), and, where a --withdraw request stands and
 # payoutAddressOf names another address than the node, that address and
 # its balanceOfLedger (None else); where the node's offers accept reserved
-# orders, the broker's commitmentOf the node and its params() (None else).
+# orders, the broker's commitmentOf the node and its params() (None else);
+# where a look of the idle loop reads for the node's own withdrawal
+# (<NETWORK>_WITHDRAW_ABOVE_WEI above 0), the node's payout address
+# (payoutAddressOf), that address's balanceOfLedger and whether a farm's
+# join is stored for the node (farmJoinOf's joined), None else.
 Reading = namedtuple('Reading', 'head params record offers bond terms ledger allowance tokens standing period orders '
-                                'paid payout payout_ledger commitment broker', defaults=(None, None, None, None))
+                                'paid payout payout_ledger commitment broker account account_ledger joined',
+                     defaults=(None,) * 7)
 # What the node holds beside the chain for a decision: the id of the offer
 # it holds (standing.json, None for none), the record and templates under
 # which a cancel of its offer for a reason of the validators holds it back
@@ -147,12 +160,18 @@ Reading = namedtuple('Reading', 'head params record offers bond terms ledger all
 # the slot of the node's last tip change (standing.json, None for none) and
 # the slot of the reading; the money command whose request stands (Asked,
 # None for none); whether the node's offers accept reserved orders
-# (<NETWORK>_ACCEPT_RESERVED where the PoX names a broker), and the broker's
+# (<NETWORK>_ACCEPT_RESERVED where the PoX names a broker), the broker's
 # refusal of its commitment with the state it was refused on
-# (standing.json, None for none).
+# (standing.json, None for none), and what its own withdrawal is decided on
+# (Withdrawal, None for none).
 Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts due free stated renewing leaving '
-                          'keep tip_slot slot command reserved commit_refused',
-                  defaults=(False, True, None, None, False, 10, None, None, None, False, None))
+                          'keep tip_slot slot command reserved commit_refused withdrawal',
+                  defaults=(False, True, None, None, False, 10, None, None, None, False, None, None))
+# What the node's own withdrawal is decided on (withdraw_step): the node's
+# address, <NETWORK>_WITHDRAW_ABOVE_WEI, whether the look is the idle loop's,
+# whether the wallet holds less than MINIMUM_GAS_AT_START, and the refusal
+# standing.json keeps ([reason, payee, balance], None for none).
+Withdrawal = namedtuple('Withdrawal', 'node above idle short refused')
 # A money command's request as its file holds it: the command (WITHDRAW or
 # UNBOND), its send asked of the queue and not yet seen mined (None for
 # none), and its sends mined. A send is {key, send, to, payee, amount}: its
@@ -187,8 +206,8 @@ def tip_moved(stated, computed, keep_percent):
 # A step: its kind ('cancel', 'approve', 'bond', 'record', 'add', 'tip',
 # 'announce', 'pause', 'renew': the cancel of the offer a renewal's word
 # does not cover; 'commit': the commitment to reserved orders; of
-# MONEY_SENDS; 'answer': a money command's answer, which sends nothing) and
-# its arguments.
+# MONEY_SENDS; WITHDRAWAL: the node's own withdrawal; 'answer': a money
+# command's answer, which sends nothing) and its arguments.
 Step = namedtuple('Step', 'kind args')
 # A line a decision says: its topic and its text, said where the text is
 # not the topic's last, and again every `every` seconds where that is set.
@@ -248,15 +267,26 @@ def decide(r, held):
         return None, lines
     if held.leaving:
         return leave_step(r, held, lines), lines
+    step = standing_step(r, held, lines)
+    if step is None:
+        step = withdraw_step(r, held, lines)
+    return step, lines
+
+
+def standing_step(r, held, lines):
+    """The step of the bond, the record, the one offer, its renewal or
+    replacement, the commitment, the hold, the tip and the announce, in that
+    order (decide), or None where none of them sends anything."""
+    t = int(r.head.timestamp)
     step, stop = bond_step(r, held, lines)
     if step is not None or stop:
-        return step, lines
+        return step
     if not in_force(r.record, t):
-        return Step('record', ()), lines
+        return Step('record', ())
     if r.params is None:
         lines.append(Line('set', "No parameter set of PoxMatching is in force: the node holds its bond and its "
                                  "record, and makes no offer and no announce until one is"))
-        return None, lines
+        return None
     if r.params.claims:
         lines.append(Line('claims', "The parameter set in force serves its requests by claims, which this agent "
                                     "sends none of: the node takes no order on this network"))
@@ -265,37 +295,71 @@ def decide(r, held):
         if kept is not None and offer_id != kept[0] and int(offer.status) == AVAILABLE:
             lines.append(Line('second', f"The node holds offer {kept[0]}: its second AVAILABLE offer {offer_id} is "
                                         f"cancelled"))
-            return Step('cancel', (offer_id,)), lines
+            return Step('cancel', (offer_id,))
     if kept is None:
         if held.renewing is not None and int(r.record.version) <= int(held.renewing):
             lines.append(Line('renewal', f"No offer is added until a record version after {held.renewing} is in "
                                          f"force"))
-            return None, lines
+            return None
         if held.holding and (r.params.claims or held.reserved):
             lines.append(Line('add', f"No offer is added while the node holds it: {'; '.join(held.holding)}"))
-            return None, lines
-        return add_step(r, held, lines), lines
+            return None
+        return add_step(r, held, lines)
     step = renewal_step(r, held, kept, lines)
     if step is not None:
-        return step, lines
+        return step
     step = commit_step(r, held, lines)
     if step is not None:
-        return step, lines
+        return step
     offer_id, offer = kept
     if held.holding and others_place(r, offer):
-        return hold_step(r, held, kept, lines), lines
+        return hold_step(r, held, kept, lines)
     step = tip_step(held, kept, lines)
     if step is not None:
-        return step, lines
+        return step
     if int(offer.status) == AVAILABLE and not period_open_on(r.period, offer_id):
         paused = r.period is not None and int(r.period.end_reason) == matching.END_PAUSED
         paused_at = int(r.period.to) if paused else None
         if paused_at is not None and t < paused_at + int(r.params.minPauseSeconds):
             lines.append(Line('announce', f"Offer {offer_id} is announced once {r.params.minPauseSeconds} s have "
                                           f"passed since the pause at {paused_at}"))
-            return None, lines
-        return Step('announce', (offer_id,)), lines
-    return None, lines
+            return None
+        return Step('announce', (offer_id,))
+    return None
+
+
+def withdraw_step(r, held, lines):
+    """withdrawFor of the node's payout address (r.account) on its whole
+    ledger balance (r.account_ledger), the node's own withdrawal: where
+    held.withdrawal (Withdrawal) sets an amount above 0, the look is the
+    idle loop's, the wallet holds at least MINIMUM_GAS_AT_START, no order of
+    the node stands placed (ordersOfNode's liveOrders 0) and the balance is
+    above the setting. None, said: while a farm's join is stored for the
+    node (farmJoinOf), and while the refusal standing.json keeps stands on
+    the same payee and balance; None otherwise."""
+    w = held.withdrawal
+    if w is None or not int(w.above) or not w.idle or w.short or r.account is None:
+        return None
+    if int(r.orders.liveOrders):
+        return None
+    account = str(r.account)
+    if r.joined:
+        lines.append(Line('withdraw', f"A farm's join is stored for the node on the PoX: WITHDRAW_ABOVE_WEI "
+                                      f"withdraws nothing of its payout address {account}"))
+        return None
+    balance = int(r.account_ledger)
+    if balance <= int(w.above):
+        return None
+    if w.refused is not None and (str(w.refused[1]).lower(), int(w.refused[2])) == (account.lower(), balance):
+        lines.append(Line('withdraw', f"withdrawFor({account}) ended {shown(str(w.refused[0]))} on the ledger "
+                                      f"balance {balance}; it is not asked again before the balance or the payout "
+                                      f"address changes"))
+        return None
+    whom = "the node" if account.lower() == str(w.node).lower() else f"its payout address {account}"
+    lines.append(Line('withdraw', f"The ledger balance of {whom} on the PoX holds {balance} wei of the token, above "
+                                  f"WITHDRAW_ABOVE_WEI ({w.above}): withdrawFor({account}) is sent from the node's "
+                                  f"wallet and pays that address its whole balance"))
+    return Step(WITHDRAWAL, (account, balance))
 
 
 def tip_step(held, kept, lines):
@@ -560,7 +624,7 @@ def add_step(r, held, lines):
 class StandingFile:
     """standing.json of the PoX `pox`: {pox, offer, adds, posts, cancels,
     refused, block, renewing, settings, tips, tipSlot, commands,
-    commitRefused}: the id of
+    commitRefused, withdrawals, withdrawal, withdrawRefused}: the id of
     the offer the node holds (None for none), how many adds of the node were
     mined, its bond posts mined ([time, amount], the time of the block the
     post was decided at), the offers it cancelled itself, the (version,
@@ -570,14 +634,18 @@ class StandingFile:
     settings]: the settings a record's word is made of as they stood when
     that version was first read in force, how many tip changes of the node
     were mined and the slot of the reading the last was decided at (None for
-    none), how many sends of the money commands were mined, and the broker's
+    none), how many sends of the money commands were mined, the broker's
     refusal of the node's commitment, [reason, until, recommitAfter,
-    commitMinSeconds] of the reading it was decided on (None for none). An
-    absent file, one that does not read or one of another PoX is a file of
-    none."""
+    commitMinSeconds] of the reading it was decided on (None for none), how
+    many of the node's own withdrawals were mined, the one asked of the
+    queue and not yet ended ([key, payee, balance], None for none), and the
+    refusal of one, [reason, payee, balance] of the reading it was decided
+    on (None for none). An absent file, one that does not read or one of
+    another PoX is a file of none."""
 
     FIELDS = {'offer': None, 'adds': 0, 'posts': [], 'cancels': [], 'refused': None, 'block': 0, 'renewing': None,
-              'settings': None, 'tips': 0, 'tipSlot': None, 'commands': 0, 'commitRefused': None}
+              'settings': None, 'tips': 0, 'tipSlot': None, 'commands': 0, 'commitRefused': None, 'withdrawals': 0,
+              'withdrawal': None, 'withdrawRefused': None}
 
     def __init__(self, path, pox):
         self.path = str(path)
@@ -626,12 +694,14 @@ class Standing:
     no request is taken); `broker` the reservation broker the PoX names (a
     web3 contract under the broker's ABI, None for none) and
     `accept_reserved` <NETWORK>_ACCEPT_RESERVED: where both stand the offer
-    accepts reserved orders and the node keeps its commitment to them.
+    accepts reserved orders and the node keeps its commitment to them;
+    `withdraw_above` <NETWORK>_WITHDRAW_ABOVE_WEI, above which the node
+    withdraws its payout address's ledger balance (withdraw_step).
     `clock` is time.monotonic in the agent."""
 
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
                  clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple,
-                 request_folder=None, keep_percent=10, broker=None, accept_reserved=False):
+                 request_folder=None, keep_percent=10, broker=None, accept_reserved=False, withdraw_above=0):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -650,6 +720,7 @@ class Standing:
         self.request_folder = None if request_folder is None else str(request_folder)
         self.broker = broker
         self.accept_reserved = bool(accept_reserved)
+        self.withdraw_above = int(withdraw_above)
         self.logger = logger
         self.clock = clock
         self.out = None
@@ -657,6 +728,10 @@ class Standing:
         self.said = {}
         self.templates = None
         self.offer = None
+        # Whether the tick in progress is the idle loop's, and whether the
+        # wallet holds less than MINIMUM_GAS_AT_START, as its caller told it.
+        self.idle = False
+        self.wallet_short = False
         # Whether others place orders on the offer the node keeps
         # (others_place), as the last look read it.
         self.others = False
@@ -673,21 +748,26 @@ class Standing:
 
     # ------------------------------------------------------------- a tick
 
-    def tick(self, holding=()):
-        """One call of the idle loop, `holding` the reasons the node takes
-        no order: the send still out is looked at ('sent' while it is
-        waiting or out; a money command's send that ended unmined ends the
-        command, answered); else, at its time, a look: the money command
-        whose request stands (_asked), whose send its file names out the
-        look waits for while the queue holds it waiting or out (_out_held,
-        'sent'), the reading (read), its step (decide) and the step's send
-        asked for, a money command's written into its request file first, or
-        the command's answer written, or the record step's tick, which a
-        record in force whose renewal is due also gets with no order and no
-        test running, asked to renew where a setting changed or the offer was
-        cancelled for it. Returns the step's kind, 'sent', 'idle' or 'wait' (a
-        read failed, said)."""
+    def tick(self, holding=(), idle=False, wallet_short=False):
+        """One call of the idle loop (`idle`), `holding` the reasons the node
+        takes no order and `wallet_short` whether the wallet holds less than
+        MINIMUM_GAS_AT_START: the send still out is looked at ('sent' while
+        it is waiting or out; a money command's send that ended unmined ends
+        the command, answered); else, at its time, a look: the node's own
+        withdrawal standing.json names out that this process did not ask
+        (_withdrawal_held), the money command whose request stands (_asked),
+        whose send its file names out the look waits for while the queue
+        holds it waiting or out (_out_held, 'sent'), the reading (read), its
+        step (decide) and the step's send asked for, a money command's
+        written into its request file first, the node's own withdrawal into
+        standing.json first, or the command's answer written, or the record
+        step's tick, which a record in force whose renewal is due also gets
+        with no order and no test running, asked to renew where a setting
+        changed or the offer was cancelled for it. Returns the step's kind,
+        'sent', 'idle' or 'wait' (a read failed, said)."""
         self.holding = tuple(holding)
+        self.idle = bool(idle)
+        self.wallet_short = bool(wallet_short)
         now = self.clock()
         if self.out is not None:
             status = self.sender.status(self.out.key)
@@ -697,21 +777,15 @@ class Standing:
             if status is not None and status.state == sends.MINED:
                 self._mined(out, status)
             else:
-                self.look_at = now + LOOK_SECONDS
-                self._say('send', f"The standing's send {out.key} ended "
-                                  f"{status.state if status is not None else 'unknown'}"
-                                  f"{f' ({status.reason})' if status is not None and status.reason else ''}; "
-                                  f"the state is read again in {LOOK_SECONDS} s")
-                if out.step.kind in MONEY_SENDS:
-                    self._ended(out, status)
-                if out.step.kind == 'commit' and status is not None and status.state in (sends.REFUSED,
-                                                                                        sends.REVERTED):
-                    self.file.update(commitRefused=[status.reason or status.state] + commit_state(out.reading))
+                self._end(out, status)
                 return 'idle'
         elif self.look_at is not None and now < self.look_at:
             return 'idle'
         self.look_at = now + LOOK_SECONDS
         try:
+            kept = self._withdrawal_held()
+            if kept is not None:
+                return kept
             self.asked = self._asked()
             if self.asked is not None and self.asked.out is not None and self._out_held():
                 self.look_at = None
@@ -763,6 +837,57 @@ class Standing:
             return None
         return self.tick(holding())
 
+    def _end(self, out, status):
+        """What a send of the standing that ended unmined (`status`, None
+        where the queue holds it no more) leaves: the line of an ended send,
+        and the next look in LOOK_SECONDS; a money command's answered
+        (_ended); a refusal of the commitment, or of the node's own
+        withdrawal, refused at its estimate or reverted, kept in
+        standing.json with what it was decided on; the node's own withdrawal
+        no more out in standing.json."""
+        self.look_at = self.clock() + LOOK_SECONDS
+        self._say('send', f"The standing's send {out.key} ended {status.state if status is not None else 'unknown'}"
+                          f"{f' ({status.reason})' if status is not None and status.reason else ''}; "
+                          f"the state is read again in {LOOK_SECONDS} s")
+        refused = status is not None and status.state in (sends.REFUSED, sends.REVERTED)
+        if out.step.kind in MONEY_SENDS:
+            self._ended(out, status)
+        if out.step.kind == 'commit' and refused:
+            self.file.update(commitRefused=[status.reason or status.state] + commit_state(out.reading))
+        if out.step.kind == WITHDRAWAL:
+            payee, balance = out.step.args
+            self.file.update(withdrawal=None, withdrawRefused=([status.reason or status.state, payee.lower(), balance]
+                                                               if refused else self.file['withdrawRefused']))
+
+    def _withdrawal_held(self):
+        """The node's own withdrawal standing.json names out where this
+        process holds no send of the standing (a process started again): the
+        queue's send under its key, waiting or out, is the standing's send
+        again, asked with its call and its test ('sent'); mined, it is
+        counted (_mined) and the look goes on (None); ended or not held, it
+        ends (_end, 'idle'). None where standing.json names none, or names
+        one not of its form, which is taken out."""
+        kept = self.file['withdrawal']
+        if self.out is not None or kept is None:
+            return None
+        if not (isinstance(kept, list) and len(kept) == 3 and isinstance(kept[0], str) and isinstance(kept[1], str)
+                and Web3.is_address(kept[1]) and type(kept[2]) is int):
+            self.file.update(withdrawal=None)
+            return None
+        key, payee, balance = kept
+        out = Out(Step(WITHDRAWAL, (Web3.to_checksum_address(payee), balance)), key, None)
+        status = self.sender.status(key)
+        if status is not None and status.state in (sends.WAITING, sends.OUT):
+            self._want(key, self.pox.functions.withdrawFor(out.step.args[0]), WITHDRAWAL,
+                       self._withdrawn(out.step.args[0], balance))
+            self.out = out
+            return 'sent'
+        if status is not None and status.state == sends.MINED:
+            self._mined(out, status)
+            return None
+        self._end(out, status)
+        return 'idle'
+
     def _say(self, topic, text, every=None):
         """Logs `text` where it is not the last said of `topic`, or where
         `every` seconds have passed since that was said."""
@@ -785,8 +910,9 @@ class Standing:
     def read(self):
         """The Reading at the head, at or past seen(); pox_client.NotYet
         where the RPC's head is below it. The payout address and its ledger
-        balance are read where the look found a --withdraw request
-        standing."""
+        balance are read where the look found a --withdraw request standing,
+        and at a look of the idle loop with WITHDRAW_ABOVE_WEI above 0, with
+        farmJoinOf the node, for its own withdrawal."""
         seen = self.seen()
         head = self.client.at_or_past(seen) if seen else self.client.header()
         block = head.number
@@ -802,17 +928,24 @@ class Standing:
             tokens = view('balanceOf', self.node, block=block)
             if len(self.file['posts']) > 1:
                 paid = self._paid_since(int(self.file['posts'][-1][0]), orders, block)
-        payout = payout_ledger = None
-        if self.asked is not None and self.asked.command == WITHDRAW:
+        payout = payout_ledger = account = account_ledger = joined = None
+        withdrawing = self.asked is not None and self.asked.command == WITHDRAW
+        own = self.idle and self.withdraw_above > 0
+        if withdrawing or own:
             named = str(view('payoutAddressOf', self.node, block=block))
-            if named.lower() != self.node:
-                payout, payout_ledger = named, view('balanceOfLedger', named, block=block)
+            other = named.lower() != self.node
+            named_ledger = view('balanceOfLedger', named, block=block) if other else ledger
+            if withdrawing and other:
+                payout, payout_ledger = named, named_ledger
+            if own:
+                account, account_ledger = named, named_ledger
+                joined = bool(view('farmJoinOf', self.node, block=block).joined)
         commitment = broker = None
         if self._reserved():
             commitment, broker = view('commitmentOf', self.node, block=block), view('params', block=block)
         return Reading(head, self.matching.params(head.timestamp), record, offers, bond, terms, ledger, allowance,
                        tokens, view('nodeStanding', self.node, block=block), self.matching.own_period(block),
-                       orders, paid, payout, payout_ledger, commitment, broker)
+                       orders, paid, payout, payout_ledger, commitment, broker, account, account_ledger, joined)
 
     def _reserved(self):
         """Whether the node's offers accept reserved orders: its
@@ -850,8 +983,10 @@ class Standing:
         slot of the last tip change, the reading's slot
         (matching_rules.slot_of the matching's slot length), the money
         command the look found standing, whether the node's offers accept
-        reserved orders (_reserved) and standing.json's refusal of its
-        commitment."""
+        reserved orders (_reserved), standing.json's refusal of its
+        commitment, and what its own withdrawal is decided on (Withdrawal:
+        WITHDRAW_ABOVE_WEI, the caller's facts, standing.json's refusal of
+        one where it is of its form)."""
         version, now = int(r.record.version), self.clock()
         if self.templates is None or self.templates[0] != version or now - self.templates[2] >= TEMPLATES_READ_SECONDS:
             self.templates = (version, self.matching.template_mask(sorted(self.names())), now)
@@ -862,10 +997,14 @@ class Standing:
         stated = self.stated(int(r.head.timestamp)) if due and free and self.stated is not None else None
         slot = rules.slot_of(int(r.head.timestamp), self.matching.slot_seconds)
         tip = self.tip() if self.asked is None else None
+        kept = self.file['withdrawRefused']
+        withdraw_refused = (kept if isinstance(kept, list) and len(kept) == 3 and isinstance(kept[1], str)
+                            and type(kept[2]) is int else None)
+        withdrawal = Withdrawal(self.node, self.withdraw_above, self.idle, self.wallet_short, withdraw_refused)
         return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], tip,
                     self.holding, self.post_bond, tuple(tuple(post) for post in self.file['posts']), due, free,
                     stated, renewing, self.leaving, self.keep_percent, self.file['tipSlot'], slot, self.asked,
-                    self._reserved(), self.file['commitRefused'])
+                    self._reserved(), self.file['commitRefused'], withdrawal)
 
     def _changed(self, r):
         """Whether a setting a record's word is made of changed since the
@@ -974,6 +1113,11 @@ class Standing:
             until = step.args[0]
             return self._want(f"commit:{r.commitment.until}", self.broker.functions.commitReserved(until), 'commit',
                               at(lambda b: int(view('commitmentOf', node, block=b).until) >= until))
+        if step.kind == WITHDRAWAL:
+            payee, balance = step.args
+            key = f"{WITHDRAWAL}:{payee.lower()}:{self.file['withdrawals']}"
+            self.file.update(withdrawal=[key, payee.lower(), int(balance)])
+            return self._want(key, self.pox.functions.withdrawFor(payee), WITHDRAWAL, self._withdrawn(payee, balance))
         resources, tip, templates, reserved = step.args
         before = {i for i, _ in r.offers}
         return self._want(f"offer:{self.file['adds']}", self.pox.functions.addDPRequestV2(
@@ -983,12 +1127,25 @@ class Standing:
     def _want(self, key, call, kind, test):
         return key, self.sender.want(key, call, kind, test)
 
+    def _withdrawn(self, payee, balance):
+        """The queue's test of the node's own withdrawFor(payee) decided on
+        the ledger balance `balance`: the payee's balanceOfLedger below it at
+        the block (None where it is not read)."""
+        def test(block):
+            try:
+                return int(self.client.view('balanceOfLedger', payee, block=block)) < int(balance)
+            except ReadEnd:
+                return None
+        return test
+
     def _mined(self, out, status):
         """What a send of the standing mined leaves in standing.json: its
         block, and an add counted, a bond post recorded, a tip change
         counted with the slot of the reading it was decided at, a money
-        command's send counted (_count_out), or a commitment's refusal
-        cleared; the next look is made at once."""
+        command's send counted (_count_out), a commitment's refusal cleared,
+        or the node's own withdrawal counted, no more out and its refusal
+        cleared, its line said (_paid_text); the next look is made at
+        once."""
         block = max(int(self.file['block']), int(status.block or 0))
         kind = out.step.kind
         if kind == 'bond':
@@ -1003,9 +1160,35 @@ class Standing:
             self._count_out(int(status.block or 0))
         elif kind == 'commit':
             self.file.update(block=block, commitRefused=None)
+        elif kind == WITHDRAWAL:
+            self.file.update(block=block, withdrawals=int(self.file['withdrawals']) + 1, withdrawal=None,
+                             withdrawRefused=None)
+            self.logger.info(self._paid_text(out.step.args, status))
         else:
             self.file.update(block=block)
         self.look_at = None
+
+    def _paid_text(self, args, status):
+        """The line of the node's own withdrawFor(payee) decided on the
+        ledger balance `balance` (`args`) mined (`status`): the amount the
+        PoX's Withdrawn log of the payee in its receipt names; that it moved
+        nothing where its receipt holds no such log; the balance it was
+        decided on, said as that, where no receipt was read or its receipt is
+        the one the queue's file holds, which holds no logs."""
+        payee, balance = args
+        whom = "the node's wallet" if payee.lower() == self.node else "the payout address"
+        receipt = status.receipt
+        if receipt is None or 'logs' not in receipt:
+            where = f"by block {status.block}" if receipt is None else f"block {status.block}"
+            return (f"withdrawFor paid {whom} {payee} the ledger balance it was decided on, {balance} wei of the "
+                    f"token ({where}; {'no receipt was read' if receipt is None else 'its receipt holds no logs'})")
+        for log in self.pox.events.Withdrawn().process_receipt(receipt, errors=DISCARD):
+            if (str(log['address']).lower() == str(self.pox.address).lower()
+                    and str(log['args']['account']).lower() == payee.lower()):
+                return (f"withdrawFor paid {log['args']['amount']} wei of the token to {whom} {payee} "
+                        f"(block {status.block})")
+        return (f"withdrawFor({payee}) is mined in block {status.block} and moved nothing: its receipt holds no "
+                f"Withdrawn log of it")
 
     # --------------------------------------------------- the operator's word
 

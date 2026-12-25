@@ -3,11 +3,13 @@ node's standing: the PoX, PoxMatching and the token, whose views answer the
 state the node's mined transactions (bond, addDPRequestV2, _cancelDPRequest,
 setOfferTip, unbond, withdrawBond, withdrawFor, the token's approve,
 announce, pause, beat) and the test's events (a draw of the bond, a drop,
-the validators' cancel, a ban, a new record, an order) leave at a block;
-with the wallet's real queue of sends (sends.Sends), the
-release's PoX reads (pox_client.PoxClient), the node's matching standing
-(matching_node.MatchingNode on a ChainAdapter) and a standing.Standing over
-standing.json in a folder. `lag` holds the RPC that many blocks behind."""
+the validators' cancel, a ban, a new record, an order, a credit or a debit
+of a ledger balance) leave at a block, a mined withdrawFor's receipt
+holding the PoX's Withdrawn log of what it moved; with the wallet's real
+queue of sends (sends.Sends), the release's PoX reads (pox_client.PoxClient),
+the node's matching standing (matching_node.MatchingNode on a
+ChainAdapter) and a standing.Standing over standing.json in a folder, ticked
+as the idle loop ticks it. `lag` holds the RPC that many blocks behind."""
 import json
 import logging
 from pathlib import Path
@@ -65,9 +67,10 @@ CLIENT_BROKER = pox_client.PoxClient(W3, POX, dict(NAMED, broker=BROKER), ABIS)
 BROKER_SENDS = W3.eth.contract(address=Web3.to_checksum_address(BROKER),
                                abi=[e for e in ABIS["broker"] if e.get("name") == "commitReserved"])
 COMMIT_MIN = 604800
-SENT = [e for e in ABIS["pox"] if e.get("type") == "function"
-        and e["name"] in ("bond", "addDPRequestV2", "_cancelDPRequest", "setOfferTip", "unbond", "withdrawBond",
-                          "withdrawFor")]
+SENT = [e for e in ABIS["pox"] if (e.get("type") == "function"
+                                   and e["name"] in ("bond", "addDPRequestV2", "_cancelDPRequest", "setOfferTip",
+                                                     "unbond", "withdrawBond", "withdrawFor"))
+        or (e.get("type") == "event" and e["name"] == "Withdrawn")]
 POX_SENDS = W3.eth.contract(address=Web3.to_checksum_address(POX), abi=SENT)
 TOKEN_SENDS = W3.eth.contract(address=Web3.to_checksum_address(TOKEN), abi=ABIS["token"])
 MATCHING_CONTRACT = pox20.bind(W3, MATCHING, ABIS["matching"], decode_tuples=True)
@@ -99,7 +102,8 @@ class Net:
 
     def __init__(self, folder, bond=0, ledger=0, tokens=10**21, allowance=0, sets=None, record=True,
                  offers=(), post_bond=True, network=NETWORK_PRICE, unbonding=0, withdrawable_at=0, payout=None,
-                 payout_ledger=0, unbond_seconds=0, broker=False, accept_reserved=False):
+                 payout_ledger=0, unbond_seconds=0, broker=False, accept_reserved=False, withdraw_above=0,
+                 joined=False):
         """`unbonding` and `withdrawable_at` the node's amount being unbonded
         and its time, `payout` the address payoutAddressOf names (None: the
         node) and `payout_ledger` its ledger balance, `unbond_seconds` the
@@ -109,13 +113,20 @@ class Net:
         events beside) and whose params() commitMinSeconds is
         `commit_min`, its estimate of commitReserved the reason
         `commit_refusal` refuses it by (None: taken); `accept_reserved` the
-        node's <NETWORK>_ACCEPT_RESERVED."""
+        node's <NETWORK>_ACCEPT_RESERVED, `withdraw_above` its
+        <NETWORK>_WITHDRAW_ABOVE_WEI; `joined` whether farmJoinOf answers a
+        farm's join stored for the node. The idle loop's tick tells the
+        standing whether the wallet holds less than MINIMUM_GAS_AT_START by
+        `short`."""
         self.folder = folder
         self.post_bond = post_bond
         self.network = network
         self.unbond_seconds = unbond_seconds
         self.broker = broker
         self.accept_reserved = accept_reserved
+        self.withdraw_above = withdraw_above
+        self.joined = joined
+        self.short = False
         self.commit_min = COMMIT_MIN
         self.commit_refusal = None
         self.chain = TimedChain()
@@ -135,6 +146,7 @@ class Net:
         self.record = dict(word=WORD, expiresAt=START + 10**7, version=1, admitted=record, reason=0, digest=DIGEST)
         self.outcomes = {}
         self.chain.outcome = lambda t: self.outcomes.get(t["name"], 1)
+        self.chain.included = self._included
         self._answers()
         self.clock = Clock()
         self.queue = sends.Sends(CHAIN_ID, NODE, LOG, self.clock)
@@ -165,7 +177,7 @@ class Net:
                                  stated=lambda t: self.stated,
                                  busy=lambda: self.busy, settings=lambda: self.settings,
                                  request_folder=self.folder, broker=BROKER_SENDS if self.broker else None,
-                                 accept_reserved=self.accept_reserved)
+                                 accept_reserved=self.accept_reserved, withdraw_above=self.withdraw_above)
 
     def restart(self):
         """The process ended and started again: a new queue taking up its
@@ -192,7 +204,7 @@ class Net:
     def tick(self):
         """One pass of the idle loop and of the queue, then a block."""
         self.matching.read_sets()
-        self.standing.tick(self.holding)
+        self.standing.tick(self.holding, idle=True, wallet_short=self.short)
         self.matching.heartbeat_tick(self.standing.announcing, bool(self.holding))
         self.queue.step()
         self.chain.mine()
@@ -337,12 +349,36 @@ class Net:
             s["live"] = 0
         elif kind == "tokens":
             s["tokens"] = e["amount"]
+        elif kind == "credit":
+            # A verdict's credit of `amount` to the ledger balance of the node
+            # (`to` "node") or of its payout address ("payout").
+            key = "ledger" if e["to"] == "node" else "payout_ledger"
+            s[key] += e["amount"]
+        elif kind == "debit":
+            # The ledger balance of the node or of its payout address taken
+            # whole by a send of another wallet.
+            s["ledger" if e["to"] == "node" else "payout_ledger"] = 0
         elif kind == "commitment":
             s["commitment"].update({k: v for k, v in e.items() if k not in ("kind", "block")})
         elif kind == "order":
             # An order of the node placed at the event's block, ended with
             # settlementOutcome `outcome`.
             s["orders"].append(dict(id=e["id"], placedAt=self.chain.time_of(at), outcome=e["outcome"]))
+
+    def _included(self, transaction):
+        """A withdrawFor mined with status 1: the PoX's Withdrawn log of its
+        payee and the balance it moved in its receipt, none for a balance of
+        0 (Ethernity20Extension2.sol withdrawFor)."""
+        if transaction["status"] != 1 or transaction["name"] != "withdrawFor":
+            return
+        data = bytes.fromhex(transaction["data"][2:])
+        (payee,) = decode(["address"], data[4:])
+        before = self.state(transaction["block"] - 1)
+        amount = (before["ledger"] if payee.lower() == NODE.lower()
+                  else before["payout_ledger"] if payee.lower() == before["payout"].lower() else 0)
+        if amount:
+            log = self.chain.emit(POX, "Withdrawn", transaction["block"], account=payee, amount=amount)
+            self.chain.receipt_logs[transaction["hash"]] = [log]
 
     def _answers(self):
         chain = self.chain
@@ -365,6 +401,9 @@ class Net:
         chain.answer(POX, "balanceOfLedger", at(lambda s, a, b: s["ledger"] if a[0].lower() == NODE.lower()
                                                 else s["payout_ledger"] if a[0].lower() == s["payout"].lower() else 0))
         chain.answer(POX, "payoutAddressOf", at(lambda s, a, b: s["payout"]))
+        chain.answer(POX, "farmJoinOf", lambda a, b: {"payout": NODE if self.joined else ZERO,
+                                                      "broker": BROKER if self.joined else ZERO,
+                                                      "joined": self.joined})
         chain.answer(POX, "ordersOfNode", at(lambda s, a, b: {
             "liveOrders": s["live"], "found": bool(s["orders"]),
             "lastOrderId": s["orders"][-1]["id"] if s["orders"] else 0}))

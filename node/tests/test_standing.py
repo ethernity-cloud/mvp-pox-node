@@ -745,7 +745,7 @@ def test_a_handle_binds_its_standing_with_its_broker_and_its_setting_of_reserved
     node._EtnyPoXNode__record_step = None
     node._EtnyPoXNode__network_config = SimpleNamespace(accept_reserved=accept, contract_address=POX,
                                                         tip_per_cu_hour_wei=25, post_bond=not accept,
-                                                        tip_keep_percent=15)
+                                                        tip_keep_percent=15, withdraw_above_wei=7 * 10**18)
     node.cache_config = SimpleNamespace(standing_filepath=tmp_path / "standing.json", base_path=tmp_path)
     # The reader's quote(): (pricePerCuHourWei, tokenPerPol, avgGasPriceWei, ...).
     node._EtnyPoXNode__reader = SimpleNamespace(caller=lambda: SimpleNamespace(
@@ -760,7 +760,7 @@ def test_a_handle_binds_its_standing_with_its_broker_and_its_setting_of_reserved
     assert bound.tip() == standing.TipFacts(25, 246589, 2_000_000, 3 * 10**18) and bound.keep_percent == 15
     assert bound.post_bond is (not accept)
     assert bound.broker is node._EtnyPoXNode__broker and bound.accept_reserved is accept
-    assert bound._reserved() is accept
+    assert bound._reserved() is accept and bound.withdraw_above == 7 * 10**18
     assert not [m for m in caplog.messages if "ACCEPT_RESERVED" in m]
 
 

@@ -52,13 +52,15 @@ def test_the_400_entry_names_the_networks_the_binding_the_idle_loop_the_run_the_
                  "TASK_EXECUTION_PRICE", "NETWORK_FEE", "ENCLAVE_FEE", "REWARD_TYPE", "ESR_RELAY_GAS_BUDGET_WEI",
                  "DO_REQUEST_SCAN_REQUESTS", "IPFS_INTAKE_UNSIGNED_PER_REQUEST", "IPFS_INTAKE_MAX_ROWS",
                  "--handover", "--price", "a gas price cap of 0 bounds nothing", "PAYOUT_ADDRESS (none)",
+                 "WITHDRAW_ABOVE_WEI (0)",
                  "CLAIM_AHEAD_BLOCKS (networks.ini 2 on the bloxberg testnet pair, else 0)", "CLAIM_SPREAD_NODES (8)",
                  "CLAIM_STAND_LIMIT (2)", "CLAIM_HOLD_BACK (false)", "CLAIM_MARKED_IMAGES (false)",
                  "TIP_KEEP_PERCENT (10)", "FEE_CEILING_PAUSE_PERCENT (80)", "MINIMUM_SCORE_HOLD (true)",
                  "MATCHING_LAG_BLOCKS (1)", "ENCLAVE_MEMORY_GIB (0)", "EPC_MIB (0)", "OFFER_MEMORY_RESERVE_GIB (1)",
                  "OFFER_STORAGE_RESERVE_GIB (20)", "is read as its default with one warning naming it"):
         assert item in text, item
-    assert set(config.MATCHING_SETTINGS) == {"payout_address", "claim_ahead_blocks", "claim_spread_nodes",
+    assert set(config.MATCHING_SETTINGS) == {"payout_address", "withdraw_above_wei", "claim_ahead_blocks",
+                                             "claim_spread_nodes",
                                              "claim_stand_limit", "claim_hold_back", "claim_marked_images",
                                              "tip_keep_percent", "fee_ceiling_pause_percent", "minimum_score_hold",
                                              "matching_lag_blocks", "enclave_memory_gib", "epc_mib"}

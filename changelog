@@ -17,11 +17,11 @@ HEARTBEAT_CONTRACT_ADDRESS, TASK_EXECUTION_PRICE, NETWORK_FEE, ENCLAVE_FEE,
   IPFS_INTAKE_UNSIGNED_PER_REQUEST, IPFS_INTAKE_MAX_ROWS and --handover are no
   settings of this release; a gas price cap of 0 bounds nothing
 the settings of PoX 2.0 matching, each <NETWORK>_<SETTING>: PAYOUT_ADDRESS
-  (none), CLAIM_AHEAD_BLOCKS (networks.ini 2 on the bloxberg testnet pair,
-  else 0), CLAIM_SPREAD_NODES (8), CLAIM_STAND_LIMIT (2), CLAIM_HOLD_BACK
-  (false), CLAIM_MARKED_IMAGES (false), TIP_KEEP_PERCENT (10),
-  FEE_CEILING_PAUSE_PERCENT (80), MINIMUM_SCORE_HOLD (true), MATCHING_LAG_BLOCKS
-  (1), ENCLAVE_MEMORY_GIB (0), EPC_MIB (0); of no network
+  (none), WITHDRAW_ABOVE_WEI (0), CLAIM_AHEAD_BLOCKS (networks.ini 2 on the
+  bloxberg testnet pair, else 0), CLAIM_SPREAD_NODES (8), CLAIM_STAND_LIMIT
+  (2), CLAIM_HOLD_BACK (false), CLAIM_MARKED_IMAGES (false), TIP_KEEP_PERCENT
+  (10), FEE_CEILING_PAUSE_PERCENT (80), MINIMUM_SCORE_HOLD (true),
+  MATCHING_LAG_BLOCKS (1), ENCLAVE_MEMORY_GIB (0), EPC_MIB (0); of no network
   OFFER_MEMORY_RESERVE_GIB (1), OFFER_STORAGE_RESERVE_GIB (20). A value not of
   its type, or below 0, is read as its default with one warning naming it
 
