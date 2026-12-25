@@ -12,7 +12,8 @@ not found", and a query of logs past it answers none or, with
 `logs_past_head` "error", "block cannot be found"; the logs alone can stand
 `log_lag` blocks further behind, as a replica answering them apart from the
 calls; with `silent` every request ends in a time-out and nothing is
-answered; a query of logs over more than `log_range` blocks is refused.
+answered; a query of logs over more than `log_range` blocks is refused; an
+eth_call of a block of `pruned` is answered "missing trie node".
 Every request is recorded in `requests` as (method, params).
 
 The wallets' side, as OpenEthereum answers it: a signed transaction handed
@@ -140,6 +141,9 @@ class Chain(BaseProvider):
         self.receipt_logs = {}
         self.fee_floor = False
         self.sender = None
+        # The blocks whose state the RPC holds no more: an eth_call of one
+        # is answered "missing trie node".
+        self.pruned = set()
 
     # ------------------------------------------------------- what a test sets
 
@@ -303,6 +307,8 @@ class Chain(BaseProvider):
     def _call(self, transaction, block):
         if block > self.rpc_head:
             return self._error(-32000, "header not found")
+        if block in self.pruned:
+            return self._error(-32000, f"missing trie node (block {block} is pruned)")
         contract = self.contracts.get(str(transaction.get("to", "")).lower())
         if contract is None:
             return self._result("0x")

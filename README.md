@@ -295,7 +295,11 @@ ahead, and nothing again after a refusal of the broker, said once, until
 the commitment or `commitMinSeconds` changes), and it runs the reserved
 orders the broker places on its offer (section "The placement"); false,
 or where the PoX names no broker, the offer accepts none and no commitment
-is sent. `FARM_ACCEPT`, `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
+is sent. `FARM_ACCEPT` true, beside `ACCEPT_RESERVED` true on a network
+whose PoX names a broker, accepts the hand-overs of reserved orders the
+broker's `HandoverRequested` logs announce for the node or its farm
+(section "PoX 2.0 matching"); true without them it is said once and nothing
+is read. `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
 `CLAIM_AHEAD_BLOCKS`, `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`,
 `CLAIM_HOLD_BACK`, `CLAIM_MARKED_IMAGES` and `MATCHING_LAG_BLOCKS` are read
 and used by nothing.
@@ -356,7 +360,7 @@ This 4.x line of the agent runs PoX 2.0 alone; the 3.8 line runs PoX 1.0. `-n`/`
 
 `bloxberg_testnet_pox20` names the PoX deployed on the bloxberg testnet with its image registry, SessionRegistry, ValidatorRegistry, IPFS endpoints contract and Enclave State Registry; its twin and every other network of the table name none (`CONTRACT_ADDRESS` is empty): at its start a handle of such a network logs that the PoX is not named, sends nothing on the network and reads its table again every 10 minutes, while the other networks go on (section "The 2.0 PoX"). A twin that names no PoX beside its network that names one is not joined to it: it is loaded under its own name.
 
-A network's settings and files are kept under its name: `<NAME>_<SETTING>` in the operator's `config` and the service's environment, the argument `--<name>_<setting>`, its section of `networks.ini` and the directory `node/<name>/`. The state the agent keeps in that directory belongs to the PoX its `contract.txt` names: where that names another PoX than the network's, the agent removes, at a handle's construction and before it reads any of them, `esr_progress.json`, `capability.json`, `bench.json`, `gas_profile.json`, `farm.json`, `record.json`, `verdicts.json`, the tested LAS files and the folder `orders/` with all it holds (`CacheConfig.pox_state_paths`), and `contract.txt` then names the network's PoX; the pin cache (`ipfs_cache.txt`), the files and trees it names, the spool of pending pins and the records of the enclave images stay. A directory without `contract.txt` keeps its state and takes one. The payload intake takes a network's requests under the runners' name of the network, its name without `_pox20` (`/payload/polygon_amoy/`). The installer's list (`networks.ini`) writes the names into the `NETWORK` line of the node's `config`.
+A network's settings and files are kept under its name: `<NAME>_<SETTING>` in the operator's `config` and the service's environment, the argument `--<name>_<setting>`, its section of `networks.ini` and the directory `node/<name>/`. The state the agent keeps in that directory belongs to the PoX its `contract.txt` names: where that names another PoX than the network's, the agent removes, at a handle's construction and before it reads any of them, `esr_progress.json`, `capability.json`, `bench.json`, `gas_profile.json`, `farm.json`, `record.json`, `verdicts.json`, `acceptance.json`, the tested LAS files and the folder `orders/` with all it holds (`CacheConfig.pox_state_paths`), and `contract.txt` then names the network's PoX; the pin cache (`ipfs_cache.txt`), the files and trees it names, the spool of pending pins and the records of the enclave images stay. A directory without `contract.txt` keeps its state and takes one. The payload intake takes a network's requests under the runners' name of the network, its name without `_pox20` (`/payload/polygon_amoy/`). The installer's list (`networks.ini`) writes the names into the `NETWORK` line of the node's `config`.
 
 A testnet comes in two kinds. `polygon_amoy_pox20`, `bloxberg_testnet_pox20` and `litvm_liteforge_pox20` run trustedzones provisioned by a CAS (`ecld-pynithy-amoy-pox20`, `ecld-nodenithy-amoy-pox20`; `etny-pynithy-testnet-pox20`, `etny-nodenithy-testnet-pox20`; `ecld-pynithy-litvm-testnet-pox20`, `ecld-nodenithy-litvm-testnet-pox20`), which need a platform that produces a DCAP quote (requirement `dcap`, the default for a name in `<NETWORK>_TRUSTEDZONE_IMAGES`). Their `-unsafe` twins have the chain of the network they are named after and run only that network's `-unsafe` trustedzones (each name above with `-unsafe`), which are debug-signed, self-sign their certificate from their measurement and contact no CAS: any platform with hardware SGX runs them (requirement `sgx`, written `name:sgx`), EPID-only and SGX1 with or without FLC included. Loaded together with the network it is named after, an `-unsafe` network joins it as one handle on their shared contract, from the same wallet, on the same chain and RPC, under that network's `MINIMUM_GAS_AT_START`; a twin whose chain or protocol contract is not its network's stops the start with an error, but for a twin that names no protocol contract beside a network that names one, which is loaded alone.
 
@@ -502,7 +506,9 @@ section "Configuration" says):
   and the node stays farmless until a fresh invitation.
 - `<NETWORK>_ACCEPT_RESERVED` (false): the offer accepts reserved orders and
   the node keeps its commitment to them (section "Configuration").
-- `<NETWORK>_FARM_ACCEPT` (false): read by nothing.
+- `<NETWORK>_FARM_ACCEPT` (false): the node accepts hand-overs of reserved
+  orders (section "PoX 2.0 matching"), where `<NETWORK>_ACCEPT_RESERVED` is
+  true and the PoX names a broker.
 - `<NETWORK>_LOGS_CHUNK_BLOCKS` (9000; 3000 on `litvm_liteforge_pox20` and
   `litvm_liteforge_unsafe_pox20`): the blocks one `eth_getLogs` call reads,
   at most what the network's RPC serves in one call.
@@ -512,8 +518,8 @@ The farm's join runs only on a network whose PoX names a broker
 reserved orders the broker places on an offer that accepts them
 (`<NETWORK>_ACCEPT_RESERVED`), stages their replays and hands over in an
 order's own window (section "An order's run"); it announces a hand-over on
-the operator's `--handover` alone (section "PoX 2.0 matching") and accepts
-none. The systemd unit
+the operator's `--handover` alone and accepts one where
+`<NETWORK>_FARM_ACCEPT` is true (section "PoX 2.0 matching"). The systemd unit
 sends SIGHUP on a stop (`KillSignal=SIGHUP`), on which the agent writes
 the file of the order's run once its tick in progress is over (at most
 120 s) and the files of its queues, and ends; the order's containers stay,
@@ -668,6 +674,73 @@ the agent ticks the node's standing there as below.
   refusal by its text or the token's own, a send that ended reverted or
   lost with its reason. `--handover` is taken under a leave as the other
   commands are.
+  With `<NETWORK>_FARM_ACCEPT` true (and `<NETWORK>_ACCEPT_RESERVED` true on
+  a network whose PoX names a broker) the agent accepts a hand-over
+  (`node/acceptance.py`): at most once a minute, in the idle loop and in an
+  order's run, it reads the `HandoverRequested` logs of the broker the PoX
+  names (its first look back to `farmClaimSeconds` before the head, then the
+  blocks after the last read up to 8 below the head, in ranges of
+  `LOGS_CHUNK_BLOCKS`); one that names the node its appointee is taken at
+  once, one of the node's farm (`farmOf`) from `appointeeClaimSeconds` after
+  the announcement where it names another appointee, none past
+  `farmClaimSeconds`, one at a time and none whose reservation names an
+  acceptor or the broker refused the node. Before `acceptHandover(order)`,
+  every read at one head: the reservation ACTIVE with a broker and the
+  announced order its current order with its window, no successor and no
+  acceptor; no reason to take no order and no leave; the node's commitment
+  open and not suspended and its exclusion passed; the window's template
+  version (read at the announcement's block, or from the `TemplateSet` logs
+  after it where the RPC answers no read there), its strings of a request's
+  form and its trustedzone one the node runs; the reader's `reservedOffer`
+  of the node's offer with the version's resources, the announced order's
+  GFLOPS as the most and the keys of the version's metadata1 (an AVAILABLE
+  offer that fits but for its GFLOPS is replaced first by one that states
+  the announced order's); the node's record in force past the projected
+  time of `toBlock`; no order held on any network of the process whose
+  result deadline is unstated or after the successor's due moment; the
+  bond of one offer; the broker's `place` answering `not due`; and
+  `remainingHours` covering the successor's hours. The record of the
+  acceptance, `node/<network>/acceptance.json`, a file of the PoX, is
+  written before the send (`acceptHandover:<order>`, its estimate and a
+  quarter, the network's price); one the broker refuses or reverts is not
+  asked again. While it stands no network of the process places an order of
+  its own whose result deadline is after the successor's due moment, on
+  another network where others place on the node's offer it is a reason to
+  take no order, its offer states at most the announced order's GFLOPS, its
+  listing is ended once by `setOfferTip` at its own tip and it is announced
+  no more (the heartbeat goes as a beat), no renewal or replacement cancels
+  it, and the task slot taken on another network holds it back no more; the
+  image of the window's version is judged and fetched from the acceptance
+  on. Inside `farmClaimSeconds` of the announcement it is withdrawn once
+  (`withdrawAcceptance`) where a reason to take no order arises (the slot on
+  another network aside), a leave is asked, the reads before the send no
+  longer pass or its image is refused; past it the acceptance stands, and a
+  reason that then holds the offer is said once at WARNING: a node that
+  holds no offer at the successor's due moment is failed by the broker
+  (`HANDOVER_NOT_SERVED`, a failure and a breach of its commitment) twice
+  the broker's grace after it. Once the acceptance ended, an offer that
+  states fewer GFLOPS than the record's word gives is replaced in the same
+  process. From the successor's due block, at each pass of the idle loop
+  while the node holds no order and no placement of its own, the acceptor
+  reads the broker's `place(id, [its offer], <the window's strings>)` by
+  `eth_call` (`node/keeper_place.py`): an order is asked of the queue
+  (`acceptorPlace:<id>:<order>`, three sends at most where it reverts) and
+  run as an order another party placed; `broker's grace` and `not due` wait;
+  `not the acceptor` ends the acceptance; a refusal of the strings tries the
+  three versions below. An answer of no order (2^256 - 1) is a place that
+  would stand and place nothing: where the announced order's result landed
+  inside its window with no successor placed, the acceptor sends the place
+  that applies that switch once, more than twice `brokerGraceSeconds` past
+  the result's block by the broker's count, where `rankedOffers` names its
+  offer and the reservation's end is past the head's time and the grace;
+  else it sends that place once an acceptance, whatever state the answer came
+  of (an allocation that does not cover the order, which the place records
+  as the broker's exhausted wait, among them), and reads the place again at
+  the next passes. Neither places an order or is credited. The acceptance
+  ends with the node's order of the reservation placed, a
+  `HandoverAcceptanceVoided` log, a `NodeSwapped` log of
+  `HANDOVER_NOT_SERVED` (at ERROR), another acceptor, or the window closed
+  with no hand-over to the node.
   `etny-node.py --withdraw --network <name>` and `etny-node.py --unbond
   --network <name>` take the node's money out on the operator's command.
   Each writes its request,

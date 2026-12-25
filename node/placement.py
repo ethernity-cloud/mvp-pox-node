@@ -35,7 +35,10 @@ no request goes further before its compose and its image tree are held
 image at a time, while the passes go on, a reason to take no order
 standing or not; a compose outside the form, and a compose or tree whose
 content the node refuses or that passes its bound in bytes, make the
-request out for good; then the placement's eth_call, which answers for the
+request out for good; while an acceptance of a hand-over of the node stands
+in the process, not now where the order's result deadline (its hours and the
+pricing's epochSeconds from the pass's time) is after the successor's due
+moment (held_back); then the placement's eth_call, which answers for the
 price and the escrow. A request whose image is held is taken up before a
 newer one whose image is not.
 
@@ -369,11 +372,14 @@ class Placement:
     image_registry.abi), `images` the images the node holds (Images), `slot`
     the task slot (take() tries it and answers whether it was taken, free()
     gives it back), `run(order_id, strings)` the run of an approved order
-    of the request whose strings are `strings`, and `others()` whether
-    others place orders on the node's offer (standing.Standing.others)."""
+    of the request whose strings are `strings`, `others()` whether
+    others place orders on the node's offer (standing.Standing.others),
+    and `held_back(seconds, now)` why an order of `seconds` placed at time
+    `now` is not placed now (an acceptance of a hand-over whose successor
+    falls due before its result deadline), None where nothing holds it."""
 
     def __init__(self, node, client, sender, pox, file, logger, max_age, logs_chunk, offer, params,
-                 trustedzone, registry, images, slot, run, others=lambda: False):
+                 trustedzone, registry, images, slot, run, others=lambda: False, held_back=lambda seconds, now: None):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
@@ -390,6 +396,7 @@ class Placement:
         self.slot = slot
         self.run = run
         self.others = others
+        self.held_back = held_back
         self.facts = {}
         self.booked = {}
         self.uncovered = {}
@@ -738,7 +745,7 @@ class Placement:
             seen_ids.add(request_id)
             if stamp is None:
                 continue
-            kind, why = self._judge(request_id, stamp, period, block, placing)
+            kind, why = self._judge(request_id, stamp, period, block, placing, int(head.timestamp))
             self._settle(request_id, created, kind, why)
             if kind == TAKEN:
                 taken.append(request_id)
@@ -814,13 +821,14 @@ class Placement:
             facts = self.facts[request_id] = Facts(images, strings, terms, stamp)
         return facts
 
-    def _judge(self, request_id, stamp, period, block, placing):
+    def _judge(self, request_id, stamp, period, block, placing, now):
         """(kind, why) of an AVAILABLE, CANCELED or BOOKED request whose stamp
         at `block` is `stamp`, judged on the node's offer `period`
         (offer_period): its status, its check (_check), its image (Images:
         out for good where it is refused, not now while it is not held),
-        and, where `placing`, the placement's eth_call at `block`. A read
-        that gives no answer is not now."""
+        and, where `placing`, not now where its order placed at `now` is
+        held back (held_back), else the placement's eth_call at `block`. A
+        read that gives no answer is not now."""
         status = int(stamp.status)
         if status == CANCELED:
             return OUT, "it is cancelled"
@@ -841,6 +849,12 @@ class Placement:
             return NOT_NOW, "its image is not held: it is fetched before the node places"
         if not placing:
             return NOT_NOW, "the node takes no order now"
+        try:
+            held = self.held_back(int(stamp.durationSec), now)
+        except ReadEnd as e:
+            return NOT_NOW, f"a read gave no answer ({e})"
+        if held is not None:
+            return NOT_NOW, held
         try:
             self.client.simulate('_placeOrder', request_id, offer_id, sender=self.node, block=block)
         except Refused as refused:

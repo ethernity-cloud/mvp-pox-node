@@ -14,9 +14,9 @@ names (`at`: the broker's views of an order's data owner). A placement is
 read as the PoX answers it by eth_call from the node at a block (simulate),
 the PoX's OrderRejected logs over a range of blocks (rejections), the
 InputRow and OutputRow logs of any order in one block (input_rows,
-output_rows), and a broker's HandoverAcceptanceVoided and NodeSwapped logs
-of a hand-over's acceptance over a range of blocks (acceptances_voided,
-nodes_swapped).
+output_rows), and a broker's HandoverRequested, TemplateSet,
+HandoverAcceptanceVoided and NodeSwapped logs over a range of blocks
+(handovers_requested, templates_set, acceptances_voided, nodes_swapped).
 
 The strings of a DO request stand in one event of one block alone:
 DORequestData, in the block getDORequestStamp's createdBlock names; a
@@ -66,13 +66,15 @@ STRINGS_KEPT = 4096
 
 # The views of the client, each with the contract it is read of: the PoX's
 # of a node, of a request, of an order, of its verdict and of the gas table;
-# the reader's settlement of an order; PoxMatching's parameter sets and a
-# node's standing; the reservation broker's template versions, the windows
-# of an order, its parameters, a node's commitment, the reservation of an
-# order and its state, its current template, an order's end slot, a node's
-# farm, the broker's pricing and the offers it ranks for a reservation's
-# placement; the pricing's flag of a chain with a base fee; the token's
-# allowance and balance.
+# the reader's settlement of an order, its test of an offer for a reserved
+# order and the keys of a template's metadata1; PoxMatching's parameter sets
+# and a node's standing; the reservation broker's template versions, the
+# windows of an order, its parameters, a node's commitment, the reservation
+# of an order and its state, its current template, an order's end slot, a
+# node's farm, the broker's pricing, the offers it ranks for a reservation's
+# placement, a node's exclusion from a reservation and a reservation's hours
+# left; the pricing's flag of a chain with a base fee; the token's allowance
+# and balance.
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
     'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox', 'payoutAddressOf': 'pox', 'farmJoinOf': 'pox',
@@ -87,6 +89,8 @@ VIEWS = {
     'templateVersionOf': 'broker', 'handoverOf': 'broker', 'succeededHandoverOf': 'broker', 'params': 'broker',
     'commitmentOf': 'broker', 'orderReservation': 'broker', 'reservationOf': 'broker', 'pricing': 'broker',
     'templateOf': 'broker', 'orderEndSlot': 'broker', 'farmOf': 'broker', 'rankedOffers': 'broker',
+    'excludedUntil': 'broker', 'remainingHours': 'broker',
+    'reservedOffer': 'reader', 'keysOf': 'reader',
     'hasBaseFee': 'pricing',
     'allowance': 'token', 'balanceOf': 'token',
 }
@@ -355,6 +359,21 @@ class PoxClient:
         return self._logs('broker', 'HandoverAcceptanceVoided', (int(reservation_id), int(order_id), int(node, 16)),
                           (int(first), int(last)), at=at)
 
+    def handovers_requested(self, first, last):
+        """(args, block, log index) of the HandoverRequested logs of the
+        broker the PoX names (args id, orderId, dproc, fromBlock, toBlock,
+        farm, appointed) over the own blocks `first` to `last`, in one
+        eth_getLogs."""
+        return self._logs('broker', 'HandoverRequested', (), (int(first), int(last)), placed=True)
+
+    def templates_set(self, reservation_id, first, last, at):
+        """(args, block, log index) of the TemplateSet logs (args id,
+        version, label, feePercent, hourCostWei) of reservation
+        `reservation_id` of the broker at `at` over the own blocks `first`
+        to `last`, in one eth_getLogs."""
+        return self._logs('broker', 'TemplateSet', (int(reservation_id),), (int(first), int(last)), at=at,
+                          placed=True)
+
     def nodes_swapped(self, reservation_id, order_id, node, first, last, at):
         """The args (id, orderId, dproc, reason, excludedUntil) of the
         NodeSwapped logs of the broker at `at` of `node` on order `order_id`
@@ -484,12 +503,13 @@ class PoxClient:
                     return f"{entry['name']}({', '.join(str(v) for v in values)})"
         return data
 
-    def _logs(self, contract, event, ids, blocks, at=None):
+    def _logs(self, contract, event, ids, blocks, at=None, placed=False):
         """The args of the logs of `event` of `contract` (or of the contract
         at the address `at` under its ABI, where it is given) whose indexed
         ids are `ids`, over the own blocks `blocks` (first, last), in one
-        eth_getLogs; a log another address emitted or marked removed is no
-        log of it."""
+        eth_getLogs, each with its block and its index in the block as
+        (args, block, index) where `placed`; a log another address emitted
+        or marked removed is no log of it."""
         bound = self.contracts[contract] if at is None else self.contract_at(contract, at)
         if bound is None:
             raise NoAnswer(f"{event}: the PoX names no {contract} contract" if at is None
@@ -503,5 +523,6 @@ class PoxClient:
         for log in found:
             if log.get('removed') or str(log['address']).lower() != str(bound.address).lower():
                 continue
-            out.append(dict(getattr(bound.events, event)().process_log(log)['args']))
+            args = dict(getattr(bound.events, event)().process_log(log)['args'])
+            out.append((args, int(log['blockNumber']), int(log['logIndex'])) if placed else args)
         return out

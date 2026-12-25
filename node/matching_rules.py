@@ -124,6 +124,10 @@ def below_default_minimum(minimum_on, score, hold_on):
     return bool(hold_on) and bool(minimum_on) and int(score) < DEFAULT_MIN_SCORE
 
 
+# The reason of hold_reasons that the task slot is taken on another network.
+SLOT_ELSEWHERE = 'the task slot is taken on another network'
+
+
 def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False, no_registry_image=False,
                  store_unprepared=False, environment_unprepared=False, leaving=False):
     """The reasons the node takes no order (7.8, 7.19), in one list: the
@@ -134,7 +138,7 @@ def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False
     empty where none stands."""
     reasons = []
     if slot_elsewhere:
-        reasons.append('the task slot is taken on another network')
+        reasons.append(SLOT_ELSEWHERE)
     if no_registry_image:
         reasons.append('docker holds no registry image')
     if store_unprepared:

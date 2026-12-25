@@ -93,7 +93,8 @@ def test_each_view_answers_by_the_abis_own_names(name):
 def test_the_views_of_the_client_are_its_contracts_functions_and_views_alone():
     for name, contract in pox_client.VIEWS.items():
         found = [e for e in ABIS[contract] if e.get("type") == "function" and e["name"] == name]
-        assert len(found) == 1 and found[0]["stateMutability"] == "view", name
+        # keysOf of the reader is pure: it reads no state.
+        assert len(found) == 1 and found[0]["stateMutability"] in ("view", "pure"), name
 
 
 def test_several_views_are_read_at_one_block():

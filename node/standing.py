@@ -36,7 +36,14 @@ others place on the offer (the set's claims, an offer that takes reserved
 orders) a reason to take no order pauses its open period, or cancels it
 where no listing is open, and while it stands no offer is added that others
 would place on (the set's claims, or the flag of reserved orders the add
-would carry). A step with nothing to send gives way to the next. Where
+would carry); the node's acceptance of a hand-over (acceptance.Acceptance,
+Accepting): its offer at most the announced order's GFLOPS (an AVAILABLE one
+that states more replaced first), and while its record stands the listing
+ended by setOfferTip at the offer's own tip, no tip change, no announce, no
+renewal or replacement that cancels the offer, and the task slot taken on
+another network no reason that holds it; once one ended, an offer that
+states fewer GFLOPS than the word gives replaced. A step with nothing to
+send gives way to the next. Where
 none of them gives a step, under no ban and no leave, at a look made in the
 idle loop: the node's own withdrawal (withdraw_step), withdrawFor of its
 payout address once that address's ledger balance on the PoX is above
@@ -194,11 +201,19 @@ HandoverReading = namedtuple('HandoverReading', 'order owner id reservation temp
 # None for none); whether the node's offers accept reserved orders
 # (<NETWORK>_ACCEPT_RESERVED where the PoX names a broker), the broker's
 # refusal of its commitment with the state it was refused on
-# (standing.json, None for none), and what its own withdrawal is decided on
-# (Withdrawal, None for none).
+# (standing.json, None for none), what its own withdrawal is decided on
+# (Withdrawal, None for none), and what its acceptance of a hand-over asks
+# of it (Accepting, None for none).
 Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts due free stated renewing leaving '
-                          'keep tip_slot slot command reserved commit_refused withdrawal',
-                  defaults=(False, True, None, None, False, 10, None, None, None, False, None, None))
+                          'keep tip_slot slot command reserved commit_refused withdrawal accepting',
+                  defaults=(False, True, None, None, False, 10, None, None, None, False, None, None, None))
+# What the node's acceptance of a hand-over asks of its standing
+# (acceptance.Acceptance.facts; Held's `accepting`, None for none): the
+# GFLOPS the offer states at most, the announced order's (None once an
+# acceptance of the process ended: the word's again), and whether the
+# acceptance's record stands (else an announcement waits for the offer to
+# state them before it is accepted).
+Accepting = namedtuple('Accepting', 'gflops stands')
 # What the node's own withdrawal is decided on (withdraw_step): the node's
 # address, <NETWORK>_WITHDRAW_ABOVE_WEI, whether the look is the idle loop's,
 # whether the wallet holds less than MINIMUM_GAS_AT_START, and the refusal
@@ -240,7 +255,9 @@ def tip_moved(stated, computed, keep_percent):
     return abs(int(computed) - int(stated)) * 100 > int(keep_percent) * int(stated)
 # A step: its kind ('cancel', 'approve', 'bond', 'record', 'add', 'tip',
 # 'announce', 'pause', 'renew': the cancel of the offer a renewal's word
-# does not cover; 'commit': the commitment to reserved orders; of
+# does not cover; 'commit': the commitment to reserved orders; 'unlist':
+# the end of the offer's listing by setOfferTip at its own tip, for an
+# acceptance of a hand-over; of
 # MONEY_SENDS or HANDOVER_SENDS; WITHDRAWAL: the node's own withdrawal;
 # 'answer': a command's answer, which sends nothing) and its arguments.
 Step = namedtuple('Step', 'kind args')
@@ -311,7 +328,16 @@ def decide(r, held):
 def standing_step(r, held, lines):
     """The step of the bond, the record, the one offer, its renewal or
     replacement, the commitment, the hold, the tip and the announce, in that
-    order (decide), or None where none of them sends anything."""
+    order (decide), or None where none of them sends anything. While the
+    record of an acceptance of a hand-over stands (held.accepting) the
+    task slot taken on another network is no reason that holds the offer,
+    the AVAILABLE offer's open listing is ended by setOfferTip at its own
+    tip ('unlist') before any hold, and no tip change and no announce is
+    sent."""
+    accepting = held.accepting
+    stands = accepting is not None and accepting.stands
+    if stands:
+        held = held._replace(holding=tuple(reason for reason in held.holding if reason != rules.SLOT_ELSEWHERE))
     t = int(r.head.timestamp)
     step, stop = bond_step(r, held, lines)
     if step is not None or stop:
@@ -347,8 +373,15 @@ def standing_step(r, held, lines):
     if step is not None:
         return step
     offer_id, offer = kept
+    if stands and int(offer.status) == AVAILABLE and period_open_on(r.period, offer_id):
+        lines.append(Line('accepting', f"The node holds offer {offer_id} for its acceptance of a hand-over: its listing "
+                                       f"is ended by setOfferTip at its tip {offer.tipPerCuHourWei}, and it is "
+                                       f"announced no more"))
+        return Step('unlist', (offer_id, int(offer.tipPerCuHourWei), int(r.period.ordinal)))
     if held.holding and others_place(r, offer):
         return hold_step(r, held, kept, lines)
+    if stands:
+        return None
     step = tip_step(held, kept, lines)
     if step is not None:
         return step
@@ -604,8 +637,14 @@ def renewal_step(r, held, kept, lines):
     before), a BOOKED one after its order; where the templates PoxMatching
     registers of the node's trustedzones are not the offer's, or its flag
     of reserved orders is not the node's (held.reserved), its cancel, then
-    the add and the announce. None where none stands (said where the
-    renewal waits)."""
+    the add and the announce. Of an acceptance of a hand-over
+    (held.accepting): while its record stands every renewal and replacement
+    waits for its end; while an announcement waits for it, an AVAILABLE
+    offer that states more GFLOPS than it asks is cancelled and added at
+    that figure; once one ended in the process (Accepting with no GFLOPS),
+    an AVAILABLE offer that states fewer GFLOPS than the record's word gives
+    is cancelled and added at the word's. None where none stands (said where
+    the renewal waits)."""
     offer_id, offer = kept
     available = int(offer.status) == AVAILABLE
     if held.due and not held.free:
@@ -614,6 +653,18 @@ def renewal_step(r, held, kept, lines):
         return None
     if not held.free:
         return None
+    accepting, gflops = held.accepting, node_record.fields_of(int(offer.resources))['gflops']
+    if accepting is not None and accepting.stands:
+        templates = held.templates and int(offer.templates) != int(held.templates)
+        if held.due or (available and (templates or bool(offer.acceptsReservedOrders) != bool(held.reserved))):
+            lines.append(Line('renewal', f"The renewal or replacement of offer {offer_id} waits for the end of the "
+                                         f"node's acceptance of a hand-over"))
+        return None
+    if accepting is not None and accepting.gflops is not None and available and gflops > int(accepting.gflops):
+        lines.append(Line('replace', f"Offer {offer_id} states {gflops} GFLOPS, more than the {accepting.gflops} of "
+                                     f"the order whose hand-over the node accepts: it is cancelled, added at "
+                                     f"{accepting.gflops} and announced again"))
+        return Step('cancel', (offer_id,))
     if held.due and held.stated is not None and not node_record.covers_together(held.stated, [offer.resources]):
         if available:
             lines.append(Line('renewal', f"Record version {r.record.version} is renewed: the word the node states "
@@ -632,6 +683,12 @@ def renewal_step(r, held, kept, lines):
         lines.append(Line('replace', f"Offer {offer_id} {'accepts' if offer.acceptsReservedOrders else 'accepts no'} "
                                      f"reserved orders, and the node's offers "
                                      f"{'accept them' if held.reserved else 'accept none'}: it is cancelled, added and "
+                                     f"announced again"))
+        return Step('cancel', (offer_id,))
+    word = node_record.fields_of(int(r.record.word))['gflops']
+    if accepting is not None and accepting.gflops is None and available and gflops < word:
+        lines.append(Line('replace', f"Offer {offer_id} states {gflops} GFLOPS, fewer than the {word} of the record's "
+                                     f"word, for an acceptance of a hand-over that ended: it is cancelled, added and "
                                      f"announced again"))
         return Step('cancel', (offer_id,))
     return None
@@ -746,13 +803,16 @@ def bond_step(r, held, lines):
 
 def add_step(r, held, lines):
     """addDPRequestV2 of the offer of the record in force at the tip the node
-    computes for the word's GFLOPS (offer_tip), accepting reserved orders
-    where held.reserved, or None (said):
+    computes for the word's GFLOPS (offer_tip), at most the GFLOPS an
+    acceptance of a hand-over asks (held.accepting), accepting reserved
+    orders where held.reserved, or None (said):
     the record's word with a field of OFFER_FIELDS at 0 carries none; the
     bond of one offer not held, no template of the record's trustedzones
     registered, and a cancel of the validators under the same record and
     templates add none."""
     resources = offer_resources(r.record.word)
+    if held.accepting is not None and held.accepting.gflops is not None:
+        resources['gflops'] = min(resources['gflops'], int(held.accepting.gflops))
     empty = [name for name in OFFER_FIELDS if resources[name] < 1]
     if empty:
         lines.append(Line('add', f"No offer is added: the record's word states 0 for {', '.join(empty)}"))
@@ -847,12 +907,15 @@ class Standing:
     `accept_reserved` <NETWORK>_ACCEPT_RESERVED: where both stand the offer
     accepts reserved orders and the node keeps its commitment to them;
     `withdraw_above` <NETWORK>_WITHDRAW_ABOVE_WEI, above which the node
-    withdraws its payout address's ledger balance (withdraw_step).
+    withdraws its payout address's ledger balance (withdraw_step);
+    `accepting()` what the node's acceptance of a hand-over asks of the
+    standing (Accepting, None for none).
     `clock` is time.monotonic in the agent."""
 
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
                  clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple,
-                 request_folder=None, keep_percent=10, broker=None, accept_reserved=False, withdraw_above=0):
+                 request_folder=None, keep_percent=10, broker=None, accept_reserved=False, withdraw_above=0,
+                 accepting=lambda: None):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -872,6 +935,7 @@ class Standing:
         self.broker = broker
         self.accept_reserved = bool(accept_reserved)
         self.withdraw_above = int(withdraw_above)
+        self.accepting = accepting
         self.logger = logger
         self.clock = clock
         self.out = None
@@ -1219,7 +1283,7 @@ class Standing:
         return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], tip,
                     self.holding, self.post_bond, tuple(tuple(post) for post in self.file['posts']), due, free,
                     stated, renewing, self.leaving, self.keep_percent, self.file['tipSlot'], slot, self.asked,
-                    self._reserved(), self.file['commitRefused'], withdrawal)
+                    self._reserved(), self.file['commitRefused'], withdrawal, self.accepting())
 
     def _changed(self, r):
         """Whether a setting a record's word is made of changed since the
@@ -1309,6 +1373,10 @@ class Standing:
             offer_id, tip = step.args
             return self._want(f"tip:{offer_id}:{self.file['tips']}", self.pox.functions.setOfferTip(offer_id, tip),
                               'tip', at(lambda b: int(view('offerOf', offer_id, block=b).tipPerCuHourWei) == tip))
+        if step.kind == 'unlist':
+            offer_id, tip, ordinal = step.args
+            return self._want(f"unlist:{offer_id}:{ordinal}", self.pox.functions.setOfferTip(offer_id, tip), 'unlist',
+                              at(lambda b: not period_open_on(self.matching.own_period(b), offer_id)))
         if step.kind == 'unbond':
             amount, before = step.args[0], r.bond
 

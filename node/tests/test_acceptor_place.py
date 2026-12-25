@@ -76,7 +76,8 @@ class Acceptor:
                              (FROM, TO), **values)
         self.file = acceptance.AcceptanceFile(folder / "acceptance.json", POX)
         self.file.put(dict({"broker": OWNER, "reservation": RESERVATION, "order": ANNOUNCED, "fromBlock": FROM,
-                            "toBlock": TO, "version": 1, "announced": 1000, "dueBlock": DUE, "offer": OFFER,
+                            "toBlock": TO, "version": 1, "announced": 1000, "announcedAt": net.chain.time_of(1000),
+                            "dueBlock": DUE, "dueAt": net.chain.time_of(DUE), "gflops": GFLOPS, "offer": OFFER,
                             "accepted": 1001, "sends": {}, "reverts": 0}, **(record or {})))
         self.busy = False
         self.new_place()

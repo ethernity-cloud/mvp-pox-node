@@ -138,6 +138,8 @@ CALLS = {
     config.reader_abi_filepath: [
         # pox_client.VIEWS of the reader.
         "settlementOf(uint256)",
+        "reservedOffer(uint256,(uint16,uint16,uint16,uint16,uint16,uint16,uint32),uint32,bytes32,bytes32)",
+        "keysOf(string)",
         # The quote the tip of the node's offer reads.
         "quote()",
     ],
@@ -170,6 +172,11 @@ CALLS = {
         # (pox_client.SIMULATED), and the offers the broker ranks.
         "place(uint256,uint256[],string,string,string)",
         "rankedOffers(uint256,bool,uint256,uint256)",
+        # acceptance.Acceptance's reads and sends.
+        "excludedUntil(uint256,address)",
+        "remainingHours(uint256)",
+        "acceptHandover(uint256)",
+        "withdrawAcceptance(uint256)",
     ],
     config.matching_abi_filepath: [
         "slotSeconds()",
@@ -217,7 +224,11 @@ EVENTS = {
                                  # node's acceptance of a hand-over (acceptance.Acceptance).
                                  "OrderPlaced(uint256,uint256,address,uint256,uint256,uint32,uint16,uint64,uint256)",
                                  "HandoverAcceptanceVoided(uint256,uint256,address)",
-                                 "NodeSwapped(uint256,uint256,address,uint8,uint64)"],
+                                 "NodeSwapped(uint256,uint256,address,uint8,uint64)",
+                                 # The announcements and the template versions
+                                 # an acceptance reads.
+                                 "HandoverRequested(uint256,uint256,address,uint64,uint64,address,address)",
+                                 "TemplateSet(uint256,uint16,bytes32,uint8,uint256)"],
     config.esr_abi_filepath: ["StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)"],
     config.image_registry_abi_filepath: ["ImageRegistered(string,string,string,address,string)",
                                          "TrustedZoneImageRegistered(string,string,string,address,string)"],

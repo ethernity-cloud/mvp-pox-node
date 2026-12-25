@@ -1,16 +1,75 @@
 """The node's acceptance of the hand-over of a reserved order
-(pox-smart-contract-litvm ReservationNodes.sol acceptHandover): its record,
+(pox-smart-contract-litvm ReservationNodes.sol acceptHandover,
+withdrawAcceptance): the look for one (Acceptance.look), its record,
 AcceptanceFile, node/<network>/acceptance.json, a file of the PoX, and its
 ends, Acceptance.ended.
 
+The look is made where <NETWORK>_FARM_ACCEPT is true, and only where
+<NETWORK>_ACCEPT_RESERVED is true and the PoX names a broker (else said
+once, nothing read): at each pass of the idle loop and with the minute's
+tick of an order's run, at most once in LOOK_SECONDS, at one head. It reads
+the HandoverRequested logs of the broker the PoX names over the blocks
+after the last one read up to RPC_REPLICA_LAG_BLOCKS below the head, in
+ranges of logs_chunk_blocks (a process's first look back from the head, a
+range at a time, to the first block whose time is more than
+farmClaimSeconds before the head's), each held to the node's address and
+its own farm (farmOf at the head): one that names the node its appointee
+may be accepted at once, one of the node's farm from appointeeClaimSeconds
+after the announcement (its block's time) where an appointee is named,
+none past farmClaimSeconds. One at a time: while a record stands no other
+is asked, and an announcement whose reservation names an acceptor, or one
+the broker refused the node, is not asked for. Before acceptHandover(order)
+every read at one head, and no acceptance where one fails or gives no
+answer: the reservation ACTIVE with a broker, its current order the
+announced one with its window and no successor or acceptor; no reason to
+take no order and no leave; the node's commitment open and not suspended,
+its exclusion from the reservation passed; the window's template version
+(reservationOf's templateVersion at the announcement's block, or, where the
+RPC answers no read at that block, the current version where no
+TemplateSet log of the reservation stands after the announcement's, else
+the one below the lowest set after it), its strings held to the digest and
+to the form of a request's strings, its trustedzone one the node runs; the
+reader's reservedOffer of the node's offer with the version's resources,
+the announced order's GFLOPS (orderTerms) as the most and the keys of its
+metadata1 (keysOf), fitting whatever status it answers beside it, where it
+fits with no bound of GFLOPS alone the standing first replacing an
+AVAILABLE offer by one that states that figure (standing.Accepting); the
+node's record in force past the projected time of toBlock; no order of the
+process held (by the placement of any network) with its result deadline
+unstated or after the successor's due moment; the bond of one offer; the
+place read by eth_call from the node answering "not due"; remainingHours
+at least the lesser of the version's orderHours plus 24 and the whole
+hours, rounded up, from the due moment to the reservation's end. The acceptance is asked of
+the queue under acceptHandover:<order>, the record written first, its test
+that reservationOf names the node the acceptor; one the broker refuses or
+reverts ends the record and is not asked again. Mined, the acceptance
+stands as one fact of the process: no network places an order of its own
+whose result deadline is after the due moment (placement_held), on another
+network where others place on the node's offer it is a reason to take no
+order (ELSEWHERE), and the standing holds the node's offer for it (its
+listing ended, no announce, at most the predecessor's GFLOPS, no renewal or
+replacement that cancels it, the slot taken on another network no hold of
+it). Inside farmClaimSeconds of the announcement it is withdrawn once
+(withdrawAcceptance under withdrawAcceptance:<order>, its test that the
+node is the acceptor no more) where a reason to take no order arises (the
+slot on another network aside), a leave is asked, the reads before the
+send no longer pass (the node the acceptor aside), or the image of the
+version's metadata1 is refused; past it the acceptance stands, and a reason
+to take no order then is said once at WARNING: the broker fails the node
+HANDOVER_NOT_SERVED twice brokerGraceSeconds after the due moment where it
+holds no offer then. From the acceptance on the image is judged and fetched
+at each look (`image`).
+
 The record names the broker the acceptance was made on, the reservation,
 the announced order, the window's blocks (fromBlock, toBlock) and its
-template version, the block of its announcement, the successor's due block
-(fromBlock less the blocks of the broker's handoverPrepSeconds, 0 where
-fromBlock is not above them), the node's offer, the block of the acceptance
-mined (None while it is not), the keys of its sends by their kind, written
-before each is asked, and the count of its places that reverted. A process
-started again reads it and takes the rest from the chain.
+template version, the block of its announcement and that block's time, the
+successor's due block (fromBlock less the blocks of the broker's
+handoverPrepSeconds, 0 where fromBlock is not above them) and its projected
+time, the announced order's GFLOPS, the node's offer, the block of the
+acceptance mined (None while it is not), the keys of its sends by their
+kind, written before each is asked, and the count of its places that
+reverted. A process started again reads it and takes the rest from the
+chain.
 
 Its ends, read at one head of the broker the record names (no view of the
 broker answers a window's acceptor or a node's standing acceptance): the
@@ -33,18 +92,86 @@ taken out and every send of it the queue holds waiting is taken out
 (sends.Sender.drop)."""
 import json
 import logging
+import threading
+import time
 
 from web3 import Web3
 
+import placement
+import standing
 from constants import RPC_REPLICA_LAG_BLOCKS
-from utils import block_ranges, write_beside
+from keeper_place import NONE, Strings
+from matching_rules import SLOT_ELSEWHERE
+from pox_client import ReadEnd, Refused
+from sends import LOST, MINED, REFUSED, REVERTED
+from utils import block_ranges, request_cids, shown, write_beside
 
 # HANDOVER_NOT_SERVED of IReservationBroker.FailureReason (its tenth name).
 HANDOVER_NOT_SERVED = 9
+# A reservation's state ACTIVE (IReservationBroker.State).
+ACTIVE = 1
+ZERO_ADDRESS = '0x' + '00' * 20
+# How often at most the look is made, in seconds; a figure of the agent's own.
+LOOK_SECONDS = 60
+# The kinds of the sends of an acceptance.
+ACCEPT = 'acceptHandover'
+WITHDRAW = 'withdrawAcceptance'
+# The hand-overs the broker refused the node that the file keeps, the newest.
+REFUSED_KEPT = 64
+# The reason to take no order, on another network where others place on the
+# node's offer, of an acceptance that stands.
+ELSEWHERE = 'the node holds an acceptance of a hand-over on another network'
 # The fields of a record, each an integer but the broker (an address), the
 # offer and the block of the acceptance (an integer or None), the keys of
 # its sends ({kind: key}).
-INTEGER_FIELDS = ('reservation', 'order', 'fromBlock', 'toBlock', 'version', 'announced', 'dueBlock', 'reverts')
+INTEGER_FIELDS = ('reservation', 'order', 'fromBlock', 'toBlock', 'version', 'announced', 'announcedAt', 'dueBlock',
+                  'dueAt', 'gflops', 'reverts')
+
+# The process's orders and acceptances, one fact of the process for every
+# network: the result deadline of the order each network's placement holds
+# (None while it is not stated), and the successor's due moment of each
+# network's standing acceptance.
+_lock = threading.Lock()
+_orders = {}
+_accepted = {}
+
+
+def hold_order(network):
+    """The placement of `network` holds an order or a placement."""
+    with _lock:
+        _orders.setdefault(network, None)
+
+
+def state_deadline(network, deadline):
+    """The order `network` runs ends by its result deadline `deadline`."""
+    with _lock:
+        _orders[network] = int(deadline)
+
+
+def free_order(network):
+    with _lock:
+        _orders.pop(network, None)
+
+
+def orders_after(due):
+    """The networks whose order held ends after the time `due`, or states
+    no result deadline."""
+    with _lock:
+        return sorted(n for n, deadline in _orders.items() if deadline is None or deadline > int(due))
+
+
+def earliest_due():
+    """The earliest successor's due moment of the process's standing
+    acceptances, None for none."""
+    with _lock:
+        return min(_accepted.values()) if _accepted else None
+
+
+def accepted_elsewhere(network):
+    """Whether an acceptance of the node stands on another network than
+    `network`."""
+    with _lock:
+        return any(n != network for n in _accepted)
 
 
 def due_block(from_block, params):
@@ -71,31 +198,42 @@ def of_form(record):
 
 
 class AcceptanceFile:
-    """acceptance.json of the PoX `pox`: {pox, record}, the record of the
-    node's acceptance (None for none). An absent file, one that does not
-    read, one of another PoX and a record not of its form are a file of
-    none."""
+    """acceptance.json of the PoX `pox`: {pox, record, refused}, the record
+    of the node's acceptance (None for none) and the hand-overs whose
+    acceptance the broker refused the node, [[reservation, order]], the
+    newest REFUSED_KEPT. An absent file, one that does not read and one of
+    another PoX are a file of none, a record not of its form no record."""
 
     def __init__(self, path, pox):
         self.path = str(path)
         self.pox = str(pox).lower()
-        self.record = self._load()
+        self.record, self.refused = self._load()
 
     def _load(self):
         try:
             with open(self.path, encoding='utf-8') as f:
                 held = json.load(f)
             if str(held['pox']).lower() != self.pox:
-                return None
+                return None, []
             record = held.get('record')
-            return dict(record) if of_form(record) else None
+            refused = [[int(rid), int(order)] for rid, order in held.get('refused', [])]
+            return (dict(record) if of_form(record) else None), refused
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            return None
+            return None, []
 
     def put(self, record):
         """Writes `record` as the node's acceptance (None: none)."""
         self.record = None if record is None else dict(record)
-        write_beside(self.path, json.dumps({'pox': self.pox, 'record': self.record}))
+        self._write()
+
+    def refuse(self, reservation, order):
+        """Keeps the hand-over of `order` of `reservation` as one the broker
+        refused the node."""
+        self.refused = (self.refused + [[int(reservation), int(order)]])[-REFUSED_KEPT:]
+        self._write()
+
+    def _write(self):
+        write_beside(self.path, json.dumps({'pox': self.pox, 'record': self.record, 'refused': self.refused}))
 
     def update(self, **values):
         """Writes `values` by their names into the record."""
@@ -108,27 +246,399 @@ class AcceptanceFile:
 
 
 class Acceptance:
-    """The acceptance of the node `node` on one network: the reads of
-    `client` (pox_client.PoxClient), the sends of `sender` (sends.Sender),
-    its record `file` (AcceptanceFile), the network's logs_chunk_blocks
-    `logs_chunk`. `reading` is reservationOf of the last head ended read it
-    at (None for none)."""
+    """The acceptance of the node `node` on the network `network`: the
+    reads of `client` (pox_client.PoxClient), the sends of `sender`
+    (sends.Sender), its record `file` (AcceptanceFile), the network's
+    logs_chunk_blocks `logs_chunk`, <NETWORK>_FARM_ACCEPT `farm_accept` and
+    <NETWORK>_ACCEPT_RESERVED `accept_reserved`, `broker` the address of the
+    broker the PoX names (None for none), `offer()` the offer the standing
+    keeps (matching_node.Offer, None for none), `trustedzone(metadata1)` why
+    the node does not run the trustedzone a metadata1 names, None where it
+    runs it, and `image(strings)` the state of the image a template's
+    strings name ((placement.HELD, None), (placement.REFUSED, why) or
+    (placement.WANTED, None), the image asked for). `reading` is
+    reservationOf of the last head ended read it at (None for none).
+    `clock` is time.monotonic in the agent."""
 
-    def __init__(self, node, client, sender, file, logger, logs_chunk):
+    def __init__(self, node, client, sender, file, logger, logs_chunk, network='', farm_accept=False,
+                 accept_reserved=False, broker=None, offer=lambda: None, trustedzone=lambda metadata1: None,
+                 image=lambda strings: (placement.HELD, None), clock=time.monotonic):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
         self.file = file
         self.logger = logger
         self.logs_chunk = int(logs_chunk)
+        self.network = network
+        self.farm_accept = bool(farm_accept)
+        self.accept_reserved = bool(accept_reserved)
+        self.broker = None if broker is None or str(broker).lower() == ZERO_ADDRESS else str(broker).lower()
+        self.offer = offer
+        self.trustedzone = trustedzone
+        self.image = image
+        self.clock = clock
+        self.strings = Strings(client)
         self.reading = None
         # The last block whose logs of the record's end were read, and the
         # record they were read for, in the process.
         self.logs_read = None
+        # The look: its next time, the last block whose HandoverRequested
+        # logs were read (None before the first look), the announcements
+        # found that may be accepted ({(reservation, order): announcement}),
+        # the GFLOPS the offer is replaced to for one of them ((reservation,
+        # order, gflops), None for none), and the lines said.
+        self.look_at = None
+        self.read_to = None
+        self.found = {}
+        self.bound = None
+        self.said = set()
+        # Whether an acceptance, or an announcement the offer was narrowed
+        # for, ended in the process: the offer states the word's GFLOPS
+        # again (standing.Accepting with no GFLOPS).
+        self.narrowed = False
 
     @property
     def record(self):
         return self.file.record
+
+    # ------------------------------------------------------------ the facts
+
+    def facts(self):
+        """What the acceptance asks of the node's standing
+        (standing.Accepting): the GFLOPS of the announced order and that its
+        record stands, or the GFLOPS an announcement waits for the offer to
+        state; None for neither."""
+        record = self.record
+        if record is not None:
+            return standing.Accepting(record['gflops'], True)
+        if self.bound is not None:
+            return standing.Accepting(self.bound[2], False)
+        return standing.Accepting(None, False) if self.narrowed else None
+
+    def _stand(self, record):
+        """The record stands as one fact of the process."""
+        with _lock:
+            _accepted[self.network] = int(record['dueAt'])
+
+    # -------------------------------------------------------------- the sends
+
+    def tick(self):
+        """At each pass: the record's acceptance and withdrawal looked at in
+        the queue (statuses alone): the acceptance mined recorded with its
+        block, refused at its estimate or reverted ending the record (not
+        asked again); the withdrawal mined ending the record."""
+        record = self.record
+        if record is None:
+            return
+        self._stand(record)
+        what = f"the hand-over of order {record['order']} (reservation {record['reservation']})"
+        key = record['sends'].get(ACCEPT)
+        status = None if key is None or record['accepted'] is not None else self.sender.status(key)
+        if status is not None and status.state == MINED:
+            self.file.update(accepted=int(status.block))
+            self.logger.info(f"The node's acceptance of {what} is mined in block {status.block}: its offer is held "
+                             f"for the successor, due at block {record['dueBlock']}, and no order of the node's own "
+                             f"ending after {standing.utc(record['dueAt'])} is placed meanwhile")
+        elif status is not None and status.state in (REFUSED, REVERTED):
+            self.file.refuse(record['reservation'], record['order'])
+            self.end(f"The broker refused the node's acceptance of {what} ({shown(str(status.reason or status.state))}"
+                     f"); it is not asked again")
+            return
+        key = record['sends'].get(WITHDRAW)
+        status = None if key is None else self.sender.status(key)
+        if status is not None and status.state == MINED:
+            self.file.refuse(record['reservation'], record['order'])
+            self.end(f"The node's acceptance of {what} is withdrawn in block {status.block}: the node holds nothing "
+                     f"for it")
+        elif status is not None and status.state in (REFUSED, REVERTED):
+            self._once(f"withdraw {key}", f"The broker refused the node's withdrawal of its acceptance of {what} "
+                                          f"({shown(str(status.reason or status.state))}); the acceptance stands")
+
+    # ------------------------------------------------------------- the look
+
+    def look(self, holding=tuple, leaving=False):
+        """The look of the module's text, at most once in LOOK_SECONDS,
+        `holding()` the reasons the node takes no order and `leaving`
+        whether it leaves the network. Returns what it did: None for no
+        look, 'asked', 'withdrawn', 'held', 'ended', 'wait' (a read gave no
+        answer, said) or 'none'."""
+        if not self.farm_accept:
+            return None
+        if not self.accept_reserved or self.broker is None:
+            self._once('setting', "FARM_ACCEPT is true, and the node accepts hand-overs only with ACCEPT_RESERVED "
+                                  "true on a network whose PoX names a reservation broker: nothing is read for it")
+            return None
+        now = self.clock()
+        if self.look_at is not None and now < self.look_at:
+            return None
+        self.look_at = now + LOOK_SECONDS
+        self.tick()
+        try:
+            head = self.client.header()
+            params = self.client.view('params', block=head.number, at=self.broker)
+            self._announcements(head, params)
+            if self.record is not None:
+                return self._held(head, list(holding()), leaving)
+            return self._consider(head, params, list(holding()), leaving)
+        except ReadEnd as e:
+            self._once('read', f"The acceptance's look waits: a read gave no answer ({e})")
+            return 'wait'
+
+    def _announcements(self, head, params):
+        """The HandoverRequested logs after the last read up to
+        RPC_REPLICA_LAG_BLOCKS below `head` (a first look back to the claim's
+        time) that name the node its appointee or are of its farm, kept as
+        announcements {reservation, order, fromBlock, toBlock, farm,
+        appointed, block, index, time}; those past farmClaimSeconds, refused
+        or of the node's own order dropped."""
+        last = head.number - RPC_REPLICA_LAG_BLOCKS
+        farm = str(self.client.view('farmOf', self.node, block=head.number, at=self.broker)).lower()
+        logs = []
+        if self.read_to is None:
+            floor, first = int(head.timestamp) - int(params.farmClaimSeconds), last + 1
+            while first > 0:
+                start = max(0, first - self.logs_chunk)
+                logs += self.client.handovers_requested(start, first - 1)
+                first = start
+                if self.client.header(start).timestamp < floor:
+                    break
+        else:
+            for start, stop in block_ranges(self.read_to + 1, last, self.logs_chunk):
+                logs += self.client.handovers_requested(start, stop)
+        self.read_to = max(last, self.read_to or 0)
+        refused = {tuple(item) for item in self.file.refused}
+        for args, block, index in logs:
+            key = (int(args['id']), int(args['orderId']))
+            appointed, of = str(args['appointed']).lower(), str(args['farm']).lower()
+            mine = appointed == self.node or (of != ZERO_ADDRESS and of == farm)
+            if not mine or key in self.found or key in refused or str(args['dproc']).lower() == self.node:
+                continue
+            self.found[key] = {'reservation': key[0], 'order': key[1], 'fromBlock': int(args['fromBlock']),
+                               'toBlock': int(args['toBlock']), 'farm': of, 'appointed': appointed, 'block': block,
+                               'index': index, 'time': int(self.client.header(block).timestamp)}
+        for key in [k for k, a in self.found.items() if int(head.timestamp) > a['time'] + int(params.farmClaimSeconds)
+                    or k in refused]:
+            del self.found[key]
+        if self.bound is not None and self.bound[:2] not in self.found:
+            self.bound, self.narrowed = None, True
+
+    def _consider(self, head, params, holding, leaving):
+        """With no record: the first announcement found whose claim admits
+        the node and whose reads pass is accepted."""
+        if not self.found:
+            return 'none'
+        if holding or leaving:
+            self._once('holding', f"No hand-over is accepted while the node "
+                                  f"{'leaves this network' if leaving else 'holds: ' + '; '.join(holding)}")
+            return 'none'
+        self.said.discard('holding')
+        t = int(head.timestamp)
+        for key, a in sorted(self.found.items(), key=lambda item: (item[1]['block'], item[1]['index'])):
+            if a['appointed'] not in (ZERO_ADDRESS, self.node) and t < a['time'] + int(params.appointeeClaimSeconds):
+                continue
+            why, drop, ready = self._checks(head, params, a)
+            if why is not None:
+                self._once(f"{key} {why}", f"The hand-over of order {a['order']} (reservation {a['reservation']}) is "
+                                           f"not accepted at block {head.number}: {why}")
+                if drop:
+                    del self.found[key]
+                continue
+            self._accept(head, a, ready)
+            return 'asked'
+        return 'none'
+
+    def _version(self, a, head, broker):
+        """The window's template version of the announcement `a`
+        (the module's text), said once by the road it was read."""
+        rid = a['reservation']
+        try:
+            version = int(self.client.view('reservationOf', rid, block=a['block'], at=broker).templateVersion)
+            road = f"read at the announcement's block {a['block']}"
+        except ReadEnd:
+            later = [int(args['version']) for args, block, index in self._set_after(a, head, broker)]
+            if later:
+                version, road = min(later) - 1, "the one below the lowest a TemplateSet log sets after the announcement"
+            else:
+                version = int(self.client.view('reservationOf', rid, block=head.number, at=broker).templateVersion)
+                road = "the current one, no TemplateSet log standing after the announcement"
+            road = f"the RPC answers no read at the announcement's block {a['block']}: {road}"
+        self._once(f"version {rid} {a['order']}", f"The hand-over of order {a['order']} (reservation {rid}) is of "
+                                                   f"template version {version} ({road})")
+        return version
+
+    def _set_after(self, a, head, broker):
+        logs = []
+        for start, stop in block_ranges(a['block'], head.number, self.logs_chunk):
+            logs += [log for log in self.client.templates_set(a['reservation'], start, stop, broker)
+                     if (log[1], log[2]) > (a['block'], a['index'])]
+        return logs
+
+    def _checks(self, head, params, a, accepted=False):
+        """(why, drop, ready) of the reads before the acceptance of `a` at
+        `head` (the module's text): `why` the first that fails (None where
+        all pass), `drop` whether the announcement is asked for no more,
+        `ready` {version, strings, gflops, offer, dueBlock, dueAt} where all
+        pass. Where the node is the acceptor (`accepted`) its acceptance is
+        no failure. A read that gives no answer raises its
+        pox_client.ReadEnd."""
+        view, b, t, node = self.client.view, head.number, int(head.timestamp), self.node
+        broker, rid, order = (self.record['broker'] if accepted else self.broker), a['reservation'], a['order']
+        r = view('reservationOf', rid, block=b, at=broker)
+        if int(r.state) != ACTIVE or str(r.broker).lower() == ZERO_ADDRESS:
+            return f"reservation {rid} is not ACTIVE with a broker", False, None
+        if not (r.hasOrder and int(r.currentOrder) == order) or r.successorPlaced or not int(r.handoverToBlock):
+            return f"the window of order {order} is closed or its successor placed", True, None
+        acceptor = str(r.handoverAcceptedBy).lower()
+        if acceptor != ZERO_ADDRESS and not (accepted and acceptor == node):
+            return f"reservation {rid} names {r.handoverAcceptedBy} the acceptor", True, None
+        commitment = view('commitmentOf', node, block=b, at=broker)
+        if int(commitment.until) <= t or int(commitment.suspendedUntil) > t:
+            return (f"the node's commitment runs until {commitment.until} and suspends it until "
+                    f"{commitment.suspendedUntil}"), False, None
+        if int(view('excludedUntil', rid, node, block=b, at=broker)) > t:
+            return f"the node is excluded from reservation {rid}", False, None
+        version = int(self.record['version']) if accepted else self._version(a, head, broker)
+        strings = self.strings.of(broker, rid, version, b)
+        _, refusal = request_cids((None,) + tuple(strings))
+        if refusal:
+            return f"the strings of template version {version} are refused: {refusal}", True, None
+        refusal = self.trustedzone(strings[0])
+        if refusal is not None:
+            return f"the node does not run its trustedzone ({refusal[1] if isinstance(refusal, tuple) else refusal})", \
+                False, None
+        offer = self.offer()
+        if offer is None:
+            return "the node keeps no offer", False, None
+        terms = view('templateVersionOf', rid, version, block=b, at=broker)
+        gflops = int(view('orderTerms', order, block=b).gflops)
+        keys = view('keysOf', strings[0], block=b)
+        resources = tuple(terms.resources)
+        fit = view('reservedOffer', int(offer.dp_request_id), resources, gflops, keys.trustedZoneKey, keys.imageKey,
+                   block=b)
+        if not fit.fits:
+            loose = view('reservedOffer', int(offer.dp_request_id), resources, 0, keys.trustedZoneKey, keys.imageKey,
+                         block=b)
+            if loose.fits and offer.available and not accepted:
+                self.bound, self.narrowed = (rid, order, gflops), False
+                return (f"offer {offer.dp_request_id} states more than the {gflops} GFLOPS of order {order}: it is "
+                        f"replaced by one that states them"), False, None
+            return f"offer {offer.dp_request_id} does not fit the reservation's template version {version}", False, None
+        millis = max(1, int(params.blockMillis))
+        due = due_block(a['fromBlock'], params)
+        due_at = standing.project_time(due, b, t, millis)
+        record = view('recordOf', node, block=b)
+        if not record.admitted or int(record.expiresAt) <= standing.project_time(a['toBlock'], b, t, millis):
+            return f"the node's record ends at {record.expiresAt}, before the window's toBlock", False, None
+        held = [n for n in orders_after(due_at) if not (accepted and n == self.network)]
+        if held:
+            return f"an order held on {', '.join(held)} ends after the successor's due moment", False, None
+        if int(view('bondOf', node, block=b).amount) < int(view('endTerms', block=b).bondPerOffer):
+            return "the node's bond is below one offer's", False, None
+        try:
+            answer = self.client.simulate('place', rid, [int(offer.dp_request_id)], *strings, sender=node, block=b,
+                                          at=broker)
+            why = "the place answers no order" if int(answer) == NONE else "the placement is due already"
+        except Refused as e:
+            why = None if e.reason == 'not due' else f"the place answers {shown(str(e.reason))}"
+        if why is not None:
+            return why, False, None
+        hours = min(int(terms.orderHours) + 24, -(-(int(r.end) - due_at) // 3600))
+        if int(view('remainingHours', rid, block=b, at=broker).hoursLeft) < hours:
+            return f"reservation {rid} holds fewer than {hours} hours left", False, None
+        return None, False, {'version': version, 'gflops': gflops, 'offer': int(offer.dp_request_id), 'dueBlock': due,
+                             'dueAt': due_at}
+
+    def _accept(self, head, a, ready):
+        """The record of `a` written, then acceptHandover asked of the queue."""
+        key = f"{ACCEPT}:{a['order']}"
+        record = {'broker': self.broker, 'reservation': a['reservation'], 'order': a['order'],
+                  'fromBlock': a['fromBlock'], 'toBlock': a['toBlock'], 'version': ready['version'],
+                  'announced': a['block'], 'announcedAt': a['time'], 'dueBlock': ready['dueBlock'],
+                  'dueAt': ready['dueAt'], 'gflops': ready['gflops'], 'offer': ready['offer'], 'accepted': None,
+                  'sends': {ACCEPT: key}, 'reverts': 0}
+        self.file.put(record)
+        self.bound, self.narrowed = None, False
+        del self.found[(a['reservation'], a['order'])]
+        self._stand(record)
+        self._want_accept(record)
+        self.logger.info(f"The node accepts the hand-over of order {a['order']} (reservation {a['reservation']}, "
+                         f"blocks {a['fromBlock']} to {a['toBlock']}, announced in block {a['block']}): "
+                         f"acceptHandover is asked of the queue as {key}; the successor falls due at block "
+                         f"{ready['dueBlock']}")
+
+    def _want_accept(self, record):
+        broker = self.client.contract_at('broker', record['broker'])
+        self.sender.want(record['sends'][ACCEPT], broker.functions.acceptHandover(record['order']), ACCEPT,
+                         self._acceptor_test(record, True))
+
+    def _acceptor_test(self, record, accepts):
+        """The queue's test of the acceptance (`accepts`) or of its
+        withdrawal: whether reservationOf names the node the acceptor, or
+        names it no more."""
+        def test(block):
+            try:
+                r = self.client.view('reservationOf', record['reservation'], block=block, at=record['broker'])
+            except ReadEnd:
+                return None
+            return (str(r.handoverAcceptedBy).lower() == self.node) == accepts
+        return test
+
+    def _held(self, head, holding, leaving):
+        """With a record: its ends; an acceptance asked again where its send
+        is lost or no more in the queue unmined; once mined, the image
+        judged and fetched, and inside the claim the withdrawal where its
+        reasons stand (the module's text), past it the line of a reason."""
+        if self.ended(head) is not None:
+            return 'ended'
+        record = self.record
+        key = record['sends'][ACCEPT]
+        if record['accepted'] is None:
+            status = self.sender.status(key)
+            if status is None and self._acceptor_test(record, True)(head.number):
+                self.file.update(accepted=int(head.number))
+            elif status is None or status.state == LOST:
+                self._want_accept(record)
+            return 'held'
+        what = f"the hand-over of order {record['order']} (reservation {record['reservation']})"
+        strings = self.strings.of(record['broker'], record['reservation'], record['version'], head.number)
+        state, refusal = self.image(strings)
+        reasons = [reason for reason in holding if reason != SLOT_ELSEWHERE]
+        params = self.client.view('params', block=head.number, at=record['broker'])
+        if int(head.timestamp) > record['announcedAt'] + int(params.farmClaimSeconds):
+            if reasons:
+                self._warn(f"The node holds its offer past the claim of {what}: {'; '.join(reasons)}; where it "
+                           f"holds no offer at the successor's due moment the broker fails it HANDOVER_NOT_SERVED "
+                           f"twice the broker's grace after it")
+            return 'held'
+        if WITHDRAW in record['sends']:
+            return 'held'
+        if reasons or leaving:
+            why = 'it leaves this network' if leaving else '; '.join(reasons)
+        elif state == placement.REFUSED:
+            why = f"its image is refused ({refusal})"
+        else:
+            announcement = dict(record, block=record['announced'], index=0, time=record['announcedAt'])
+            why = self._checks(head, params, announcement, accepted=True)[0]
+        if why is None:
+            return 'held'
+        key = f"{WITHDRAW}:{record['order']}"
+        self.file.name(WITHDRAW, key)
+        broker = self.client.contract_at('broker', record['broker'])
+        self.sender.want(key, broker.functions.withdrawAcceptance(record['order']), WITHDRAW,
+                         self._acceptor_test(record, False))
+        self.logger.info(f"The node withdraws its acceptance of {what} inside the claim: {why}; withdrawAcceptance is "
+                         f"asked of the queue as {key}")
+        return 'withdrawn'
+
+    def _warn(self, text):
+        if text not in self.said:
+            self.said.add(text)
+            self.logger.warning(text)
+
+    def _once(self, topic, text):
+        if topic not in self.said:
+            self.said.add(topic)
+            self.logger.info(text)
 
     def ended(self, head):
         """The record's end at `head` (pox_client.Header), its end said and
@@ -179,6 +689,9 @@ class Acceptance:
         for key in self.record['sends'].values():
             self.sender.drop(key)
         self.file.put(None)
+        with _lock:
+            _accepted.pop(self.network, None)
+        self.narrowed = True
         self.reading = None
         self.logs_read = None
         self.logger.log(level, text)

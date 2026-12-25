@@ -80,14 +80,18 @@ class Broker:
     `next_order(block)` the id a place read at `block` answers (the
     highest order and one where either is None); with `results`, the PoX's
     orderResultAt answered of the results. `ranked`, where a test sets it,
-    is what rankedOffers answers."""
+    is what rankedOffers answers. Of an acceptance: `commitment(node,
+    block)` a node's commitmentOf (the broker's own record where None), the
+    reservation's hoursLeft `hours_left`, its versions' orderHours
+    `order_hours`; `excluded` ({node: until}) and `bands` ({node: band}),
+    where a test sets them, a node's exclusion and the band of its score."""
 
     def __init__(self, chain, address, pox, pricing, orders, current, window, successor=None, base_fee=False,
                  params=None, notice_seconds=0, caps=None, table=None, factor=10**9, source=10**24,
                  pox_answers=True, end=0, time_of_day=0, end_slots=None, order_ends=None, farms=None,
                  pull=lambda node, amount, block: None, acceptor=None, version=1, versions=None, logged=1,
                  offers=None, gflops=None, faults=None, allocation=10**30, escrow=0, assigned=ASSIGNED,
-                 placed=None, next_order=None, results=False):
+                 placed=None, next_order=None, results=False, commitment=None, hours_left=10**6, order_hours=24):
         self.chain = chain
         self.address = Web3.to_checksum_address(address)
         self.pox = pox
@@ -105,7 +109,7 @@ class Broker:
         self.farms = {str(n).lower(): f for n, f in (farms or {}).items()}
         self.pull = pull
         self.versions = dict(versions or {version: STRINGS})
-        self.logged = logged
+        self.logged = {v: logged for v in self.versions}
         self.offers = {int(o): (str(n).lower(), int(g)) for o, (n, g) in (offers or {}).items()}
         self.gflops = dict(gflops or {})
         self.faults = {str(n).lower(): t for n, t in (faults or {}).items()}
@@ -114,6 +118,11 @@ class Broker:
         self.placed = placed
         self.next_order = next_order
         self.ranked = None
+        self.commitment = commitment
+        self.hours_left = hours_left
+        self.order_hours = order_hours
+        self.excluded = {}
+        self.bands = {}
         if self.address.lower() not in chain.contracts:
             chain.deploy(self.address, "broker")
         if self.pricing.lower() not in chain.contracts:
@@ -135,9 +144,10 @@ class Broker:
         self._answers(pox_answers, results)
 
     @staticmethod
-    def _window(first, last, version, acceptor=ZERO, announced_at=0):
+    def _window(first, last, version, acceptor=ZERO, announced_at=0, farm=ZERO, appointed=ZERO):
         return {"fromBlock": first, "toBlock": last, "switched": False, "version": version, "acceptedBy": acceptor,
-                "dropped": False, "provisional": False, "announcedAt": announced_at}
+                "dropped": False, "provisional": False, "announcedAt": announced_at, "farm": str(farm).lower(),
+                "appointed": str(appointed).lower()}
 
     def digest(self, version):
         """The stringsDigest of `version`: keccak256 of the ABI encoding of
@@ -201,6 +211,86 @@ class Broker:
             self._apply(kind, value, s, block, str(sender).lower())
         return kind, value
 
+    def announce(self, block, first, last, farm=ZERO, appointed=ZERO):
+        """The current order's node announces the window `first` to `last`
+        in `block`, of its farm `farm`, naming `appointed`: its record and
+        its HandoverRequested."""
+        order = self.state(block)["current"]
+        self.write(block, lambda s: s["windows"].__setitem__(order, self._window(
+            first, last, s["version"], announced_at=self.chain.time_of(block), farm=farm, appointed=appointed)))
+        return self.chain.emit(self.address, "HandoverRequested", block, id=RESERVATION, orderId=order,
+                               dproc=self.state(block)["orders"][order], fromBlock=first, toBlock=last, farm=farm,
+                               appointed=appointed)
+
+    def set_template(self, block, version, strings):
+        """The holder's template version `version` of the strings `strings`
+        set in `block`: its TemplateLogged and TemplateSet, the reservation's
+        current version."""
+        self.versions[version] = tuple(strings)
+        self.logged[version] = block
+        self.chain.emit(self.address, "TemplateLogged", block, id=RESERVATION, version=version,
+                        digest=self.digest(version), metadata1=strings[0], metadata2=strings[1], metadata3=strings[2])
+        self.chain.emit(self.address, "TemplateSet", block, id=RESERVATION, version=version, label=bytes(32),
+                        feePercent=0, hourCostWei=0)
+        self.write(block, lambda s: s.__setitem__("version", version))
+
+    def set_state(self, block, state):
+        """The reservation's state `state` from `block` on."""
+        self.write(block, lambda s: s.__setitem__("state", state))
+
+    def _acceptance_refusal(self, name, order, block, sender):
+        """Why the broker refuses acceptHandover(order) or
+        withdrawAcceptance(order) from `sender` in `block`
+        (ReservationNodes.sol), None where it takes it."""
+        s, p, now, sender = self.state(block), self.params, self.chain.time_of(block), str(sender).lower()
+        window = s["windows"].get(order)
+        if name == "withdrawAcceptance":
+            if window is None or window["acceptedBy"] != sender:
+                return "not the acceptor"
+            if now > window["announcedAt"] + int(p["farmClaimSeconds"]):
+                return "claim closed"
+            return None
+        if window is None or not window["announcedAt"]:
+            return "not announced"
+        if window["switched"] or window["dropped"]:
+            return "window closed"
+        if s["successor"] is not None:
+            return "successor placed"
+        if now > window["announcedAt"] + int(p["farmClaimSeconds"]):
+            return "claim closed"
+        if sender == s["orders"].get(order):
+            return "announcer cannot accept"
+        if sender != window["appointed"]:
+            farm = self.farms.get(sender, ZERO)
+            if window["farm"] == ZERO or str(farm).lower() != window["farm"]:
+                return "not appointee or member"
+            if window["appointed"] != ZERO and now < window["announcedAt"] + int(p["appointeeClaimSeconds"]):
+                return "appointee's claim"
+        if self.faults.get(sender) or self.excluded.get(sender, 0) > now:
+            return "not eligible"
+        standing = window["acceptedBy"]
+        if standing != ZERO:
+            member = sender != window["appointed"]
+            if not (member and standing != window["appointed"]
+                    and self.bands.get(sender, 0) > self.bands.get(standing, 0)):
+                return "already accepted"
+        return None
+
+    def _acceptance_mined(self, name, order, block, sender):
+        """The effects of acceptHandover or withdrawAcceptance of `sender`
+        mined in `block`, and their logs."""
+        sender, logs = str(sender).lower(), []
+        voided = self.state(block)["windows"][order]["acceptedBy"]
+        if voided != ZERO:
+            logs.append(self.chain.emit(self.address, "HandoverAcceptanceVoided", block, id=RESERVATION, orderId=order,
+                                        successorNode=voided))
+        self.write(block, lambda s: s["windows"][order].__setitem__(
+            "acceptedBy", sender if name == "acceptHandover" else ZERO))
+        if name == "acceptHandover":
+            logs.append(self.chain.emit(self.address, "HandoverAccepted", block, id=RESERVATION, orderId=order,
+                                        successorNode=sender))
+        return logs
+
     # ------------------------------------------------------------ the views
 
     def _answers(self, pox_answers, results):
@@ -226,9 +316,12 @@ class Broker:
                 return Revert("unknown version")
             return dict({name: 0 for name in template}, label=bytes(32), stringsDigest=self.digest(int(a[1])),
                         preferredNode=ZERO, resources={name: 0 for name in resources},
-                        handoverTimeOfDay=self.time_of_day, loggedBlock=self.logged)
+                        handoverTimeOfDay=self.time_of_day, loggedBlock=self.logged[int(a[1])],
+                        orderHours=self.order_hours)
         chain.answer(self.address, "templateVersionOf", version_of)
         chain.answer(self.address, "rankedOffers", lambda a, b: self._ranked(self.state(b), b, int(a[2]), int(a[3])))
+        chain.answer(self.address, "excludedUntil", lambda a, b: self.excluded.get(str(a[1]).lower(), 0))
+        chain.answer(self.address, "remainingHours", lambda a, b: {"hoursLeft": self.hours_left, "hourCostWei": 0})
         if results:
             def result_at(a, b):
                 block = self.state(b)["results"].get(int(a[0]))
@@ -239,7 +332,8 @@ class Broker:
         commitment = [c["name"] for c in next(e for e in BROKER_ABI if e.get("name") == "commitmentOf")["outputs"][0]
                       ["components"]]
         chain.answer(self.address, "commitmentOf", lambda a, b: dict(
-            {name: 0 for name in commitment}, **self.state(b)["commitments"].get(str(a[0]).lower(), {})))
+            {name: 0 for name in commitment}, **(self.state(b)["commitments"].get(str(a[0]).lower(), {})
+                                                 if self.commitment is None else self.commitment(str(a[0]).lower(), b))))
         if pox_answers:
             def terms(a, b):
                 return {"pricePerCuHourWei": 0, "gflops": 0, "chainFeeWei": 0,
@@ -253,6 +347,10 @@ class Broker:
             contract.answers[name] = lambda args, block, name=name: self._call(name, args, block)
         contract.estimates["place"] = lambda args: self._place_estimate(args)
         contract.answers["place"] = lambda args, block: self._place_call(args, block)
+        for name in ("acceptHandover", "withdrawAcceptance"):
+            contract.estimates[name] = lambda args, name=name: (
+                lambda why: 50_000 if why is None else Revert(why))(
+                self._acceptance_refusal(name, int(args[0]), self.chain.rpc_head, self.chain.sender))
 
     def _handover(self, s, order):
         """handoverOf(order): the window recorded on it, found false for
@@ -577,6 +675,8 @@ class Broker:
         if name == "place":
             return 0 if self._place(args[0], args[1], args[2:5], self.chain.head, transaction["from"])[0] == "revert" \
                 else 1
+        if name in ("acceptHandover", "withdrawAcceptance"):
+            return 0 if self._acceptance_refusal(name, int(args[0]), self.chain.head, transaction["from"]) else 1
         transaction = dict(transaction, block=self.chain.head)
         return 0 if self.refusal(name, args, self.chain.head, transaction["from"], self._price(transaction)) else 1
 
@@ -595,6 +695,10 @@ class Broker:
         if name == "place":
             kind, value, s = self._place(args[0], args[1], args[2:5], block, transaction["from"])
             self.chain.receipt_logs[transaction["hash"]] = self._apply(kind, value, s, block, transaction["from"])
+            return
+        if name in ("acceptHandover", "withdrawAcceptance"):
+            self.chain.receipt_logs[transaction["hash"]] = self._acceptance_mined(name, int(args[0]), block,
+                                                                                  transaction["from"])
             return
         if name == "notice":
             time = self.chain.time_of(block)
@@ -617,7 +721,8 @@ class Broker:
         after = self.project(last, block) + int(self.params["handoverCooldownSeconds"])
 
         def record(s):
-            s["windows"][order] = self._window(first, last, s["version"], announced_at=self.chain.time_of(block))
+            s["windows"][order] = self._window(first, last, s["version"], announced_at=self.chain.time_of(block),
+                                               farm=self.farms.get(sender.lower(), ZERO), appointed=appointee)
             s["commitments"].setdefault(sender.lower(), {})["handoverAllowedAfter"] = after
         self.write(block, record)
         return self.chain.emit(self.address, "HandoverRequested", block, id=RESERVATION, orderId=order, dproc=sender,

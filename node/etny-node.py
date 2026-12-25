@@ -2620,11 +2620,18 @@ class EtnyPoXNode:
         order_run.BEAT_SECONDS: matching's tick in an order
         (__matching_tick), on a network with matching, handed the run's
         order, its windows, its end and its newest header
-        (standing.RunFacts), and the minute's read of the ended orders'
-        outcomes (__verdicts_tick)."""
+        (standing.RunFacts), the node's acceptance of a hand-over (its sends
+        looked at and its look, acceptance.Acceptance), and the minute's read
+        of the ended orders' outcomes (__verdicts_tick)."""
         if self.__matching is not None:
             facts = None if run is None else standing.RunFacts(run.order_id, run.windows, run.order_end, run.newest)
             self.__matching_tick(in_order=True, run=facts)
+        if self.__acceptance is not None:
+            try:
+                self.__acceptance.tick()
+                self.__acceptance.look(self.__matching_hold_reasons, self.__standing.leaving)
+            except Exception as e:
+                self.logger.warning(f"The acceptance's look failed ({e}); next minute")
         self.__verdicts_tick()
 
     def __verdicts_tick(self):
@@ -2858,6 +2865,13 @@ class EtnyPoXNode:
             logger.info(f"Order {order_id}: {passed}; no enclave is started for it")
             return self.__close_order(order_id, f"Order {order_id}: Task execution failed, {start_passed}")
         order_end = placed_at + int(do_req.duration) * 3600
+        # The order's result deadline, stated to the process for an
+        # acceptance of a hand-over (acceptance.orders_after); unstated where
+        # the pricing gives no answer.
+        try:
+            acceptance.state_deadline(self.__network, order_run.result_deadline(order_end, 0, self.__epoch_seconds()))
+        except pox_client.ReadEnd as e:
+            logger.debug(f"Order {order_id}: its result deadline is not stated ({e})")
 
         # A bucket the object store did not prepare (build_prerequisites_v3):
         # no enclave is started, and the run ends as one whose environment
@@ -4529,8 +4543,9 @@ class EtnyPoXNode:
         (_environment_standing), the wallet under MINIMUM_GAS_AT_START, the
         fee it would offer near the fee ceiling, a leave (--leave), and under
         a set that serves by claims the score below the runners' default
-        minimum; and whether the wallet holds less than
-        MINIMUM_GAS_AT_START."""
+        minimum, and where others place on the node's offer an acceptance of
+        a hand-over that stands on another network (acceptance.ELSEWHERE);
+        and whether the wallet holds less than MINIMUM_GAS_AT_START."""
         holder = get_task_running_on()
         fee = ceiling = 0
         if self.__network_config.eip1559 and self.__network_config.max_fee_per_gas:
@@ -4551,6 +4566,8 @@ class EtnyPoXNode:
                                                no_registry_image=no_image, store_unprepared=store,
                                                environment_unprepared=environment,
                                                leaving=self.__standing is not None and self.__standing.leaving)
+        if acceptance.accepted_elsewhere(self.__network) and self.__standing is not None and self.__standing.others:
+            reasons.append(acceptance.ELSEWHERE)
         return reasons, wallet_short
 
     def __matching_tick(self, in_order=False, run=None):
@@ -4594,9 +4611,10 @@ class EtnyPoXNode:
         the request files of --leave, --withdraw and --unbond stand
         (standing.request_path); the reservation broker the PoX names (None
         for none) and <NETWORK>_ACCEPT_RESERVED, by which the offer accepts
-        reserved orders and the node keeps its commitment to them; and
+        reserved orders and the node keeps its commitment to them;
         <NETWORK>_WITHDRAW_ABOVE_WEI, above which it withdraws its payout
-        address's ledger balance."""
+        address's ledger balance; and what the node's acceptance of a
+        hand-over asks of its offer (acceptance.Acceptance.facts)."""
         network = self.__network_config
         return standing.Standing(
             self.__address, self.__etny, self.__token, self.__pox_client, self.__sender, self.__matching,
@@ -4607,7 +4625,8 @@ class EtnyPoXNode:
             settings=lambda: (int(self.__bandwidth or 0), int(network.enclave_memory_gib), int(network.epc_mib)),
             request_folder=self.cache_config.base_path, keep_percent=network.tip_keep_percent,
             broker=self.__broker, accept_reserved=network.accept_reserved,
-            withdraw_above=network.withdraw_above_wei)
+            withdraw_above=network.withdraw_above_wei,
+            accepting=lambda: None if self.__acceptance is None else self.__acceptance.facts())
 
     def __bind_placement(self):
         """The node's placement on the network's PoX (placement.Placement):
@@ -4637,12 +4656,14 @@ class EtnyPoXNode:
             taken = start_hold is not None or try_acquire_task_slot(name)
             if taken:
                 hold.take()
+                acceptance.hold_order(name)
             if start_hold is not None:
                 start_hold.give()
             return taken
 
         def free():
             release_task_slot(name)
+            acceptance.free_order(name)
             hold.give()
         slot = SimpleNamespace(take=take, free=free)
         return placement.Placement(
@@ -4650,7 +4671,30 @@ class EtnyPoXNode:
             placement.PlacementFile(self.cache_config.placement_filepath, network.contract_address), self.logger,
             network.do_request_max_age_seconds, network.logs_chunk_blocks, lambda: self.__standing.offer,
             self.__matching.params, self.__placement_trustedzone, self.__image_registry, images, slot,
-            self.__placement_run, others=lambda: self.__standing.others)
+            self.__placement_run, others=lambda: self.__standing.others, held_back=self.__held_back)
+
+    def __epoch_seconds(self):
+        """The pricing's params().epochSeconds; pox_client.NoAnswer where the
+        pricing gives no answer."""
+        try:
+            return int(self.__pricing.functions.params().call().epochSeconds)
+        except Exception as e:
+            raise pox_client.NoAnswer(f"the pricing's params: {e}") from None
+
+    def __held_back(self, seconds, now):
+        """Why an order of `seconds` placed at time `now` is not placed now
+        (placement.Placement's held_back): an acceptance of a hand-over of
+        the node stands in the process whose successor falls due before the
+        order's result deadline, its end and the pricing's epochSeconds;
+        None for none."""
+        due = acceptance.earliest_due()
+        if due is None:
+            return None
+        deadline = int(now) + int(seconds) + self.__epoch_seconds()
+        if deadline <= due:
+            return None
+        return (f"the node holds an acceptance of a hand-over whose successor falls due at {standing.utc(due)}, before "
+                f"the result deadline {standing.utc(deadline)} of an order of it")
 
     def __placement_run(self, order_id, strings):
         """The run of the approved order `order_id` of the request whose
@@ -4719,7 +4763,11 @@ class EtnyPoXNode:
         """(acceptance, place): the node's acceptance of a hand-over of a
         reserved order (acceptance.Acceptance) over acceptance.json in the
         network's folder, through the PoX's reads and the handle's sends, the
-        network's logs_chunk_blocks; and the node's place as its acceptor
+        network's logs_chunk_blocks, <NETWORK>_FARM_ACCEPT and
+        <NETWORK>_ACCEPT_RESERVED, the broker the PoX names, the offer the
+        standing keeps, the trustedzones the node runs
+        (__placement_trustedzone) and the image a template's strings name
+        (__acceptance_image); and the node's place as its acceptor
         (keeper_place.AcceptorPlace) with the offer the standing keeps, held
         back while the placement holds an order or a placement of its
         own."""
@@ -4727,17 +4775,45 @@ class EtnyPoXNode:
         held = acceptance.Acceptance(
             self.__address, self.__pox_client, self.__sender,
             acceptance.AcceptanceFile(self.cache_config.acceptance_filepath, network.contract_address), self.logger,
-            network.logs_chunk_blocks)
+            network.logs_chunk_blocks, network=self.__network, farm_accept=network.farm_accept,
+            accept_reserved=network.accept_reserved, broker=None if self.__broker is None else self.__broker.address,
+            offer=lambda: self.__standing.offer, trustedzone=self.__placement_trustedzone,
+            image=self.__acceptance_image)
         place = keeper_place.AcceptorPlace(
             self.__address, self.__pox_client, self.__sender, held, lambda: self.__standing.offer,
             lambda: self.__placement.placing is not None or self.__placement.order is not None, self.logger)
         return held, place
 
+    def __acceptance_image(self, strings):
+        """The state of the image the template strings `strings` name, as
+        the placement judges a request's image: refused where the strings are
+        not of a request's form, the image registry's record of its tree holds
+        no certificate or names another compose than metadata1 field 3, else
+        placement.Images.state of the network's images (the image asked for
+        while it is not held); wanted while the registry gives no answer."""
+        cids, refusal = request_cids((None,) + tuple(strings))
+        if refusal:
+            return placement.REFUSED, refusal
+        try:
+            record = placement.image_record(self.__image_registry, cids.tree, 'latest')
+        except Exception as e:
+            self.logger.debug(f"The image registry gave no record of {cids.tree} ({e})")
+            return placement.WANTED, None
+        if not record['certPublicKey']:
+            return placement.REFUSED, "its image tree (metadata1 field 1) is not registered with a certificate"
+        if record['dockerComposeHash'] != cids.compose:
+            return placement.REFUSED, "the image registry names another compose of its image tree than metadata1 field 3"
+        return placement.images_of(self.__network, self.logger).state(cids.tree, cids.compose)
+
     def __keeper_tick(self):
-        """The node's place as the acceptor of a hand-over
+        """The node's acceptance of a hand-over (acceptance.Acceptance: its
+        sends looked at, its look with the reasons the node takes no order
+        and its leave) and its place as the acceptor
         (keeper_place.AcceptorPlace.tick); a pass that raises is logged and
         the next runs again."""
         try:
+            self.__acceptance.tick()
+            self.__acceptance.look(self.__matching_hold_reasons, self.__standing.leaving)
             self.__acceptor_place.tick()
         except Exception as e:
             self.logger.warning(f"The acceptor's place: the pass failed ({e}); next pass")
