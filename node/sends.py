@@ -780,6 +780,11 @@ class Sender:
         self.queue = queue
         self.network = network
 
+    @property
+    def address(self):
+        """The wallet whose sends the queue holds."""
+        return self.queue.address
+
     def want(self, key, call, kind, test, fees=None, gas=None, urgent=False, percent=0, after=None):
         """Sends.want with the handle's network."""
         return self.queue.want(key, call, kind, test, network=self.network, fees=fees, gas=gas, urgent=urgent,

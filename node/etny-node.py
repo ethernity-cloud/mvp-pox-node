@@ -4467,7 +4467,7 @@ class EtnyPoXNode:
         client_abis = {}
         for name, path in (('pox', config.abi_filepath), ('matching', config.matching_abi_filepath),
                            ('broker', config.broker_abi_filepath), ('reader', config.reader_abi_filepath),
-                           ('token', config.erc20_abi_filepath)):
+                           ('pricing', config.pricing_abi_filepath), ('token', config.erc20_abi_filepath)):
             with open(path) as f:
                 client_abis[name] = json.load(f)
         self.__pox_client = pox_client.PoxClient(self.__w3, address, named, client_abis,

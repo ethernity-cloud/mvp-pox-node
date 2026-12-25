@@ -36,8 +36,9 @@ OWNER = "0x" + "b0" * 20
 NO_WINDOW = {"found": True, "predecessor": 0, "successorPlaced": False, "successor": 0, "fromBlock": 0, "toBlock": 0}
 POX = "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
 PRICING = "0x" + "c4" * 20
-NAMED = {"matching": "0x" + "c2" * 20, "broker": "0x" + "00" * 20}
-ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("broker")}
+NAMED = {"matching": "0x" + "c2" * 20, "broker": "0x" + "00" * 20, "pricing": PRICING}
+ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("broker"),
+        "pricing": abi_of("pricing")}
 LOG = logging.getLogger("rows-net")
 ZERO = bytes(32)
 START_HEAD = keccak(b"the start head of order 7")

@@ -23,9 +23,13 @@ count on, in order of nonce, with the status `outcome(transaction)` gives
 (1 unless a test sets it); a wallet's count at a block is the number of its
 transactions mined at or below it; a receipt is answered once its block is
 at or below the RPC's head, with the logs a test gives it, and a test can
-follow each transaction included (`included`). `estimates` of a contract answer
+follow each transaction included (`included`); with `fee_floor` a block takes
+no transaction whose price (maxFeePerGas, or gasPrice) is below the block's
+baseFeePerGas, nor the sender's later ones. `estimates` of a contract answer
 eth_estimateGas by the function's name: a figure, Revert, CustomError or a
-callable of the arguments giving one."""
+callable of the arguments giving one. While a callable of an eth_call's
+answer or of an estimate runs, `sender` is the request's `from` in lower
+case (None for none)."""
 import json
 from pathlib import Path
 
@@ -134,6 +138,8 @@ class Chain(BaseProvider):
         # emit gives it.
         self.included = lambda transaction: None
         self.receipt_logs = {}
+        self.fee_floor = False
+        self.sender = None
 
     # ------------------------------------------------------- what a test sets
 
@@ -172,6 +178,11 @@ class Chain(BaseProvider):
     def time_of(self, number):
         return self.times.get(number, self.start_time + number * self.block_seconds)
 
+    def base_fee(self, number):
+        """The baseFeePerGas of block `number`'s header, 0 for none."""
+        fee = self._header(number).get("baseFeePerGas")
+        return 0 if fee is None else int(fee, 16)
+
     def count(self, address, block=None):
         """The count of `address` at `block` (the chain's head when None)."""
         block = self.head if block is None else block
@@ -188,7 +199,8 @@ class Chain(BaseProvider):
             if not take:
                 continue
             while True:
-                runnable = [t for (sender, nonce), t in self.pool.items() if nonce == self.count(sender)]
+                runnable = [t for (sender, nonce), t in self.pool.items() if nonce == self.count(sender)
+                            and not (self.fee_floor and t["price"] < self.base_fee(self.head))]
                 if not runnable:
                     break
                 for transaction in runnable:
@@ -238,6 +250,8 @@ class Chain(BaseProvider):
             return self._result(self._header(number))
         if method == "eth_getCode":
             return self._result("0x6080" if str(params[0]).lower() in self.contracts else "0x")
+        if method in ("eth_call", "eth_estimateGas"):
+            self.sender = str(params[0]["from"]).lower() if params[0].get("from") else None
         if method == "eth_call":
             return self._call(params[0], self._block(params[1] if len(params) > 1 else "latest"))
         if method == "eth_getLogs":
@@ -375,7 +389,8 @@ class Chain(BaseProvider):
         entry = contract.functions.get(data[:4]) if contract is not None else None
         transaction = {"hash": tx_hash, "from": sender, "nonce": int(fields["nonce"]), "to": to,
                        "name": entry["name"] if entry else None, "data": "0x" + data.hex(), "gas": int(fields["gas"]),
-                       "price": int(fields.get("maxFeePerGas", fields.get("gasPrice", 0)))}
+                       "price": int(fields.get("maxFeePerGas", fields.get("gasPrice", 0))),
+                       "priority": fields.get("maxPriorityFeePerGas")}
         self.handed.append(transaction)
         if self.refuse_sends is not None:
             return self._error(-32010, self.refuse_sends)

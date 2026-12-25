@@ -66,8 +66,9 @@ STRINGS_KEPT = 4096
 # of a node, of a request, of an order, of its verdict and of the gas table;
 # the reader's settlement of an order; PoxMatching's parameter sets and a
 # node's standing; the reservation broker's template versions, the windows
-# of an order, its parameters and a node's commitment; the token's
-# allowance and balance.
+# of an order, its parameters, a node's commitment, the reservation of an
+# order and its state, and the broker's pricing; the pricing's flag of a
+# chain with a base fee; the token's allowance and balance.
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
     'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox', 'payoutAddressOf': 'pox', 'farmJoinOf': 'pox',
@@ -80,13 +81,14 @@ VIEWS = {
     'settlementOf': 'reader',
     'parameterSetCount': 'matching', 'parameterSet': 'matching', 'nodeStanding': 'matching',
     'templateVersionOf': 'broker', 'handoverOf': 'broker', 'succeededHandoverOf': 'broker', 'params': 'broker',
-    'commitmentOf': 'broker',
+    'commitmentOf': 'broker', 'orderReservation': 'broker', 'reservationOf': 'broker', 'pricing': 'broker',
+    'hasBaseFee': 'pricing',
     'allowance': 'token', 'balanceOf': 'token',
 }
-# The sends of the PoX the client reads by eth_call from a sender
-# (PoxClient.simulate): what the PoX answers a placement of that sender at
-# a block.
-SIMULATED = {'_placeOrder': 'pox'}
+# The sends the client reads by eth_call from a sender (PoxClient.simulate):
+# what the PoX answers a placement of that sender at a block, and what the
+# reservation broker answers a keeper's notice.
+SIMULATED = {'_placeOrder': 'pox', 'notice': 'broker'}
 
 # The constants of a gas table: the three words addGasTable writes, each
 # constant its bits at its place (spec/gas-table.json `layout`).
@@ -225,14 +227,15 @@ def _topic(entry):
 class PoxClient:
     """The reads of one network's PoX at `pox_address` and of the contracts
     it names (`named`, pox20.release_addresses' answer), under `abis`
-    ({'pox', 'matching', 'broker'}, 'reader' where the reader is read and
-    'token' where the token is: each a parsed ABI, the files of
-    config.abi_filepath, matching_abi_filepath, broker_abi_filepath,
-    reader_abi_filepath and erc20_abi_filepath). `delay_seconds`, the
-    network's rpc_delay, is slept before each request. The broker's reads
-    raise NoAnswer where the PoX names none and no other address is named
-    (view's `at`), the reader's where `abis` holds no 'reader', the token's
-    where it holds no 'token'."""
+    ({'pox', 'matching', 'broker'}, 'reader' where the reader is read,
+    'pricing' where the pricing is and 'token' where the token is: each a
+    parsed ABI, the files of config.abi_filepath, matching_abi_filepath,
+    broker_abi_filepath, reader_abi_filepath, pricing_abi_filepath and
+    erc20_abi_filepath). `delay_seconds`, the network's rpc_delay, is slept
+    before each request. The broker's reads raise NoAnswer where the PoX
+    names none and no other address is named (view's `at`), the reader's
+    where `abis` holds no 'reader', the pricing's where it holds no
+    'pricing', the token's where it holds no 'token'."""
 
     def __init__(self, w3, pox_address, named, abis, delay_seconds=0.0):
         self.w3 = w3
@@ -243,6 +246,8 @@ class PoxClient:
                           'broker': pox20.bind(w3, named['broker'], abis['broker'], decode_tuples=True),
                           'reader': (pox20.bind(w3, named['reader'], abis['reader'], decode_tuples=True)
                                      if 'reader' in abis else None),
+                          'pricing': (pox20.bind(w3, named['pricing'], abis['pricing'], decode_tuples=True)
+                                      if 'pricing' in abis else None),
                           'token': (pox20.bind(w3, named['token'], abis['token']) if 'token' in abis
                                     else None)}
         self.answers = {}
@@ -275,7 +280,7 @@ class PoxClient:
         given, of the contract at that address under the same ABI; Refused,
         NotYet or NoAnswer where there is none."""
         what = f"{name} at block {block}" + (f" of {at}" if at is not None else "")
-        contract = self.contracts[VIEWS[name]] if at is None else self._at(VIEWS[name], at)
+        contract = self.contracts[VIEWS[name]] if at is None else self.contract_at(VIEWS[name], at)
         if contract is None:
             raise NoAnswer(f"{what}: the PoX names no {VIEWS[name]} contract" if at is None
                            else f"{what}: the zero address holds no contract")
@@ -289,13 +294,17 @@ class PoxClient:
             raise Refused(what, self._reason(error)) from None
         return self._named(VIEWS[name], name, answer)
 
-    def simulate(self, name, *args, sender, block):
+    def simulate(self, name, *args, sender, block, at=None):
         """What the send `name` (SIMULATED) with `args` from `sender` answers
-        by eth_call at `block`, by the ABI's own names; Refused with the
-        contract's reason where it refuses, NotYet or NoAnswer where there is
-        no answer."""
-        what = f"{name} from {sender} at block {block}"
-        contract = self.contracts[SIMULATED[name]]
+        by eth_call at `block`, by the ABI's own names (None for a send that
+        answers nothing), of the contract SIMULATED names or, where `at` is
+        given, of the contract at that address under the same ABI; Refused
+        with the contract's reason where it refuses, NotYet or NoAnswer where
+        there is no answer."""
+        what = f"{name} from {sender} at block {block}" + (f" of {at}" if at is not None else "")
+        contract = self.contracts[SIMULATED[name]] if at is None else self.contract_at(SIMULATED[name], at)
+        if contract is None:
+            raise NoAnswer(f"{what}: the zero address holds no contract")
         fn = getattr(contract.functions, name)(*args)
         self._wait()
         try:
@@ -399,9 +408,10 @@ class PoxClient:
         if self.delay_seconds > 0:
             time.sleep(self.delay_seconds)
 
-    def _at(self, what, address):
+    def contract_at(self, what, address):
         """The contract at `address` under the ABI of `what` (a key of the
-        client's contracts), bound once; None at the zero address."""
+        client's contracts), bound once, for its reads and its calls; None
+        at the zero address."""
         key = (what, str(address).lower())
         if key not in self.named:
             self.named[key] = pox20.bind(self.w3, str(address), self.abis[what], decode_tuples=True)
@@ -412,6 +422,8 @@ class PoxClient:
 
     def _named(self, contract, name, answer):
         outputs = self._entry(contract, name)['outputs']
+        if not outputs:
+            return None
         if len(outputs) == 1:
             return answer
         key = (contract, name)

@@ -121,9 +121,11 @@ CALLS = {
         "addOutputWithCommits(uint256,bytes,bytes,(address,bytes32,uint8,bytes32,uint64,bytes)[])",
         "_addResultToOrderV2(uint256,string,(uint32,uint32,bytes32,bytes32))",
     ],
-    # order_run.OrderChain's read of the pricing.
+    # order_run.OrderChain's read of the pricing, and pox_client.VIEWS of the
+    # pricing a broker names.
     config.pricing_abi_filepath: [
         "params()",
+        "hasBaseFee()",
     ],
     config.image_registry_abi_filepath: [
         "getLatestTrustedZoneImageCertPublicKey(string,string)",
@@ -150,8 +152,15 @@ CALLS = {
         "succeededHandoverOf(uint256)",
         "params()",
         "commitmentOf(address)",
+        "orderReservation(uint256)",
+        "reservationOf(uint256)",
+        "pricing()",
         # standing.Standing's commitment to reserved orders.
         "commitReserved(uint64)",
+        # missed_window.MissedWindow's sends, the notice also by eth_call
+        # (pox_client.SIMULATED).
+        "notice(uint256,uint256,uint8)",
+        "fail(uint256,uint256,uint8)",
     ],
     config.matching_abi_filepath: [
         "slotSeconds()",
@@ -192,7 +201,9 @@ EVENTS = {
                           "OutputRow(uint256,uint32,uint64,bytes32,bytes,bytes)",
                           # The node's own withdrawal's receipt (standing.Standing).
                           "Withdrawn(address,uint256)"],
-    config.broker_abi_filepath: ["TemplateLogged(uint256,uint16,bytes32,string,string,string)"],
+    config.broker_abi_filepath: ["TemplateLogged(uint256,uint16,bytes32,string,string,string)",
+                                 # The credit of a keeper's send (missed_window.MissedWindow).
+                                 "KeeperRefunded(uint256,address,uint256)"],
     config.esr_abi_filepath: ["StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)"],
     config.image_registry_abi_filepath: ["ImageRegistered(string,string,string,address,string)",
                                          "TrustedZoneImageRegistered(string,string,string,address,string)"],
@@ -290,7 +301,7 @@ def test_each_call_of_a_file_the_specification_does_not_cover_is_in_its_file(pat
 def test_every_view_of_the_client_is_a_call_of_its_contracts_file():
     files = {"pox": config.abi_filepath, "matching": config.matching_abi_filepath,
              "broker": config.broker_abi_filepath, "reader": config.reader_abi_filepath,
-             "token": config.erc20_abi_filepath}
+             "pricing": config.pricing_abi_filepath, "token": config.erc20_abi_filepath}
     calls = {**CALLS, **UNCOVERED_CALLS}
     for name, contract in {**pox_client.VIEWS, **pox_client.SIMULATED}.items():
         assert any(sig.partition("(")[0] == name for sig in calls[files[contract]]), name

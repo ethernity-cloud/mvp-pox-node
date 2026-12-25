@@ -15,7 +15,9 @@ sessionOf every READ_SECONDS; the heartbeat every BEAT_SECONDS; the
 validators' IPFS nodes every PEERS_SECONDS; the service of the order's
 rows (order_rows.Service) every tick but where the node closes the order;
 the windows of a reserved order (order_windows.Windows) at each tick until
-they are known, its own window with the order's reads.
+they are known, its own window with the order's reads; the notice and the
+fail of a window it succeeds once that window is missed
+(missed_window.MissedWindow), looked at with the order's reads.
 The wait for transaction.call
 is one: it ends WAIT_BEFORE_DEADLINE_SECONDS before the order's result
 deadline (result_deadline), counted by the newest header's time at each read
@@ -92,6 +94,7 @@ import threading
 import time
 from collections import namedtuple
 
+import missed_window
 import order_rows
 import order_windows
 import sends
@@ -508,6 +511,21 @@ class OrderChain:
         at `at` under the broker's ABI (the order's data owner)."""
         return self.client.view(name, self.order_id, block=block, at=at)
 
+    def owner_view(self, name, block, at, *args):
+        """The view `name` with `args` at `block` of the contract at `at`
+        under its ABI in pox_client.VIEWS (the order's data owner, or the
+        pricing it names)."""
+        return self.client.view(name, *args, block=block, at=at)
+
+    def keeper_call(self, name, at, *args):
+        """The bound call `name` with `args` of the reservation broker at
+        `at` (the order's data owner): a keeper's notice or fail."""
+        return getattr(self.client.contract_at('broker', at).functions, name)(*args)
+
+    def gas_price_wei(self):
+        """The network's GAS_PRICE in wei."""
+        return int(self.client.w3.to_wei(self.network.gas_price, self.network.gas_price_measure))
+
     def base_fee(self):
         """The newest block's base fee, None on a chain without one."""
         try:
@@ -593,7 +611,9 @@ class Run:
     the agent's side of the service of the order's rows
     (order_rows.Service, ticked at each tick of the run; None: no row is
     served); `windows` whether the run reads the order's windows
-    (order_windows.Windows, its `windows`; None where it reads none). The
+    (order_windows.Windows, its `windows`; None where it reads none) and,
+    with them, sends the notice and the fail of a missed window it succeeds
+    (missed_window.MissedWindow, its `missed`). The
     newest header the run or its rows' service read is `newest`
     (saw).
     `state` is the run's data (run_state, the state of the run's file where a
@@ -658,6 +678,10 @@ class Run:
         self.missing = None
         self.newest = None
         self.windows = order_windows.Windows(self) if windows else None
+        # The notice and the fail of the window the order succeeds, once it
+        # is missed (missed_window.MissedWindow), on a run that reads its
+        # windows.
+        self.missed = missed_window.MissedWindow(self) if windows else None
         # Whether the order's sends were priced at the first head inside its
         # own window (_price_in_window).
         self.window_priced = False
@@ -702,6 +726,8 @@ class Run:
         if end is not None:
             if self.rows is not None:
                 self.rows.stop()
+            if self.missed is not None:
+                self.missed.stop()
             with _running_lock:
                 _running.discard(self)
         return end
@@ -714,6 +740,8 @@ class Run:
             self._read_chain(now)
         if self.end is None and self.windows is not None and not closing:
             self.windows.tick()
+        if self.end is None and self.missed is not None:
+            self.missed.tick()
         if self.end is None and self.rows is not None and not closing:
             self.rows.tick(now)
         if self.end is None and self.windows is not None:
@@ -761,9 +789,11 @@ class Run:
     def _read_chain(self, now):
         """The order's status, orderTerminatedAt and sessionOf at the newest
         header, every READ_SECONDS, and the pricing's params once, with them
-        the own window of a reserved order (order_windows.Windows.read_own);
-        the end of the wait for transaction.call set anew from them where
-        the order's end is known. CLOSED or CANCELED ends the run."""
+        the own window of a reserved order (order_windows.Windows.read_own)
+        and the look at a missed window it succeeds
+        (missed_window.MissedWindow.look); the end of the wait for
+        transaction.call set anew from them where the order's end is known.
+        CLOSED or CANCELED ends the run."""
         if self.read_at is not None and now - self.read_at < READ_SECONDS:
             return
         try:
@@ -783,6 +813,8 @@ class Run:
         self.saw(head)
         if self.windows is not None:
             self.windows.read_own(head)
+        if self.missed is not None:
+            self.missed.look(head)
         if self.order_end is not None:
             deadline = result_deadline(self.order_end, self.terminated_at, self.pricing.epochSeconds)
             self.wait_end = now + deadline - WAIT_BEFORE_DEADLINE_SECONDS - int(head.timestamp)
