@@ -152,3 +152,38 @@ def test_a_flagged_offer_under_a_reason_to_take_no_order_has_its_period_paused(t
     sent = len(net.sent())
     later(net, 0, 2)
     assert net.sent()[sent] == "pause" and net.standing.others is True
+
+
+def test_under_a_reason_no_flagged_offer_is_added_until_the_reason_ends(tmp_path, caplog):
+    """The flagged offer's period paused, then the offer cancelled, no
+    listing being open; no offer is added at ten further looks, said; once
+    the reason ends an offer with the flag is added and announced."""
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path, bond=BOND_PER_OFFER, offers=offer(reserved=True), broker=True, accept_reserved=True)
+    net.run(8)
+    assert net.sent()[-1] == "announce"
+    sent = len(net.sent())
+    net.holding = ("the wallet holds less than MINIMUM_GAS_AT_START",)
+    later(net, 0, 4)
+    later(net, 0, 4)
+    assert net.sent()[sent:] == ["pause", "_cancelDPRequest"]
+    for _ in range(10):
+        later(net, 0, 2)
+    assert net.sent()[sent:] == ["pause", "_cancelDPRequest"] and len(arguments(net, "addDPRequestV2")) == 0
+    assert said(caplog, "No offer is added while the node holds it: the wallet holds less than "
+                        "MINIMUM_GAS_AT_START") == 1
+    net.holding = ()
+    later(net, 0, 4)
+    later(net, 3600, 10)
+    assert net.sent()[sent:] == ["pause", "_cancelDPRequest", "addDPRequestV2", "announce"]
+    assert [args[3] for args in arguments(net, "addDPRequestV2")] == [True]
+
+
+@pytest.mark.parametrize("broker", [True, False], ids=["a broker and the setting false", "no broker"])
+def test_with_the_flag_and_the_claims_off_a_reason_pauses_nothing_and_the_offer_is_announced(tmp_path, broker):
+    net = Net(tmp_path, bond=BOND_PER_OFFER, broker=broker, accept_reserved=not broker)
+    net.holding = ("the wallet holds less than MINIMUM_GAS_AT_START",)
+    net.run(8)
+    later(net, 0, 10)
+    assert net.sent() == ["addDPRequestV2", "announce"] and net.sent("pause") == []
+    assert [args[3] for args in arguments(net, "addDPRequestV2")] == [False]

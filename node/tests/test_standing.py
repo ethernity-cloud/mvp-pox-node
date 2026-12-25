@@ -815,6 +815,11 @@ def test_decide_gives_one_step_in_the_order_of_the_table():
     refused = HELD._replace(offer=None, refused=(1, DIGEST.hex(), MASK))
     step, lines = standing.decide(none, refused)
     assert step is None and "validators cancelled" in lines[-1].text
+    # Under a hold an add is held back where it would carry the flag of
+    # reserved orders, and made where only the node places.
+    step, lines = standing.decide(none, holding._replace(offer=None, reserved=True))
+    assert step is None and lines[-1].text == "No offer is added while the node holds it: x"
+    assert standing.decide(none, holding._replace(offer=None))[0] == standing.Step("add", (resources, 0, MASK, False))
 
 
 # ------------------------------------------------------------ the tip

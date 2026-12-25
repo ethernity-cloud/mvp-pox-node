@@ -286,7 +286,8 @@ AVAILABLE offer it sends `setOfferTip`, at most once a slot, and announces
 again. With `ACCEPT_RESERVED` true, on a network whose PoX names a
 reservation broker, the offer is added accepting reserved orders (an
 offer of the other flag is cancelled, added and announced again, a BOOKED
-one after its order), the node keeps its commitment to them on the broker
+one after its order; none is added while a reason to take no order stands,
+section "PoX 2.0 matching"), the node keeps its commitment to them on the broker
 (`commitReserved` for twice the broker's `commitMinSeconds`, made again
 when less than one of it is left; nothing while its `recommitAfter` is
 ahead, and nothing again after a refusal of the broker, said once, until

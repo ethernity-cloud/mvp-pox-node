@@ -31,8 +31,10 @@ which ends the offer's listing, then the announce; the announce of the offer
 where no period is open on it; the holds: where
 others place on the offer (the set's claims, an offer that takes reserved
 orders) a reason to take no order pauses its open period, or cancels it
-where no listing is open. A step with nothing to send gives way to the
-next. The heartbeat is matching_node's and waits for no step.
+where no listing is open, and while it stands no offer is added that others
+would place on (the set's claims, or the flag of reserved orders the add
+would carry). A step with nothing to send gives way to the next. The
+heartbeat is matching_node's and waits for no step.
 
 Standing.tick, one call of the handle's idle loop, reads the node's state
 at a block at or past the node's last send to the PoX, to PoxMatching and
@@ -135,7 +137,8 @@ Reading = namedtuple('Reading', 'head params record offers bond terms ledger all
 # tip is computed from (TipFacts), the reasons it takes no order
 # (matching_node hold_reasons), under
 # which an offer others place on is held (hold_step) and none is added
-# while the set in force serves by claims, whether it posts a bond
+# while the set in force serves by claims or the add would accept reserved
+# orders (`reserved`), whether it posts a bond
 # (<NETWORK>_POST_BOND), its bond posts ([time, amount], standing.json), and
 # for a renewal: whether one is due (renewal_due), whether no order and no
 # test runs, the word the node states now (None for none) and the record
@@ -268,7 +271,7 @@ def decide(r, held):
             lines.append(Line('renewal', f"No offer is added until a record version after {held.renewing} is in "
                                          f"force"))
             return None, lines
-        if held.holding and r.params.claims:
+        if held.holding and (r.params.claims or held.reserved):
             lines.append(Line('add', f"No offer is added while the node holds it: {'; '.join(held.holding)}"))
             return None, lines
         return add_step(r, held, lines), lines
