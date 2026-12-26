@@ -46,8 +46,9 @@ agent keeps none:
   "offers invalid"): said once with the text, read again at the next pass.
 A place of the node the queue holds waiting is taken out (sends.Sender.drop)
 at the pass whose call no longer answers an order. Each send's gas limit is
-its estimate and a quarter, its price the network's, never signed again at
-a higher price. A place mined is said with the order its receipt's
+its estimate and a quarter, its price the network's, signed again at its
+nonce where the base fee rises above it (sends.Sends._follow_base_fee). A
+place mined is said with the order its receipt's
 OrderPlaced names and the credit its KeeperRefunded names; one that
 reverted is said by the queue, at ERROR, and once more that another sender
 placed first where the call then answers "nothing to place".

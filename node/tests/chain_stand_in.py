@@ -18,7 +18,11 @@ Every request is recorded in `requests` as (method, params).
 
 The wallets' side, as OpenEthereum answers it: a signed transaction handed
 with eth_sendRawTransaction enters the pool under its sender and nonce,
-and bytes of a higher price replace the pool's at that nonce; `mine` makes
+and bytes of a higher price replace the pool's at that nonce; with
+`replace_step`, as geth's and Bor's pools answer it, only bytes whose every
+fee field (gasPrice, or maxFeePerGas and maxPriorityFeePerGas) stands at
+least a tenth above the pool's, else "replacement transaction
+underpriced"; `mine` makes
 blocks, each taking from the pool every sender's transactions from its
 count on, in order of nonce, with the status `outcome(transaction)` gives
 (1 unless a test sets it); a wallet's count at a block is the number of its
@@ -140,6 +144,7 @@ class Chain(BaseProvider):
         self.included = lambda transaction: None
         self.receipt_logs = {}
         self.fee_floor = False
+        self.replace_step = False
         self.sender = None
         # The blocks whose state the RPC holds no more: an eth_call of one
         # is answered "missing trie node".
@@ -405,6 +410,10 @@ class Chain(BaseProvider):
         held = self.pool.get((sender, transaction["nonce"]))
         if held is not None and held["hash"] == tx_hash:
             return self._error(-32010, "Transaction with the same hash was already imported.")
+        if held is not None and self.replace_step and any(
+                new is not None and old is not None and int(new) * 10 < int(old) * 11
+                for new, old in ((transaction["price"], held["price"]), (transaction["priority"], held["priority"]))):
+            return self._error(-32000, "replacement transaction underpriced")
         if held is not None and held["price"] >= transaction["price"]:
             return self._error(-32010, f"Transaction gas price {transaction['price']}wei is too low. There is "
                                        f"another transaction with same nonce in the queue. Try increasing the gas "

@@ -10,6 +10,10 @@ It is answered at once with the send's Status and looks again at its next
 tick; a key that is waiting or out is never sent twice. A caller prices a
 send it asked anew (reprice: an order's send inside its own hand-over
 window) and takes a waiting one out (drop: an output row no longer sent).
+A send out at its network's price on an EIP-1559 network is signed again at
+its nonce at a pass whose base fee and the network's priority fee stand
+above the max fee of its newest bytes (Sends._follow_base_fee); every fee
+field of bytes signed again so is at least a tenth above the newest bytes'.
 The queue alone
 reads the wallet's count, picks the nonce, signs, hands the bytes to the
 RPC, hands them again and settles them (step, which the queue's thread
@@ -64,6 +68,11 @@ DEADLINE_KINDS = ('start', 'row', 'result')
 # nonce, its price doubled.
 STREAK_BLOCKS = 8
 FULL_BLOCKS_TO_RAISE = 2
+# Bytes signed again at a nonce by Sends._reprice: each fee field at least
+# the newest bytes' field and its REPLACEMENT_DIVISOR-th part, rounded up (a
+# tenth, a figure of the agent's own; geth's and Bor's pools take no bytes at
+# a nonce they hold below that step).
+REPLACEMENT_DIVISOR = 10
 # The most sends out at once, and the share of the newest block's gas limit
 # their gas limits take together at most: half (one alone may take more).
 MAX_OUT = 8
@@ -263,7 +272,9 @@ class Sends:
         order's fee fields, None for its network's price): a waiting one is
         signed at that price; one out is signed again at its nonce at the
         next pass where that price is above its own, with no wait for full
-        blocks (_reprice). Whether the queue holds it waiting or out."""
+        blocks (_reprice). With None it holds no fee fields of its caller's
+        from then on, and _follow_base_fee takes it at each pass while it is
+        out. Whether the queue holds it waiting or out."""
         with self.lock:
             send = self.sends.get(key)
             if send is None or send.state not in (WAITING, OUT):
@@ -305,7 +316,10 @@ class Sends:
     def step(self):
         """One pass: nothing while no send is held or no handle is attached.
         Else the head and the wallet's count at it are read; each send out
-        or mined is settled (_settle), and the waiting sends are handed
+        or mined is settled (_settle); each send still out is signed again
+        where its caller priced it anew (_reprice), else where it is due a
+        raise (_raise), else where the base fee rose above it
+        (_follow_base_fee); and the waiting sends are handed
         (_hand_waiting). A read that fails decides nothing; it is named in
         the sends' next minute lines."""
         with self.stepping:
@@ -330,8 +344,8 @@ class Sends:
             for send in held:
                 if send.state == OUT and send.repriced:
                     self._reprice(send, head)
-                elif send.state == OUT:
-                    self._raise(send, head)
+                elif send.state == OUT and not self._raise(send, head):
+                    self._follow_base_fee(send, head)
             if count is not None:
                 self._hand_waiting(head, count)
             self._keep_file()
@@ -482,26 +496,29 @@ class Sends:
         was last signed at were full (at its percent), and hands the new
         bytes; its older bytes stay its own, and whichever is mined ends it.
         Nothing where the price is at the ceiling or the ceiling is 0, or
-        where a header was not read."""
+        where a header was not read. It counts from the block of the send's
+        first signing or of its last signing by itself or by its caller's
+        reprice; a signing of _follow_base_fee does not move that block.
+        Whether it signed."""
         if not send.percent or send.call is None or send.signed_head is None or head <= send.signed_head:
-            return
+            return False
         try:
             full = sum(1 for n in range(send.signed_head + 1, head + 1)
                        if matching_rules.block_full(*self.header(n)[:2], send.percent))
         except Exception as e:
             send.note = f"a header was not read ({e})"
-            return
+            return False
         if full < FULL_BLOCKS_TO_RAISE:
-            return
+            return False
         ceiling = self._ceiling(send)
         fields = _fields_at(send.fields, lambda price: min(ceiling, 2 * price))
         if _fee(fields) <= _fee(send.fields):
-            return
+            return False
         try:
             raw, tx_hash = self._sign(send, send.nonce, fields)
         except Exception as e:
             send.note = f"it was not signed again ({e})"
-            return
+            return False
         signed = send.signed_head
         send.fields, send.signed_head = fields, head
         send.versions.append((raw, tx_hash))
@@ -509,13 +526,40 @@ class Sends:
         self.logger.info(f"{send.label()}: {full} full blocks since it was signed at block {signed}; signed again "
                          f"at nonce {send.nonce} as transaction {tx_hash}, {_price_text(fields)}")
         self._hand(send)
+        return True
 
-    def _reprice(self, send, head):
-        """Signs `send`, out and priced anew by its caller (reprice), at its
-        nonce at its price at `head` (_price), where that is above its own,
-        and hands the new bytes; its older bytes stay its own, and whichever
-        is mined ends it. Nothing where that price stands above its
-        network's ceiling; a header not read is tried at the next pass."""
+    def _follow_base_fee(self, send, head):
+        """Signs `send` again at its nonce (_reprice) where it is out at its
+        network's price (no fee fields of its caller's), holds its call (a
+        send taken up from the file holds none until a caller asks its
+        key), its network is EIP-1559, and the base fee of `head` and the
+        network's priority fee stand above the maxFeePerGas of its newest
+        bytes. A header not read is tried at the next pass."""
+        network = send.network or self.network
+        if (send.fees is not None or send.call is None or not network.eip1559
+                or 'maxFeePerGas' not in (send.fields or {})):
+            return
+        try:
+            base_fee = self.header(head)[2]
+        except Exception as e:
+            send.note = f"the header of block {head} was not read ({e})"
+            return
+        priority = _wei(network.max_priority_fee_per_gas, network.gas_price_measure)
+        newest = int(send.fields['maxFeePerGas'])
+        if base_fee is not None and base_fee + priority > newest:
+            self._reprice(send, head, by_caller=False)
+
+    def _reprice(self, send, head, by_caller=True):
+        """Signs `send` again at its nonce at its price at `head` (_price),
+        where that is above its own, each fee field at least its newest
+        bytes' field and a tenth (_stepped), and hands the new bytes; its
+        older bytes stay its own, and whichever is mined ends it: a send its
+        caller priced anew (reprice, `by_caller`; the block _raise counts
+        from becomes `head`), or one _follow_base_fee found behind the base
+        fee (that block left as it is). Nothing where that price, or the
+        maxFeePerGas so stepped, stands above its network's ceiling, noted:
+        _follow_base_fee looks again at the next pass. A header not read is
+        tried at the next pass."""
         try:
             fields = self._price(send, head)
         except Exception as e:
@@ -524,16 +568,27 @@ class Sends:
         send.repriced = False
         if fields is None or _fee(fields) <= _fee(send.fields):
             return
+        fields = _stepped(fields, send.fields)
+        ceiling = self._ceiling(send)
+        if ceiling and _fee(fields) > ceiling:
+            send.note = (f"its price at block {head} a tenth above its bytes out, {_fee(fields)} wei, stands above "
+                         f"the ceiling; it is not signed again")
+            return
         try:
             raw, tx_hash = self._sign(send, send.nonce, fields)
         except Exception as e:
             send.note = f"it was not signed again ({e})"
             return
-        send.fields, send.signed_head = fields, head
+        newest = _fee(send.fields)
+        send.fields = fields
+        if by_caller:
+            send.signed_head = head
         send.versions.append((raw, tx_hash))
         self.dirty = True
-        self.logger.info(f"{send.label()}: priced anew at block {head}; signed again at nonce {send.nonce} as "
-                         f"transaction {tx_hash}, {_price_text(fields)}")
+        why = (f"priced anew at block {head}" if by_caller
+               else f"the base fee of block {head} and the priority fee stand above its max fee of {newest} wei")
+        self.logger.info(f"{send.label()}: {why}; signed again at nonce {send.nonce} as transaction {tx_hash}, "
+                         f"{_price_text(fields)}")
         self._hand(send)
 
     def _streak(self, head, percent):
@@ -857,6 +912,17 @@ def _fields_at(fields, priced):
     if new != old:
         fields['maxPriorityFeePerGas'] = min(new, int(fields['maxPriorityFeePerGas']) * new // old)
         fields['maxFeePerGas'] = new
+    return fields
+
+
+def _stepped(fields, newest):
+    """`fields` with each fee field at least the field of the newest bytes
+    `newest` and its REPLACEMENT_DIVISOR-th part, rounded up."""
+    fields = dict(fields)
+    for name in ('gasPrice', 'maxFeePerGas', 'maxPriorityFeePerGas'):
+        if name in fields and name in newest:
+            least = int(newest[name]) + -(-int(newest[name]) // REPLACEMENT_DIVISOR)
+            fields[name] = max(int(fields[name]), least)
     return fields
 
 

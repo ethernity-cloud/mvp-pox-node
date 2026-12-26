@@ -542,8 +542,8 @@ transaction of the wallet took its nonce); it looks again at its next tick
 and never waits for a receipt.
 
 - The nonce is the higher of the wallet's count and the last one signed
-  plus one. A send's bytes are signed once and handed to the RPC again every
-  30 s while the count has not passed their nonce; its receipt decides, else
+  plus one. A send's newest bytes are handed to the RPC again every 30 s
+  while the count has not passed their nonce; its receipt decides, else
   the count and what the chain holds at one block; a read that fails
   decides nothing. A mined send is held until the head is
   `RPC_REPLICA_LAG_BLOCKS` (8) blocks past it.
@@ -568,7 +568,14 @@ and never waits for a receipt.
   start at the full-block price; a send still out after two full blocks is
   signed again at its nonce at twice its price, up to `MAX_FEE_PER_GAS`
   (128,000,000 wei on the bloxberg testnet pair, 64 times its price; 0
-  raises nothing).
+  raises nothing). On an EIP-1559 network a send out at the network's price
+  (none of an order's capped fee) is signed again at its nonce at the first
+  pass whose base fee and `MAX_PRIORITY_FEE_PER_GAS` stand above the max fee
+  of its newest bytes: at the network's price then, each fee field at least
+  a tenth above the newest bytes', nothing where that stands above
+  `MAX_FEE_PER_GAS` (the next pass looks again); its two full blocks count
+  on from where they did. Whichever of a send's bytes is mined ends it, and
+  `node/sends_<chain id>.json` holds each of them.
 - At most eight sends are out, their gas limits together at most half the
   newest block's; they go in this order: a heartbeat in the last quarter of
   its slot, the starts, rows and results, a heartbeat, the rest.

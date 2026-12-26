@@ -15,7 +15,13 @@ beat_gas_limit; any other the estimate and a quarter. The price: the
 network's, an order's fee fields where given, a wait where the base fee
 sets it above the ceiling; a send with a deadline starts at
 full_block_price, and a send still out after two full blocks is signed
-again at its nonce at twice its price, up to the ceiling."""
+again at its nonce at twice its price, up to the ceiling. On an EIP-1559
+network a send out at its network's price is signed again at its nonce at
+the pass whose base fee and priority fee stand above the max fee of its
+newest bytes, each fee field at least a tenth above them, up to the
+ceiling; an order's capped send, a send taken up that no caller asked and
+a send on a network that is not EIP-1559 are not; the queue's file holds
+every version."""
 import json
 import logging
 from pathlib import Path
@@ -798,8 +804,11 @@ def test_a_send_out_priced_anew_is_signed_again_at_its_nonce_at_the_next_pass_wh
     assert [t["price"] for t in stand.chain.handed] == [5 * 10**9]
     assert stand.queue.reprice(f"row:{ORDER}:0", None) is True
     stand.step()
+    # The network's price, 5.2 gwei, is not a tenth above the 5 gwei out:
+    # the second bytes take 5.5 gwei.
     prices = [t["price"] for t in stand.chain.handed]
-    assert prices == [5 * 10**9, int(2 * 10**9 * 1.1) + 3 * 10**9]
+    assert int(2 * 10**9 * 1.1) + 3 * 10**9 < 5 * 10**9 * 11 // 10
+    assert prices == [5 * 10**9, 5 * 10**9 * 11 // 10]
     assert len({t["nonce"] for t in stand.chain.handed}) == 1
     # A price not above its own signs nothing again; a key not held is not
     # priced.
@@ -810,3 +819,225 @@ def test_a_send_out_priced_anew_is_signed_again_at_its_nonce_at_the_next_pass_wh
     stand.chain.mine()
     stand.step()
     assert state(stand, f"row:{ORDER}:0") == sends.MINED and stand.queue.reprice(f"row:{ORDER}:0", None) is False
+
+
+# ------------------------------------------- a send out behind a base fee that rose
+
+RISING = network(name="polygon_amoy_pox20", eip1559=True, gas_price=0, gas_price_measure="gwei", max_fee_per_gas=500,
+                 max_priority_fee_per_gas=2)
+PRIORITY = 2 * GWEI
+BROKER = "0x" + "c3" * 20
+
+
+def rising(net=RISING):
+    """A Stand on an EIP-1559 network whose blocks take no transaction below
+    their base fee (fee_floor) and whose pool takes bytes at a nonce it
+    holds only where each fee field stands a tenth above its own
+    (replace_step); the base fee 10 gwei in every block `block` does not
+    make."""
+    stand = Stand(net)
+    stand.chain.fee_floor = True
+    stand.chain.replace_step = True
+    stand.chain.header_fields["all"] = {"baseFeePerGas": hex(10 * GWEI)}
+    return stand
+
+
+def block(stand, base, full=False, take=False):
+    """The next block, its base fee `base` wei and, where `full`, its gas
+    used 9,500,000 of 10,000,000; where `take` it takes the pool's
+    transactions at or above its base fee."""
+    fields = {"baseFeePerGas": hex(int(base))}
+    if full:
+        fields["gasUsed"] = hex(9_500_000)
+    stand.chain.header_fields[stand.chain.head + 1] = fields
+    stand.chain.mine(take=take)
+
+
+def signed(stand, key):
+    """(maxFeePerGas or gasPrice, maxPriorityFeePerGas) of each version of
+    the send `key`, in their order."""
+    by_hash = {t["hash"]: t for t in stand.chain.handed}
+    return [(by_hash[tx_hash]["price"], by_hash[tx_hash]["priority"]) for _, tx_hash in stand.queue.sends[key].versions]
+
+
+def stepped_from(after, before):
+    """Whether each fee field of `after` stands at least a tenth above
+    `before`'s."""
+    return all(new * 10 >= old * 11 for new, old in zip(after, before) if old is not None)
+
+
+def test_a_send_out_behind_a_base_fee_that_rose_is_signed_again_at_its_nonce_and_mined():
+    stand = rising()
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    block(stand, 20 * GWEI, take=True)
+    assert state(stand, "pause:3") == sends.OUT
+    stand.step()
+    first, second = signed(stand, "pause:3")
+    assert stepped_from(second, first)
+    assert second[0] >= sends.network_price(RISING, 20 * GWEI)["maxFeePerGas"]
+    block(stand, 20 * GWEI, take=True)
+    stand.step()
+    assert state(stand, "pause:3") == sends.MINED and stand.nonces() == [0]
+    assert len([t for t in stand.chain.mined if t["nonce"] == 0]) == 1
+
+
+def test_a_base_fee_that_rises_by_less_signs_nothing_again():
+    stand = rising()
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    (first,) = signed(stand, "pause:3")
+    block(stand, first[0] - PRIORITY)
+    stand.step()
+    stand.step()
+    assert len(signed(stand, "pause:3")) == 1
+
+
+def test_a_price_above_the_ceiling_signs_nothing_again_and_the_pass_where_it_is_within_signs():
+    stand = rising()
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    block(stand, 460 * GWEI)
+    assert sends.network_price(RISING, 460 * GWEI) is None
+    stand.step()
+    assert len(signed(stand, "pause:3")) == 1 and "above the ceiling" in stand.queue.sends["pause:3"].note
+    block(stand, 400 * GWEI)
+    stand.step()
+    assert [price for price, _ in signed(stand, "pause:3")][1] == sends.network_price(RISING, 400 * GWEI)[
+        "maxFeePerGas"]
+
+
+def test_a_base_fee_rising_an_eighth_a_block_signs_once_each_time_it_passes_the_bytes_out_each_a_tenth_above():
+    stand = rising()
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    base = 10 * GWEI
+    for _ in range(20):
+        base = base * 9 // 8
+        before = signed(stand, "pause:3")
+        block(stand, base)
+        stand.step()
+        passed = base + PRIORITY > before[-1][0]
+        assert len(signed(stand, "pause:3")) == len(before) + (1 if passed else 0)
+    fees = signed(stand, "pause:3")
+    assert len(fees) > 10 and all(stepped_from(after, before) for before, after in zip(fees, fees[1:]))
+
+
+def test_a_heartbeat_signed_again_behind_the_base_fee_is_raised_after_two_full_blocks_since_its_own_count():
+    """The rule's signing leaves the block _raise counts its full blocks
+    from: one full block before it and one after raise the heartbeat."""
+    stand = rising()
+    stand.want("beat:41550", stand.beat(), "beat", percent=90)
+    stand.step()
+    block(stand, 10 * GWEI, full=True)
+    stand.step()
+    assert len(signed(stand, "beat:41550")) == 1
+    block(stand, 20 * GWEI)
+    stand.step()
+    assert len(signed(stand, "beat:41550")) == 2
+    block(stand, 20 * GWEI, full=True)
+    stand.step()
+    fees = signed(stand, "beat:41550")
+    assert len(fees) == 3 and fees[2][0] == 2 * fees[1][0]
+
+
+def test_a_send_that_started_at_the_full_block_price_keeps_at_least_its_priority_fee_when_signed_again():
+    stand = rising()
+    for _ in range(3):
+        block(stand, 10 * GWEI, full=True)
+    stand.want("row:4101:0", stand.row(0), "row", percent=90)
+    stand.step()
+    (first,) = signed(stand, "row:4101:0")
+    assert first[1] > PRIORITY
+    block(stand, first[0])
+    stand.step()
+    first, second = signed(stand, "row:4101:0")
+    assert second[1] >= first[1] and stepped_from(second, first)
+
+
+def test_an_orders_capped_send_out_with_the_base_fee_above_its_cap_is_not_signed_again_by_the_queue():
+    stand = rising()
+    stand.want("row:4101:0", stand.row(0), "row", fees={"type": 2, "maxFeePerGas": 15 * GWEI,
+                                                    "maxPriorityFeePerGas": GWEI})
+    stand.step()
+    for _ in range(3):
+        block(stand, 40 * GWEI)
+        stand.step()
+    assert len(signed(stand, "row:4101:0")) == 1 and state(stand, "row:4101:0") == sends.OUT
+
+
+def test_a_notice_its_caller_priced_anew_is_signed_again_by_the_rule_with_no_look_of_its_caller_between():
+    stand = rising()
+    stand.chain.deploy(BROKER, "broker")
+    broker = stand.w3.eth.contract(address=Web3.to_checksum_address(BROKER), abi=entries("broker", ("notice",)))
+    notice = broker.functions.notice(5, 7, 8)
+    stand.want("notice:7", notice, "notice", fees={"type": 2, "maxFeePerGas": 30 * GWEI,
+                                                   "maxPriorityFeePerGas": GWEI})
+    stand.step()
+    block(stand, 40 * GWEI)
+    assert stand.queue.reprice("notice:7", None) is True
+    stand.step()
+    assert len(signed(stand, "notice:7")) == 2
+    block(stand, 50 * GWEI)
+    stand.step()
+    fees = signed(stand, "notice:7")
+    assert len(fees) == 3 and fees[2][0] >= sends.network_price(RISING, 50 * GWEI)["maxFeePerGas"]
+    assert stepped_from(fees[2], fees[1]) and stepped_from(fees[1], fees[0])
+
+
+def test_on_a_network_that_is_not_eip1559_no_base_fee_signs_a_send_again():
+    stand = Stand()
+    stand.chain.header_fields["all"] = {"baseFeePerGas": hex(10 * GWEI)}
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    for _ in range(3):
+        block(stand, 10**6 * GWEI)
+        stand.step()
+    assert len(stand.queue.sends["pause:3"].versions) == 1
+
+
+def test_a_send_taken_up_that_no_caller_asks_for_is_not_signed_again_until_its_key_is_asked(monkeypatch, tmp_path):
+    stand = rising()
+    restarted(stand, monkeypatch, tmp_path)
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    restarted(stand, monkeypatch, tmp_path)
+    block(stand, 40 * GWEI)
+    stand.step()
+    stand.step()
+    assert len(stand.queue.sends["pause:3"].versions) == 1
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    assert len(stand.queue.sends["pause:3"].versions) == 2
+
+
+def test_a_pool_that_refuses_the_second_bytes_is_noted_and_they_are_handed_again_and_nothing_more():
+    stand = rising()
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    stand.chain.refuse_sends = "replacement transaction underpriced"
+    block(stand, 40 * GWEI)
+    stand.step()
+    send = stand.queue.sends["pause:3"]
+    assert len(send.versions) == 2 and send.note.startswith("the pool holds other bytes at nonce 0")
+    newest = send.versions[-1][1]
+    count = sum(1 for t in stand.chain.handed if t["hash"] == newest)
+    stand.step(sends.HAND_AGAIN_SECONDS)
+    stand.step()
+    assert sum(1 for t in stand.chain.handed if t["hash"] == newest) == count + 1 and len(send.versions) == 2
+
+
+def test_the_queues_file_holds_each_version_and_a_process_started_again_hands_the_newest(monkeypatch, tmp_path):
+    stand = rising()
+    restarted(stand, monkeypatch, tmp_path)
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    block(stand, 40 * GWEI)
+    stand.step()
+    versions = [tx_hash for _, tx_hash in stand.queue.sends["pause:3"].versions]
+    (held,) = json.loads((tmp_path / "sends_8995.json").read_text())["sends"]
+    assert len(versions) == 2 and [tx_hash for _, tx_hash in held["versions"]] == versions
+    restarted(stand, monkeypatch, tmp_path)
+    count = len(stand.chain.handed)
+    stand.step()
+    assert [t["hash"] for t in stand.chain.handed[count:]] == [versions[-1]]

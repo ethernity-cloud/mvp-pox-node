@@ -10,7 +10,9 @@ parameter set is in force the bond and the record alone; a record not in
 force, whose step is the record step's tick; the tip of the offer, the
 operator's and the gas of the node's placement, set again where it moved
 beyond TIP_KEEP_PERCENT, once a slot, on an AVAILABLE offer alone, then
-announced; and decide's table of steps."""
+announced; on an EIP-1559 network a cancel out behind a base fee that rose
+signed again at its nonce, and a send asked after it mined after it; and
+decide's table of steps."""
 import importlib.util
 import logging
 from pathlib import Path
@@ -21,7 +23,7 @@ import pytest
 import gas_profile
 import sends
 import standing
-from standing_net import BOND_PER_OFFER, DIGEST, NAMES, NODE, POX, SLOT, TEMPLATE_BIT, WORD, Net
+from standing_net import BOND_PER_OFFER, DIGEST, NAMES, NODE, POX, SLOT, TEMPLATE_BIT, W3, WORD, Net
 from test_matching_node import params
 
 MASK = 1 << TEMPLATE_BIT
@@ -359,6 +361,50 @@ def test_a_heartbeat_whose_fee_stands_above_the_ceiling_goes_out_in_the_slots_la
     for _ in range(5):
         net.tick()
     assert slot in net.beat_slots()
+
+
+def test_a_cancel_out_behind_a_base_fee_that_rose_is_signed_again_and_a_start_asked_after_it_lands_after_it(tmp_path):
+    """On an EIP-1559 network whose blocks take no transaction below their
+    base fee: the cancel of a ban is signed at the base fee of its head, the
+    next block's stands above it, and an order's start is asked of the queue
+    after it, at the next nonce. The cancel is signed again at its nonce and
+    mined, the start after it."""
+    network = SimpleNamespace(name="local", eip1559=True, gas_price=0, gas_price_measure="wei",
+                              max_fee_per_gas=10**12, max_priority_fee_per_gas=10**6, rpc_delay=0)
+    net = Net(tmp_path, network=network)
+    net.chain.fee_floor = True
+    net.chain.replace_step = True
+    net.chain.header_fields["all"] = {"baseFeePerGas": hex(10**7)}
+    stands(net)
+    net.at("ban", until=net.chain.time_of(net.chain.head) + 2 * SLOT)
+    net.clock.t += 61
+    keys = []
+    for _ in range(10):
+        net.matching.read_sets()
+        net.standing.tick(net.holding, idle=True, wallet_short=net.short)
+        keys = [key for key in net.queue.sends if key.startswith("cancel:")]
+        if keys:
+            break
+        net.queue.step()
+        net.chain.mine()
+        net.clock.t += sends.PASS_SECONDS + 1
+    (key,) = keys
+    net.queue.step()
+    assert net.queue.status(key).state == sends.OUT
+    net.chain.header_fields["all"] = {"baseFeePerGas": hex(10**9)}
+    net.chain.mine()
+    assert "_cancelDPRequest" not in net.sent()
+    pox = net.chain.contracts[POX.lower()]
+    start = W3.eth.contract(address=pox.address, abi=[e for e in pox.abi if e.get("name") == "start"])
+    call = start.functions.start(7, NODE, b"\x01")
+    net.sender.want("start:7", call, "start", lambda block: any(
+        t["name"] == "start" and t["status"] == 1 and t["block"] <= block for t in net.chain.mined))
+    for _ in range(4):
+        net.tick()
+    sent = net.sent()
+    assert "start" in sent and sent.index("_cancelDPRequest") < sent.index("start")
+    assert len(net.queue.sends[key].versions) == 2
+    assert net.queue.status("start:7").nonce == net.queue.status(key).nonce + 1
 
 
 def test_a_wallet_under_its_minimum_holds_the_offer_and_its_heartbeat_goes_on(agent):

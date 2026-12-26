@@ -121,7 +121,9 @@ def test_a_send_out_at_from_block_is_priced_anew_at_that_tick_and_one_above_the_
     net.tick()
     rows = handed(net, "addOutput")
     assert len(rows) == 2 and rows[1]["nonce"] == rows[0]["nonce"]
-    assert rows[1]["price"] == int(2 * GWEI * 1.1) + 3 * GWEI
+    # The network's price, 5.2 gwei, is not a tenth above the 5 gwei out:
+    # the second bytes take 5.5 gwei.
+    assert rows[1]["price"] == max(int(2 * GWEI * 1.1) + 3 * GWEI, 5 * GWEI * 11 // 10) == 5 * GWEI * 11 // 10
     net.chain.mine()
     assert net.session.view(None, net.chain.head)["outputs"] == 1
     net.network.max_fee_per_gas = 5 * GWEI
