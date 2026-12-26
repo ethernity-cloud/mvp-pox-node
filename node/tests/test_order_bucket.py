@@ -208,20 +208,20 @@ def store_over(client):
     return store
 
 
-def signed_transaction(order_id, to=POX, function="_addResultToOrder", args=None):
+def signed_transaction(order_id, to=POX, function="_addResultToOrder", args=None, chain_id=8995):
     """The hex text, with 0x, of a legacy transaction calling `function` on
     `to` (by default _addResultToOrder(order_id, a v4 result), its selector
     and its two arguments ABI-encoded, as utils.result_transaction reads it;
-    another function of the PoX's ABI), signed by a test key, as a
-    trustedzone writes transaction.txt."""
+    another function of the PoX's ABI) on the chain `chain_id`, signed by a
+    test key, as a trustedzone writes transaction.txt."""
     account = Account.from_key("0x" + "ab" * 32)
     args = args or [order_id, f"v4:0:{order_id}:challenge"]
     if function == "_addResultToOrder":
         data = "0x" + (utils.ADD_RESULT_SELECTOR + encode(["uint256", "string"], args)).hex()
     else:
         data = Web3().eth.contract(abi=ABI).encode_abi(function, args=args)
-    signed = account.sign_transaction({"nonce": 0, "gasPrice": 10 ** 9, "gas": 400000, "value": 0, "chainId": 8995,
-                                       "to": Web3.to_checksum_address(to), "data": data})
+    signed = account.sign_transaction({"nonce": 0, "gasPrice": 10 ** 9, "gas": 400000, "value": 0,
+                                       "chainId": chain_id, "to": Web3.to_checksum_address(to), "data": data})
     return Web3.to_hex(signed.raw_transaction)
 
 

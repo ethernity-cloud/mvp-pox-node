@@ -153,9 +153,14 @@ PIN_RETRY_SECONDS = 30
 HARD_DEADLINE_SECONDS = 120
 # The members' window of an order's files (verdict-word.json
 # memberRecords.servedFiles.window) ends limitSeconds after the running
-# count holds its last file done (order_rows.file_done); limitSeconds where no parameter set is in force at the order's approval:
-# the most of result-fields.json v6.limits.networks.
-LIMIT_SECONDS_UNSET = 600
+# count holds its last file done (order_rows.file_done). Where no parameter
+# set is in force at the order's approval, limitSeconds is the figure of
+# the network's chain (result-fields.json v6.limits.networks, each row's
+# network by its chainId in gas-table.json networks): LIMIT_SECONDS_UNSET
+# by chain id, and LIMIT_SECONDS_UNLISTED for a chain of no row
+# (v6.limits.unlisted).
+LIMIT_SECONDS_UNSET = {8995: 600, 80002: 360, 137: 360, 4441: 360, 11155111: 360}
+LIMIT_SECONDS_UNLISTED = 360
 ZERO_WALLET = '0x' + '00' * 20
 ZERO_HEAD = bytes(32)
 # The statuses of an order (_getOrder's status).
@@ -274,6 +279,13 @@ def files_window(files, validators, limit_seconds, done=None):
     for at, size in files:
         done = order_rows.file_done(done, at, size, validators)
     return None if done is None else done + int(limit_seconds)
+
+
+def unset_limit(chain_id):
+    """limitSeconds of the members' window of an order approved where no
+    parameter set is in force, on the chain `chain_id`: its figure of
+    LIMIT_SECONDS_UNSET, LIMIT_SECONDS_UNLISTED for a chain of no row."""
+    return LIMIT_SECONDS_UNSET.get(int(chain_id), LIMIT_SECONDS_UNLISTED)
 
 
 def cover_of(session):

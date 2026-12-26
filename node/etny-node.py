@@ -3048,7 +3048,8 @@ class EtnyPoXNode:
         where its result is posted naming a file, result.txt after them at
         the time the PoX records the result (order_run.files_window, the
         registry's validatorCount() and limitSeconds of the parameter set in
-        force at `approved_at`, LIMIT_SECONDS_UNSET where none is). Kubo's
+        force at `approved_at`, where none is the figure of the network's
+        chain, order_run.unset_limit). Kubo's
         collection is held off (utils.CollectionHold), the pin of result.txt
         tried on and the validators' IPFS nodes looked at every
         order_run.PEERS_SECONDS until it is over (__file_windows_upkeep);
@@ -3068,7 +3069,8 @@ class EtnyPoXNode:
             order=order_id, at=int(run.state['posted_at']) if named else int(time.time()),
             size=os.path.getsize(run.result_path) if named else 0, rows=rows.get('done'),
             validators=rows.get('validators'),
-            limit=order_run.LIMIT_SECONDS_UNSET if params is None else int(params.limitSeconds), end=None,
+            limit=(order_run.unset_limit(self.__network_config.chain_id) if params is None
+                   else int(params.limitSeconds)), end=None,
             half=None, hold=hold, pin=run.pin if named else None, path=run.result_path,
             cid=result['cid'] if named else None, code=result['code'] if result is not None else None, said=False)
         self.__file_windows.append(window)

@@ -4,7 +4,9 @@ the result's file (verdict-word.json memberRecords.servedFiles.window, its
 cases replayed): a running count over the files, each done half a second
 for each 262,144 bytes or part of them times the validators and one after
 the later of the count and its block's time, its window ending limitSeconds
-after. Once the result is posted the enclaves are removed and the task slot
+after, where no parameter set is in force the figure of the network's chain
+(result-fields.json v6.limits.networks, v6.limits.unlisted). Once the result
+is posted the enclaves are removed and the task slot
 is free; Kubo's collection stays held, the pin is tried on and the
 validators' IPFS nodes are looked at every 60 s until the window is over;
 one line from half of it on where no validator is connected. The window of
@@ -20,7 +22,7 @@ import order_rows
 import order_run
 import utils
 from litvm_spec import spec_json
-from test_order_bucket import Client, bucket_node, taken, written_by_the_enclave
+from test_order_bucket import Client, bucket_node, signed_transaction, taken, written_by_the_enclave
 from test_order_run import ORDER, agent, run
 
 VALIDATOR = "/ip4/192.0.2.1/tcp/4001/p2p/12D3KooW" + "A" * 44
@@ -37,7 +39,26 @@ def test_the_figures_of_the_window_are_the_specifications():
     assert "validatorCount() at the judged block and one" in window and "limitSeconds" in window
     assert order_rows.SEND_SECONDS == 0.5 and order_rows.FILE_CHUNK_BYTES == utils.BLOCK_SIZE == spec_json(
         "output-seal.json")["pointer"]["blockBytes"]
-    assert order_run.LIMIT_SECONDS_UNSET == max(limits().values())
+
+
+def test_the_limit_where_no_parameter_set_is_in_force_is_the_figure_of_the_networks_chain():
+    """Each row of result-fields.json v6.limits.networks, its network's
+    chain the chainId gas-table.json networks gives it: the agent's figure
+    is the row's limitSeconds; a chain of no row takes v6.limits.unlisted;
+    the agent holds no chain the table does not."""
+    fields = spec_json("result-fields.json")["v6"]
+    assert "a chain without a row takes unlisted" in fields["limits"]["networksRule"]
+    networks = spec_json("gas-table.json")["networks"]
+    chains = {}
+    for network, seconds in limits().items():
+        chain = networks[network]["chainId"]
+        assert order_run.unset_limit(chain) == seconds, network
+        chains.setdefault(chain, set()).add(seconds)
+    assert all(len(figures) == 1 for figures in chains.values())
+    assert set(order_run.LIMIT_SECONDS_UNSET) == set(chains)
+    unlisted = fields["limits"]["unlisted"]["limitSeconds"]
+    assert order_run.LIMIT_SECONDS_UNLISTED == unlisted
+    assert order_run.unset_limit(4690) == order_run.unset_limit(31337) == unlisted
 
 
 def test_the_window_of_each_case_of_the_specification_ends_where_its_file_stops_being_served():
@@ -71,13 +92,27 @@ def test_a_posted_results_window_holds_the_collection_and_frees_the_slot(agent, 
     assert taken(node, results, written_by_the_enclave())
     window, = node._EtnyPoXNode__file_windows
     size = len(written_by_the_enclave()["result.txt"])
-    assert (window.order, window.size, window.limit) == (ORDER, size, order_run.LIMIT_SECONDS_UNSET)
-    assert window.end == window.at + 0.5 * 1 * (0 + 1) + order_run.LIMIT_SECONDS_UNSET
+    assert (window.order, window.size, window.limit) == (ORDER, size, order_run.unset_limit(8995))
+    assert window.end == window.at + 0.5 * 1 * (0 + 1) + order_run.unset_limit(8995)
     assert window.cid == utils.unixfs_cid(written_by_the_enclave()["result.txt"])
     hold, = node.holds
     assert hold.held
     assert agent.get_task_running_on() is None and agent.try_acquire_task_slot("bloxberg_testnet")
     agent.release_task_slot("bloxberg_testnet")
+
+
+def test_a_result_posted_on_chain_80002_with_no_parameter_set_ends_its_window_360_s_after_its_file_is_done(
+        agent, monkeypatch, tmp_path):
+    enclave = written_by_the_enclave(transaction=signed_transaction(ORDER, chain_id=80002))
+    node, events, results = bucket_node(agent, monkeypatch, tmp_path, Client(), enclave=enclave)
+    node._EtnyPoXNode__network_config.chain_id = 80002
+    run(node)
+    assert taken(node, results, enclave)
+    window, = node._EtnyPoXNode__file_windows
+    amoy, = [row["limitSeconds"] for row in spec_json("result-fields.json")["v6"]["limits"]["networks"]
+             if row["network"] == "amoy"]
+    assert window.limit == amoy == 360
+    assert window.end == window.at + 0.5 * 1 * (0 + 1) + 360
 
 
 def test_a_result_that_names_no_file_holds_nothing(agent, monkeypatch, tmp_path):
