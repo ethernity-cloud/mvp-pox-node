@@ -10,13 +10,16 @@ file, its bytes in no sum of the session's messages; an object already in
 the bucket is not staged again and none is removed; agent-objects.json
 vectors.replayAcks whole through a queue that holds the cases' replays
 beside their own inputs; a process started again reads the acks of the rows
-that landed before it from their logs. On rows_net's stand-ins."""
+that landed before it from their logs, also where its first read of the
+session gives no answer (agent-objects.json input.replay.reads, its last
+entry). On rows_net's stand-ins."""
 import logging
 
 import order_rows
 import utils
+from chain_stand_in import Revert
 from litvm_spec import spec_json
-from rows_net import NO_WINDOW, ORDER, Net, frame, input_row, output_row, pointer_of
+from rows_net import NO_WINDOW, ORDER, POX, Net, frame, input_row, output_row, pointer_of
 
 PREDECESSOR = 6
 SMALL = [b"a replayed message %d" % n for n in range(20)]
@@ -248,3 +251,35 @@ def test_a_process_started_again_asks_for_no_replay_answered_before_it_and_for_t
     assert cid(SMALL[0]) not in asked and cid(SMALL[1]) in asked
     assert replay(0) not in net.store.objects and net.store.objects[replay(1)] == SMALL[1]
     assert net.run.rows.files.replay_done == {0} and net.run.rows.replays.landed is None
+
+
+def test_a_run_taken_up_whose_first_read_of_its_session_gives_no_answer_reads_the_landed_acks_first(tmp_path):
+    """The order's session holds two landed output rows, one acking the
+    replay of position 0 (2^63 + 0) and one the order's own input 0; at the
+    run's first tick its windows are read and sessionOf gives no answer. At
+    the next tick nothing is staged before the acks of the landed rows are
+    read: the replay of position 0 is not staged or asked for, own input 0
+    is not fetched, and the replay of position 1 stands behind own input
+    1."""
+    net = successor(tmp_path, replays=SMALL[:2], own=OWN[:2], hold=True)
+    net.add_output(output_row(order_rows.REPLAY_ACK_BASE), 1002)
+    net.add_output(output_row(0), 1003)
+    answered = net.chain.contracts[POX.lower()].answers["sessionOf"]
+    silent = [True]
+    net.chain.answer(POX, "sessionOf", lambda args, block: Revert("header not found")
+                     if silent[0] and args[0] == ORDER else answered(args, block))
+    net.tick()
+    rows = net.run.rows
+    assert rows.replays is not None and rows.first_frame is None and net.node.fetches == []
+    silent[0] = False
+    net.tick()
+    net.node.run_held()
+    assert rows.first_frame == 2 and rows.replays.landed is None
+    assert 0 not in rows.files.replay_names and 0 in rows.files.replay_done and rows.files.precedence is False
+    assert net.node.fetches == [cid(OWN[1]), cid(SMALL[1])]
+    assert cid(SMALL[0]) not in net.node.stats
+
+
+def test_the_replays_reads_are_four_the_last_the_orders_own_output_rows_once():
+    reads = spec_json("agent-objects.json")["input"]["replay"]["reads"]
+    assert len(reads) == 4 and reads[3].startswith("the order's own OutputRow logs, once")

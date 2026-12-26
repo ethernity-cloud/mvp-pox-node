@@ -1203,18 +1203,22 @@ class Replays:
     stages nothing until the acks of the order's own output rows below it
     are read from its OutputRow logs (RowLogs): a replay they answer is
     asked for no more, and an own input they answer ends the replays'
-    precedence (Files.end_precedence)."""
+    precedence (Files.end_precedence). That first frame is the one the
+    service holds at the replays' first tick, which comes only once the
+    service read it (Service.tick), whatever tick made the replays."""
 
     def __init__(self, service, predecessor):
         self.service = service
         self.predecessor = int(predecessor)
-        client, order = service.run.chain.client, service.run.order_id
+        client = service.run.chain.client
         self.inputs = RowLogs(lambda block, at: client.input_rows(self.predecessor, block, at), INPUT_SIDE)
         self.outputs = RowLogs(lambda block, at: client.output_rows(self.predecessor, block, at), OUTPUT_SIDE)
         # The order's own output rows below the first frame read, read from
-        # their logs once (None once read, or where the first frame is 0).
-        self.landed = (RowLogs(lambda block, at: client.output_rows(order, block, at), OUTPUT_SIDE)
-                       if service.first_frame else None)
+        # their logs once: the reader is made at the first tick, by which
+        # the service has read its first frame (None once read, or where
+        # the first frame is 0); `started` once it is made.
+        self.landed = None
+        self.started = False
         # Whether the two orders' requests name one template (None: not
         # read yet); the set of the last read taken, [(position, row)]; the
         # positions of the set staged, {position: name}; the positions said.
@@ -1229,6 +1233,11 @@ class Replays:
         and made again at the next tick."""
         run = self.service.run
         order, predecessor = run.order_id, self.predecessor
+        if not self.started:
+            self.started = True
+            if self.service.first_frame:
+                client = run.chain.client
+                self.landed = RowLogs(lambda block, at: client.output_rows(order, block, at), OUTPUT_SIDE)
         try:
             if self.template is None:
                 self.template = self._one_template(head)
