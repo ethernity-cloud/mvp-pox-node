@@ -1021,10 +1021,13 @@ running no integration test and sending nothing. The intake takes an upload
 without a signature only where the request's metadata names its CID,
 answered 403 `the DO request does not name this cid` after that one read
 and before its body otherwise, and a
-payload lodged on the signature of the request's owner, and when that owner is a contract
-answering ERC-165 for `IReservationResolver` (the broker), on the signature
-of the holder its `holderOf` names; a request for which the resolver finds no
-holder is refused. A request takes at most 300 payloads
+payload lodged on the signature of the request's task caller: where the
+request's `doTerms` does not hold the reserved flag, its owner, of which
+nothing is asked; where it holds the flag, the holder its owner, a contract
+answering ERC-165 for `IReservationResolver` (the broker), names through
+`holderOf`; a reserved request whose owner finds no holder, or answers no
+resolver, is refused. A `doTerms` that answers the terms not recorded is
+read again within the chain wait. A request takes at most 300 payloads
 (`OWNER_SIGNED_PAYLOADS_PER_REQUEST`), signed or not, lodged or in flight
 (429 past it), and an accepted block is released
 `IPFS_INTAKE_RETENTION_SECONDS` after its acceptance.

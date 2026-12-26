@@ -4,7 +4,9 @@ given back goes to the request that has waited longest, before the request
 that gave it back takes one again; a request that leaves the line at the end
 of its wait while a permit is handed to it gives that permit on, so that
 none is lost; and a signed upload's reads before its body are the owner's
-alone.
+alone, those of each road of the owner's rule: the request and its terms,
+and on a reserved request the downer's code, its supportsInterface and its
+holderOf.
 
 Driven through PayloadIntake.upload, the function the handler calls, with
 PoX stand-ins whose reads wait a few milliseconds, really, as an RPC's call
@@ -26,6 +28,12 @@ from intake_requests import post
 from ipfs_intake import RESOLVER_INTERFACE_ID, _Permits, owner_signature_message
 from test_intake_bounds import in_thread, started, stop, wait_for
 from test_intake_cid import BODY, CID, NETWORK, REQUEST, Contract
+from test_intake_owner_signature import terms
+
+# The answers to a signature of another key: one not the owner's, and a
+# reserved request whose downer names no owner.
+NOT_OWNERS = "the signature is not the request owner's"
+NO_HOLDER_TEXT = "the request's owner resolves no holder"
 
 # Payloads request REQUEST's metadata names beside CID.
 NAMED = [(f"a payload the metadata names {index}".encode(),
@@ -122,10 +130,11 @@ class Untouched(io.RawIOBase):
         return b""
 
 
-def recording_backend(downer, code=b"", supports=False, holder=None):
+def recording_backend(downer, code=b"", supports=False, holder=None, reserved=False):
     """(contract, reads): a PoX stand-in whose request's downer is
     `downer`, with `code` at it, the contract there answering `supports`
-    to supportsInterface and `holder` to holderOf; every chain read is
+    to supportsInterface and `holder` to holderOf, and whose doTerms
+    answers the flag `reserved`, its terms recorded; every chain read is
     appended to `reads` by its name."""
     reads = []
 
@@ -160,28 +169,49 @@ def recording_backend(downer, code=b"", supports=False, holder=None):
             def request(do_req):
                 reads.append("_getDORequest")
                 return downer, 1, 1, 1, 1, 1, 1, 0
-            return SimpleNamespace(_getDORequest=request)
+
+            def do_terms(do_req):
+                reads.append("doTerms")
+                return terms(reserved)
+            return SimpleNamespace(_getDORequest=request, doTerms=do_terms)
 
     return Pox(), reads
 
 
-@pytest.mark.parametrize("kind", ["an account", "a contract that is no resolver", "a resolver"])
+# The reads before a signed upload's body on each road of the owner's rule,
+# and the answer to a signature of another key than the owner's: (the
+# request reserved, the downer an account, its supportsInterface, holderOf's
+# found, the reads, the error).
+ROADS = {
+    "not reserved, an account": (False, True, False, True, ["_getDORequest", "doTerms"], NOT_OWNERS),
+    "not reserved, a resolver": (False, False, True, True, ["_getDORequest", "doTerms"], NOT_OWNERS),
+    "reserved, an account": (True, True, False, True, ["_getDORequest", "doTerms", "get_code"], NO_HOLDER_TEXT),
+    "reserved, a contract that is no resolver": (True, False, False, True,
+                                                 ["_getDORequest", "doTerms", "get_code", "supportsInterface"],
+                                                 NO_HOLDER_TEXT),
+    "reserved, a resolver that finds no holder": (True, False, True, False,
+                                                  ["_getDORequest", "doTerms", "get_code", "supportsInterface",
+                                                   "holderOf"], NO_HOLDER_TEXT),
+    "reserved, a resolver": (True, False, True, True,
+                             ["_getDORequest", "doTerms", "get_code", "supportsInterface", "holderOf"], NOT_OWNERS),
+}
+
+
+@pytest.mark.parametrize("road", list(ROADS))
 def test_a_signature_of_another_key_is_refused_after_the_owners_reads_alone_and_the_body_is_not_read(tmp_path,
-                                                                                                    kind):
+                                                                                                    road):
     """The chain reads before a signed upload's body."""
+    reserved, account, supports, found, expected, error = ROADS[road]
     owner, other = Account.create(), Account.create()
-    downer = owner.address if kind == "an account" else "0x" + "bb" * 20
-    contract, reads = recording_backend(downer, code=b"" if kind == "an account" else b"\x60\x80",
-                                        supports=kind == "a resolver", holder=(True, owner.address))
+    downer = owner.address if account else "0x" + "bb" * 20
+    contract, reads = recording_backend(downer, code=b"" if account else b"\x60\x80", supports=supports,
+                                        holder=(found, owner.address), reserved=reserved)
     one, storage = started(tmp_path, contract, chain_wait_seconds=5)
     try:
         signature = other.sign_message(encode_defunct(text=owner_signature_message(NETWORK, REQUEST))).signature.hex()
         body = Untouched()
-        assert post(one, NETWORK, REQUEST, CID, BODY, signature=signature, reader=body) == (
-            403, {"error": "the signature is not the request owner's"})
+        assert post(one, NETWORK, REQUEST, CID, BODY, signature=signature, reader=body) == (403, {"error": error})
         assert body.reads == 0 and storage.calls == []
-        assert reads == {"an account": ["_getDORequest", "get_code"],
-                         "a contract that is no resolver": ["_getDORequest", "get_code", "supportsInterface"],
-                         "a resolver": ["_getDORequest", "get_code", "supportsInterface", "holderOf"]}[kind]
+        assert reads == expected
     finally:
         stop(one)

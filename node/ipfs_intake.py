@@ -20,11 +20,15 @@ of owner_signature_message(network, doRequestId), the same for every payload
 of the request): a session's runner lodges each input's bytes before it
 commits the row that names them, so a runner that stops between the two
 leaves no row without bytes. A request takes up to
-OWNER_SIGNED_PAYLOADS_PER_REQUEST payloads, signed or not. The owner
-is the request's downer, or, when the downer is a contract that answers
-ERC-165 for IReservationResolver (the reservation broker, which places a
-reservation's requests), the holder its holderOf(doRequestId) names; a
-resolver that finds no holder for the request lodges nothing.
+OWNER_SIGNED_PAYLOADS_PER_REQUEST payloads, signed or not. The owner is
+the request's task caller (pox-smart-contract-litvm spec/session-rows.json
+suite2Inputs.reserved.windows.owner): on a request whose doTerms does not
+hold the reserved flag its downer, whatever code that address holds, and
+nothing is asked of it; on a request that holds the flag the holder its
+downer names through holderOf(doRequestId), the downer a contract that
+answers ERC-165 for IReservationResolver (the reservation broker that
+posted it). A reserved request whose downer finds no holder for it, or
+answers no resolver, lodges nothing.
 
 The road of one upload (PayloadIntake.upload, which the handler calls):
 
@@ -48,11 +52,13 @@ The road of one upload (PayloadIntake.upload, which the handler calls):
    lodged for the request below OWNER_SIGNED_PAYLOADS_PER_REQUEST, with a
    signature or without (429).
 3. The chain reads before the body, a stated few: with a signature the
-   request's owner (_request_owner: the request, the code at its owner's
+   request's owner (_request_owner: the request, its terms (doTerms), and,
+   on a request that holds the reserved flag, the code at its downer's
    address and its answer to ERC-165, and, where that is a resolver, its
-   holderOf: three reads, four calls at most), without one the request's
+   holderOf: four reads, five calls at most), without one the request's
    metadata alone (one call). Each read is tried every CHAIN_RETRY_SECONDS
-   (5) while it raises, for at most `chain_wait_seconds` (60) from the
+   (5) while it raises, a doTerms that answers the terms not recorded as
+   one that raised, for at most `chain_wait_seconds` (60) from the
    request's first chain read. A read holds one permit of
    `max_chain_reads` (32) for itself alone, given back before any wait.
    The permits are handed over in the order of the wait: a permit given
@@ -185,17 +191,29 @@ def content_length(text, bound):
 
 # IReservationResolver's ERC-165 id (pox-smart-contract-litvm
 # spec/broker-interface-id.json): the
-# XOR of the holderOf(uint256) and handoverOf(uint256) selectors.
+# XOR of the holderOf(uint256) and handoverOf(uint256) selectors. The intake
+# asks it of the downer of a request that holds the reserved flag alone,
+# before it reads holderOf.
 RESOLVER_INTERFACE_ID = bytes.fromhex('3bec051b')
-# What the intake calls on a request owner that is a contract: ERC-165's
-# supportsInterface and the resolver's holderOf, both declared by the broker's
-# ABI (node/broker.abi, IReservationBroker, which extends IReservationResolver
-# in pox-smart-contract-litvm interfaces/IReservationBroker.sol);
-# node/resolver.abi declares no supportsInterface.
+# What the intake calls on the downer of a request that holds the reserved
+# flag: ERC-165's supportsInterface and the resolver's holderOf, both declared
+# by the broker's ABI (node/broker.abi, IReservationBroker, which extends
+# IReservationResolver in pox-smart-contract-litvm
+# interfaces/IReservationBroker.sol); node/resolver.abi declares no
+# supportsInterface.
 RESOLVER_ABI = json.loads(config.broker_abi_filepath.read_text(encoding='utf-8'))
-# _request_owner's answer for a request whose owner is a resolver that finds
-# no holder for it.
-NO_HOLDER = ''
+# The names of doTerms' outputs, in their order, as the PoX's ABI
+# (node/docker/pox.abi) gives them: a request's flag `reserved` and whether
+# its terms are `recorded` are taken by these names (reserved_flag).
+DO_TERMS_OUTPUTS = tuple(output['name'] for output in next(
+    entry for entry in json.loads(config.abi_filepath.read_text(encoding='utf-8'))
+    if entry.get('type') == 'function' and entry.get('name') == 'doTerms')['outputs'])
+# _request_owner's answers for a request that holds the reserved flag and
+# names no task caller: its downer is a resolver that finds no holder for
+# it, or it answers no resolver (no code at its address, or ERC-165 not
+# answered true).
+NO_HOLDER = 'no holder'
+NO_RESOLVER = 'no resolver'
 
 # The header of an upload lodged before the request names its CID: the request
 # owner's EIP-191 signature of owner_signature_message(network, doRequestId).
@@ -253,6 +271,22 @@ class _ChainBusy(Exception):
 class _ChainNotRead(Exception):
     """A chain read that still raised at the end of a request's chain wait
     (PayloadIntake._chain_read)."""
+
+
+class _NotRecorded(Exception):
+    """A request's doTerms whose terms are not recorded: no answer, read
+    again within the chain wait (reserved_flag)."""
+
+
+def reserved_flag(contract, do_req):
+    """Whether DO request `do_req` holds the reserved flag: the output
+    `reserved` of the PoX's doTerms(do_req) at `contract`, its outputs taken
+    by the names DO_TERMS_OUTPUTS gives them. An answer whose output
+    `recorded` is false raises _NotRecorded."""
+    terms = dict(zip(DO_TERMS_OUTPUTS, contract.caller().doTerms(int(do_req))))
+    if not terms['recorded']:
+        raise _NotRecorded(f"doTerms of request {int(do_req)} answers its terms not recorded")
+    return bool(terms['reserved'])
 
 
 class _Permits:
@@ -609,9 +643,11 @@ class PayloadIntake:
             log.info(f"[intake] {network} request {do_req} does not name {cid}; refusing")
             return 403, {'error': 'the DO request does not name this cid'}
         if signature:
-            if owner == NO_HOLDER:
-                log.info(f"[intake] {network} request {do_req}: its owner is a resolver that finds no holder "
-                         f"for it; refusing {cid}")
+            if owner in (NO_HOLDER, NO_RESOLVER):
+                why = ("is a resolver that finds no holder for it" if owner == NO_HOLDER
+                       else "answers no IReservationResolver (no code, or ERC-165 not answered true)")
+                log.info(f"[intake] {network} request {do_req}: the request holds the reserved flag and its data "
+                         f"owner {why}; refusing {cid}")
                 return 403, {'error': "the request's owner resolves no holder"}
             if not signed_by(owner_signature_message(network, do_req), signature, owner):
                 log.info(f"[intake] {network} request {do_req}: the signature lodging {cid} "
@@ -771,17 +807,25 @@ class PayloadIntake:
             time.sleep(min(self.CHAIN_RETRY_SECONDS, max(0.0, ends - time.monotonic())))
 
     def _request_owner(self, backend, do_req, ends):
-        """The address whose signature lodges payloads of DO request `do_req`:
-        its downer, or, when the downer is a contract answering ERC-165 for
-        IReservationResolver (backend.resolver), the holder its
-        holderOf(do_req) names; NO_HOLDER when that resolver finds none.
-        Three chain reads at most, each made by _chain_read up to `ends`:
-        the request, the resolver (the code at the downer's address and,
-        where it has code, supportsInterface) and holderOf."""
+        """The address whose signature lodges payloads of DO request `do_req`,
+        its task caller (session-rows.json
+        suite2Inputs.reserved.windows.owner): where its doTerms does not hold
+        the reserved flag (reserved_flag) its downer, of which nothing is
+        asked; where it holds it the holder its downer, a contract answering
+        ERC-165 for IReservationResolver (backend.resolver), names by
+        holderOf(do_req), NO_HOLDER where that resolver finds none and
+        NO_RESOLVER where the downer answers no resolver. Four chain reads
+        at most, each made by _chain_read up to `ends`: the request, its
+        terms (a doTerms whose terms are not recorded read again as one
+        that raised), and on a reserved request the resolver (the code at
+        the downer's address and, where it has code, supportsInterface) and
+        holderOf."""
         downer = str(self._chain_read(backend, lambda: backend.contract.caller()._getDORequest(do_req)[0], ends))
+        if not self._chain_read(backend, lambda: reserved_flag(backend.contract, do_req), ends):
+            return downer
         resolver = self._chain_read(backend, lambda: backend.resolver(downer), ends)
         if resolver is None:
-            return downer
+            return NO_RESOLVER
         found, holder = self._chain_read(backend, lambda: resolver.caller().holderOf(int(do_req)), ends)
         return str(holder) if found else NO_HOLDER
 
