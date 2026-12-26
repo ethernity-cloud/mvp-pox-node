@@ -110,17 +110,23 @@ IPFS_ENDPOINTS_ABI = [
      "inputs": [{"type": "address"}], "outputs": [{"type": "string[]"}]},
 ]
 # A validator's published IPFS multiaddr as validator_ipfs_multiaddrs takes
-# it: 1 to 256 characters of printable ASCII, no space among them, from a
-# slash on.
+# it, as it is published (pox-smart-contract-litvm spec/verdict-word.json
+# memberRecords.sessionFiles.rule): 1 to 256 characters of printable ASCII
+# (0x21 to 0x7e), the first a slash (IPFS_MULTIADDR_TEXT), ending in
+# /p2p/<peer id> after a transport: a text before its last /p2p/, and a peer
+# id after it of one character or more and no slash (IPFS_MULTIADDR_PEER).
 IPFS_MULTIADDR_TEXT = re.compile(r'/[!-~]{0,255}')
+IPFS_MULTIADDR_PEER = re.compile(r'.+/p2p/[^/]+')
 
 
 def validator_ipfs_multiaddrs(w3, registry_address, endpoints_address, logger):
-    """The IPFS multiaddrs of every ACTIVE validator, in registry order, with
-    entries outside IPFS_MULTIADDR_TEXT and entries that carry no
-    `/p2p/<id>` dropped, each said with its text as utils.shown shows it.
-    Several validators sharing one Kubo publish the same multiaddr; the list
-    keeps one copy. Raises on a chain read that fails after retries, so the
+    """The IPFS multiaddrs of every ACTIVE validator, in registry order, each
+    entry held as it is published, nothing taken off its ends: one outside
+    IPFS_MULTIADDR_TEXT, or that does not end in /p2p/<peer id> after a
+    transport (IPFS_MULTIADDR_PEER), is passed over, said with its text as
+    utils.shown shows it; every entry of the form is taken. Several
+    validators sharing one Kubo publish the same multiaddr; the list keeps
+    one copy. Raises on a chain read that fails after retries, so the
     caller keeps its previous peer set."""
     reg = w3.eth.contract(address=w3.to_checksum_address(registry_address),
                           abi=VALIDATOR_REGISTRY_ABI)
@@ -133,14 +139,14 @@ def validator_ipfs_multiaddrs(w3, registry_address, endpoints_address, logger):
         if not _chain(lambda: reg.caller().isValidator(v)):
             continue
         for ma in _chain(lambda: endpoints.caller().ipfsMultiaddrsOf(v)):
-            ma = str(ma).strip()
+            ma = str(ma)
             if not IPFS_MULTIADDR_TEXT.fullmatch(ma):
                 logger.warning(f"IPFS peers: validator {v} publishes {shown(ma)}, which is no multiaddr of at "
                                f"most 256 printable characters; skipped")
                 continue
-            if not re.search(r'/p2p/[^/]+$', ma):
+            if not IPFS_MULTIADDR_PEER.fullmatch(ma):
                 logger.warning(f"IPFS peers: validator {v} publishes {shown(ma)}, which does not "
-                               f"end in /p2p/<peer id>; skipped")
+                               f"end in /p2p/<peer id> after a transport; skipped")
                 continue
             if ma not in out:
                 out.append(ma)

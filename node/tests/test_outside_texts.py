@@ -7,8 +7,10 @@ escape character and 4,096 characters: the refused and the error texts of
 a member's answer and the text of an exchange that gave no answer
 (record_step); the body of a state.want object of the order's bucket
 (order_rows.Wants, which reads a body within 128 bytes); a validator's
-published IPFS multiaddr (cas_resolver.validator_ipfs_multiaddrs); a CAS's
-ENS name, its identity and a failed read of it (cas_resolver.resolve_cas)."""
+published IPFS multiaddr (cas_resolver.validator_ipfs_multiaddrs), held to
+the form of verdict-word.json memberRecords.sessionFiles.rule as it is
+published; a CAS's ENS name, its identity and a failed read of it
+(cas_resolver.resolve_cas)."""
 import logging
 from types import SimpleNamespace
 
@@ -16,6 +18,7 @@ import cas_resolver
 import order_rows
 import record_request
 import utils
+from litvm_spec import spec_json
 from rows_net import Net
 from test_json_bound import IDENTITY, Registry
 from test_record_step import LOG as STEP_LOG
@@ -106,6 +109,45 @@ def test_a_published_ipfs_multiaddr_outside_printable_ascii_is_passed_over_and_s
     assert found == [good]
     lines = [r.getMessage() for r in caplog.records if r.name == "outside"]
     assert len(lines) == 3 and all(holds_none_raw(line) and len(line) <= 160 + SHOWN_MOST for line in lines)
+
+
+def published(multiaddrs, caplog):
+    """(the multiaddrs validator_ipfs_multiaddrs takes of one validator
+    publishing `multiaddrs`, the lines it says)."""
+    caplog.clear()
+    found = cas_resolver.validator_ipfs_multiaddrs(Endpoints(multiaddrs), "0xregistry", "0xendpoints",
+                                                   logging.getLogger("outside"))
+    return found, [r.getMessage() for r in caplog.records if r.name == "outside"]
+
+
+def test_a_published_ipfs_multiaddr_is_held_to_the_form_as_it_is_published(caplog):
+    """White space at an entry's ends is not taken off: such an entry is
+    passed over and shown, as /p2p/<peer id> with no transport before it
+    is."""
+    caplog.set_level(logging.INFO)
+    good = f"/ip4/198.51.100.7/tcp/4001/p2p/{PEER}"
+    for entry in (good + " ", " " + good, good + "\n", "\n" + good, f"/p2p/{PEER}"):
+        found, lines = published([entry, good], caplog)
+        assert found == [good], repr(entry)
+        assert len(lines) == 1 and utils.shown(entry) in lines[0] and holds_none_raw(lines[0])
+
+
+def test_a_published_ipfs_multiaddr_ends_in_a_peer_id_after_its_last_p2p_and_holds_at_most_256_characters(caplog):
+    caplog.set_level(logging.INFO)
+    base = "/ip4/198.51.100.7/tcp/4001/p2p/"
+    found, lines = published([base, f"{base}{PEER}/"], caplog)
+    assert found == [] and len(lines) == 2
+    longest = base + "Q" * (256 - len(base))
+    found, lines = published([longest, longest + "Q"], caplog)
+    assert len(longest) == 256 and found == [longest] and len(lines) == 1
+    relayed = f"/ip4/198.51.100.7/tcp/4001/p2p/{PEER}/p2p-circuit/p2p/{PEER[::-1]}"
+    assert published([relayed], caplog)[0] == [relayed]
+
+
+def test_the_specifications_sentence_of_a_published_ipfs_multiaddr():
+    rule = spec_json("verdict-word.json")["memberRecords"]["sessionFiles"]["rule"]
+    assert "A member takes a published IPFS multiaddr where it is 1 to 256 characters of printable ASCII " \
+           "(0x21 to 0x7e), the first a slash, ending in /p2p/<peer id> after a transport" in rule
 
 
 class Named(Registry):
