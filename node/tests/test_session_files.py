@@ -243,10 +243,17 @@ def test_a_run_file_of_the_inputs_reads_back_and_one_of_another_form_is_none():
 
 
 def test_the_figures_of_the_queue_are_the_specifications():
-    writer = spec_json("agent-objects.json")["input"]["writer"]
+    objects = spec_json("agent-objects.json")
+    writer = objects["input"]["writer"]
     assert "one of kind 2 while fewer than sixteen run" in writer and order_rows.KIND2_RUNNING == 16
-    assert "1,073,741,824" in json.dumps(spec_json("agent-objects.json")["bounds"]) and \
-        order_rows.SESSION_BYTES == 1_073_741_824
+    # A row's stored object is read within fileMaxBytes alone, and every
+    # answer is pinned whatever the sum; SESSION_BYTES bounds the order's
+    # inputs and its states together.
+    assert objects["bounds"]["table"][3]["agent"] == "fileMaxBytes of the parameter set in force at the order's approval"
+    assert "it pins every answer it adds, whatever the sum of the answers it read" in objects["output"]["reader"]
+    assert f"{order_rows.SESSION_BYTES:,} bytes together" in objects["states"]["rule"][2]
+    assert f"{order_rows.SESSION_BYTES:,} bytes of the order's inputs together" in spec_json("session-rows.json")[
+        "suite2Inputs"]["served"]
     assert order_rows.RAW_BLOCK_BYTES == 262_144
     members = spec_json("result-fields.json")["v6"]["membersChecks"]
     assert members["rowBound"] == order_rows.SESSION_ROW_BOUND

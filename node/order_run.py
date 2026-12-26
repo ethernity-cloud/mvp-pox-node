@@ -193,6 +193,10 @@ ROWS_MEMBERS = ('inputs', 'rows')
 # by key (Run._want); a file of the other members alone reads with none
 # counted.
 ENDS_MEMBER = 'ends'
+# A member a file's `rows` may hold beside its three, a count no part reads:
+# such a file reads, and the state taken from it leaves the member out
+# (run_of).
+ROWS_BYTES = 'bytes'
 WALLET_TEXT = re.compile(r'0x[0-9a-f]{40}')
 # A set of positions below order_rows.SESSION_ROW_BOUND as the bits of a
 # number in lower-case hex.
@@ -364,8 +368,8 @@ def _ends_form(value):
 
 def _rows_form(value):
     done = None if value is None or not isinstance(value, dict) else value.get('done')
-    return value is None or (isinstance(value, dict) and set(value) == {'next', 'bytes', 'done', 'validators'}
-                             and _count(value['next']) and _count(value['bytes'])
+    return value is None or (isinstance(value, dict) and set(value) - {ROWS_BYTES} == {'next', 'done', 'validators'}
+                             and _count(value['next']) and _count(value.get(ROWS_BYTES, 0))
                              and (done is None or (type(done) in (int, float) and math.isfinite(done) and done >= 0))
                              and _count_or_none(value['validators']))
 
@@ -385,7 +389,7 @@ def run_of(data, order_id, pox):
     the members RUN_MEMBERS alone, or of them but ENDS_MEMBER (then none
     counted), or but ROWS_MEMBERS and ENDS_MEMBER (then None and none
     counted), each of its form (MEMBER_FORMS), its order `order_id` and its
-    PoX `pox`, in any case."""
+    PoX `pox`, in any case. Its `rows` is taken without ROWS_BYTES."""
     try:
         state = json.loads(data)
     except ValueError:
@@ -401,6 +405,8 @@ def run_of(data, order_id, pox):
         return None
     if state['order'] != int(order_id) or state['pox'] != str(pox).lower():
         return None
+    if state['rows'] is not None:
+        state['rows'].pop(ROWS_BYTES, None)
     return state
 
 
@@ -630,8 +636,8 @@ class Run:
     was mined in, the keys of the sends asked of the queue, the end, and
     what the service of its rows keeps: of its input rows' files the
     positions acked and staged and the bytes staged (order_rows.Files), of
-    its output rows the next position to ask, the answers' bytes read, the
-    running count of their files and the validators' count it was made with
+    its output rows the next position to ask, the running count of their
+    files and the validators' count it was made with
     (order_rows.Service), and the ends of its sends, refused or reverted,
     by key (ends, _may_ask)."""
 

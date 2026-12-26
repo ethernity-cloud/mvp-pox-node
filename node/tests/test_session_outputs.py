@@ -3,7 +3,9 @@ frames of the vectors read by the grammar, the order and the position alone
 and sent as addOutput with their calldata (agent-objects.json
 vectors.outputs, the nine refused and binHolds whole); a frame above 2,048
 bytes is one not there; a .bin not there holds its row back and those
-behind it; the pin of a row's object waited for at most 30 s; rows strictly
+behind it; a .bin within fileMaxBytes is pinned whatever the sum of the
+answers read, one above it is not and its row goes; the pin of a row's
+object waited for at most 30 s; rows strictly
 in position order, eight out at once, each landing once; a row whose send
 is lost is handed again; a process ended between a row's send and its
 receipt sends the row once; a session closed with frames left asks none;
@@ -257,18 +259,47 @@ def test_the_landed_rows_files_are_counted_from_their_blocks(tmp_path):
     done = order_rows.file_done(None, net.chain.time_of(blocks[0]), len(PIECE[0]), 3)
     done = order_rows.file_done(done, net.chain.time_of(blocks[2]), len(PIECE[2]) * 20_000, 3)
     rows = net.run.state["rows"]
-    assert (rows["done"], rows["validators"], rows["next"]) == (done, 3, 3)
-    assert rows["bytes"] == len(PIECE[0]) + len(PIECE[2]) * 20_000
+    assert rows == {"next": 3, "done": done, "validators": 3}
+
+
+def test_every_answer_within_file_max_bytes_is_pinned_whatever_the_sum_of_the_answers_read(tmp_path, monkeypatch):
+    """SESSION_BYTES below the sum of two rows' stored objects, each within
+    fileMaxBytes: both are read, pinned and announced, and both rows
+    sent."""
+    monkeypatch.setattr(order_rows, "SESSION_BYTES", len(PIECE[0]) + len(PIECE[1]) - 1)
+    net = Net(tmp_path)
+    net.stage(0, data=PIECE[0])
+    net.stage(1, data=PIECE[1])
+    assert until(net, lambda: len(net.sent("addOutput")) == 2)
+    assert [cid for cid, _ in net.node.pins] == [utils.unixfs_cid(PIECE[0]), utils.unixfs_cid(PIECE[1])]
+    assert rows_sent(net) == [0, 1]
+
+
+def test_an_answer_above_file_max_bytes_is_not_pinned_and_its_row_is_sent(tmp_path, caplog):
+    net = Net(tmp_path)
+    net.node.file_max = len(PIECE[0]) - 1
+    net.stage(0, data=PIECE[0])
+    assert until(net, lambda: len(net.sent("addOutput")) == 1)
+    assert net.node.pins == [] and rows_sent(net) == [0]
+    assert any(f"holds {len(PIECE[0])} bytes, above the bound it is read within; it is not pinned, and its row is "
+               f"sent" in r.getMessage() for r in caplog.records)
 
 
 def test_a_run_file_of_the_rows_reads_back_and_one_of_another_form_is_none():
+    """A file's `rows` of the next position, the running count and the
+    validators' count reads back; one that holds besides them the count of
+    bytes a file of an earlier form wrote reads, without that count; any
+    other form is none."""
     pox = "0x" + "ab" * 20
     state = order_run.run_state(7, "bucket", pox)
-    state["rows"] = {"next": 4, "bytes": 12, "done": 1_800_000_010.5, "validators": 3}
+    state["rows"] = {"next": 4, "done": 1_800_000_010.5, "validators": 3}
     assert order_run.run_of(order_run.run_text(state).encode(), 7, pox) == state
-    for bad in ({"next": 4, "bytes": 12, "done": None}, {"next": -1, "bytes": 12, "done": None, "validators": 3},
-                {"next": 4, "bytes": 12, "done": "x", "validators": None},
-                {"next": 4, "bytes": 12, "done": None, "validators": 1.5}):
+    earlier = dict(state, rows={"next": 4, "bytes": 12, "done": 1_800_000_010.5, "validators": 3})
+    assert order_run.run_of(order_run.run_text(earlier).encode(), 7, pox) == state
+    for bad in ({"next": 4, "done": None}, {"next": -1, "done": None, "validators": 3},
+                {"next": 4, "done": "x", "validators": None}, {"next": 4, "done": None, "validators": 1.5},
+                {"next": 4, "bytes": -1, "done": None, "validators": 3},
+                {"next": 4, "bytes": 12, "done": None}, {"next": 4, "done": None, "validators": 3, "other": 1}):
         state["rows"] = bad
         assert order_run.run_of(order_run.run_text(state).encode(), 7, pox) is None
 

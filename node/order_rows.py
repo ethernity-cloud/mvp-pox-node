@@ -1153,14 +1153,12 @@ class Wants:
 class _Object:
     """An object of an output row the agent pins: its name in the bucket,
     its CID, the file it is read into, the bytes it was read at (None
-    before), whether it is an answer's object (counted toward the session's
-    answers together), and what its last read found."""
+    before), and what its last read found."""
 
-    def __init__(self, name, cid, path, answer):
+    def __init__(self, name, cid, path):
         self.name = name
         self.cid = cid
         self.path = path
-        self.answer = answer
         self.size = None
         self.found = None
 
@@ -1324,9 +1322,9 @@ class Service:
     The output rows: their frames are read from sessionOf's count of
     outputs on, at most ROWS_A_TICK a tick and while fewer than ROWS_A_TICK
     rows wait to land. A row's stored object (kind 2 or 3) is read into a
-    file of the order's folder, its size first, within fileMaxBytes and the
-    session's answers together (SESSION_BYTES): not there yet, it holds the
-    row back; above that bound it is not pinned and the row goes; its bytes
+    file of the order's folder, its size first, within fileMaxBytes,
+    whatever the sum of the answers read: not there yet, it holds the row
+    back; above that bound it is not pinned and the row goes; its bytes
     held to the frame's pointer by the pointer rule (utils.unixfs_file_cid),
     pinned and announced, else not pinned and read again at each tick, the
     row going all the same. The pins of a row's objects are asked first and
@@ -1351,9 +1349,9 @@ class Service:
     (order_run.Run.rows_stop). Each row seen landed enters
     the members' running count of the order's files (file_done), its block's
     time and its objects' sizes. The run's file keeps the next position to
-    ask, the answers' bytes read, the running count and the validators'
-    count it was made with; a run taken up reads the frames of the bucket
-    from sessionOf's count on and asks their sends again by their keys."""
+    ask, the running count and the validators' count it was made with; a
+    run taken up reads the frames of the bucket from sessionOf's count on
+    and asks their sends again by their keys."""
 
     def __init__(self, run, node):
         self.run = run
@@ -1374,7 +1372,7 @@ class Service:
         self.unpinned = []
         self.closed = False
         if run.state['rows'] is None:
-            run.state['rows'] = {'next': 0, 'bytes': 0, 'done': None, 'validators': None}
+            run.state['rows'] = {'next': 0, 'done': None, 'validators': None}
         self.kept = run.state['rows']
 
     def tick(self, now):
@@ -1552,9 +1550,9 @@ class Service:
         if row.frame.kind:
             objects.append(_Object(OUTPUT_BIN.format(position=row.position),
                                    pointer_cid(row.frame.kind, row.frame.digest),
-                                   os.path.join(folder, f"{row.position}.bin"), True))
+                                   os.path.join(folder, f"{row.position}.bin")))
         for cid in dict.fromkeys(record['cid'] for record in row.records):
-            objects.append(_Object(STATE_OBJECT.format(cid=cid), cid, os.path.join(folder, f"{cid}.enc"), False))
+            objects.append(_Object(STATE_OBJECT.format(cid=cid), cid, os.path.join(folder, f"{cid}.enc")))
         return objects
 
     def _read_records(self, row):
@@ -1589,22 +1587,19 @@ class Service:
         return True
 
     def _prepare(self, row, now):
-        """Reads the records of `row` (_read_records) and then its objects:
-        True once each is read or found above its bound, their pins asked;
-        False where the records are not read, or one object is not in the
-        bucket or the store gives no answer (said once), the row held back
-        and its records and objects read again at the next tick."""
+        """Reads the records of `row` (_read_records) and then its objects,
+        each within fileMaxBytes, whatever the sum of the answers read: True
+        once each is read or found above that bound, their pins asked; False
+        where the records are not read, or one object is not in the bucket
+        or the store gives no answer (said once), the row held back and its
+        records and objects read again at the next tick."""
         run = self.run
         if not self._read_records(row):
             return False
         objects = self._objects_of(row)
-        answers = 0
         for obj in objects:
-            bound = int(self.node.file_max)
-            if obj.answer:
-                bound = min(bound, SESSION_BYTES - int(self.kept['bytes']) - answers)
             try:
-                obj.found = self._read(obj, bound)
+                obj.found = self._read(obj, int(self.node.file_max))
             except Exception as e:
                 obj.found = None
                 why = f"its {obj.name} was not read ({e})"
@@ -1615,10 +1610,7 @@ class Service:
                     _remove_file(done.path)
                 run._say(f"row {row.position}", f"Order {run.order_id}: its output row {row.position} waits: {why}")
                 return False
-            if obj.answer and obj.found != ABOVE:
-                answers += obj.size
         run.said.pop(f"row {row.position}", None)
-        self.kept['bytes'] = int(self.kept['bytes']) + answers
         for obj in objects:
             self._found(row, obj)
         row.objects = objects
