@@ -1,7 +1,8 @@
 """The ABI files under node/ are byte copies of their files of
 pox-smart-contract-litvm abi/ at SPEC_COMMIT (tests/litvm_spec.py), and the
 calls and events of the agent are the release's: every function and event
-the sources call or scan, named in CALLS and EVENTS with the file they are
+the sources call or scan (each call and event agent-objects.json calls
+names of the agent's objects among them), named in CALLS and EVENTS with the file they are
 bound under (each view of pox_client.VIEWS and each send of
 pox_client.SIMULATED among them), is in that file at
 the signature the agent uses and carries its
@@ -315,6 +316,19 @@ def test_each_call_and_event_is_in_its_file_and_carries_its_spec_selector(path, 
     value = keccak(text=sig)[:width]
     assert value in selectors(Path(path), kind), f"{Path(path).name} lacks {sig}"
     assert spec_values(kind).get(sig) == "0x" + value.hex(), f"abi-selectors.json lacks {sig}"
+
+
+def test_each_call_and_event_of_the_agents_objects_is_named_under_the_pox_file():
+    """Every entry of agent-objects.json calls but the customer's input
+    (object "input") names, by its call or its event, a signature of CALLS
+    or of EVENTS under the PoX's file."""
+    named = [entry for entry in spec_json("agent-objects.json")["calls"] if entry["object"] != "input"]
+    assert named
+    for entry in named:
+        if "call" in entry:
+            assert entry["call"]["signature"] in CALLS[config.abi_filepath], entry["call"]["signature"]
+        else:
+            assert entry["event"]["signature"] in EVENTS[config.abi_filepath], entry["event"]["signature"]
 
 
 @pytest.mark.parametrize("path,sig", [(path, sig) for path, sigs in UNCOVERED_CALLS.items() for sig in sigs],

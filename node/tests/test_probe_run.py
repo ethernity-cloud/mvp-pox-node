@@ -1,6 +1,6 @@
 """The node's memory probe run (MATCHING-SYNC-PLAN.md B02; OD17 A, OD20 A,
 OD22 A; pox-smart-contract-litvm spec/bench-record.json inputs, session,
-identity, read at SPEC_COMMIT 2f600f6c by tests/litvm_spec.py; the module
+identity, read at SPEC_COMMIT by tests/litvm_spec.py; the module
 skips where no checkout holds the commit): probe_run finds a size's probe in the newest
 ECImageRegistryV4 default release that lists the size and the image the
 registry holds under the size's name, tries the listed sizes largest first

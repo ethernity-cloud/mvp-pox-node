@@ -1,5 +1,5 @@
 """bench_record: the bench record of pox-smart-contract-litvm
-spec/bench-record.json at SPEC_COMMIT 2f600f6c (tests/litvm_spec.py; the
+spec/bench-record.json at SPEC_COMMIT (tests/litvm_spec.py; the
 module skips where no checkout holds the commit; MATCHING-SYNC-PLAN.md B01,
 B04, C01): the readings
 grammar of the etny-pb line, its accepted and refused fields; the region

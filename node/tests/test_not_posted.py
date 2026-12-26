@@ -10,6 +10,7 @@ terminated before it landed (4), and no transaction.call is read by the end
 of the wait (5); the enclave's result where it is posted. An order an expiry
 ended at the end of the wait: nothing sent. The PoX answers each send at
 once (Pox) on test_order_run_tick's chain; the clock is moved by hand."""
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -84,11 +85,13 @@ def session_of(fields):
 def bucket_of(case):
     """The objects of the case's bucket: the vectors' start object, a
     transaction.txt whose stored result holds the case's storedBytes (the
-    session result's with a pointer, the plain one's without, the one above
-    the bound), result.txt of result-seal.json hello, its call."""
+    one above the bound; vectors.terminated's where the case's call is that
+    vector's; else the session result's with a pointer, the plain one's
+    without), result.txt of result-seal.json hello, its call."""
     v = spec_json("agent-objects.json")["vectors"]
     call, _ = order_run.call_object(case["call"].encode(), 7)
     transaction = (above_bound() if case["storedBytes"] == order_run.STORED_MAX_BYTES + 1
+                   else v["terminated"]["stored"].split(":", 1)[1] if case["call"] == v["terminated"]["call"]
                    else v["result"]["session"]["transactionTxt"] if call.kind else v["result"]["plain"]["transactionTxt"])
     objects = {"session.wallet.proof": vector()["object"].encode(), "transaction.txt": transaction.encode(),
                "result.txt": result_txt(), "transaction.call": case["call"].encode()}
@@ -144,7 +147,8 @@ def test_each_case_posts_or_closes_with_the_sends_and_covers_it_names(case, tmp_
 def test_a_start_refused_on_an_order_terminated_before_it_landed_closes_the_order_once_read_past_the_lag(tmp_path):
     """Case 4: the closing is asked once the head is RPC_REPLICA_LAG_BLOCKS
     past the last receipt of the order's own sends; before it the start is
-    asked again."""
+    asked again. The closing's text is the one result.notPosted.cases[3]
+    quotes, <id> the order and <reason> the refusal its start met."""
     case = next(c for c in spec_json("agent-objects.json")["vectors"]["notPosted"]["cases"]
                 if c["name"] == "terminated-before-start")
     run, chain, store, sender, clock = run_on(result_path=tmp_path / "result.txt")
@@ -156,8 +160,10 @@ def test_a_start_refused_on_an_order_terminated_before_it_landed_closes_the_orde
     ticks(run, clock, 5 * (2 + order_run.RPC_REPLICA_LAG_BLOCKS) - 5)
     assert run.state["closing"] is None and pox.wanted.count("start:7") > 1
     ticks(run, clock, 10)
-    assert run.state["closing"] == ("v3:Order 7: Task execution failed, its start was refused (order not live): the "
-                                    "order was terminated before its start landed")
+    stated = spec_json("agent-objects.json")["result"]["notPosted"]["cases"][3]
+    assert stated["case"] == 4
+    text = re.search(r'the text "([^"]+)"', stated["when"]).group(1)
+    assert run.state["closing"] == "v3:" + text.replace("<id>", "7").replace("<reason>", "order not live")
     assert [key for key, call in pox.mined] == ["close:7"]
 
 

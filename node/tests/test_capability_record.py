@@ -1,5 +1,5 @@
 """capability: the two integration-bucket objects of pox-smart-contract-litvm
-spec/capability-record.json at SPEC_COMMIT 2f600f6c (tests/litvm_spec.py; the
+spec/capability-record.json at SPEC_COMMIT (tests/litvm_spec.py; the
 module skips where no checkout holds the commit) parsed and admitted (PHASE-E-PLAN.md E3, E8, E40; MATCHING-SYNC-PLAN.md C01, B01), the
 refusals, the expiry and the re-measure bounds. The record is v2 (the
 closing statement over n1, the salt in field 8): its closing checks run in

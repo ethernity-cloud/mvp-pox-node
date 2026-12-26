@@ -471,6 +471,149 @@
   {
     "inputs": [
       {
+        "internalType": "uint256",
+        "name": "fromRequest",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "requests",
+        "type": "uint256"
+      }
+    ],
+    "name": "escrowsTotal",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "escrowWei",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "account",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "fromImage",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "images",
+        "type": "uint256"
+      }
+    ],
+    "name": "holdingsOf",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "ledgerWei",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "bondedWei",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "unbondingWei",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint40",
+        "name": "withdrawableAt",
+        "type": "uint40"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "imageIndexes",
+        "type": "uint256[]"
+      },
+      {
+        "internalType": "uint256[]",
+        "name": "imageBalancesWei",
+        "type": "uint256[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "fromImage",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "images",
+        "type": "uint256"
+      }
+    ],
+    "name": "imageRecordsPage",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "uint256",
+            "name": "index",
+            "type": "uint256"
+          },
+          {
+            "internalType": "address",
+            "name": "reward",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256",
+            "name": "balanceWei",
+            "type": "uint256"
+          }
+        ],
+        "internalType": "struct IPoxReader.ImageRecord[]",
+        "name": "records",
+        "type": "tuple[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "fromImage",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "images",
+        "type": "uint256"
+      }
+    ],
+    "name": "imagesTotal",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "balanceWei",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "string",
         "name": "metadata1",
         "type": "string"
@@ -490,6 +633,91 @@
       }
     ],
     "stateMutability": "pure",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "from",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "count",
+        "type": "uint256"
+      }
+    ],
+    "name": "ledgerAccountsPage",
+    "outputs": [
+      {
+        "components": [
+          {
+            "internalType": "address",
+            "name": "account",
+            "type": "address"
+          },
+          {
+            "internalType": "uint256",
+            "name": "ledgerWei",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "bondedWei",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint256",
+            "name": "unbondingWei",
+            "type": "uint256"
+          },
+          {
+            "internalType": "uint40",
+            "name": "withdrawableAt",
+            "type": "uint40"
+          }
+        ],
+        "internalType": "struct IPoxReader.LedgerAccount[]",
+        "name": "accounts",
+        "type": "tuple[]"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "uint256",
+        "name": "from",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "count",
+        "type": "uint256"
+      }
+    ],
+    "name": "ledgerAccountsTotal",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "ledgerWei",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "bondedWei",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "unbondingWei",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "view",
     "type": "function"
   },
   {
@@ -690,6 +918,35 @@
         "internalType": "struct IPoxPricing.PricingParams",
         "name": "params",
         "type": "tuple"
+      }
+    ],
+    "stateMutability": "view",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
+        "internalType": "address",
+        "name": "owner",
+        "type": "address"
+      },
+      {
+        "internalType": "uint256",
+        "name": "fromRequest",
+        "type": "uint256"
+      },
+      {
+        "internalType": "uint256",
+        "name": "requests",
+        "type": "uint256"
+      }
+    ],
+    "name": "requestsOf",
+    "outputs": [
+      {
+        "internalType": "uint256[]",
+        "name": "ids",
+        "type": "uint256[]"
       }
     ],
     "stateMutability": "view",
