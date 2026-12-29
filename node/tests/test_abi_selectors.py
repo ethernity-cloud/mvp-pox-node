@@ -226,6 +226,9 @@ EVENTS = {
                                  # The order of a keeper's place, and the ends of the
                                  # node's acceptance of a hand-over (acceptance.Acceptance).
                                  "OrderPlaced(uint256,uint256,address,uint256,uint256,uint32,uint16,uint64,uint256)",
+                                 # The placement notice a keeper's place records
+                                 # (keeper_place.ReservationLook).
+                                 "OrderNoticed(uint256,uint256,uint8,address)",
                                  "HandoverAcceptanceVoided(uint256,uint256,address)",
                                  "NodeSwapped(uint256,uint256,address,uint8,uint64)",
                                  # The announcements and the template versions

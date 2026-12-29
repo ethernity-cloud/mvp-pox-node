@@ -164,7 +164,7 @@ def said(caplog, text):
 
 def accepted_net(tmp_path, **values):
     h = Handover(tmp_path, **values)
-    h.announce(appointed=NODE)
+    h.announce()
     for _ in range(40):
         h.tick()
         if h.file.record is not None and h.file.record["accepted"] is not None:
@@ -178,7 +178,7 @@ def accepted_net(tmp_path, **values):
 def test_farm_accept_beside_accept_reserved_false_is_said_once_and_reads_nothing(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path, accept_reserved=False)
-    h.announce(appointed=NODE)
+    h.announce()
     h.net.chain.requests.clear()
     h.run(12)
     assert h.asked() == [] and said(caplog, "FARM_ACCEPT is true, and the node accepts hand-overs only") == 1
@@ -201,12 +201,12 @@ def test_the_look_is_made_at_most_once_a_minute(tmp_path):
 
 # -------------------------------------------------------- whose announcement
 
-@pytest.mark.parametrize("farm, appointed, taken", [
-    (FARM, NODE, True), (FARM, "0x" + "00" * 20, True), (OTHER_FARM, "0x" + "00" * 20, False)],
+@pytest.mark.parametrize("node_farm, farm, appointed, taken", [
+    (OTHER_FARM, FARM, NODE, True), (FARM, FARM, "0x" + "00" * 20, True), (FARM, OTHER_FARM, "0x" + "00" * 20, False)],
     ids=["names the node", "of its farm", "of another farm"])
-def test_an_announcement_of_the_node_or_its_farm_is_accepted_and_one_of_another_farm_is_not(tmp_path, farm, appointed,
-                                                                                            taken):
-    h = Handover(tmp_path)
+def test_an_announcement_of_the_node_or_its_farm_is_accepted_and_one_of_another_farm_is_not(tmp_path, node_farm, farm,
+                                                                                            appointed, taken):
+    h = Handover(tmp_path, farm=node_farm)
     h.announce(farm=farm, appointed=appointed)
     h.run(12)
     assert bool(h.accepted()) is taken
@@ -233,7 +233,7 @@ def test_the_first_look_reads_back_to_the_claims_time_and_a_later_look_the_last_
     ranges = [(int(p[0]["fromBlock"], 16), int(p[0]["toBlock"], 16)) for m, p in h.net.chain.requests
               if m == "eth_getLogs"]
     assert ranges[0][1] == head - 8 and ranges[-1][0] == 0
-    h.announce(appointed=NODE, at=head - 3)
+    h.announce(at=head - 3)
     h.run(1)
     assert h.asked() == []
     h.run(12)
@@ -243,10 +243,10 @@ def test_the_first_look_reads_back_to_the_claims_time_and_a_later_look_the_last_
 def test_two_announcements_at_once_take_one_acceptance(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)
-    h.announce(appointed=NODE)
+    h.announce()
     h.net.chain.emit(BROKER, "HandoverRequested", h.net.chain.head + 1, id=RESERVATION, orderId=77, dproc=ANNOUNCER,
                      fromBlock=h.net.chain.head + AHEAD, toBlock=h.net.chain.head + AHEAD + 116, farm=FARM,
-                     appointed=NODE)
+                     appointed="0x" + "00" * 20)
     h.run(20)
     assert len(h.asked()) == 1 and h.file.record["order"] == ANNOUNCED
 
@@ -266,7 +266,7 @@ def test_an_acceptor_standing_is_not_asked_for(tmp_path, caplog):
 def test_a_reservation_not_active_is_not_asked_for(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)
-    h.announce(appointed=NODE)
+    h.announce()
     h.broker.set_state(h.net.chain.head + 1, 2)
     h.run(14)
     assert h.asked() == [] and said(caplog, f"reservation {RESERVATION} is not ACTIVE with a broker") == 1
@@ -288,7 +288,7 @@ def test_the_windows_version_where_the_rpc_answers_no_read_at_the_announcements_
     other = (STRINGS[0].replace("certificate", "certificate2"), STRINGS[1], STRINGS[2])
     h = Handover(tmp_path, versions={1: STRINGS})
     announced = h.net.chain.head + 1
-    h.announce(appointed=NODE)
+    h.announce()
     if set_after:
         h.broker.set_template(h.net.chain.head + 2, 2, other)
     h.run(3)
@@ -306,7 +306,7 @@ def test_a_bond_below_one_offers_is_not_asked(tmp_path, caplog):
     h.net.at("draw", amount=10**18)
     h.net.post_bond = False
     h.net.standing.post_bond = False
-    h.announce(appointed=NODE)
+    h.announce()
     h.run(14)
     assert h.asked() == [] and said(caplog, "the node's bond is below one offer's") == 1
 
@@ -315,7 +315,7 @@ def test_a_bond_below_one_offers_is_not_asked(tmp_path, caplog):
                          ids=["allocation exhausted", "nothing to place", "no order"])
 def test_the_place_answering_other_than_not_due_is_no_acceptance(tmp_path, answer):
     h = Handover(tmp_path)
-    h.announce(appointed=NODE)
+    h.announce()
     h.net.chain.answer(BROKER, "place", answer)
     h.run(14)
     assert h.asked() == []
@@ -324,14 +324,14 @@ def test_the_place_answering_other_than_not_due_is_no_acceptance(tmp_path, answe
 @pytest.mark.parametrize("left, taken", [(47, False), (48, True)], ids=["an hour below the bound", "at the bound"])
 def test_remaining_hours_at_the_successors_bound(tmp_path, left, taken):
     h = Handover(tmp_path, hours_left=left)
-    h.announce(appointed=NODE)
+    h.announce()
     h.run(14)
     assert bool(h.asked()) is taken
 
 
 def test_reserved_offer_is_read_with_the_versions_resources_the_announced_orders_gflops_and_its_keys(tmp_path):
     h = Handover(tmp_path)
-    h.announce(appointed=NODE)
+    h.announce()
     h.run(14)
     offer, ask, most, tz, image = h.fits[0]
     assert (offer, tuple(ask), most) == (h.net.standing.offer.dp_request_id, (0,) * 7, 250)
@@ -342,7 +342,7 @@ def test_a_booked_offer_that_fits_is_accepted(tmp_path):
     h = Handover(tmp_path)
     offer = h.net.standing.offer.dp_request_id
     h.net.at("book", offer=offer)
-    h.announce(appointed=NODE)
+    h.announce()
     h.run(14)
     assert len(h.accepted()) == 1
 
@@ -351,7 +351,7 @@ def test_an_offer_that_does_not_fit_gets_no_acceptance(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)
     h.net.chain.answer(READER, "reservedOffer", {"fits": False, "dproc": NODE, "gflops": 250, "status": 0})
-    h.announce(appointed=NODE)
+    h.announce()
     h.run(14)
     assert h.asked() == [] and said(caplog, "does not fit the reservation's template version 1") == 1
 
@@ -360,7 +360,7 @@ def test_an_offer_above_the_announced_orders_gflops_is_replaced_by_one_that_stat
                                                                                                       caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path, gflops=200)
-    h.announce(appointed=NODE)
+    h.announce()
     h.run(40)
     adds = [decode([collapse_if_tuple(i) for i in add_entry()["inputs"]], bytes.fromhex(t["data"][10:]))
             for t in h.net.chain.mined if t["name"] == "addDPRequestV2" and t["status"] == 1]
@@ -377,7 +377,7 @@ def test_a_record_that_ends_before_to_block_is_not_asked(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)
     h.net.at("record", expiresAt=h.net.chain.time_of(h.net.chain.head) + 3600)
-    h.announce(appointed=NODE)
+    h.announce()
     h.run(14)
     assert h.asked() == [] and said(caplog, "before the window's toBlock") == 1
 
@@ -387,7 +387,7 @@ def test_a_record_that_ends_before_to_block_is_not_asked(tmp_path, caplog):
                          ids=["this network before", "this network after", "another before", "another after"])
 def test_an_order_of_the_process_ending_after_the_due_moment_holds_the_acceptance_back(tmp_path, network, ends_after):
     h = Handover(tmp_path)
-    first = h.announce(appointed=NODE)
+    first = h.announce()
     due = h.net.chain.time_of(h.net.chain.head) + (first - 360 - h.net.chain.head) * 5
     acceptance.state_deadline(network, due + (3600 if ends_after else -3600))
     h.run(14)
@@ -425,7 +425,7 @@ def test_the_acceptance_on_another_network_is_a_reason_where_others_place_on_the
 
 def test_the_record_is_written_before_the_send_and_read_back_with_the_acceptance_out_and_mined(tmp_path):
     h = Handover(tmp_path)
-    h.announce(appointed=NODE)
+    h.announce()
     for _ in range(12):
         h.net.matching.read_sets()
         h.acc.tick()
@@ -450,7 +450,7 @@ def test_the_record_is_written_before_the_send_and_read_back_with_the_acceptance
 def test_a_refusal_of_the_broker_ends_the_record_and_is_not_asked_again(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)
-    h.announce(appointed=NODE)
+    h.announce()
     estimates = h.net.chain.contracts[BROKER.lower()].estimates
     kept = estimates["acceptHandover"]
     estimates["acceptHandover"] = Revert("already accepted")

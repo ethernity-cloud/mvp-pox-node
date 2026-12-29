@@ -5,32 +5,30 @@ the acceptance's look writes it), on the placement's stand-in
 finds and runs an order another party placed) with a reservation broker
 stand-in at the announced order's data owner (broker_net.Broker): before
 the due block no call to the broker; from it the place read by eth_call at
-each pass, "broker's grace" sending nothing; at the first head past the
-grace the place with the node's one offer and the window's strings, mined,
-the order found and run; a place of the assigned broker or of a member
-meanwhile; an allocation that does not cover the order: the place that
-stands and places nothing, once a record, Exhausted, then "allocation
-exhausted", and after a top-up the node's place; the broker's own place at
-the due block recording the wait; the strings of the version below; "not
-the acceptor"; "node paused"; a place lost in a race; the node holding an
-order; a process started again with the place out and after the place
-that stands; the announced order's result inside its window with none
-placed: the place that applies the switch, once, twice the grace past the
-result's block, then the node's own place; that place of the assigned
-broker meanwhile, rankedOffers not naming the node's offer, the
-reservation's end inside the grace; the record's ends by a voided
-acceptance, by HANDOVER_NOT_SERVED and by another acceptor."""
+each pass and sent at the due block's pass with the node's one offer and
+the window's strings, mined, the order found and run; a place of the
+assigned broker or of a member under a placement notice meanwhile; an
+allocation that does not cover the order: nothing asked, "allocation
+exhausted" once the broker's place records the wait, and after a top-up
+the node's place; the strings of the version below; "not the acceptor"
+under another wallet's notice a grace old; "node paused"; a place lost in
+a race; the node holding an order; a process started again with the place
+out; a place mined that placed no order; a record that names a send of a
+kind no more asked; the announced order ended by a verdict in its window;
+the announced order's result inside its window with none placed: one place
+applies the switch and places the order, after a top-up where the
+allocation was short; that place of the assigned broker meanwhile; the
+record's ends by a voided acceptance, by HANDOVER_NOT_SERVED and by another
+acceptor."""
 import logging
 
 import pytest
 from eth_abi import decode
-from eth_utils import keccak
 
 import acceptance
 import keeper_place
 import sends
-from broker_net import ASSIGNED, BROKER_ABI, RESERVATION, STRINGS, Broker, table_of
-from chain_stand_in import signature
+from broker_net import ASSIGNED, RESERVATION, STRINGS, Broker, table_of
 from placement_net import NAMED, NODE, OFFER, POX, Net as PlacementNet
 from rows_net import gas_words
 
@@ -43,14 +41,12 @@ GFLOPS = 250
 DAY = 86400
 TABLE = table_of(gas_words("bloxberg_testnet"))
 # The broker's grace of 60 s and its handoverPrepSeconds of 100 s at the
-# stand-in's 5 s a block: the due block FROM - 20, the grace past at the
-# first block whose time is more than 60 s after the due block's.
+# stand-in's 5 s a block: the due block FROM - 20; a notice of another
+# wallet is a grace and its 12 blocks old 13 blocks after it.
 PARAMS = {"brokerGraceSeconds": 60, "blockMillis": 5000, "handoverPrepSeconds": 100}
 DUE = FROM - 20
-PAST_GRACE = DUE + 13
 PLACE_KEY = f"acceptorPlace:{RESERVATION}:{ANNOUNCED}"
 STAND_KEY = f"acceptorStand:{RESERVATION}:{ANNOUNCED}"
-SWITCH_KEY = f"acceptorSwitch:{RESERVATION}:{ANNOUNCED}"
 LOG = logging.getLogger("test-acceptor-place")
 
 
@@ -134,75 +130,67 @@ def said(caplog, text):
     return len([r for r in caplog.records if text in r.getMessage()])
 
 
-def test_before_the_due_block_nothing_is_read_of_the_broker_then_the_place_goes_at_the_first_head_past_the_grace(
-        tmp_path, caplog):
+def test_before_the_due_block_nothing_is_read_of_the_broker_then_the_place_goes_at_the_due_blocks_pass(tmp_path,
+                                                                                                      caplog):
     caplog.set_level(logging.INFO)
     a = Acceptor(tmp_path)
     a.to_head(DUE)
     assert a.broker_calls() == []
-    while a.net.chain.head < PAST_GRACE:
-        assert a.tick() in ("broker's grace", None)
-        assert a.net.queue.status(PLACE_KEY) is None
-    assert a.broker_calls().count("place") == PAST_GRACE - DUE
     assert a.tick() == "asked"
     assert a.file.record["sends"] == {keeper_place.PLACE: PLACE_KEY}
+    assert a.broker_calls().count("place") == 1
     a.to_head(a.net.chain.head + 2)
     (place,) = a.mined()
-    assert place["block"] == PAST_GRACE + 1 and place["to"].lower() == OWNER.lower()
+    assert place["block"] == DUE + 1 and place["to"].lower() == OWNER.lower()
     contract = a.net.chain.contracts[OWNER.lower()]
     entry = contract.functions[bytes.fromhex(place["data"][2:10])]
     args = decode(["uint256", "uint256[]", "string", "string", "string"], bytes.fromhex(place["data"][10:]))
     assert entry["name"] == "place" and args == (RESERVATION, (OFFER,)) + STRINGS
     order = a.broker.state(a.net.chain.head)["successor"]
-    assert said(caplog, f"The node's place on reservation {RESERVATION} is mined in block {PAST_GRACE + 1}: order "
-                        f"{order} is placed on its offer; the broker credited") == 1
+    assert [name for name, _ in a.broker.logs_of(place["hash"])] == ["OrderPlaced", "KeeperRefunded"]
+    assert said(caplog, f"The node's place on reservation {RESERVATION} is mined in block {DUE + 1}: order "
+                        f"{order} is placed on its offer; the broker credited {TABLE.gPlace * 10**9} wei") == 1
     a.to_head(a.net.chain.head + 4)
     assert [run[0] for run in a.net.runs] == [order]
     assert a.file.record is None
     assert said(caplog, f"is served: order {order} of the reservation is placed on the node's offer") == 1
 
 
-@pytest.mark.parametrize("sender", [ASSIGNED, MEMBER], ids=["the assigned broker", "a member past the grace"])
+@pytest.mark.parametrize("sender", [ASSIGNED, MEMBER], ids=["the assigned broker", "a member under a notice"])
 def test_a_place_of_another_sender_meanwhile_sends_nothing_and_the_nodes_order_is_found(tmp_path, sender):
     a = Acceptor(tmp_path)
-    a.to_head(DUE + 2)
-    at = DUE + 3 if sender == ASSIGNED else PAST_GRACE
-    a.to_head(at - 1)
+    a.busy = True
+    a.to_head(DUE - 1)
+    at = DUE
+    if sender == MEMBER:
+        assert a.broker.place_by(DUE, None, MEMBER)[0] == "noted"
+        at = DUE + 13
+        a.to_head(at - 1)
+        assert a.broker.place_by(at - 1, OFFER, MEMBER) == ("revert", "broker's grace")
     assert a.broker.place_by(at, OFFER, sender)[0] == "order"
+    a.to_head(at)
+    a.busy = False
     a.to_head(at + 6)
     assert a.handed() == [] and a.net.queue.status(PLACE_KEY) is None
     assert [run[0] for run in a.net.runs] == [a.broker.state(at)["successor"]]
     assert a.file.record is None
 
 
-def test_an_allocation_that_does_not_cover_the_order_gets_the_place_that_stands_once_then_the_place_after_a_top_up(
-        tmp_path, caplog):
+def test_an_allocation_short_of_the_order_at_the_due_block_asks_nothing_until_a_top_up(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     a = Acceptor(tmp_path, allocation=10**18, escrow=5 * 10**18)
-    a.to_head(PAST_GRACE)
-    assert a.handed() == []
-    assert a.tick() == "asked"
-    a.to_head(a.net.chain.head + 2)
-    (stand,) = a.mined()
-    assert a.net.chain.receipt_logs[stand["hash"]][0]["topics"][0] == "0x" + topic("Exhausted")
-    assert a.broker.state(a.net.chain.head)["exhausted"] and a.broker.state(a.net.chain.head)["successor"] is None
-    assert a.net.runs == [] and a.file.record["sends"] == {keeper_place.STAND: STAND_KEY}
-    for _ in range(5):
-        assert a.tick() == "allocation exhausted"
-    assert len(a.handed()) == 1
-    assert said(caplog, f"answers the node's place on reservation {RESERVATION} 'allocation exhausted'") == 1
+    a.to_head(DUE)
+    for _ in range(6):
+        assert a.tick() == keeper_place.NONE
+    assert a.handed() == [] and a.file.record["sends"] == {}
+    assert said(caplog, f"The broker answers the node's place on reservation {RESERVATION} with no order: nothing is "
+                        f"asked, and the place is read again at each pass") == 1
     a.broker.top_up(a.net.chain.head + 1, 10 * 10**18)
     a.tick()
     assert a.tick() == "asked"
     a.to_head(a.net.chain.head + 6)
-    assert len(a.mined()) == 2 and a.file.record is None
+    assert len(a.mined()) == 1 and a.file.record is None
     assert [run[0] for run in a.net.runs] == [a.broker.state(a.net.chain.head)["successor"]]
-
-
-def topic(name):
-    """The topic0 of the broker's event `name`, as hex text without 0x."""
-    entry = next(e for e in BROKER_ABI if e.get("name") == name)
-    return keccak(text=signature(entry)).hex()
 
 
 def test_the_brokers_place_at_the_due_block_records_the_wait_and_the_acceptor_sends_nothing(tmp_path, caplog):
@@ -210,31 +198,56 @@ def test_the_brokers_place_at_the_due_block_records_the_wait_and_the_acceptor_se
     a = Acceptor(tmp_path, allocation=10**18, escrow=5 * 10**18)
     a.to_head(DUE - 1)
     assert a.broker.place_by(DUE, OFFER, ASSIGNED)[:2] == ("none", "exhausted")
-    a.to_head(PAST_GRACE + 10)
+    a.to_head(DUE + 20)
     assert a.handed() == [] and a.file.record["sends"] == {}
     assert said(caplog, "'allocation exhausted'") == 1
 
 
-def test_a_process_started_again_after_the_place_that_stands_does_not_send_it_again(tmp_path):
-    a = Acceptor(tmp_path, allocation=10**18, escrow=5 * 10**18)
-    a.to_head(PAST_GRACE + 3)
-    assert len(a.mined()) == 1
-    # A top-up ends the wait; the escrow rose meanwhile, so the place stands
-    # and places nothing again.
-    a.broker.top_up(a.net.chain.head + 1, 6 * 10**18)
-    a.broker.escrow = 50 * 10**18
-    a.tick()
-    a.restart()
-    for _ in range(6):
-        assert a.tick() == keeper_place.NONE
-    assert len(a.handed()) == 1
+def test_a_place_mined_after_the_allocation_fell_short_placed_no_order_and_the_place_is_read_again(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    a = Acceptor(tmp_path, allocation=10**18)
+    a.to_head(DUE)
+    assert a.tick(mine=False) == "asked"
+    a.broker.escrow = 5 * 10**18
+    a.net.chain.mine()
+    a.to_head(a.net.chain.head + 3)
+    (place,) = a.mined()
+    assert [name for name, _ in a.broker.logs_of(place["hash"])] == ["Exhausted"]
+    assert a.file.record is not None
+    assert said(caplog, f"is mined in block {place['block']}: it placed no order (its receipt names no credit); the "
+                        f"acceptance stands and the place is read again at the next pass") == 1
+    assert said(caplog, "is placed on its offer") == 0
+    assert said(caplog, "'allocation exhausted'; it is read again at the next pass") == 1
+
+
+def test_a_record_that_names_the_place_that_stands_among_its_sends_is_a_record_and_nothing_is_asked_under_it(tmp_path):
+    a = Acceptor(tmp_path, record={"sends": {"acceptorStand": STAND_KEY}}, allocation=10**18, escrow=5 * 10**18)
+    assert a.file.record["sends"] == {"acceptorStand": STAND_KEY}
+    a.to_head(DUE + 10)
+    assert a.handed() == [] and a.net.queue.status(STAND_KEY) is None
+    assert a.file.record["sends"] == {"acceptorStand": STAND_KEY}
+
+
+def test_the_announced_order_ended_by_a_verdict_in_its_window_asks_nothing(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    a = Acceptor(tmp_path)
+    a.busy = True
+    a.to_head(FROM + 4)
+    a.broker.verdict(ANNOUNCED, FROM + 5)
+    a.to_head(FROM + 6)
+    a.busy = False
+    for _ in range(8):
+        assert a.tick() == keeper_place.NOTED
+    assert a.handed() == [] and a.net.queue.status(PLACE_KEY) is None
+    assert said(caplog, f"The broker answers the node's place on reservation {RESERVATION} with its placement notice: "
+                        f"the placement due names the node its acceptor no more") == 1
 
 
 def test_the_strings_of_the_version_below_are_tried_when_the_broker_refuses_the_records(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     other = ("v3:another:etny-nodenithy-testnet-pox20:x:y:certificate", "v3:other-code", "v4:other-input")
     a = Acceptor(tmp_path, record={"version": 2}, versions={1: STRINGS, 2: other})
-    a.to_head(PAST_GRACE)
+    a.to_head(DUE)
     assert a.tick() == keeper_place.STRINGS
     assert a.tick() == "asked"
     a.to_head(a.net.chain.head + 2)
@@ -246,7 +259,9 @@ def test_the_strings_of_the_version_below_are_tried_when_the_broker_refuses_the_
 def test_not_the_acceptor_ends_the_record_and_sends_nothing(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     a = Acceptor(tmp_path, record={"accepted": None}, acceptor=OTHER_NODE)
-    a.to_head(PAST_GRACE)
+    a.to_head(DUE - 1)
+    assert a.broker.place_by(DUE, None, MEMBER)[0] == "noted"
+    a.to_head(DUE + 13)
     assert a.tick() == "ended"
     assert a.file.record is None and a.handed() == []
     assert said(caplog, "'not the acceptor': its acceptance of the hand-over of order 41 was taken") == 1
@@ -258,7 +273,7 @@ def test_not_the_acceptor_ends_the_record_and_sends_nothing(tmp_path, caplog):
 def test_node_paused_is_said_once_and_read_again_at_each_pass(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     a = Acceptor(tmp_path, faults={NODE: "node paused"})
-    a.to_head(PAST_GRACE)
+    a.to_head(DUE)
     for _ in range(4):
         assert a.tick() == "node paused"
     assert a.handed() == [] and said(caplog, "'node paused'; it is read again at the next pass") == 1
@@ -269,7 +284,7 @@ def test_node_paused_is_said_once_and_read_again_at_each_pass(tmp_path, caplog):
 def test_a_place_lost_to_another_senders_place_reverts_once_and_is_not_asked_again(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     a = Acceptor(tmp_path)
-    a.to_head(PAST_GRACE)
+    a.to_head(DUE)
     assert a.tick(mine=False) == "asked"
     assert len(a.handed()) == 1
     a.broker.place_by(a.net.chain.head + 1, OFFER, ASSIGNED)
@@ -284,13 +299,13 @@ def test_a_place_lost_to_another_senders_place_reverts_once_and_is_not_asked_aga
 def test_the_node_holding_an_order_of_its_own_makes_no_call(tmp_path):
     a = Acceptor(tmp_path)
     a.busy = True
-    a.to_head(PAST_GRACE + 10)
+    a.to_head(DUE + 10)
     assert a.broker_calls() == [] and a.handed() == []
 
 
 def test_a_process_started_again_with_the_place_out_hands_it_once(tmp_path):
     a = Acceptor(tmp_path)
-    a.to_head(PAST_GRACE)
+    a.to_head(DUE)
     assert a.tick(mine=False) == "asked"
     a.restart()
     a.to_head(a.net.chain.head + 4)
@@ -299,68 +314,63 @@ def test_a_process_started_again_with_the_place_out_hands_it_once(tmp_path):
 
 # ------------------------------------------------------- a switch with none placed
 
-# A grace of 200 s (40 blocks): the due moment's grace ends at block 1120,
-# after the announced order's result in block 1105, inside its window.
-SWITCH_PARAMS = {"brokerGraceSeconds": 200}
+# The announced order's result in block 1105, inside its window.
 LANDED = 1105
-# The first head more than twice the grace past block 1105: 81 blocks of 5 s.
-TURN = LANDED + 81
 
 
 def switched(folder, **broker):
-    a = Acceptor(folder, params=SWITCH_PARAMS, **broker)
+    """The node held back from its place by an order of its own until the
+    announced order's result landed in block LANDED with none placed."""
+    a = Acceptor(folder, **broker)
+    a.busy = True
     a.to_head(LANDED - 1)
     a.broker.result(ANNOUNCED, LANDED)
+    a.to_head(LANDED + 1)
+    a.busy = False
     return a
 
 
-def test_a_result_inside_the_window_with_none_placed_gets_the_place_that_applies_the_switch_then_the_nodes_place(
-        tmp_path, caplog):
-    caplog.set_level(logging.INFO)
+def test_a_result_inside_the_window_with_none_placed_gets_one_place_that_applies_the_switch_and_places_the_order(
+        tmp_path):
     a = switched(tmp_path)
-    while a.net.chain.head < TURN:
-        assert a.tick() in ("broker's grace", keeper_place.NONE, None)
-    assert a.handed() == [] and STAND_KEY not in a.file.record["sends"].values()
     assert a.tick() == "asked"
     a.to_head(a.net.chain.head + 2)
-    (switch,) = a.mined()
-    assert switch["block"] == TURN + 1
-    s = a.broker.state(a.net.chain.head)
-    assert s["current"] is None and s["switchFrom"] == ANNOUNCED and a.file.record is not None
-    assert said(caplog, "that places no order is mined in block") == 1
-    # The node's own place, a grace after the switch's block.
-    while a.net.queue.status(PLACE_KEY) is None:
-        assert a.tick() in ("broker's grace", "asked")
-    assert a.net.chain.time_of(a.net.chain.head - 1) > a.net.chain.time_of(TURN + 1) + 200
+    (place,) = a.mined()
+    s = a.broker.state(place["block"])
+    assert s["windows"][ANNOUNCED]["switched"] and s["current"] not in (None, ANNOUNCED)
     a.to_head(a.net.chain.head + 6)
-    assert len(a.mined()) == 2 and a.file.record is None
+    assert len(a.handed()) == 1 and a.file.record is None
     assert a.broker.state(a.net.chain.head)["current"] == a.net.runs[0][0]
-    assert a.net.queue.status(STAND_KEY) is None and a.handed("place")[0]["hash"] == switch["hash"]
+
+
+def test_a_result_inside_the_window_with_none_placed_and_the_allocation_short_asks_nothing_until_a_top_up(tmp_path):
+    a = switched(tmp_path, allocation=10**18, escrow=5 * 10**18)
+    # More than twice the broker's grace of 60 s past the result's block.
+    for _ in range(30):
+        assert a.tick() == keeper_place.NONE
+    assert a.handed() == []
+    a.broker.top_up(a.net.chain.head + 1, 10 * 10**18)
+    a.tick()
+    assert a.tick() == "asked"
+    a.to_head(a.net.chain.head + 6)
+    (place,) = a.mined()
+    s = a.broker.state(place["block"])
+    assert s["windows"][ANNOUNCED]["switched"] and s["current"] not in (None, ANNOUNCED)
+    assert a.file.record is None and [run[0] for run in a.net.runs] == [s["current"]]
 
 
 def test_the_assigned_brokers_place_that_applies_the_switch_meanwhile_leaves_the_node_nothing_to_send(tmp_path):
-    a = switched(tmp_path)
+    a = Acceptor(tmp_path)
+    a.busy = True
+    a.to_head(LANDED - 1)
+    a.broker.result(ANNOUNCED, LANDED)
     a.to_head(LANDED + 20)
     assert a.broker.place_by(LANDED + 21, OFFER, ASSIGNED)[0] == "order"
-    a.to_head(TURN + 10)
+    a.to_head(LANDED + 21)
+    a.busy = False
+    a.to_head(LANDED + 30)
     assert a.handed() == [] and a.file.record is None
     assert [run[0] for run in a.net.runs] == [a.broker.state(a.net.chain.head)["current"]]
-
-
-def test_rankedoffers_not_naming_the_nodes_offer_sends_no_place_that_applies_the_switch(tmp_path, caplog):
-    caplog.set_level(logging.INFO)
-    a = switched(tmp_path)
-    a.broker.ranked = []
-    a.to_head(TURN + 10)
-    assert a.handed() == [] and said(caplog, "does not name the node's offer") == 1
-
-
-def test_the_reservations_end_inside_the_grace_sends_no_place_that_applies_the_switch(tmp_path, caplog):
-    caplog.set_level(logging.INFO)
-    a = switched(tmp_path)
-    a.broker.end = a.net.chain.time_of(TURN) + 100
-    a.to_head(TURN + 10)
-    assert a.handed() == [] and said(caplog, "within the broker's grace of 200 s") == 1
 
 
 # ----------------------------------------------------------------- the ends
@@ -380,12 +390,12 @@ def test_a_voided_acceptance_ends_the_record(tmp_path, caplog):
 def test_handover_not_served_ends_the_record_at_error(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     a = Acceptor(tmp_path)
-    a.to_head(DUE + 1)
+    a.to_head(DUE - 1)
     a.broker.write(a.net.chain.head, lambda s: s["windows"][ANNOUNCED].__setitem__("acceptedBy", "0x" + "00" * 20))
     a.net.chain.emit(OWNER, "NodeSwapped", a.net.chain.head, id=RESERVATION, orderId=ANNOUNCED, dproc=NODE,
                      reason=acceptance.HANDOVER_NOT_SERVED, excludedUntil=0)
-    a.to_head(DUE + 4)
-    assert a.file.record is None
+    a.to_head(DUE + 2)
+    assert a.file.record is None and a.handed() == []
     (line,) = [r for r in caplog.records if "as HANDOVER_NOT_SERVED" in r.getMessage()]
     assert line.levelno == logging.ERROR
 
@@ -393,10 +403,10 @@ def test_handover_not_served_ends_the_record_at_error(tmp_path, caplog):
 def test_another_acceptor_with_no_log_ends_the_record_as_a_window_closed_with_no_hand_over(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     a = Acceptor(tmp_path)
-    a.to_head(DUE + 1)
+    a.to_head(DUE - 1)
     a.broker.write(a.net.chain.head, lambda s: s["windows"][ANNOUNCED].__setitem__("acceptedBy", MEMBER))
-    a.to_head(DUE + 3)
-    assert a.file.record is None
+    a.to_head(DUE + 2)
+    assert a.file.record is None and a.handed() == []
     assert said(caplog, "closed with no hand-over to the node") == 1
 
 

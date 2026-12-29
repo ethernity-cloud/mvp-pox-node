@@ -4,7 +4,7 @@ the PoX names, through its life as two nodes see it, each with its own
 wallet, queue and files. The announcer (standing_net.Net's node, whose
 standing takes --handover in the run of its order, standing.RunFacts)
 announces the predecessor's window to its farm; the acceptor, a member of
-the farm (acceptance.Acceptance), accepts it, places the successor past the grace on
+the farm (acceptance.Acceptance), accepts it, places the successor at its due block on
 its own offer (keeper_place.AcceptorPlace), runs it (order_run.Run on
 rows_net's stand-ins of its rows) and, the predecessor's window passing its
 toBlock without its result, fails it (missed_window.MissedWindow). Each
@@ -179,7 +179,7 @@ class Round:
         return [t for t in self.a.chain.mined if t["name"] == name and t["status"] == 1]
 
 
-def test_a_reservation_announced_accepted_placed_past_the_grace_and_its_missed_window_failed(tmp_path, caplog):
+def test_a_reservation_announced_accepted_placed_at_its_due_block_and_its_missed_window_failed(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     r = Round(tmp_path)
     standing.write_request(standing.request_path(r.a.folder, standing.HANDOVER), 1_800_000_000)
@@ -202,7 +202,7 @@ def test_a_reservation_announced_accepted_placed_past_the_grace_and_its_missed_w
     window = r.broker.state(announced["block"])["windows"][PREDECESSOR]
     assert announced["block"] < accepted["block"] < placed["block"] < window["fromBlock"]
     due = window["fromBlock"] - 20
-    assert placed["block"] > due + 12 and failed["block"] > window["toBlock"] + 24
+    assert placed["block"] == due + 1 and failed["block"] > window["toBlock"] + 24
     assert accepted["from"] == placed["from"] == failed["from"] == ACCEPTOR.address.lower()
     assert announced["from"] == NODE.lower()
     final = r.broker.state(r.a.chain.head)

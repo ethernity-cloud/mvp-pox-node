@@ -730,20 +730,22 @@ the agent ticks the node's standing there as below.
   process. From the successor's due block, at each pass of the idle loop
   while the node holds no order and no placement of its own, the acceptor
   reads the broker's `place(id, [its offer], <the window's strings>)` by
-  `eth_call` (`node/keeper_place.py`): an order is asked of the queue
-  (`acceptorPlace:<id>:<order>`, three sends at most where it reverts) and
-  run as an order another party placed; `broker's grace` and `not due` wait;
-  `not the acceptor` ends the acceptance; a refusal of the strings tries the
-  three versions below. An answer of no order (2^256 - 1) is a place that
-  would stand and place nothing: where the announced order's result landed
-  inside its window with no successor placed, the acceptor sends the place
-  that applies that switch once, more than twice `brokerGraceSeconds` past
-  the result's block by the broker's count, where `rankedOffers` names its
-  offer and the reservation's end is past the head's time and the grace;
-  else it sends that place once an acceptance, whatever state the answer came
-  of (an allocation that does not cover the order, which the place records
-  as the broker's exhausted wait, among them), and reads the place again at
-  the next passes. Neither places an order or is credited. The acceptance
+  `eth_call` (`node/keeper_place.py`); the broker takes the acceptor's place
+  from the due block on with no grace, and a switch made with none placed
+  that waits for the placement is applied in the same send. An order is
+  asked of the queue (`acceptorPlace:<id>:<order>`, three sends at most where
+  it reverts) and run as an order another party placed; `broker's grace` and
+  `not due` wait; `not the acceptor` ends the acceptance; a refusal of the
+  strings tries the three versions below. An answer of 2^256 - 2 (the
+  placement due names the node its acceptor no more once the send's own
+  switch and bookings are applied) and one of no order (2^256 - 1: the
+  allocation does not cover the order, which the broker records as its
+  exhausted wait, among them) ask nothing, each said once, and the place is
+  read again at the next passes. A place mined is said by its receipt: the
+  order its `OrderPlaced` names on the node with the credit its
+  `KeeperRefunded` names (the announcing order's `gPlace`, from the
+  announcing node's deposit, at most what is left of it), else that it
+  placed no order, the acceptance standing. The acceptance
   ends with the node's order of the reservation placed, a
   `HandoverAcceptanceVoided` log, a `NodeSwapped` log of
   `HANDOVER_NOT_SERVED` (at ERROR), another acceptor, or the window closed
@@ -757,17 +759,35 @@ the agent ticks the node's standing there as below.
   cursor that wraps at the count, each read by `place(id, [its offer],
   <the strings of the reservation's current template version>)` by
   `eth_call` (the three versions below where the broker refuses the
-  strings). One that answers an order is followed, in
-  `node/<network>/keeper.json`, a file of the PoX: from the first look
-  more than `brokerGraceSeconds` past its first sight by the broker's count,
-  four blocks later for each offer `rankedOffers` names before the node's,
-  and once the version's image is held, the agent sends that place
-  (`keeperPlace:<id>:<the first sight's block>`, its estimate and a quarter,
-  the network's price, three sends at most where it reverts), and the order
-  it places runs as an order another party placed; the following ends where
-  another sender placed it, the image or the strings are refused, or the
-  broker answers a reason of the node's offer, `allocation exhausted` or
-  `offers invalid`; an answer of no order sends nothing.
+  strings). A wallet other than the assigned broker, the holder and the
+  placement's acceptor places under the broker's placement notice alone:
+  where none stands its `place` records the notice (`OrderNoticed`), answers
+  2^256 - 2 and places nothing, and its `place` of the order is taken more
+  than `brokerGraceSeconds` and the blocks of that time after the notice.
+  One that answers an order, or 2^256 - 2 where `rankedOffers` names the
+  node's offer, is followed, in `node/<network>/keeper.json`, a file of the
+  PoX. On 2^256 - 2 the agent sends the place that records the notice from
+  the first look more than `brokerGraceSeconds` past the first sight by the
+  broker's count (`keeperNotice:<id>:<the first sight's block>:<n>`, three
+  in a following at most, a reverted one among them); once the broker
+  answers an order, the place of the order from that look's block
+  (`keeperPlace:<id>:<the first sight's block>`, three sends at most where
+  it reverts); each four blocks later for each offer `rankedOffers` names
+  before the node's and once the version's image is held, its estimate and
+  a quarter, the network's price, and the order it places runs as an order
+  another party placed. The send that records the notice is credited
+  nothing; where a placement of a wallet other than the assigned broker,
+  the holder and the acceptor follows under it, the broker credits the
+  notice's sender that order's `gContest` from the assigned broker's held
+  rewards, at most what they hold, before the placement's own `gPlace`. A
+  place mined is said by its receipt: the order placed with every credit,
+  the notice recorded, or that it placed nothing. `broker's grace` and an
+  answer of no order wait, `not due` waits where no other sender placed the
+  order (a sender other than the holder is answered so within
+  `replicaAllowanceSeconds` after a new template version); the following
+  ends where another sender placed it, the image or the strings are
+  refused, or the broker answers a reason of the node's offer, `allocation
+  exhausted` or `offers invalid`.
   `etny-node.py --withdraw --network <name>` and `etny-node.py --unbond
   --network <name>` take the node's money out on the operator's command.
   Each writes its request,

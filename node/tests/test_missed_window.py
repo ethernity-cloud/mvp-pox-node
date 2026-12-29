@@ -141,7 +141,7 @@ def test_on_a_chain_without_a_base_fee_the_fail_goes_at_the_first_look_past_twic
 def test_a_fail_whose_receipt_names_no_credit_says_the_source_held_none(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     net, broker = missed(tmp_path)
-    broker.write(net.chain.head, lambda s: s.__setitem__("source", 0))
+    broker.write(net.chain.head, lambda s: s["windows"][PREDECESSOR].__setitem__("deposit", 0))
     to_head(net, TURN + 15)
     (fail,) = mined(net, "fail")
     assert said(caplog, f"its fail of order {PREDECESSOR} is mined in block {fail['block']}; its receipt names no "
