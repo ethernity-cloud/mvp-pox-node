@@ -797,7 +797,10 @@ def test_a_handle_binds_its_standing_with_its_broker_and_its_setting_of_reserved
     node._EtnyPoXNode__reader = SimpleNamespace(caller=lambda: SimpleNamespace(
         quote=lambda: (0, 3 * 10**18, 2_000_000, 0, 0, 0, 0, None)))
     node._EtnyPoXNode__gas_profile = gas_profile.GasProfile.load(tmp_path / "gas_profile.json", {"placement": 246589})
+    # The void of the node's own hand-overs, whose records the standing keeps.
+    node._EtnyPoXNode__own_handover = SimpleNamespace(file="the records of the node's own hand-overs")
     bound = node._EtnyPoXNode__bind_standing()
+    assert bound.handover_file == "the records of the node's own hand-overs"
     assert bound.request_folder == str(tmp_path)
     assert bound._path(standing.LEAVE) == str(tmp_path / "leave.json")
     assert isinstance(bound, standing.Standing)
