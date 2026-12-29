@@ -46,8 +46,12 @@ reservationOf(id) names the predecessor its current order no more; the
 notice's, that the same notice read by eth_call from the node is refused
 "order noticed". A send mined is said with the credit its receipt's
 KeeperRefunded names, the token weis the broker transferred to the node's
-wallet. A process started again finds both sends by their keys and the rest
-on the chain."""
+wallet: at most what its source holds, the window's deposit where the
+window is announced and not dropped, else the reservation's allocation. A
+termination of the predecessor at or before toBlock with the successor
+placed drops the window: the fail then applies the switch, records no
+failure and is credited from the allocation. A process started again finds
+both sends by their keys and the rest on the chain."""
 from web3.logs import DISCARD
 
 import sends

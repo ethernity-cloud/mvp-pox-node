@@ -3,13 +3,22 @@ stand-in (broker_net.Broker), the predecessor's data owner and the broker
 the PoX names, through its life as two nodes see it, each with its own
 wallet, queue and files. The announcer (standing_net.Net's node, whose
 standing takes --handover in the run of its order, standing.RunFacts)
-announces the predecessor's window to its farm; the acceptor, a member of
-the farm (acceptance.Acceptance), accepts it, places the successor at its due block on
-its own offer (keeper_place.AcceptorPlace), runs it (order_run.Run on
+announces the predecessor's window to its farm and keeps it in
+own_handover.json. In the first round the other node, a member of the farm
+(acceptance.Acceptance), accepts it and places the successor on its own
+offer at the first pass from the due block (keeper_place.AcceptorPlace),
+credited the announcing order's gPlace from the announcer's deposit; its
+process is started again with its place out and its queue takes the place
+up. In the second the other node holds no acceptance (its FARM_ACCEPT
+false) and the assigned broker leaves the placement: its look of the
+reservations (keeper_place.ReservationLook) records the placement notice
+one grace after the first sight, then places the successor a grace and its
+blocks after the notice, the broker logging BrokerMissed and crediting it
+the notice's gContest from the assigned broker's held rewards, then gPlace
+from the deposit. Either way the node runs the successor (order_run.Run on
 rows_net's stand-ins of its rows) and, the predecessor's window passing its
-toBlock without its result, fails it (missed_window.MissedWindow). Each
-send once; the acceptor's process is started again with its place out and
-its queue takes the place up."""
+toBlock without its result, fails it (missed_window.MissedWindow),
+credited gFail from the deposit. Each send once."""
 import logging
 from types import SimpleNamespace
 
@@ -28,7 +37,7 @@ import rows_net
 import sends
 import standing
 import utils
-from broker_net import Broker, table_of
+from broker_net import ASSIGNED, NONE, Broker, table_of
 from chain_stand_in import abi_of
 from standing_net import ABIS, BOND_PER_OFFER, CHAIN_ID, NAMED, NODE, POX, W3, Net
 from test_money_commands import QUIET
@@ -58,6 +67,12 @@ NETWORK = SimpleNamespace(name="local", eip1559=False, gas_price=1_000_000, gas_
 CLIENT = pox_client.PoxClient(W3, POX, dict(NAMED, broker=OWNER),
                               dict(ABIS, reader=abi_of("reader"), pricing=abi_of("pricing")))
 OFFER = matching_node.Offer(ACCEPTOR_OFFER, True, 0)
+TABLE = table_of(rows_net.gas_words("bloxberg_testnet"))
+# The blocks of one grace of 60 s at 5 s a block, and the blocks from a
+# sight to the first block whose count from it is above one grace
+# (missed_window.turn_block).
+GRACE_BLOCKS = 12
+TURN = 13
 
 
 @pytest.fixture(autouse=True)
@@ -67,12 +82,15 @@ def process(monkeypatch):
 
 
 class Round:
-    """The two nodes on one chain and the broker."""
+    """The two nodes on one chain and the broker; the other node, where
+    `keeper`, accepts no hand-over and looks at the reservations as a
+    keeper."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, keeper=False):
         (folder / "a").mkdir()
         (folder / "b").mkdir()
         self.folder_b = folder / "b"
+        self.keeper = keeper
         self.a = a = Net(folder / "a", bond=BOND_PER_OFFER, sets=QUIET)
         a.deposit = DEPOSIT
         now = a.chain.time_of(a.chain.head)
@@ -82,9 +100,10 @@ class Round:
             results=True, succeeded=True, params=PARAMS, end=now + 30 * DAY, time_of_day=(now + 900) % DAY,
             end_slots={PREDECESSOR: now + 2 * DAY}, order_ends={PREDECESSOR: self.order_end},
             farms={NODE: FARM, ACCEPTOR.address: FARM}, pull=self._pull, offers={ACCEPTOR_OFFER: (ACCEPTOR.address, 250)},
-            gflops={PREDECESSOR: 250}, versions={1: TEMPLATE}, table=table_of(rows_net.gas_words("bloxberg_testnet")),
+            gflops={PREDECESSOR: 250}, versions={1: TEMPLATE}, table=TABLE,
             commitment=lambda node, b: {"until": 2**40} if node == ACCEPTOR.address.lower() else {},
-            placed=lambda offer, node, block: SUCCESSOR, next_order=lambda block: SUCCESSOR, order_terms=True)
+            placed=lambda offer, node, block: SUCCESSOR, next_order=lambda block: SUCCESSOR, order_terms=True,
+            deposit=DEPOSIT)
         self._answers()
         self.sessions = {SUCCESSOR: rows_net.Session(None, SUCCESSOR), PREDECESSOR: rows_net.Session(900, PREDECESSOR)}
         self.facts = standing.RunFacts(PREDECESSOR, SimpleNamespace(reserved=True, owner=OWNER), self.order_end, None)
@@ -123,8 +142,9 @@ class Round:
         chain.answer(NAMED["pricing"], "params", dict({f["name"]: 0 for f in fields}, epochSeconds=3600))
 
     def acceptor(self, take_up=True):
-        """The acceptor's process: its queue over its file, its acceptance
-        and its place over their files."""
+        """The other node's process: its queue over its file, its acceptance
+        (FARM_ACCEPT true but where it is a keeper), its place as an
+        acceptor and its look of the reservations over their files."""
         if take_up:
             self.queue._keep_file()
         self.queue = sends.Sends(CHAIN_ID, ACCEPTOR.address, LOG, self.clock)
@@ -134,10 +154,15 @@ class Round:
         self.acceptance = acceptance.Acceptance(
             ACCEPTOR.address, CLIENT, self.sender,
             acceptance.AcceptanceFile(self.folder_b / "acceptance.json", POX), LOG, 9000, network="the acceptor's",
-            farm_accept=True, accept_reserved=True, broker=OWNER, offer=lambda: OFFER,
+            farm_accept=not self.keeper, accept_reserved=True, broker=OWNER, offer=lambda: OFFER,
             image=lambda strings: (placement.HELD, None), clock=self.clock)
         self.place = keeper_place.AcceptorPlace(ACCEPTOR.address, CLIENT, self.sender, self.acceptance,
                                                 lambda: OFFER, lambda: self.run is not None, LOG)
+        self.look = keeper_place.ReservationLook(
+            ACCEPTOR.address, CLIENT, self.sender, keeper_place.KeeperFile(self.folder_b / "keeper.json", POX), LOG,
+            OWNER, True, lambda: ACCEPTOR_OFFER, lambda: self.run is not None,
+            lambda: self.acceptance.record is not None, lambda metadata1: None,
+            lambda strings: (placement.HELD, None), self.clock)
 
     def run_of(self):
         """The acceptor's run of the successor, as its placement runs an
@@ -154,11 +179,15 @@ class Round:
 
     def tick(self, take=True):
         """A tick of both nodes: the announcer's standing in its order's run,
-        the acceptor's idle loop (its acceptance's sends and look, its place)
-        or its run of the successor, each queue's pass, then a block, 5 s."""
+        the other node's idle loop (as a keeper its look of the
+        reservations, which looks at its sends while its order runs; its
+        acceptance's sends and look and its place as an acceptor) or its run
+        of the successor, each queue's pass, then a block, 5 s."""
         a = self.a
         a.standing.requests_tick(lambda: (), run=self.facts)
         a.queue.step()
+        if self.keeper:
+            self.look.tick(lambda: ())
         if self.run is None:
             self.acceptance.tick()
             self.acceptance.look(lambda: ())
@@ -177,6 +206,12 @@ class Round:
 
     def mined(self, name):
         return [t for t in self.a.chain.mined if t["name"] == name and t["status"] == 1]
+
+    def credits(self, transaction):
+        """The amounts of the KeeperRefunded logs of `transaction`'s
+        receipt, in their order."""
+        return [args["amountWei"] for name, args in self.broker.logs_of(transaction["hash"])
+                if name == "KeeperRefunded"]
 
 
 def test_a_reservation_announced_accepted_placed_at_its_due_block_and_its_missed_window_failed(tmp_path, caplog):
@@ -211,3 +246,45 @@ def test_a_reservation_announced_accepted_placed_at_its_due_block_and_its_missed
     assert len([m for m in caplog.messages if "is served: order 7 of the reservation is placed" in m]) == 1
     answer = standing.read_answer(standing.request_path(r.a.folder, standing.HANDOVER))
     assert answer["announced"]["appointee"] == "0x" + "00" * 20 and not answer["announced"]["open"]
+    factor = r.broker.factor
+    assert r.credits(placed) == [int(TABLE.gPlace) * factor] and r.credits(failed) == [int(TABLE.gFail) * factor]
+    assert final["windows"][PREDECESSOR]["drawn"] == (int(TABLE.gPlace) + int(TABLE.gFail)) * factor
+    (kept,) = r.a.handover_file.records
+    assert (kept["order"], kept["fromBlock"], kept["toBlock"], kept["deposit"], kept["announced"]) == (
+        PREDECESSOR, window["fromBlock"], window["toBlock"], DEPOSIT, announced["block"])
+
+
+def test_a_reservation_the_assigned_broker_leaves_is_noticed_then_placed_by_a_node_that_holds_no_acceptance(
+        tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    r = Round(tmp_path, keeper=True)
+    standing.write_request(standing.request_path(r.a.folder, standing.HANDOVER), 1_800_000_000)
+    for _ in range(600):
+        r.tick()
+        if r.mined("fail"):
+            break
+    (announced,) = r.mined("requestHandover")
+    notice, placed = r.mined("place")
+    (failed,) = r.mined("fail")
+    node = ACCEPTOR.address.lower()
+    assert r.mined("acceptHandover") == [] and r.acceptance.record is None
+    for name in ("approve", "requestHandover", "fail"):
+        assert len(r.handed(name)) == 1, name
+    assert len(r.handed("place")) == 2
+    assert notice["from"] == placed["from"] == failed["from"] == node
+    window = r.broker.state(announced["block"])["windows"][PREDECESSOR]
+    due = window["fromBlock"] - 20
+    assert r.broker.logs_of(notice["hash"]) == [
+        ("OrderNoticed", {"id": 1, "orderId": NONE, "reason": 9, "keeper": node})]
+    assert notice["block"] > due + TURN and placed["block"] > notice["block"] + GRACE_BLOCKS
+    logs = r.broker.logs_of(placed["hash"])
+    assert [name for name, _ in logs] == ["BrokerMissed", "OrderPlaced", "KeeperRefunded", "KeeperRefunded"]
+    assert logs[0][1] == {"id": 1, "broker": ASSIGNED, "keeper": node, "misses": 1}
+    assert (logs[1][1]["orderId"], logs[1][1]["dproc"]) == (SUCCESSOR, node)
+    factor = r.broker.factor
+    assert r.credits(placed) == [int(TABLE.gContest) * factor, int(TABLE.gPlace) * factor]
+    assert r.credits(failed) == [int(TABLE.gFail) * factor] and failed["block"] > window["toBlock"] + 2 * GRACE_BLOCKS
+    final = r.broker.state(r.a.chain.head)
+    assert final["current"] == SUCCESSOR and final["windows"][PREDECESSOR]["switched"]
+    assert r.look.file.follows == {}
+    assert len([m for m in caplog.messages if f"order {SUCCESSOR} is placed on its offer" in m]) == 1
