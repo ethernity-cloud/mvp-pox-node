@@ -1,5 +1,6 @@
 """The node agent's side of the reservation broker: the farm invitation the
-agent joins on and the record of an invitation a broker refused. Every function is pure over the values the agent reads
+agent joins on, the record of an invitation a broker refused and the
+announcing nodes whose appointment the node accepts. Every function is pure over the values the agent reads
 from its settings and its files; the agent sends what they decide."""
 import json
 import os
@@ -28,6 +29,22 @@ def parse_farm_invite(value):
     if str(expires_at) != parts[1] or expires_at < 0:
         return None
     return farm.lower(), expires_at, signature
+
+
+def appointing_nodes(value):
+    """The announcing nodes of a <NETWORK>_APPOINT_ACCEPT value, each in
+    lower case: the value split at commas, each entry without the white
+    space at its ends, an empty entry passed over; the empty set for an
+    empty value; None where an entry is not 0x and 40 hex digits."""
+    found = set()
+    for entry in str(value or '').split(','):
+        entry = entry.strip()
+        if not entry:
+            continue
+        if not ADDRESS_RE.match(entry):
+            return None
+        found.add(entry.lower())
+    return found
 
 
 def farm_refusal_path(base_path):

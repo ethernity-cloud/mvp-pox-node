@@ -12,11 +12,19 @@ the HandoverRequested logs of the broker the PoX names over the blocks
 after the last one read up to RPC_REPLICA_LAG_BLOCKS below the head, in
 ranges of logs_chunk_blocks (a process's first look back from the head, a
 range at a time, to the first block whose time is more than
-farmClaimSeconds before the head's), each held to the node's address and
-its own farm (farmOf at the head): one that names the node its appointee
-may be accepted at once, one of the node's farm from appointeeClaimSeconds
-after the announcement (its block's time) where an appointee is named,
-none past farmClaimSeconds. One at a time: while a record stands no other
+farmClaimSeconds before the head's). An announcement is the node's where
+the farm it records is the node's own (farmOf at the head), whatever
+appointee it names, or where it names the node its appointee and its
+announcing node (dproc) stands in <NETWORK>_APPOINT_ACCEPT (`appoint`, the
+set broker.appointing_nodes answers); an appointment of the node by another
+announcing node is passed over, said once an announcement. One that names
+the node its appointee may be accepted at once, one of the node's farm from
+appointeeClaimSeconds after the announcement (its block's time) where
+another appointee is named, none past farmClaimSeconds. A
+<NETWORK>_APPOINT_ACCEPT not of its form names no node and is said once at
+ERROR, without its value, at the process's first look; one that names
+nodes beside FARM_ACCEPT false is said once and nothing is read. One at a
+time: while a record stands no other
 is asked, and an announcement whose reservation names an acceptor, or one
 the broker refused the node, is not asked for. Before acceptHandover(order)
 every read at one head, and no acceptance where one fails or gives no
@@ -49,15 +57,19 @@ network where others place on the node's offer it is a reason to take no
 order (ELSEWHERE), and the standing holds the node's offer for it (its
 listing ended, no announce, at most the predecessor's GFLOPS, no renewal or
 replacement that cancels it, the slot taken on another network no hold of
-it). Inside farmClaimSeconds of the announcement it is withdrawn once
+it). While the claim is open (the head's time at most farmClaimSeconds past
+the announcement, the head below the record's due block and no placement
+notice of the placement on the node read) it is withdrawn once
 (withdrawAcceptance under withdrawAcceptance:<order>, its test that the
 node is the acceptor no more) where a reason to take no order arises (the
 slot on another network aside), a leave is asked, the reads before the
 send no longer pass (the node the acceptor aside), or the image of the
-version's metadata1 is refused; past it the acceptance stands, and a reason
-to take no order then is said once at WARNING: the broker fails the node
-HANDOVER_NOT_SERVED twice brokerGraceSeconds after the due moment where it
-holds no offer then. From the acceptance on the image is judged and fetched
+version's metadata1 is refused; once it is closed the acceptance stands,
+and a reason to take no order then is said once at WARNING: the broker
+fails the node HANDOVER_NOT_SERVED, at or before the window's toBlock,
+where it is not placed on more than three times brokerGraceSeconds and
+their blocks after a placement notice of the placement on it, whatever its
+own tests answer. From the acceptance on the image is judged and fetched
 at each look (`image`).
 
 The record names the broker the acceptance was made on, the reservation,
@@ -67,9 +79,10 @@ successor's due block (fromBlock less the blocks of the broker's
 handoverPrepSeconds, 0 where fromBlock is not above them) and its projected
 time, the announced order's GFLOPS, the node's offer, the block of the
 acceptance mined (None while it is not), the keys of its sends by their
-kind, written before each is asked, and the count of its places that
-reverted. A process started again reads it and takes the rest from the
-chain.
+kind, written before each is asked, the count of its places that
+reverted, and the block of the newest placement notice of the placement on
+the node read (`noticed`; a record without it names none). A process
+started again reads it and takes the rest from the chain.
 
 Its ends, read at one head of the broker the record names (no view of the
 broker answers a window's acceptor or a node's standing acceptance): the
@@ -77,19 +90,33 @@ node's order of the reservation placed (reservationOf's successor placed,
 or a current order other than the announced one, that is the node's); a
 HandoverAcceptanceVoided log of the node's acceptance; a NodeSwapped log of
 the node on the announced order with HANDOVER_NOT_SERVED (the broker's
-failure of the acceptor, a breach of its commitment, said at ERROR); while
-reservationOf names the announced order its current order, an acceptor
-other than the node once the acceptance is mined; once it names it no
-longer, every case but one: with no order current, the announced order's
-result in a block from fromBlock to toBlock (orderResultAt) and
+failure of the acceptor, a breach of its commitment, said at ERROR); at
+the first head more than RPC_REPLICA_LAG_BLOCKS above the window's toBlock
+with neither log read, the window passed with no order of the reservation
+placed on the node (past toBlock the broker holds the node out of no other
+reservation and its fail of HANDOVER_NOT_SERVED records nothing on the
+node); while reservationOf names the announced order its current order, an
+acceptor other than the node once the acceptance is mined; once it names it
+no longer, every case but one: with no order current, the announced
+order's result (orderResultAt answering a time; an order a verdict ended
+answers the time 0) in a block from fromBlock to toBlock and
 handoverOf(announced order) found, where the next placement is the
 acceptor's still. The logs are read over the blocks after the last read,
 from the block of the acceptance mined, up to RPC_REPLICA_LAG_BLOCKS below
 the head, in ranges of logs_chunk_blocks, and up to the head where the
 reservation shows an end, which a log explains or which is said as the
-window closed with no hand-over to the node. At the end the record is
-taken out and every send of it the queue holds waiting is taken out
-(sends.Sender.drop)."""
+window closed with no hand-over to the node. Over the same ranges the
+broker's OrderNoticed logs of the reservation and the announced order with
+HANDOVER_NOT_SERVED are read, each a placement notice of the placement on
+the node: the newest's block written into the record, each said once at
+WARNING with its block, its sender and the earliest block of the broker's
+failure of the node, its block and the blocks of three times
+brokerGraceSeconds (the failure admitted from there, at or before toBlock,
+once the block's time is more than three graces past the notice's, while
+that notice stands and no order is placed on the node's offer, whatever
+the node's own tests answer; past toBlock the same send voids the
+acceptance). At the end the record is taken out and every send of it the
+queue holds waiting is taken out (sends.Sender.drop)."""
 import json
 import logging
 import threading
@@ -122,8 +149,9 @@ REFUSED_KEPT = 64
 # node's offer, of an acceptance that stands.
 ELSEWHERE = 'the node holds an acceptance of a hand-over on another network'
 # The fields of a record, each an integer but the broker (an address), the
-# offer and the block of the acceptance (an integer or None), the keys of
-# its sends ({kind: key}).
+# offer, the block of the acceptance and the block of a placement notice (an
+# integer or None, the last absent where none was read), the keys of its
+# sends ({kind: key}).
 INTEGER_FIELDS = ('reservation', 'order', 'fromBlock', 'toBlock', 'version', 'announced', 'announcedAt', 'dueBlock',
                   'dueAt', 'gflops', 'reverts')
 
@@ -191,7 +219,7 @@ def of_form(record):
         return False
     if not all(type(record.get(name)) is int for name in INTEGER_FIELDS):
         return False
-    if not all(record.get(name) is None or type(record.get(name)) is int for name in ('offer', 'accepted')):
+    if not all(record.get(name) is None or type(record.get(name)) is int for name in ('offer', 'accepted', 'noticed')):
         return False
     sends = record.get('sends')
     return isinstance(sends, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in sends.items())
@@ -249,7 +277,10 @@ class Acceptance:
     """The acceptance of the node `node` on the network `network`: the
     reads of `client` (pox_client.PoxClient), the sends of `sender`
     (sends.Sender), its record `file` (AcceptanceFile), the network's
-    logs_chunk_blocks `logs_chunk`, <NETWORK>_FARM_ACCEPT `farm_accept` and
+    logs_chunk_blocks `logs_chunk`, <NETWORK>_FARM_ACCEPT `farm_accept`,
+    the announcing nodes whose appointment of the node it accepts `appoint`
+    (broker.appointing_nodes of <NETWORK>_APPOINT_ACCEPT, in lower case;
+    None for a value not of its form, which names none) and
     <NETWORK>_ACCEPT_RESERVED `accept_reserved`, `broker` the address of the
     broker the PoX names (None for none), `offer()` the offer the standing
     keeps (matching_node.Offer, None for none), `trustedzone(metadata1)` why
@@ -261,8 +292,9 @@ class Acceptance:
     `clock` is time.monotonic in the agent."""
 
     def __init__(self, node, client, sender, file, logger, logs_chunk, network='', farm_accept=False,
-                 accept_reserved=False, broker=None, offer=lambda: None, trustedzone=lambda metadata1: None,
-                 image=lambda strings: (placement.HELD, None), clock=time.monotonic):
+                 appoint=frozenset(), accept_reserved=False, broker=None, offer=lambda: None,
+                 trustedzone=lambda metadata1: None, image=lambda strings: (placement.HELD, None),
+                 clock=time.monotonic):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
@@ -271,6 +303,7 @@ class Acceptance:
         self.logs_chunk = int(logs_chunk)
         self.network = network
         self.farm_accept = bool(farm_accept)
+        self.appoint = appoint
         self.accept_reserved = bool(accept_reserved)
         self.broker = None if broker is None or str(broker).lower() == ZERO_ADDRESS else str(broker).lower()
         self.offer = offer
@@ -362,7 +395,15 @@ class Acceptance:
         whether it leaves the network. Returns what it did: None for no
         look, 'asked', 'withdrawn', 'held', 'ended', 'wait' (a read gave no
         answer, said) or 'none'."""
+        if self.appoint is None and 'appoint form' not in self.said:
+            self.said.add('appoint form')
+            self.logger.error(f"{self._appoint_setting()} is not a list of addresses (0x and 40 hex digits, separated "
+                              f"by commas): it names no node, and no appointment is accepted until it is corrected "
+                              f"and the agent is started again")
         if not self.farm_accept:
+            if self.appoint:
+                self._once('appoint farm', f"{self._appoint_setting()} names announcing nodes and FARM_ACCEPT is "
+                                           f"false: the node accepts no hand-over and nothing is read for it")
             return None
         if not self.accept_reserved or self.broker is None:
             self._once('setting', "FARM_ACCEPT is true, and the node accepts hand-overs only with ACCEPT_RESERVED "
@@ -384,13 +425,18 @@ class Acceptance:
             self._once('read', f"The acceptance's look waits: a read gave no answer ({e})")
             return 'wait'
 
+    def _appoint_setting(self):
+        return f"{str(self.network).upper()}_APPOINT_ACCEPT"
+
     def _announcements(self, head, params):
         """The HandoverRequested logs after the last read up to
         RPC_REPLICA_LAG_BLOCKS below `head` (a first look back to the claim's
-        time) that name the node its appointee or are of its farm, kept as
-        announcements {reservation, order, fromBlock, toBlock, farm,
-        appointed, block, index, time}; those past farmClaimSeconds, refused
-        or of the node's own order dropped."""
+        time) that are the node's (of its farm, or naming it the appointee of
+        an announcing node `appoint` holds), kept as announcements
+        {reservation, order, fromBlock, toBlock, farm, appointed, block,
+        index, time}; an appointment of the node by another announcing node
+        said once; those past farmClaimSeconds, refused or of the node's own
+        order dropped."""
         last = head.number - RPC_REPLICA_LAG_BLOCKS
         farm = str(self.client.view('farmOf', self.node, block=head.number, at=self.broker)).lower()
         logs = []
@@ -409,9 +455,16 @@ class Acceptance:
         refused = {tuple(item) for item in self.file.refused}
         for args, block, index in logs:
             key = (int(args['id']), int(args['orderId']))
-            appointed, of = str(args['appointed']).lower(), str(args['farm']).lower()
-            mine = appointed == self.node or (of != ZERO_ADDRESS and of == farm)
-            if not mine or key in self.found or key in refused or str(args['dproc']).lower() == self.node:
+            appointed, of, dproc = str(args['appointed']).lower(), str(args['farm']).lower(), str(args['dproc']).lower()
+            appointment = appointed == self.node and dproc != self.node
+            mine = (of != ZERO_ADDRESS and of == farm) or (appointment and dproc in (self.appoint or ()))
+            if not mine and appointment:
+                setting = self._appoint_setting()
+                self._once(f"appointed {key}", f"The hand-over of order {key[1]} (reservation {key[0]}) announced by "
+                                               f"{dproc} appoints the node, and {setting} does not name {dproc}: it is "
+                                               f"not accepted; the node accepts that node's appointments once its "
+                                               f"address stands in {setting} and the agent is started again")
+            if not mine or key in self.found or key in refused or dproc == self.node:
                 continue
             self.found[key] = {'reservation': key[0], 'order': key[1], 'fromBlock': int(args['fromBlock']),
                                'toBlock': int(args['toBlock']), 'farm': of, 'appointed': appointed, 'block': block,
@@ -586,8 +639,9 @@ class Acceptance:
     def _held(self, head, holding, leaving):
         """With a record: its ends; an acceptance asked again where its send
         is lost or no more in the queue unmined; once mined, the image
-        judged and fetched, and inside the claim the withdrawal where its
-        reasons stand (the module's text), past it the line of a reason."""
+        judged and fetched, and while the claim is open the withdrawal where
+        its reasons stand (the module's text), once it is closed the line of
+        a reason."""
         if self.ended(head) is not None:
             return 'ended'
         record = self.record
@@ -604,11 +658,14 @@ class Acceptance:
         state, refusal = self.image(strings)
         reasons = [reason for reason in holding if reason != SLOT_ELSEWHERE]
         params = self.client.view('params', block=head.number, at=record['broker'])
-        if int(head.timestamp) > record['announcedAt'] + int(params.farmClaimSeconds):
+        if (int(head.timestamp) > record['announcedAt'] + int(params.farmClaimSeconds)
+                or head.number >= record['dueBlock'] or record.get('noticed') is not None):
             if reasons:
-                self._warn(f"The node holds its offer past the claim of {what}: {'; '.join(reasons)}; where it "
-                           f"holds no offer at the successor's due moment the broker fails it HANDOVER_NOT_SERVED "
-                           f"twice the broker's grace after it")
+                self._warn(f"The node holds its offer past the claim of {what}: {'; '.join(reasons)}; the broker "
+                           f"fails the node HANDOVER_NOT_SERVED, a failure and a breach of its commitment, at or "
+                           f"before the window's toBlock {record['toBlock']} where it is not placed on more than "
+                           f"three times the broker's grace and their blocks after a placement notice of the "
+                           f"placement on it, whatever its own tests answer")
             return 'held'
         if WITHDRAW in record['sends']:
             return 'held'
@@ -658,19 +715,24 @@ class Acceptance:
             self.end(f"The node's acceptance of {what} is served: order {placed} of the reservation is placed on "
                      f"the node's offer")
             return 'served'
-        voided, swapped = self._logs(record, head.number - RPC_REPLICA_LAG_BLOCKS)
+        voided, swapped = self._logs(record, head.number - RPC_REPLICA_LAG_BLOCKS, head)
+        if not voided and not swapped and head.number > record['toBlock'] + RPC_REPLICA_LAG_BLOCKS:
+            self.end(f"The window of order {order} (reservation {rid}) passed its toBlock {record['toBlock']} with no "
+                     f"order of the reservation placed on the node: the node holds nothing for it")
+            return 'closed'
         current = r.hasOrder and int(r.currentOrder) == order
         stands = False
         if current:
             stands = record['accepted'] is None or str(r.handoverAcceptedBy).lower() == self.node
         elif not r.hasOrder:
             result = view('orderResultAt', order, block=head.number)
-            inside = int(result.blockNumber) and record['fromBlock'] <= int(result.blockNumber) <= record['toBlock']
+            landed = int(result.blockNumber) if int(result.at) else 0
+            inside = landed and record['fromBlock'] <= landed <= record['toBlock']
             stands = bool(inside) and bool(view('handoverOf', order, block=head.number, at=broker).found)
         if stands and not voided and not swapped:
             return None
         if not voided and not swapped:
-            voided, swapped = self._logs(record, head.number)
+            voided, swapped = self._logs(record, head.number, head)
         if swapped:
             self.end(f"The broker failed the node's acceptance of {what} as HANDOVER_NOT_SERVED: a failure of the "
                      f"node and a breach of its commitment; the node holds nothing for it", logging.ERROR)
@@ -696,12 +758,13 @@ class Acceptance:
         self.logs_read = None
         self.logger.log(level, text)
 
-    def _logs(self, record, last):
+    def _logs(self, record, last, head):
         """(voided, swapped): whether a HandoverAcceptanceVoided log of the
         node's acceptance and a NodeSwapped log of the node on the announced
         order with HANDOVER_NOT_SERVED stand over the blocks after the last
         read up to `last`, from the block of the acceptance mined (none
-        before it)."""
+        before it); the OrderNoticed logs of HANDOVER_NOT_SERVED of the
+        announced order read over the same blocks (_noticed, at `head`)."""
         if record['accepted'] is None:
             return False, False
         key = (record['broker'], record['reservation'], record['order'], record['accepted'])
@@ -712,5 +775,31 @@ class Acceptance:
             voided = voided or bool(self.client.acceptances_voided(key[1], key[2], self.node, first, stop, key[0]))
             swapped = swapped or any(int(log['reason']) == HANDOVER_NOT_SERVED for log in self.client.nodes_swapped(
                 key[1], key[2], self.node, first, stop, key[0]))
+            for args, block, _ in self.client.orders_noticed(key[1], key[2], first, stop, key[0]):
+                if int(args['reason']) == HANDOVER_NOT_SERVED:
+                    self._noticed(args, block, head)
             self.logs_read = (key, stop)
         return voided, swapped
+
+    def _noticed(self, args, block, head):
+        """A placement notice of the placement on the node in `block`
+        (`args` of its OrderNoticed), read at `head`: its block written into
+        the record where it is the newest, said once at WARNING with the
+        earliest block of the broker's failure of the node."""
+        record = self.record
+        if record.get('noticed') is not None and int(block) <= record['noticed']:
+            return
+        params = self.client.view('params', block=head.number, at=record['broker'])
+        self.file.update(noticed=int(block))
+        grace, millis = int(params.brokerGraceSeconds), max(1, int(params.blockMillis))
+        blocks = 3 * grace * 1000 // millis
+        self.logger.warning(
+            f"A placement notice of the placement on the node's acceptance of the hand-over of order "
+            f"{record['order']} (reservation {record['reservation']}) was recorded in block {block} by "
+            f"{str(args['keeper']).lower()}: the broker may fail the node HANDOVER_NOT_SERVED, a failure of the node and a breach "
+            f"of its commitment, from block {int(block) + blocks} on ({blocks} blocks, three times the broker's grace "
+            f"of {grace} s at {millis} ms a block, once that block's time is more than {3 * grace} s past the "
+            f"notice's) at or before the window's toBlock {record['toBlock']}, while that notice stands and no order "
+            f"is placed on the node's offer, whatever the node's own tests answer; past toBlock the same send voids "
+            f"the acceptance and records nothing on the node. The node's place of the order is asked at each pass of "
+            f"the idle loop while the broker answers it an order and the node holds an offer and no order of its own")

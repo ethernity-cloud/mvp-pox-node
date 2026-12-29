@@ -141,9 +141,14 @@ class NetworkConfig:
     # A farm invitation "<farm>:<expiresAt>:<signature>" the node joins on a
     # broker network (<NETWORK>_FARM_INVITE); empty for none.
     farm_invite: str = ''
-    # Whether the node accepts the handovers its farm's members announce
-    # (<NETWORK>_FARM_ACCEPT).
+    # Whether the node accepts handovers (<NETWORK>_FARM_ACCEPT): those
+    # announced to its farm, and those that appoint it announced by a node
+    # appoint_accept names.
     farm_accept: bool = False
+    # The announcing nodes whose appointment of the node it accepts
+    # (<NETWORK>_APPOINT_ACCEPT): their addresses, 0x and 40 hex digits,
+    # separated by commas (broker.appointing_nodes); empty for none.
+    appoint_accept: str = ''
     # PoX 2.0 matching (MATCHING-DESIGN.md section 7), on a network whose
     # PoX names a matching contract: the settings below. Those of
     # MATCHING_SETTINGS are the operator's (matching_setting);

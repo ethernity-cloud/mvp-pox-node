@@ -1,8 +1,8 @@
-"""config.NetworkConfig's defaulted fields (PHASE-E-PLAN.md E7): a network
-loaded from the required variables alone carries tip_per_cu_hour_wei 0,
-accept_reserved False, farm_invite '', farm_accept False and
+"""config.NetworkConfig's defaulted fields: a network loaded from the
+required variables alone carries tip_per_cu_hour_wei 0, accept_reserved
+False, farm_invite '', farm_accept False, appoint_accept '' and
 withdraw_above_wei 0; <NETWORK>_<FIELD> sets each, a bool through
-strtobool."""
+strtobool, appoint_accept as its text."""
 import argparse
 import logging
 from dataclasses import MISSING, fields
@@ -56,6 +56,7 @@ def test_the_fields_from_the_required_values_alone_take_their_defaults():
     assert network.accept_reserved is False
     assert network.farm_invite == ""
     assert network.farm_accept is False
+    assert network.appoint_accept == ""
     assert network.withdraw_above_wei == 0
 
 
@@ -65,6 +66,7 @@ def test_a_network_without_the_variables_keeps_the_defaults(monkeypatch):
     assert network.accept_reserved is False
     assert network.farm_invite == ""
     assert network.farm_accept is False
+    assert network.appoint_accept == ""
     assert network.withdraw_above_wei == 0
 
 
@@ -74,12 +76,14 @@ def test_the_variables_set_the_fields(monkeypatch):
         f"{PREFIX}_ACCEPT_RESERVED": "1",
         f"{PREFIX}_FARM_INVITE": "0x" + "ab" * 20 + ":1800000000:0x" + "cd" * 65,
         f"{PREFIX}_FARM_ACCEPT": "true",
+        f"{PREFIX}_APPOINT_ACCEPT": " 0x" + "AB" * 20 + ", 0x" + "cd" * 20,
         f"{PREFIX}_WITHDRAW_ABOVE_WEI": "2500000000000000000000",
     })
     assert network.tip_per_cu_hour_wei == 25 * 10**15
     assert network.accept_reserved is True
     assert network.farm_invite == "0x" + "ab" * 20 + ":1800000000:0x" + "cd" * 65
     assert network.farm_accept is True
+    assert network.appoint_accept == " 0x" + "AB" * 20 + ", 0x" + "cd" * 20
     assert network.withdraw_above_wei == 2500 * 10**18
 
 

@@ -359,6 +359,14 @@ class PoxClient:
         return self._logs('broker', 'HandoverAcceptanceVoided', (int(reservation_id), int(order_id), int(node, 16)),
                           (int(first), int(last)), at=at)
 
+    def orders_noticed(self, reservation_id, order_id, first, last, at):
+        """(args, block, log index) of the OrderNoticed logs (args id,
+        orderId, reason, keeper) of the broker at `at` of order `order_id` of
+        reservation `reservation_id`, over the own blocks `first` to `last`,
+        in one eth_getLogs."""
+        return self._logs('broker', 'OrderNoticed', (int(reservation_id), int(order_id)), (int(first), int(last)),
+                          at=at, placed=True)
+
     def handovers_requested(self, first, last):
         """(args, block, log index) of the HandoverRequested logs of the
         broker the PoX names (args id, orderId, dproc, fromBlock, toBlock,

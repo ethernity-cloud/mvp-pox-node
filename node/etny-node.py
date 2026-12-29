@@ -4768,7 +4768,8 @@ class EtnyPoXNode:
         """(acceptance, place): the node's acceptance of a hand-over of a
         reserved order (acceptance.Acceptance) over acceptance.json in the
         network's folder, through the PoX's reads and the handle's sends, the
-        network's logs_chunk_blocks, <NETWORK>_FARM_ACCEPT and
+        network's logs_chunk_blocks, <NETWORK>_FARM_ACCEPT, the announcing
+        nodes of <NETWORK>_APPOINT_ACCEPT (broker.appointing_nodes) and
         <NETWORK>_ACCEPT_RESERVED, the broker the PoX names, the offer the
         standing keeps, the trustedzones the node runs
         (__placement_trustedzone) and the image a template's strings name
@@ -4783,7 +4784,8 @@ class EtnyPoXNode:
             self.__address, self.__pox_client, self.__sender,
             acceptance.AcceptanceFile(self.cache_config.acceptance_filepath, network.contract_address), self.logger,
             network.logs_chunk_blocks, network=self.__network, farm_accept=network.farm_accept,
-            accept_reserved=network.accept_reserved, broker=None if self.__broker is None else self.__broker.address,
+            appoint=broker.appointing_nodes(network.appoint_accept), accept_reserved=network.accept_reserved,
+            broker=None if self.__broker is None else self.__broker.address,
             offer=lambda: self.__standing.offer, trustedzone=self.__placement_trustedzone,
             image=self.__acceptance_image)
         busy = lambda: self.__placement.placing is not None or self.__placement.order is not None

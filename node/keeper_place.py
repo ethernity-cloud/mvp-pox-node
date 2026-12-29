@@ -13,9 +13,12 @@ nothing.
 
 The place of the acceptor of a hand-over (AcceptorPlace), on the record of
 the node's acceptance (acceptance.Acceptance), at each pass of the idle
-loop: nothing before the record's due block; from it, while the node holds
-no order and no placement of its own, the record's ends read at the pass's
-head (Acceptance.ended) and, where none holds, the place read by eth_call
+loop: nothing before the record's due block while the record names no
+placement notice of the placement on the node (a notice proves the
+placement due, whatever the due block the acceptance counted); from it, or
+from the first pass after a notice was read, while the node holds no order
+and no placement of its own, the record's ends read at the pass's head
+(Acceptance.ended) and, where none holds, the place read by eth_call
 from the node at that head, of the broker the record names, with the
 node's one offer (the standing's) and the strings of the window's template
 version (pox_client.PoxClient.template_strings of that broker, held to its
@@ -26,9 +29,12 @@ placement applied in the same send:
   acceptorPlace:<reservation>:<order>, its key written into the record
   first; its test, that reservationOf holds a successor placed or another
   current order than the announced one; one that reverted is asked again
-  while the call answers an order, three sends in all at most, the record
-  counting them; the order it places is found and run by the placement
-  (placement.Placement's look for an order another party placed);
+  while the call answers an order, the record counting them, three sends in
+  all at most while the record names no placement notice and at each pass
+  whose call answers an order while it names one (under a standing notice
+  the broker fails the node three graces and their blocks after it); the
+  order it places is found and run by the placement (placement.Placement's
+  look for an order another party placed);
 - 2^256 - 2: once the send's own switch and bookings are applied the
   placement due names the node its acceptor no more: nothing is asked,
   said once, the record's ends deciding at the next passes;
@@ -277,7 +283,7 @@ class AcceptorPlace:
             return None
         try:
             head = self._head(record)
-            if head.number < record['dueBlock']:
+            if head.number < record['dueBlock'] and record.get('noticed') is None:
                 return None
             end = self.acceptance.ended(head)
             if end is not None:
@@ -376,11 +382,12 @@ class AcceptorPlace:
 
     def _order(self, record, offer, strings, order):
         """The call answers `order`: the place asked of the queue, where it
-        is not held and has reverted fewer than SENDS_OF_ONE_MAX times."""
+        is not held and has reverted fewer than SENDS_OF_ONE_MAX times or the
+        record names a placement notice."""
         key = self._key(record)
         status = self.sender.status(key)
         held = status is not None and status.state in sends.HELD
-        if not held and record['reverts'] >= sends.SENDS_OF_ONE_MAX:
+        if not held and record['reverts'] >= sends.SENDS_OF_ONE_MAX and record.get('noticed') is None:
             self._once('reverted', f"The node's place on reservation {record['reservation']} reverted "
                                    f"{record['reverts']} times; it is not sent again")
             return order

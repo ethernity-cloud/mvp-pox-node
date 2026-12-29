@@ -262,7 +262,7 @@ network's section of `networks.ini`, else from the agent's code
 | `GAS_PRICE`, `GAS_LIMIT`, `MAX_FEE_PER_GAS`, `MAX_PRIORITY_FEE_PER_GAS`: in `GAS_PRICE_MEASURE` | the table |
 | `LOGS_CHUNK_BLOCKS`: the blocks one `eth_getLogs` call reads | the table where it sets one, else 9000 |
 | `DO_REQUEST_MAX_AGE_SECONDS`: the age past which a DO request takes no order | `DO_REQUEST_MAX_AGE_SECONDS` (86400) |
-| `TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_INVITE`, `FARM_ACCEPT` | the code: 0, false, empty, false |
+| `TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_INVITE`, `FARM_ACCEPT`, `APPOINT_ACCEPT` | the code: 0, false, empty, false, empty |
 | `POST_BOND`: whether the node posts the bond its offer needs; false: none, and while the bond lacks the node serves nothing on the network | the code: true |
 | `PAYOUT_ADDRESS`: the rewards wallet named on a network with PoX 2.0 matching | the code: empty |
 | `WITHDRAW_ABOVE_WEI`: the token weis of the ledger balance of the node's payout address on the PoX above which the running agent withdraws that balance (section "PoX 2.0 matching"); 0 withdraws nothing | the code: 0 |
@@ -297,9 +297,13 @@ orders the broker places on its offer (section "The placement"); false,
 or where the PoX names no broker, the offer accepts none and no commitment
 is sent. `FARM_ACCEPT` true, beside `ACCEPT_RESERVED` true on a network
 whose PoX names a broker, accepts the hand-overs of reserved orders the
-broker's `HandoverRequested` logs announce for the node or its farm
-(section "PoX 2.0 matching"); true without them it is said once and nothing
-is read. `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
+broker's `HandoverRequested` logs announce to the node's farm, and those
+that appoint the node announced by a node `APPOINT_ACCEPT` names (section
+"PoX 2.0 matching"); true without them it is said once and nothing is read.
+`APPOINT_ACCEPT` holds the announcing nodes' addresses, each 0x and 40 hex
+digits, separated by commas; a value with an entry of another form names no
+node and is said once at ERROR, without the value; one that names nodes
+beside `FARM_ACCEPT` false is said once. `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
 `CLAIM_AHEAD_BLOCKS`, `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`,
 `CLAIM_HOLD_BACK`, `CLAIM_MARKED_IMAGES` and `MATCHING_LAG_BLOCKS` are read
 and used by nothing.
@@ -508,7 +512,14 @@ section "Configuration" says):
   the node keeps its commitment to them (section "Configuration").
 - `<NETWORK>_FARM_ACCEPT` (false): the node accepts hand-overs of reserved
   orders (section "PoX 2.0 matching"), where `<NETWORK>_ACCEPT_RESERVED` is
-  true and the PoX names a broker.
+  true and the PoX names a broker: those announced to its farm, and those
+  that appoint it announced by a node `<NETWORK>_APPOINT_ACCEPT` names.
+- `<NETWORK>_APPOINT_ACCEPT` (empty): the announcing nodes whose appointment
+  of the node it accepts, their addresses, each 0x and 40 hex digits in
+  either case, separated by commas (white space about an entry and an empty
+  entry passed over); a value with an entry of another form names no node
+  and is said once at ERROR, without the value; the agent reads it at its
+  start.
 - `<NETWORK>_LOGS_CHUNK_BLOCKS` (9000; 3000 on `litvm_liteforge_pox20` and
   `litvm_liteforge_unsafe_pox20`): the blocks one `eth_getLogs` call reads,
   at most what the network's RPC serves in one call.
@@ -687,11 +698,17 @@ the agent ticks the node's standing there as below.
   order's run, it reads the `HandoverRequested` logs of the broker the PoX
   names (its first look back to `farmClaimSeconds` before the head, then the
   blocks after the last read up to 8 below the head, in ranges of
-  `LOGS_CHUNK_BLOCKS`); one that names the node its appointee is taken at
-  once, one of the node's farm (`farmOf`) from `appointeeClaimSeconds` after
-  the announcement where it names another appointee, none past
-  `farmClaimSeconds`, one at a time and none whose reservation names an
-  acceptor or the broker refused the node. Before `acceptHandover(order)`,
+  `LOGS_CHUNK_BLOCKS`). An announcement is the node's where the farm it
+  records is the node's own (`farmOf`), whatever appointee it names, or
+  where it names the node its appointee and its announcing node stands in
+  `<NETWORK>_APPOINT_ACCEPT`; an appointment of the node by another node is
+  passed over, said once (`The hand-over of order <o> (reservation <r>)
+  announced by <node> appoints the node, and <NETWORK>_APPOINT_ACCEPT does
+  not name <node>: it is not accepted; ...`). One that names the node its
+  appointee is taken at once, one of the node's farm from
+  `appointeeClaimSeconds` after the announcement where it names another
+  appointee, none past `farmClaimSeconds`, one at a time and none whose
+  reservation names an acceptor or the broker refused the node. Before `acceptHandover(order)`,
   every read at one head: the reservation ACTIVE with a broker and the
   announced order its current order with its window, no successor and no
   acceptor; no reason to take no order and no leave; the node's commitment
@@ -718,14 +735,25 @@ the agent ticks the node's standing there as below.
   no more (the heartbeat goes as a beat), no renewal or replacement cancels
   it, and the task slot taken on another network holds it back no more; the
   image of the window's version is judged and fetched from the acceptance
-  on. Inside `farmClaimSeconds` of the announcement it is withdrawn once
+  on. While the claim is open (within `farmClaimSeconds` of the
+  announcement, before the successor's due block and while no placement
+  notice of the placement on the node was read) it is withdrawn once
   (`withdrawAcceptance`) where a reason to take no order arises (the slot on
   another network aside), a leave is asked, the reads before the send no
-  longer pass or its image is refused; past it the acceptance stands, and a
-  reason that then holds the offer is said once at WARNING: a node that
-  holds no offer at the successor's due moment is failed by the broker
-  (`HANDOVER_NOT_SERVED`, a failure and a breach of its commitment) twice
-  the broker's grace after it. Once the acceptance ended, an offer that
+  longer pass or its image is refused; once it is closed the acceptance
+  stands, and a reason that then holds the offer is said once at WARNING.
+  The broker fails the node `HANDOVER_NOT_SERVED`, a failure and a breach of
+  its commitment, in a block at or before the window's `toBlock` where it
+  was not placed on more than three times `brokerGraceSeconds` and the
+  blocks of that time after a placement notice of the placement on it,
+  whatever its own tests answer; past `toBlock` the same send voids the
+  acceptance and records nothing on the node. The agent reads the broker's
+  `OrderNoticed` logs of the reservation and the announced order over the
+  blocks it reads the acceptance's ends over: each notice is written into
+  the record and said once at WARNING with its block, its sender and the
+  earliest block of that failure; from the first pass after it the
+  acceptor's place is read whatever the due block, and handed again at each
+  pass whose call answers an order. Once the acceptance ended, an offer that
   states fewer GFLOPS than the record's word gives is replaced in the same
   process. From the successor's due block, at each pass of the idle loop
   while the node holds no order and no placement of its own, the acceptor
@@ -748,8 +776,14 @@ the agent ticks the node's standing there as below.
   placed no order, the acceptance standing. The acceptance
   ends with the node's order of the reservation placed, a
   `HandoverAcceptanceVoided` log, a `NodeSwapped` log of
-  `HANDOVER_NOT_SERVED` (at ERROR), another acceptor, or the window closed
-  with no hand-over to the node.
+  `HANDOVER_NOT_SERVED` (at ERROR), another acceptor, the window closed
+  with no hand-over to the node (an announced order a verdict ended, whose
+  result `orderResultAt` answers with the time 0, among them), or, at the
+  first head more than 8 blocks above the window's `toBlock` with neither
+  log, the window passed with no order of the reservation placed on the
+  node; from then the reservation is one the agent looks at as any other
+  (below), and an order placed on the node's offer runs as an order another
+  party placed.
   With `<NETWORK>_ACCEPT_RESERVED` true, on a network whose PoX names a
   broker, while the node keeps an AVAILABLE offer that accepts reserved
   orders and holds no order, no placement of its own and no acceptance, and

@@ -2,9 +2,12 @@
 standing's stand-in (standing_net.Net: the PoX, PoxMatching, the token, the
 node's queue and its standing) with the reservation broker the PoX names
 stand-in (broker_net.Broker) and a reader answering reservedOffer and
-keysOf: FARM_ACCEPT beside ACCEPT_RESERVED false; an announcement that
-names the node, one of its farm, one of another farm; a member before and
-after the appointee's claim; the first look's ranges back to the claim's
+keysOf: FARM_ACCEPT beside ACCEPT_RESERVED false; an appointment of the
+node by an announcing node APPOINT_ACCEPT names, of another farm or of none,
+by one it does not name, in another letter case, with the setting not of
+its form, beside FARM_ACCEPT false; an announcement of the node's farm, of a
+farm the node joined after it, of another farm; a member before and after
+the appointee's claim; the first look's ranges back to the claim's
 time and a log of the last eight blocks read at a later look; two
 announcements at once; an acceptor standing; a reservation not ACTIVE, and
 one that leaves ACTIVE inside the claim; the window's version on an RPC
@@ -18,7 +21,12 @@ written before the send and read back by a process started again; the
 listing ended once, no announce, a beat; a renewal that waits; the slot on
 another network; a reason inside the claim and past it; an image refused;
 a refusal of the broker; the look's minute; the offer replaced back after
-the acceptance's end; while an acceptance stands no pause is sent."""
+the acceptance's end; while an acceptance stands no pause is sent; the
+claim closed at the due block, at a placement notice and by a successor
+placed; the notice written into the record and said once; the failure
+under it at or before toBlock and the void past it; an announced order a
+verdict ended; the end past toBlock, with the order current and after a
+switch, and with the logs behind the head."""
 import importlib.util
 import logging
 from pathlib import Path
@@ -30,12 +38,13 @@ from eth_utils import keccak
 from eth_utils.abi import collapse_if_tuple
 
 import acceptance
+import broker
 import matching_rules
 import node_record
 import placement
 import pox_client
 import utils
-from broker_net import RESERVATION, Broker
+from broker_net import ASSIGNED, RESERVATION, Broker
 from chain_stand_in import Revert, abi_of
 from standing_net import ABIS, BROKER, COMMIT_MIN, LOG, NAMED, NODE, POX, W3, WORD, Net
 
@@ -76,14 +85,15 @@ class Handover:
     is the announcer's, the reader, and the node's acceptance with
     FARM_ACCEPT true."""
 
-    def __init__(self, folder, gflops=250, farm=FARM, accept_reserved=True, **broker):
+    def __init__(self, folder, gflops=250, farm=FARM, accept_reserved=True, appoint=frozenset(), farm_accept=True,
+                 announcer_farm=FARM, **broker):
         self.folder = folder
         self.net = net = Net(folder, broker=True, accept_reserved=accept_reserved)
         net.run(16)
         now = net.chain.time_of(net.chain.head)
         values = dict(pox_answers=False, params=PARAMS, versions={1: STRINGS}, end=now + 30 * DAY,
                       commitment=lambda node, b: net.state(b)["commitment"] if node == NODE.lower() else {},
-                      farms={NODE: farm, ANNOUNCER: FARM}, gflops={ANNOUNCED: gflops})
+                      farms={NODE: farm, ANNOUNCER: announcer_farm}, gflops={ANNOUNCED: gflops})
         values.update(broker)
         self.broker = Broker(net.chain, BROKER, POX, NAMED["pricing"], {ANNOUNCED: ANNOUNCER}, ANNOUNCED, None,
                              **values)
@@ -99,13 +109,15 @@ class Handover:
         self.trustedzone = None
         self.holding, self.leaving = (), False
         self.accept_reserved = accept_reserved
+        self.appoint, self.farm_accept = appoint, farm_accept
         self.new_acceptance()
 
     def new_acceptance(self):
         net = self.net
         self.file = acceptance.AcceptanceFile(self.folder / "acceptance.json", POX)
         self.acc = acceptance.Acceptance(NODE, CLIENT, net.sender, self.file, LOG, 9000, network="this network",
-                                         farm_accept=True, accept_reserved=self.accept_reserved, broker=BROKER,
+                                         farm_accept=self.farm_accept, appoint=self.appoint,
+                                         accept_reserved=self.accept_reserved, broker=BROKER,
                                          offer=lambda: net.standing.offer, trustedzone=lambda m1: self.trustedzone,
                                          image=lambda strings: self.image, clock=net.clock)
         net.standing.accepting = self.acc.facts
@@ -201,19 +213,94 @@ def test_the_look_is_made_at_most_once_a_minute(tmp_path):
 
 # -------------------------------------------------------- whose announcement
 
-@pytest.mark.parametrize("node_farm, farm, appointed, taken", [
-    (OTHER_FARM, FARM, NODE, True), (FARM, FARM, "0x" + "00" * 20, True), (FARM, OTHER_FARM, "0x" + "00" * 20, False)],
-    ids=["names the node", "of its farm", "of another farm"])
-def test_an_announcement_of_the_node_or_its_farm_is_accepted_and_one_of_another_farm_is_not(tmp_path, node_farm, farm,
-                                                                                            appointed, taken):
-    h = Handover(tmp_path, farm=node_farm)
-    h.announce(farm=farm, appointed=appointed)
+SETTING = "THIS NETWORK_APPOINT_ACCEPT"
+ZERO = "0x" + "00" * 20
+
+
+def not_named(caplog):
+    return said(caplog, f"The hand-over of order {ANNOUNCED} (reservation {RESERVATION}) announced by "
+                        f"{ANNOUNCER.lower()} appoints the node, and {SETTING} does not name {ANNOUNCER.lower()}: it is "
+                        f"not accepted; the node accepts that node's appointments once its address stands in "
+                        f"{SETTING} and the agent is started again")
+
+
+@pytest.mark.parametrize("farm", [OTHER_FARM, ZERO], ids=["of another farm", "of no farm"])
+def test_an_appointment_by_an_announcing_node_the_setting_names_is_accepted_at_once(tmp_path, farm):
+    h = Handover(tmp_path, announcer_farm=farm, appoint={ANNOUNCER.lower()})
+    h.announce(farm=farm, appointed=NODE)
+    h.run(14)
+    (send,) = h.accepted()
+    assert send["to"].lower() == BROKER.lower() and send["gas"] == 50_000 + 50_000 // 4
+    assert h.broker.state(h.net.chain.head)["windows"][ANNOUNCED]["acceptedBy"] == NODE.lower()
+
+
+@pytest.mark.parametrize("appoint", [frozenset(), {"0x" + "b4" * 20}], ids=["the set empty", "another node named"])
+def test_an_appointment_by_an_announcing_node_the_setting_does_not_name_is_not_accepted_and_said_once(
+        tmp_path, caplog, appoint):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path, announcer_farm=OTHER_FARM, appoint=appoint)
+    h.announce(farm=OTHER_FARM, appointed=NODE)
+    h.run(14)
+    assert h.asked() == [] and not_named(caplog) == 1
+
+
+def test_an_entry_of_the_set_in_another_letter_case_than_the_logs_is_accepted(tmp_path):
+    h = Handover(tmp_path, announcer_farm=OTHER_FARM, appoint=broker.appointing_nodes("0x" + "A9" * 20))
+    h.announce(farm=OTHER_FARM, appointed=NODE)
+    h.run(14)
+    assert len(h.accepted()) == 1
+
+
+def test_a_setting_not_of_its_form_is_said_once_at_error_and_names_no_node(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    error = f"{SETTING} is not a list of addresses (0x and 40 hex digits, separated by commas): it names no node"
+    (tmp_path / "appointed").mkdir()
+    (tmp_path / "farm").mkdir()
+    h = Handover(tmp_path / "appointed", announcer_farm=OTHER_FARM, appoint=None)
+    h.announce(farm=OTHER_FARM, appointed=NODE)
+    h.run(14)
+    assert h.asked() == []
+    (line,) = [r for r in caplog.records if error in r.getMessage()]
+    assert line.levelno == logging.ERROR
+    h = Handover(tmp_path / "farm", appoint=None)
+    h.announce()
+    h.run(14)
+    assert len(h.accepted()) == 1
+
+
+def test_farm_accept_false_with_the_announcing_node_in_the_set_reads_nothing_and_says_so_once(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path, announcer_farm=OTHER_FARM, appoint={ANNOUNCER.lower()}, farm_accept=False)
+    h.announce(farm=OTHER_FARM, appointed=NODE)
+    h.net.chain.requests.clear()
     h.run(12)
-    assert bool(h.accepted()) is taken
-    if taken:
-        (send,) = h.accepted()
-        assert send["to"].lower() == BROKER.lower() and send["gas"] == 50_000 + 50_000 // 4
-        assert h.broker.state(h.net.chain.head)["windows"][ANNOUNCED]["acceptedBy"] == NODE.lower()
+    assert h.asked() == [] and not [p for m, p in h.net.chain.requests if m == "eth_getLogs"]
+    assert said(caplog, f"{SETTING} names announcing nodes and FARM_ACCEPT is false: the node accepts no hand-over "
+                        f"and nothing is read for it") == 1
+
+
+def test_an_announcement_of_the_nodes_farm_that_names_nobody_is_accepted_with_the_set_empty(tmp_path):
+    h = Handover(tmp_path)
+    h.announce()
+    h.run(14)
+    (send,) = h.accepted()
+    assert send["to"].lower() == BROKER.lower() and send["gas"] == 50_000 + 50_000 // 4
+
+
+def test_an_appointment_recording_a_farm_the_node_joined_after_it_is_accepted_at_once_with_the_set_empty(tmp_path):
+    h = Handover(tmp_path, farm=OTHER_FARM)
+    h.announce(appointed=NODE)
+    h.broker.farms[NODE.lower()] = FARM
+    h.run(14)
+    assert len(h.accepted()) == 1
+
+
+def test_an_announcement_of_another_farm_that_names_nobody_is_not_accepted_and_says_nothing(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    h.announce(farm=OTHER_FARM)
+    h.run(12)
+    assert h.asked() == [] and not_named(caplog) == 0
 
 
 def test_a_member_waits_for_the_appointees_claim_then_accepts(tmp_path):
@@ -311,8 +398,9 @@ def test_a_bond_below_one_offers_is_not_asked(tmp_path, caplog):
     assert h.asked() == [] and said(caplog, "the node's bond is below one offer's") == 1
 
 
-@pytest.mark.parametrize("answer", [Revert("allocation exhausted"), Revert("nothing to place"), 2**256 - 1],
-                         ids=["allocation exhausted", "nothing to place", "no order"])
+@pytest.mark.parametrize("answer", [Revert("allocation exhausted"), Revert("nothing to place"), 2**256 - 1,
+                                    2**256 - 2],
+                         ids=["allocation exhausted", "nothing to place", "no order", "a placement notice"])
 def test_the_place_answering_other_than_not_due_is_no_acceptance(tmp_path, answer):
     h = Handover(tmp_path)
     h.announce()
@@ -518,6 +606,223 @@ def test_a_reason_past_the_claim_cancels_the_offer_and_says_so_at_warning(tmp_pa
     assert "withdrawAcceptance" not in after and "_cancelDPRequest" in after and "pause" not in after
     (line,) = [r for r in caplog.records if "past the claim" in r.getMessage()]
     assert line.levelno == logging.WARNING and h.file.record is not None
+    assert line.getMessage() == (
+        f"The node holds its offer past the claim of the hand-over of order {ANNOUNCED} (reservation "
+        f"{RESERVATION}): the wallet holds less than MINIMUM_GAS_AT_START; the broker fails the node "
+        f"HANDOVER_NOT_SERVED, a failure and a breach of its commitment, at or before the window's toBlock "
+        f"{h.file.record['toBlock']} where it is not placed on more than three times the broker's grace and their "
+        f"blocks after a placement notice of the placement on it, whatever its own tests answer")
+
+
+# ------------------------------------------- the claim's ends, the notice, the end past toBlock
+
+# A window 40 blocks after the announcement, 20 blocks long, the successor
+# due 20 blocks before it, a grace of 10 s (two blocks of 5 s).
+NEAR = {"handoverPrepSeconds": 100, "brokerGraceSeconds": 10}
+MEMBER = "0x" + "a7" * 20
+REASON = ("the wallet holds less than MINIMUM_GAS_AT_START",)
+WITHDRAW_KEY = f"withdrawAcceptance:{ANNOUNCED}"
+
+
+def near_net(tmp_path, ahead=40, **params):
+    """The node's acceptance, mined, of its farm's announcement of a window
+    `ahead` blocks on, 20 blocks long (NEAR, `params` over them)."""
+    h = Handover(tmp_path, params=dict(PARAMS, **NEAR, **params), results=True)
+    block = h.net.chain.head + 1
+    h.broker.announce(block, block + ahead, block + ahead + 20, farm=FARM)
+    for _ in range(12):
+        h.tick()
+        if h.file.record is not None and h.file.record["accepted"] is not None:
+            break
+    assert h.file.record["accepted"] is not None and h.file.record["dueBlock"] == block + ahead - 20
+    return h
+
+
+def run_to(h, head):
+    while h.net.chain.head < head:
+        h.tick()
+
+
+def test_an_announced_order_a_verdict_ended_in_its_window_ends_the_record_closed_once_a_send_closes_it(tmp_path,
+                                                                                                       caplog):
+    caplog.set_level(logging.INFO)
+    h = near_net(tmp_path)
+    record = h.file.record
+    run_to(h, record["fromBlock"] + 2)
+    h.broker.verdict(ANNOUNCED, record["fromBlock"] + 3)
+    run_to(h, record["fromBlock"] + 6)
+    assert h.file.record is not None
+    assert h.broker.place_by(h.net.chain.head + 1, 999, ASSIGNED) == ("none", "acted")
+    run_to(h, h.net.chain.head + 3)
+    assert h.file.record is None and h.acc.facts() == standing_accepting(None, False)
+    assert said(caplog, f"The window of order {ANNOUNCED} (reservation {RESERVATION}) closed with no hand-over to the "
+                        f"node") == 1
+
+
+def standing_accepting(gflops, stands):
+    return acceptance.standing.Accepting(gflops, stands)
+
+
+def test_a_result_inside_the_window_with_none_placed_leaves_the_record_standing(tmp_path):
+    h = near_net(tmp_path)
+    record = h.file.record
+    run_to(h, record["fromBlock"] + 2)
+    h.broker.result(ANNOUNCED, record["fromBlock"] + 3)
+    run_to(h, record["fromBlock"] + 4)
+    assert h.broker.place_by(h.net.chain.head + 1, 999, ASSIGNED) == ("none", "acted")
+    run_to(h, record["toBlock"])
+    assert h.file.record is not None and h.broker.state(h.net.chain.head)["windows"][ANNOUNCED]["provisional"]
+
+
+def test_a_reason_at_or_past_the_due_block_inside_the_claims_seconds_asks_no_withdrawal(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = near_net(tmp_path)
+    run_to(h, h.file.record["dueBlock"])
+    h.holding = REASON
+    h.run(4)
+    assert h.net.queue.status(WITHDRAW_KEY) is None and acceptance.WITHDRAW not in h.file.record["sends"]
+    assert said(caplog, "The node holds its offer past the claim of") == 1
+
+
+def test_a_reason_below_the_due_block_after_a_notice_was_read_asks_no_withdrawal(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = near_net(tmp_path, ahead=60)
+    due = h.file.record["dueBlock"]
+    # The broker counts the placement due 10 blocks before the record's due
+    # block: another wallet's place that names no offer records the notice.
+    h.broker.params["handoverPrepSeconds"] = 150
+    run_to(h, due - 11)
+    noticed = h.net.chain.head + 1
+    assert noticed == due - 10
+    assert h.broker.place_by(noticed, None, MEMBER)[0] == "noted"
+    # No look until the one that reads the notice at its depth, a minute of
+    # blocks later.
+    while h.net.chain.head < noticed + acceptance.RPC_REPLICA_LAG_BLOCKS:
+        h.tick(look=False)
+    h.holding = REASON
+    h.run(1)
+    assert h.file.record["noticed"] == noticed and h.net.chain.head < due
+    h.run(2)
+    assert h.net.queue.status(WITHDRAW_KEY) is None and acceptance.WITHDRAW not in h.file.record["sends"]
+    assert said(caplog, "The node holds its offer past the claim of") == 1
+
+
+def test_a_successor_placed_on_the_node_inside_the_claim_ends_the_record_served_and_asks_no_withdrawal(tmp_path,
+                                                                                                       caplog):
+    caplog.set_level(logging.INFO)
+    h = near_net(tmp_path)
+    offer = int(h.net.standing.offer.dp_request_id)
+    h.broker.offers[offer] = (NODE.lower(), 250)
+    h.net.chain.answer(POX, "_getOrder", lambda a, b: {"downer": BROKER, "dproc": NODE, "doRequest": 0,
+                                                       "dpRequest": offer, "status": 1})
+    run_to(h, h.file.record["dueBlock"])
+    assert h.broker.place_by(h.net.chain.head + 1, offer, ASSIGNED)[0] == "order"
+    h.tick()
+    h.holding = REASON
+    h.run(3)
+    assert h.file.record is None and h.net.queue.status(WITHDRAW_KEY) is None
+    assert said(caplog, "is served: order 42 of the reservation is placed on the node's offer") == 1
+
+
+def notice_line(caplog, block):
+    return [r for r in caplog.records if r.getMessage().startswith(
+        f"A placement notice of the placement on the node's acceptance of the hand-over of order {ANNOUNCED} "
+        f"(reservation {RESERVATION}) was recorded in block {block} by {MEMBER.lower()}: the broker may fail the "
+        f"node HANDOVER_NOT_SERVED, a failure of the node and a breach of its commitment, from block {block + 6} "
+        f"on (6 blocks, three times the broker's grace of 10 s at 5000 ms a block")]
+
+
+def test_a_placement_notice_on_the_nodes_placement_is_written_into_the_record_and_said_once_at_warning(tmp_path,
+                                                                                                       caplog):
+    caplog.set_level(logging.INFO)
+    h = near_net(tmp_path)
+    run_to(h, h.file.record["dueBlock"])
+    noticed = h.net.chain.head + 1
+    assert h.broker.place_by(noticed, None, MEMBER)[0] == "noted"
+    run_to(h, noticed + 9)
+    assert h.file.record["noticed"] == noticed
+    (line,) = notice_line(caplog, noticed)
+    assert line.levelno == logging.WARNING
+    h.run(3)
+    assert len(notice_line(caplog, noticed)) == 1
+    h.broker.end_notice(h.net.chain.head + 1)
+    second = h.net.chain.head + 2
+    run_to(h, second - 1)
+    assert h.broker.place_by(second, None, MEMBER)[0] == "noted"
+    run_to(h, second + 9)
+    assert h.file.record["noticed"] == second and len(notice_line(caplog, second)) == 1
+
+
+def test_the_failure_of_the_node_under_the_notice_at_or_before_to_block_ends_the_record_failed_at_error(tmp_path,
+                                                                                                         caplog):
+    caplog.set_level(logging.INFO)
+    h = near_net(tmp_path)
+    run_to(h, h.file.record["dueBlock"])
+    noticed = h.net.chain.head + 1
+    assert h.broker.place_by(noticed, None, MEMBER)[0] == "noted"
+    run_to(h, noticed + 6)
+    assert h.broker.not_served_by(noticed + 6, ANNOUNCED, MEMBER) == "not due"
+    assert h.broker.not_served_by(noticed + 7, ANNOUNCED, MEMBER) is None
+    run_to(h, noticed + 10)
+    assert h.file.record is None
+    (line,) = [r for r in caplog.records if "as HANDOVER_NOT_SERVED" in r.getMessage()]
+    assert line.levelno == logging.ERROR
+
+
+def test_the_same_send_past_to_block_voids_the_acceptance_and_the_record_ends_voided(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = near_net(tmp_path)
+    to = h.file.record["toBlock"]
+    run_to(h, to)
+    assert h.broker.not_served_by(to + 1, ANNOUNCED, MEMBER) is None
+    run_to(h, to + 3)
+    assert h.file.record is None and h.acc.facts() == standing_accepting(None, False)
+    assert said(caplog, "is voided (HandoverAcceptanceVoided)") == 1
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+
+
+def test_the_announced_order_current_past_to_block_ends_the_record_at_the_first_head_past_the_replicas_lag(tmp_path,
+                                                                                                         caplog):
+    caplog.set_level(logging.INFO)
+    h = near_net(tmp_path)
+    to = h.file.record["toBlock"]
+    while h.net.chain.head <= to + acceptance.RPC_REPLICA_LAG_BLOCKS:
+        h.tick()
+        assert h.file.record is not None
+    h.tick()
+    assert h.file.record is None
+    assert said(caplog, f"The window of order {ANNOUNCED} (reservation {RESERVATION}) passed its toBlock {to} with no "
+                        f"order of the reservation placed on the node") == 1
+
+
+def test_a_window_left_with_its_acceptance_after_a_switch_ends_the_record_past_to_block(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = near_net(tmp_path)
+    record = h.file.record
+    run_to(h, record["fromBlock"] + 2)
+    h.broker.result(ANNOUNCED, record["fromBlock"] + 3)
+    run_to(h, record["fromBlock"] + 4)
+    assert h.broker.place_by(h.net.chain.head + 1, 999, ASSIGNED) == ("none", "acted")
+    while h.net.chain.head <= record["toBlock"] + acceptance.RPC_REPLICA_LAG_BLOCKS:
+        h.tick()
+        assert h.file.record is not None
+    h.tick()
+    assert h.file.record is None and said(caplog, "passed its toBlock") == 1
+
+
+def test_a_node_swapped_at_to_block_on_logs_behind_the_head_ends_the_record_failed_and_never_closed(tmp_path,
+                                                                                                    caplog):
+    caplog.set_level(logging.INFO)
+    h = near_net(tmp_path)
+    to = h.file.record["toBlock"]
+    h.net.chain.log_lag = acceptance.RPC_REPLICA_LAG_BLOCKS
+    run_to(h, to - 1)
+    h.net.chain.emit(BROKER, "NodeSwapped", to, id=RESERVATION, orderId=ANNOUNCED, dproc=NODE,
+                     reason=acceptance.HANDOVER_NOT_SERVED, excludedUntil=0)
+    run_to(h, to + 20)
+    assert h.file.record is None
+    (line,) = [r for r in caplog.records if "as HANDOVER_NOT_SERVED" in r.getMessage()]
+    assert line.levelno == logging.ERROR and said(caplog, "passed its toBlock") == 0
 
 
 def test_a_hold_and_the_add_after_it_while_the_record_stands_state_the_announced_orders_gflops(tmp_path):

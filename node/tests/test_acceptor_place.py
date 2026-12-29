@@ -13,8 +13,9 @@ exhausted" once the broker's place records the wait, and after a top-up
 the node's place; the strings of the version below; "not the acceptor"
 under another wallet's notice a grace old; "node paused"; a place lost in
 a race; the node holding an order; a process started again with the place
-out; a place mined that placed no order; a record that names a send of a
-kind no more asked; the announced order ended by a verdict in its window;
+out; a record that names a placement notice: the place read before its due
+block and handed again after three reverted sends; a place mined that
+placed no order; a record that names a send of a kind no more asked; the announced order ended by a verdict in its window;
 the announced order's result inside its window with none placed: one place
 applies the switch and places the order, after a top-up where the
 allocation was short; that place of the assigned broker meanwhile; the
@@ -310,6 +311,31 @@ def test_a_process_started_again_with_the_place_out_hands_it_once(tmp_path):
     a.restart()
     a.to_head(a.net.chain.head + 4)
     assert len(a.handed()) == 1 and len(a.mined()) == 1
+
+
+# ------------------------------------------------------------- under a notice
+
+def test_a_record_that_names_a_placement_notice_reads_the_place_before_its_due_block(tmp_path):
+    a = Acceptor(tmp_path, record={"dueBlock": DUE + 30, "noticed": DUE - 2})
+    a.to_head(DUE)
+    assert a.tick() == "asked"
+    a.to_head(DUE + 4)
+    (place,) = a.mined()
+    assert place["block"] == DUE + 1 and a.file.record is None
+
+
+def test_a_record_that_names_no_placement_notice_reads_nothing_before_its_due_block(tmp_path):
+    a = Acceptor(tmp_path, record={"dueBlock": DUE + 30})
+    a.to_head(DUE + 30)
+    assert a.broker_calls() == [] and a.handed() == []
+
+
+@pytest.mark.parametrize("record, handed", [({"reverts": 3, "noticed": DUE - 2}, 1), ({"reverts": 3}, 0)],
+                         ids=["a notice named", "no notice named"])
+def test_three_reverted_places_stop_the_place_only_while_the_record_names_no_notice(tmp_path, record, handed):
+    a = Acceptor(tmp_path, record=record)
+    a.to_head(DUE + 4)
+    assert len(a.handed()) == handed
 
 
 # ------------------------------------------------------- a switch with none placed
