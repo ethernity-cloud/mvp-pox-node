@@ -65,16 +65,18 @@ REASON_SELECTOR = bytes.fromhex('08c379a0')
 STRINGS_KEPT = 4096
 
 # The views of the client, each with the contract it is read of: the PoX's
-# of a node, of a request, of an order, of its verdict and of the gas table;
-# the reader's settlement of an order, its test of an offer for a reserved
-# order and the keys of a template's metadata1; PoxMatching's parameter sets
+# of a node, of a request, of an order, of its verdict, of the gas table, an
+# order's result gas constant and a keeper's credit on it; the reader's
+# settlement of an order, its test of an offer for a reserved order, the
+# keys of a template's metadata1 and its quote; PoxMatching's parameter sets
 # and a node's standing; the reservation broker's template versions, the
 # windows of an order, its parameters, a node's commitment, the reservation
 # of an order and its state, its current template, an order's end slot, a
-# node's farm, the broker's pricing, the offers it ranks for a reservation's
-# placement, a node's exclusion from a reservation, a reservation's hours
-# left and the count of reservations; the pricing's flag of a chain with a base fee; the token's allowance
-# and balance.
+# node's farm and a farm's reward address, the broker's pricing, the offers
+# it ranks for a reservation's placement, a node's exclusion from a
+# reservation, a reservation's hours left, its orders not booked and the
+# count of reservations; the pricing's flag of a chain with a base fee; the
+# token's allowance and balance.
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
     'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox', 'payoutAddressOf': 'pox', 'farmJoinOf': 'pox',
@@ -83,22 +85,25 @@ VIEWS = {
     '_getOrder': 'pox', 'getOrderStatus': 'pox', 'sessionOf': 'pox', 'orderTerms': 'pox', 'orderDeclared': 'pox',
     'orderReport': 'pox', 'orderPlacedAt': 'pox', 'orderApprovedAt': 'pox', 'orderTerminatedAt': 'pox',
     'orderResultAt': 'pox', 'settlementOutcome': 'pox', 'verdictOf': 'pox', 'orderPaidUntil': 'pox',
-    'gasTableCount': 'pox', 'gasTableOf': 'pox',
-    'settlementOf': 'reader',
+    'gasTableCount': 'pox', 'gasTableOf': 'pox', 'resultGasOf': 'pox', 'keeperCreditOf': 'pox',
+    'settlementOf': 'reader', 'quote': 'reader',
     'parameterSetCount': 'matching', 'parameterSet': 'matching', 'nodeStanding': 'matching',
     'templateVersionOf': 'broker', 'handoverOf': 'broker', 'succeededHandoverOf': 'broker', 'params': 'broker',
     'commitmentOf': 'broker', 'orderReservation': 'broker', 'reservationOf': 'broker', 'pricing': 'broker',
-    'templateOf': 'broker', 'orderEndSlot': 'broker', 'farmOf': 'broker', 'rankedOffers': 'broker',
-    'excludedUntil': 'broker', 'remainingHours': 'broker', 'reservationCount': 'broker',
+    'templateOf': 'broker', 'orderEndSlot': 'broker', 'farmOf': 'broker', 'farmRewardOf': 'broker',
+    'rankedOffers': 'broker', 'excludedUntil': 'broker', 'remainingHours': 'broker', 'pendingOrdersOf': 'broker',
+    'reservationCount': 'broker',
     'reservedOffer': 'reader', 'keysOf': 'reader',
     'hasBaseFee': 'pricing',
     'allowance': 'token', 'balanceOf': 'token',
 }
-# The sends the client reads by eth_call from a sender (PoxClient.simulate):
-# what the PoX answers a placement of that sender at a block, and what the
-# reservation broker answers a keeper's notice, a node's announcement of a
-# hand-over and a keeper's place.
-SIMULATED = {'_placeOrder': 'pox', 'notice': 'broker', 'requestHandover': 'broker', 'place': 'broker'}
+# The sends the client reads by eth_call from a sender (PoxClient.simulate)
+# and estimates (PoxClient.estimate): what the PoX answers a placement of
+# that sender at a block, and what the reservation broker answers a keeper's
+# notice, a node's announcement of a hand-over, a keeper's place and a fail
+# (the void of the acceptance of the node's own hand-over).
+SIMULATED = {'_placeOrder': 'pox', 'notice': 'broker', 'requestHandover': 'broker', 'place': 'broker',
+             'fail': 'broker'}
 
 # The constants of a gas table: the three words addGasTable writes, each
 # constant its bits at its place (spec/gas-table.json `layout`).
@@ -323,6 +328,32 @@ class PoxClient:
         except ContractLogicError as error:
             raise Refused(what, self._reason(error)) from None
         return self._named(SIMULATED[name], name, answer)
+
+    def estimate(self, name, *args, sender, at=None):
+        """The gas eth_estimateGas answers for the send `name` (SIMULATED)
+        with `args` from `sender` at the RPC's newest block, as the queue of
+        sends reads it, of the contract SIMULATED names or, where `at` is
+        given, of the contract at that address under the same ABI; Refused
+        with the contract's reason where it refuses, NotYet or NoAnswer where
+        there is no answer."""
+        what = f"the estimate of {name} from {sender}" + (f" of {at}" if at is not None else "")
+        contract = self.contracts[SIMULATED[name]] if at is None else self.contract_at(SIMULATED[name], at)
+        if contract is None:
+            raise NoAnswer(f"{what}: the zero address holds no contract")
+        fn = getattr(contract.functions, name)(*args)
+        self._wait()
+        try:
+            return int(_asked(lambda: fn.estimate_gas({'from': self.w3.to_checksum_address(sender)}), what))
+        except ContractLogicError as error:
+            raise Refused(what, self._reason(error)) from None
+
+    def base_fee(self, block):
+        """The baseFeePerGas of block `block`'s header, None for a header
+        that carries none."""
+        self._wait()
+        found = _asked(lambda: self.w3.eth.get_block(int(block)), f"the header of block {block}")
+        fee = found.get('baseFeePerGas')
+        return None if fee is None else int(fee)
 
     def rejections(self, first, last):
         """The args (orderId, doRequestId) of the PoX's OrderRejected logs over

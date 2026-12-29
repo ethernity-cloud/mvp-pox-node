@@ -100,6 +100,9 @@ CALLS = {
         "orderPaidUntil(uint256)",
         "gasTableCount()",
         "gasTableOf(uint256)",
+        # The deposit of the node's own hand-over (standing.Standing).
+        "resultGasOf(uint256)",
+        "keeperCreditOf(uint256,uint8)",
         # pox_client.SIMULATED and placement.Placement's sends.
         "_placeOrder(uint256,uint256)",
         "rejectOrder(uint256)",
@@ -166,9 +169,15 @@ CALLS = {
         # standing.Standing's commitment to reserved orders.
         "commitReserved(uint64)",
         # missed_window.MissedWindow's sends, the notice also by eth_call
-        # (pox_client.SIMULATED).
+        # (pox_client.SIMULATED), and own_handover.OwnHandover's void, also by
+        # eth_call and its estimate.
         "notice(uint256,uint256,uint8)",
         "fail(uint256,uint256,uint8)",
+        # The address the rest of the node's own hand-over's deposit returns
+        # to (standing.Standing), and the orders own_handover.OwnHandover
+        # reads not booked.
+        "farmRewardOf(address)",
+        "pendingOrdersOf(uint256)",
         # keeper_place.AcceptorPlace's place, also by eth_call
         # (pox_client.SIMULATED), and the offers the broker ranks.
         "place(uint256,uint256[],string,string,string)",
@@ -232,6 +241,9 @@ EVENTS = {
                                  "OrderNoticed(uint256,uint256,uint8,address)",
                                  "HandoverAcceptanceVoided(uint256,uint256,address)",
                                  "NodeSwapped(uint256,uint256,address,uint8,uint64)",
+                                 # The settlement of the node's own hand-over's
+                                 # deposit (own_handover.OwnHandover).
+                                 "HandoverGasSettled(uint256,uint256,address,uint256,uint256)",
                                  # The announcements and the template versions
                                  # an acceptance reads.
                                  "HandoverRequested(uint256,uint256,address,uint64,uint64,address,address)",

@@ -50,6 +50,7 @@ import order_run
 import verdicts
 import acceptance
 import keeper_place
+import own_handover
 from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, SESSION_MESSAGE_MAX_BYTES,INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN
 from models import *
 from error_messages import errorMessages
@@ -591,6 +592,10 @@ class EtnyPoXNode:
     # The node's place on a reservation in which it holds no acceptance
     # (keeper_place.ReservationLook), None on a replication-only handle.
     __reservation_look = None
+    # The void of the acceptance of the node's own announced hand-overs past
+    # their windows (own_handover.OwnHandover), None on a replication-only
+    # handle (__bind_own_handover).
+    __own_handover = None
 
     def close(self):
         """Close the HTTP sessions this handle opened.
@@ -911,6 +916,7 @@ class EtnyPoXNode:
         if not self.__replication_only:
             self.__farm_tick()
             self.__start_matching()
+            self.__own_handover = self.__bind_own_handover()
             self.__standing = self.__bind_standing()
             self.__placement = self.__bind_placement()
             self.__acceptance, self.__acceptor_place = self.__bind_acceptance()
@@ -2624,8 +2630,10 @@ class EtnyPoXNode:
         (__matching_tick), on a network with matching, handed the run's
         order, its windows, its end and its newest header
         (standing.RunFacts), the node's acceptance of a hand-over (its sends
-        looked at and its look, acceptance.Acceptance), and the minute's read
-        of the ended orders' outcomes (__verdicts_tick)."""
+        looked at and its look, acceptance.Acceptance), the void of the
+        acceptance of the node's own announced hand-overs
+        (__own_handover_tick), and the minute's read of the ended orders'
+        outcomes (__verdicts_tick)."""
         if self.__matching is not None:
             facts = None if run is None else standing.RunFacts(run.order_id, run.windows, run.order_end, run.newest)
             self.__matching_tick(in_order=True, run=facts)
@@ -2635,6 +2643,8 @@ class EtnyPoXNode:
                 self.__acceptance.look(self.__matching_hold_reasons, self.__standing.leaving)
             except Exception as e:
                 self.logger.warning(f"The acceptance's look failed ({e}); next minute")
+        if self.__own_handover is not None:
+            self.__own_handover_tick()
         self.__verdicts_tick()
 
     def __verdicts_tick(self):
@@ -4618,8 +4628,11 @@ class EtnyPoXNode:
         for none) and <NETWORK>_ACCEPT_RESERVED, by which the offer accepts
         reserved orders and the node keeps its commitment to them;
         <NETWORK>_WITHDRAW_ABOVE_WEI, above which it withdraws its payout
-        address's ledger balance; and what the node's acceptance of a
-        hand-over asks of its offer (acceptance.Acceptance.facts)."""
+        address's ledger balance; what the node's acceptance of a
+        hand-over asks of its offer (acceptance.Acceptance.facts); and the
+        records of the node's own announced hand-overs, into which each
+        window --handover announces is written (own_handover.HandoverFile of
+        __own_handover)."""
         network = self.__network_config
         return standing.Standing(
             self.__address, self.__etny, self.__token, self.__pox_client, self.__sender, self.__matching,
@@ -4631,7 +4644,18 @@ class EtnyPoXNode:
             request_folder=self.cache_config.base_path, keep_percent=network.tip_keep_percent,
             broker=self.__broker, accept_reserved=network.accept_reserved,
             withdraw_above=network.withdraw_above_wei,
-            accepting=lambda: None if self.__acceptance is None else self.__acceptance.facts())
+            accepting=lambda: None if self.__acceptance is None else self.__acceptance.facts(),
+            handover_file=self.__own_handover.file)
+
+    def __bind_own_handover(self):
+        """The void of the acceptance of the node's own announced hand-overs
+        past their windows (own_handover.OwnHandover) over own_handover.json
+        in the network's folder, through the PoX's reads and the handle's
+        sends."""
+        return own_handover.OwnHandover(
+            self.__address, self.__pox_client, self.__sender,
+            own_handover.HandoverFile(self.cache_config.own_handover_filepath,
+                                      self.__network_config.contract_address), self.logger)
 
     def __bind_placement(self):
         """The node's placement on the network's PoX (placement.Placement):
@@ -4835,6 +4859,16 @@ class EtnyPoXNode:
         except Exception as e:
             self.logger.warning(f"The acceptor's place: the pass failed ({e}); next pass")
 
+    def __own_handover_tick(self):
+        """The void of the acceptance of the node's own announced hand-overs
+        (own_handover.OwnHandover: its sends looked at, its look); a pass
+        that raises is logged and the next runs again."""
+        try:
+            self.__own_handover.tick()
+            self.__own_handover.look()
+        except Exception as e:
+            self.logger.warning(f"The void of the node's own hand-over: the pass failed ({e}); next pass")
+
     def __bind_record(self):
         """The record step of the network's PoX (record_step.RecordStep):
         the PoX's reads (pox_client.PoxClient), the members of the approvals
@@ -4903,8 +4937,9 @@ class EtnyPoXNode:
         network's stop (stop_of): the tick of matching (__matching_tick),
         whose standing ticks the node's record (__record_tick), the
         placement's tick (__placement_tick), the node's acceptance of a
-        hand-over and its keeper's places (__keeper_tick), the farm's join
-        (__farm_tick),
+        hand-over and its keeper's places (__keeper_tick), the void of the
+        acceptance of its own announced hand-overs (__own_handover_tick), the
+        farm's join (__farm_tick),
         the minute's read of the ended
         orders' outcomes (__verdicts_tick), the IPFS
         cleanup and peering, the storage's connection state and,
@@ -4930,6 +4965,8 @@ class EtnyPoXNode:
                     self.__placement_tick()
                 if self.__acceptor_place is not None:
                     self.__keeper_tick()
+                if self.__own_handover is not None:
+                    self.__own_handover_tick()
                 self.__farm_tick()
                 self.__verdicts_tick()
                 # Reclaim expired pins, at most once per

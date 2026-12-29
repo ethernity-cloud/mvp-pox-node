@@ -364,7 +364,7 @@ This 4.x line of the agent runs PoX 2.0 alone; the 3.8 line runs PoX 1.0. `-n`/`
 
 `bloxberg_testnet_pox20` names the PoX deployed on the bloxberg testnet with its image registry, SessionRegistry, ValidatorRegistry, IPFS endpoints contract and Enclave State Registry; its twin and every other network of the table name none (`CONTRACT_ADDRESS` is empty): at its start a handle of such a network logs that the PoX is not named, sends nothing on the network and reads its table again every 10 minutes, while the other networks go on (section "The 2.0 PoX"). A twin that names no PoX beside its network that names one is not joined to it: it is loaded under its own name.
 
-A network's settings and files are kept under its name: `<NAME>_<SETTING>` in the operator's `config` and the service's environment, the argument `--<name>_<setting>`, its section of `networks.ini` and the directory `node/<name>/`. The state the agent keeps in that directory belongs to the PoX its `contract.txt` names: where that names another PoX than the network's, the agent removes, at a handle's construction and before it reads any of them, `esr_progress.json`, `capability.json`, `bench.json`, `gas_profile.json`, `farm.json`, `record.json`, `verdicts.json`, `acceptance.json`, `keeper.json`, the tested LAS files and the folder `orders/` with all it holds (`CacheConfig.pox_state_paths`), and `contract.txt` then names the network's PoX; the pin cache (`ipfs_cache.txt`), the files and trees it names, the spool of pending pins and the records of the enclave images stay. A directory without `contract.txt` keeps its state and takes one. The payload intake takes a network's requests under the runners' name of the network, its name without `_pox20` (`/payload/polygon_amoy/`). The installer's list (`networks.ini`) writes the names into the `NETWORK` line of the node's `config`.
+A network's settings and files are kept under its name: `<NAME>_<SETTING>` in the operator's `config` and the service's environment, the argument `--<name>_<setting>`, its section of `networks.ini` and the directory `node/<name>/`. The state the agent keeps in that directory belongs to the PoX its `contract.txt` names: where that names another PoX than the network's, the agent removes, at a handle's construction and before it reads any of them, `esr_progress.json`, `capability.json`, `bench.json`, `gas_profile.json`, `farm.json`, `record.json`, `verdicts.json`, `acceptance.json`, `keeper.json`, `own_handover.json`, the tested LAS files and the folder `orders/` with all it holds (`CacheConfig.pox_state_paths`), and `contract.txt` then names the network's PoX; the pin cache (`ipfs_cache.txt`), the files and trees it names, the spool of pending pins and the records of the enclave images stay. A directory without `contract.txt` keeps its state and takes one. The payload intake takes a network's requests under the runners' name of the network, its name without `_pox20` (`/payload/polygon_amoy/`). The installer's list (`networks.ini`) writes the names into the `NETWORK` line of the node's `config`.
 
 A testnet comes in two kinds. `polygon_amoy_pox20`, `bloxberg_testnet_pox20` and `litvm_liteforge_pox20` run trustedzones provisioned by a CAS (`ecld-pynithy-amoy-pox20`, `ecld-nodenithy-amoy-pox20`; `etny-pynithy-testnet-pox20`, `etny-nodenithy-testnet-pox20`; `ecld-pynithy-litvm-testnet-pox20`, `ecld-nodenithy-litvm-testnet-pox20`), which need a platform that produces a DCAP quote (requirement `dcap`, the default for a name in `<NETWORK>_TRUSTEDZONE_IMAGES`). Their `-unsafe` twins have the chain of the network they are named after and run only that network's `-unsafe` trustedzones (each name above with `-unsafe`), which are debug-signed, self-sign their certificate from their measurement and contact no CAS: any platform with hardware SGX runs them (requirement `sgx`, written `name:sgx`), EPID-only and SGX1 with or without FLC included. Loaded together with the network it is named after, an `-unsafe` network joins it as one handle on their shared contract, from the same wallet, on the same chain and RPC, under that network's `MINIMUM_GAS_AT_START`; a twin whose chain or protocol contract is not its network's stops the start with an error, but for a twin that names no protocol contract beside a network that names one, which is loaded alone.
 
@@ -657,8 +657,10 @@ the agent ticks the node's standing there as below.
   agent takes in the order's run once a minute (while the node idles it
   answers that no reserved order runs), and prints the answer within
   900 s. Of the data owner it reads `orderReservation`, `reservationOf`,
-  `templateOf`, `orderEndSlot`, `commitmentOf`, `params` and `farmOf`, of
-  the token `allowance` and `balanceOf`; it sends, each through the
+  `templateOf`, `orderEndSlot`, `commitmentOf`, `params`, `farmOf` and, for
+  a node of a farm, `farmRewardOf` of its farm, of the token `allowance`
+  and `balanceOf`, of the PoX the order's `resultGasOf`, `orderTerms` and
+  `keeperCreditOf(order, 0)`; it sends, each through the
   wallet's queue under a key of the order (`handoverApprove:<order>`,
   `requestHandover:<order>`), written into the request file before it is
   asked, the token's `approve` of the data owner for exactly
@@ -680,8 +682,25 @@ the agent ticks the node's standing there as below.
   projected time and `handoverSeconds` are at most the order's end; a later
   slot fits no better, so where it does not fit nothing is announced and
   the order is served to its end. The answer states the window (its
-  blocks, their projected times, the slot, the appointee and the deposit),
-  and for a node of no farm that names no appointee that it is an open
+  blocks, their projected times, the slot, the appointee and the deposit)
+  and what the deposit pays: the result's share the broker reserves from
+  it (`resultGasOf` x the order's `gasPriceCapWei` x its `tokenPerPol` /
+  10^18), which the order's booking moves into the reservation's
+  allocation where its result lands at or after `fromBlock` and the PoX
+  paid for it; the rest, the deposit less the share, from which the broker
+  credits, each at most what is left of it, the sends of the node's own
+  window: the placement of its successor (at most `keeperCreditOf(order,
+  0)`, the credit before the broker divides it by the gas level of the
+  order's template version), the failure of a node that accepted the
+  hand-over and was not placed on, and a failure of the order itself; the
+  address the rest returns to, the reward address of the node's farm
+  (`farmRewardOf`) where it has one, else the node; and that a window that
+  passes its `toBlock` without the order's result in it leaves the node
+  none of the deposit. A rest below the credit of the successor's placement
+  is announced all the same, and the answer and one line at WARNING say
+  that the sender of that placement is credited at most the rest, nothing
+  where it is 0. For a node of no farm that names no appointee the answer
+  states that it is an open
   hand-over, after which the broker suspends the node from reserved orders
   for `openHandoverSuspensionSeconds` and excludes it from the reservation
   to its end; or why none is announced: no reserved order runs, the order
@@ -692,6 +711,42 @@ the agent ticks the node's standing there as below.
   refusal by its text or the token's own, a send that ended reverted or
   lost with its reason. `--handover` is taken under a leave as the other
   commands are.
+  The window announced is kept, at the look that counts its
+  `requestHandover` mined and before the answer, in
+  `node/<network>/own_handover.json`, a file of the PoX
+  (`node/own_handover.py`): the data owner, the reservation, the order, the
+  window's blocks, the deposit, the result's share and the address the rest
+  returns to. Where the node's result lands inside its window with an
+  acceptor standing and none placed, the broker's switch leaves the window
+  with that acceptance: the order's booking pays the share alone and the
+  rest waits for the send that ends the acceptance, the placement on the
+  acceptor or `fail(id, order, 9)`, which past `toBlock` voids it, records
+  nothing on its node, is taken from any wallet, is credited nothing and
+  settles the deposit in the same send where the order is booked, by an
+  earlier send or by that fail's own booking of an order whose settlement
+  outcome the PoX holds. At most once a minute, in the idle loop and in an
+  order's run, from the first head above the window's `toBlock` (nothing
+  of the data owner is read for it before), the agent reads of the data
+  owner `reservationOf(id)` and `pendingOrdersOf(id)` (the order booked
+  where it is neither the current order nor a pending one), where it is
+  not booked the PoX's `settlementOutcome(order)`, and that fail by
+  `eth_call` from the node. Refused `not failable`, `unknown order`, `not
+  the reservation's order` or `unknown reservation`, no acceptance stands
+  to void and the record is taken out with one line; answered with the
+  order not booked and no outcome of it held, nothing is sent; else the
+  void is asked of the wallet's queue under `handoverVoid:<order>`, which
+  the record names first (its estimate and a quarter, the network's price,
+  three sends at most where it reverts), and once mined the line states its
+  block and the settlement its receipt's `HandoverGasSettled` names (the
+  amount into the reservation's allocation and the amount returned). On a
+  chain with a base fee (`hasBaseFee()` of the pricing the data owner's
+  `pricing()` names) the void is asked only where its cost, its gas limit
+  times the `maxFeePerGas` of the network's price at the head (`gasPrice`
+  off EIP-1559) in token weis at the reader's `quote()` `tokenPerPol`,
+  stands below the deposit less the share; else nothing is asked, one line
+  at WARNING states both figures and that `fail(<reservation>, <order>, 9)`
+  from any wallet returns the rest of the deposit, and each later look
+  compares again.
   With `<NETWORK>_FARM_ACCEPT` true (and `<NETWORK>_ACCEPT_RESERVED` true on
   a network whose PoX names a broker) the agent accepts a hand-over
   (`node/acceptance.py`): at most once a minute, in the idle loop and in an

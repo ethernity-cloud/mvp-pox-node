@@ -14,8 +14,10 @@ their strings (TemplateLogged), the offers a place may name, its holder,
 its allocation and its exhausted wait, the placement notice, the assigned
 broker's held rewards and each window's deposit; the views the agent reads
 (orderReservation, reservationOf, handoverOf, params, pricing, templateOf,
-templateVersionOf, orderEndSlot, commitmentOf, farmOf, rankedOffers) and
-the pricing's hasBaseFee; the estimates, the eth_call answers and the
+templateVersionOf, orderEndSlot, commitmentOf, farmOf, farmRewardOf,
+rankedOffers, pendingOrdersOf), the pricing's hasBaseFee and, where a test
+asks for them, the PoX's orderTerms, resultGasOf, keeperCreditOf and
+settlementOutcome; the estimates, the eth_call answers and the
 outcomes of notice, fail, requestHandover, place, acceptHandover and
 withdrawAcceptance by the contract's checks in their order and with its
 texts, from the chain's sender, a send's own _sync applying first what the
@@ -37,7 +39,9 @@ BrokerMissed and the notice's sender credited gContest from the assigned
 broker's held rewards, then the caller's gPlace from the window's deposit
 for the first order placed for its window not dropped, else from the
 allocation (KeeperRefunded, each credit the gas table's figure times
-`factor`, at most what its source holds, none where it is 0).
+`factor`, at most what its source holds, none where it is 0; from a
+window's deposit at most what is left of it beside the result's share, the
+allocation in its place once the deposit is settled).
 fail(id, order, 9): the failure of the acceptor under a notice three graces
 and their blocks old at or before the window's toBlock (NodeSwapped, the
 notice's sender's gContest and the caller's gFail from the window's
@@ -45,8 +49,23 @@ deposit), the void past it (HandoverAcceptanceVoided, no credit). A
 window's close at the current order's result (dropped before fromBlock,
 left provisional with its acceptance inside it with none placed, its
 acceptor cleared otherwise with none placed) and at a refunding verdict;
-the broker's termination. Its state at a block is the last one written at
-or below it."""
+the broker's termination; an order that leaves its slot pending until it
+is booked (pendingOrdersOf). A booking: of each pending order whose
+settlement outcome the PoX holds, by a send's _sync, and of an order by
+another sender's send (book); the deposit of the window the order announced
+settled at the end of the send, after its credits (_settleDeposit): while
+the window stands provisional with its acceptor and none placed the
+result's share alone into the allocation, with no log, the rest waiting
+for the send that ends the acceptance (the placement on the acceptor, the
+void); else the whole of what is left into the allocation for a missed
+window, the share for a result at or after fromBlock of a window not
+dropped, nothing otherwise, and the rest returned to the address the
+announcement recorded (HandoverGasSettled). An announcement reserves the
+result's share from the deposit (resultGasOf x the order's gasPriceCapWei
+x its tokenPerPol / 1e18) and records where the rest returns: the reward
+address of the announcing node's farm where it has one (farmRewardOf),
+else the node. Its state at a block is the last one written at or below
+it."""
 import copy
 
 from eth_abi import decode, encode
@@ -78,6 +97,10 @@ RESERVATION_FIELDS = [c["name"] for c in next(e for e in BROKER_ABI if e.get("na
                       ["components"]]
 PARAMS_FIELDS = [c["name"] for c in next(e for e in BROKER_ABI if e.get("name") == "params")["outputs"][0]
                  ["components"]]
+# The gas table's constant of each kind of a keeper's send keeperCreditOf
+# answers (IEthernityCloudV2.keeperCreditOf: place, notice, fail, contest,
+# end).
+CREDIT_KINDS = ("gPlace", "gNotice", "gFail", "gContest", "gEnd")
 
 
 class Broker:
@@ -93,6 +116,13 @@ class Broker:
     source holds: the allocation, each window's deposit (`deposit` at its
     recording) or the assigned broker's held rewards (`held`); where
     `pox_answers`, the PoX's orderTerms and endTerms are answered of them.
+    Of a deposit: the orders' result gas constants `result_gas` and the
+    token weis per 1e18 weis of the gas token their terms froze `rates` (0
+    where not named), the farms' reward addresses `rewards`; where
+    `order_terms`, the PoX's orderTerms, resultGasOf and keeperCreditOf
+    (the table's constant of the kind times `factor`) are answered of them;
+    where `outcomes` is given ({order: outcome} from the start, set_outcome
+    later), its settlementOutcome.
     Of a hand-over: the reservation's end `end`, its current template's
     handoverTimeOfDay `time_of_day`, the orders' end slots `end_slots` (0
     where not named) and their ends on the PoX `order_ends`, the nodes'
@@ -134,7 +164,8 @@ class Broker:
                  pull=lambda node, amount, block: None, acceptor=None, holder=ZERO, version=1, versions=None,
                  logged=1, offers=None, gflops=None, faults=None, allocation=10**30, escrow=0, assigned=ASSIGNED,
                  placed=None, next_order=None, results=False, commitment=None, hours_left=10**6, order_hours=24,
-                 reservations=RESERVATION + 1, succeeded=False):
+                 reservations=RESERVATION + 1, succeeded=False, result_gas=None, rates=None, rewards=None,
+                 order_terms=False, outcomes=None):
         self.chain = chain
         self.address = Web3.to_checksum_address(address)
         self.pox = pox
@@ -177,6 +208,9 @@ class Broker:
         self.bands = {}
         self.reservations = reservations
         self.elsewhere = {}
+        self.result_gas = dict(result_gas or {})
+        self.rates = dict(rates or {})
+        self.rewards = {str(f).lower(): str(a).lower() for f, a in (rewards or {}).items()}
         if self.address.lower() not in chain.contracts:
             chain.deploy(self.address, "broker")
         if self.pricing.lower() not in chain.contracts:
@@ -185,9 +219,12 @@ class Broker:
                  "successor": successor, "windows": {}, "noticed": {}, "results": {}, "verdicts": {},
                  "commitments": {}, "version": version, "allocation": allocation, "exhausted": False,
                  "dueSince": 0, "switchFrom": None, "pending": 0, "booked": [], "state": ACTIVE, "succeeds": {},
-                 "note": None, "held": held, "misses": 0}
+                 "note": None, "held": held, "misses": 0, "pendingOrders": [], "bookedOrders": [],
+                 "outcomes": dict(outcomes or {})}
         if window is not None:
-            recorded = self._window(window[0], window[1], version, ZERO if acceptor is None else str(acceptor).lower())
+            node = state["orders"].get(current, ZERO)
+            recorded = self._window(window[0], window[1], version, ZERO if acceptor is None else str(acceptor).lower(),
+                                    announcer=node, deposit_to=node)
             if successor is not None:
                 recorded.update(successor=successor, successorPlaced=True)
             state["windows"][current] = recorded
@@ -199,19 +236,37 @@ class Broker:
             for v, strings in self.versions.items():
                 chain.emit(self.address, "TemplateLogged", logged, id=rid, version=v, digest=self.digest(v),
                            metadata1=strings[0], metadata2=strings[1], metadata3=strings[2])
-        self._answers(pox_answers, results, succeeded)
+        self._answers(pox_answers, results, succeeded, order_terms, outcomes is not None)
 
-    def _window(self, first, last, version, acceptor=ZERO, announced_at=0, farm=ZERO, appointed=ZERO):
+    def _window(self, first, last, version, acceptor=ZERO, announced_at=0, farm=ZERO, appointed=ZERO, announcer=ZERO,
+                share=0, deposit_to=ZERO):
         """An announced window's record: its blocks, its template version,
         its acceptor; switched, dropped, left provisional or missed at its
         close; whether a placement notice was recorded while the placement
         named its acceptor (`noted`); the first order placed for it
-        (`successor`, 0 for none) and whether one stands placed; what is
-        left of its deposit."""
+        (`successor`, 0 for none) and whether one stands placed; its
+        deposit, the result's share reserved from it, what the credits drew
+        from it, whether it is settled, its announcing node and the address
+        the rest returns to."""
         return {"fromBlock": first, "toBlock": last, "switched": False, "version": version, "acceptedBy": acceptor,
                 "dropped": False, "provisional": False, "missed": False, "announcedAt": announced_at,
                 "farm": str(farm).lower(), "appointed": str(appointed).lower(), "noted": False, "successor": 0,
-                "successorPlaced": False, "deposit": self.deposit}
+                "successorPlaced": False, "deposit": self.deposit, "share": share, "drawn": 0, "settled": False,
+                "announcer": str(announcer).lower(), "depositTo": str(deposit_to).lower()}
+
+    def _share(self, order):
+        """The result's share an announcement of `order` reserves from its
+        deposit (ReservationNodes.sol requestHandover): resultGasOf x
+        gasPriceCapWei x tokenPerPol / 1e18, floored."""
+        return (int(self.result_gas.get(order, 0)) * int(self.caps.get(order, 0)) * int(self.rates.get(order, 0))
+                // 10**18)
+
+    def _deposit_to(self, farm, node):
+        """Where the rest of an announcement's deposit returns: the reward
+        address of the announcing node's farm `farm` where it has one, else
+        the node."""
+        reward = self.rewards.get(str(farm).lower(), ZERO) if str(farm).lower() != ZERO else ZERO
+        return reward if reward != ZERO else str(node).lower()
 
     def digest(self, version):
         """The stringsDigest of `version`: keccak256 of the ABI encoding of
@@ -282,6 +337,25 @@ class Broker:
         `block` on."""
         self.write(block, lambda s: s.__setitem__("pending", s["pending"] + 1))
 
+    def set_outcome(self, order, outcome, block):
+        """The PoX holds the settlement outcome `outcome` of `order` from
+        `block` on, which a send's _sync books the order by where it is
+        pending (_outcomeSeen, _bookHop)."""
+        self.write(block, lambda s: s["outcomes"].__setitem__(int(order), int(outcome)))
+
+    def book(self, order, block, paid=True):
+        """Another sender's send in `block` books `order` (_book): its _sync
+        applied first, the order out of the pending ones, its result's share
+        0 from then on where the PoX paid nothing for it (`paid` false), and
+        at the send's end the deposits its bookings leave settled
+        (_settleHop, _settleDeposit). The logs of the settlements."""
+        s = copy.deepcopy(self.state(block))
+        self._sync(s, block)
+        deferred = s.pop("deferred", [])
+        self._book(s, int(order), paid)
+        self.states.append((int(block), s))
+        return self._settle(deferred + [int(order)], block)
+
     def end_notice(self, block):
         """The standing placement notice ends in `block` as a write of the
         PoX's epoch words, of the owner's parameters, an assignment of a
@@ -310,6 +384,7 @@ class Broker:
                 window["dropped"] = True
                 window["acceptedBy"] = ZERO
             s["current"], s["switchFrom"], s["dueSince"] = None, None, self.chain.time_of(block)
+            s["pendingOrders"].append(order)
         self.write(block, change)
 
     def place_by(self, block, offer, sender=ASSIGNED):
@@ -324,11 +399,12 @@ class Broker:
 
     def announce(self, block, first, last, farm=ZERO, appointed=ZERO):
         """The current order's node announces the window `first` to `last`
-        in `block`, of its farm `farm`, naming `appointed`: its record and
-        its HandoverRequested. An appointee that is the announcing node or of
-        its farm (`farm`, or the node's farm in `farms`) is one the broker
-        refuses ("appointee is the node", "appointee of own farm"): the
-        helper raises."""
+        in `block`, of its farm `farm`, naming `appointed`: its record, with
+        the result's share reserved from the deposit and where the rest
+        returns, and its HandoverRequested. An appointee that is the
+        announcing node or of its farm (`farm`, or the node's farm in
+        `farms`) is one the broker refuses ("appointee is the node",
+        "appointee of own farm"): the helper raises."""
         order = self.state(block)["current"]
         dproc = self.state(block)["orders"][order]
         appointee = str(appointed).lower()
@@ -337,7 +413,8 @@ class Broker:
             if appointee == dproc or self.farms.get(appointee, ZERO) in own:
                 raise ValueError("the broker refuses an appointee that is the announcing node or of its farm")
         self.write(block, lambda s: s["windows"].__setitem__(order, self._window(
-            first, last, s["version"], announced_at=self.chain.time_of(block), farm=farm, appointed=appointed)))
+            first, last, s["version"], announced_at=self.chain.time_of(block), farm=farm, appointed=appointed,
+            announcer=dproc, share=self._share(order), deposit_to=self._deposit_to(farm, dproc))))
         return self.chain.emit(self.address, "HandoverRequested", block, id=RESERVATION, orderId=order, dproc=dproc,
                                fromBlock=first, toBlock=last, farm=farm, appointed=appointed)
 
@@ -440,7 +517,7 @@ class Broker:
 
     # ------------------------------------------------------------ the views
 
-    def _answers(self, pox_answers, results, succeeded):
+    def _answers(self, pox_answers, results, succeeded, order_terms, outcomes):
         chain = self.chain
         chain.answer(self.address, "orderReservation", lambda a, b: {
             "found": int(a[0]) in self.state(b)["orders"], "id": RESERVATION if int(a[0]) in self.state(b)["orders"]
@@ -482,18 +559,29 @@ class Broker:
             chain.answer(self.pox, "orderResultAt", result_at)
         chain.answer(self.address, "orderEndSlot", lambda a, b: self.end_slots.get(int(a[0]), 0))
         chain.answer(self.address, "farmOf", lambda a, b: self.farms.get(str(a[0]).lower(), ZERO))
+        chain.answer(self.address, "farmRewardOf", lambda a, b: self.rewards.get(str(a[0]).lower(), ZERO))
+        chain.answer(self.address, "pendingOrdersOf", lambda a, b: list(self.state(b)["pendingOrders"])
+                     if int(a[0]) == RESERVATION else [])
         commitment = [c["name"] for c in next(e for e in BROKER_ABI if e.get("name") == "commitmentOf")["outputs"][0]
                       ["components"]]
         chain.answer(self.address, "commitmentOf", lambda a, b: dict(
             {name: 0 for name in commitment}, **(self.state(b)["commitments"].get(str(a[0]).lower(), {})
                                                  if self.commitment is None else self.commitment(str(a[0]).lower(), b))))
-        if pox_answers:
+        if pox_answers or order_terms:
             def terms(a, b):
                 return {"pricePerCuHourWei": 0, "gflops": 0, "chainFeeWei": 0,
-                        "gasPriceCapWei": self.caps.get(int(a[0]), 0), "gasAllocated": 0, "tokenPerPol": 0}
+                        "gasPriceCapWei": self.caps.get(int(a[0]), 0), "gasAllocated": 0,
+                        "tokenPerPol": self.rates.get(int(a[0]), 0)}
             chain.answer(self.pox, "orderTerms", terms)
+        if pox_answers:
             chain.answer(self.pox, "endTerms", {"bondPerOffer": 0, "noticeSeconds": self.notice_seconds,
                                                  "judgingSeconds": 0, "unbondSeconds": 0, "graceSeconds": 0})
+        if order_terms:
+            chain.answer(self.pox, "resultGasOf", lambda a, b: self.result_gas.get(int(a[0]), 0)
+                         if int(a[0]) in self.state(b)["orders"] else 0)
+            chain.answer(self.pox, "keeperCreditOf", lambda a, b: self.credit_of(int(a[0]), int(a[1]), b))
+        if outcomes:
+            chain.answer(self.pox, "settlementOutcome", lambda a, b: self.state(b)["outcomes"].get(int(a[0]), 0))
         contract = chain.contracts[self.address.lower()]
         for name in ("notice", "fail", "requestHandover"):
             contract.estimates[name] = lambda args, name=name: self._estimate(name, args)
@@ -772,9 +860,22 @@ class Broker:
         (dropped for a result before fromBlock; for a result inside it with
         none placed and an acceptor standing left provisional with its
         acceptance; with none placed its acceptor cleared otherwise; missed
-        for a result or a verdict past toBlock) and makes the placed
-        successor current, with none placed the next placement due from the
-        block's time. Whether it applied anything."""
+        for a result or a verdict past toBlock), the order pending, and makes
+        the placed successor current, with none placed the next placement due
+        from the block's time; then each pending order whose settlement
+        outcome the PoX holds booked, the deposit of the window it announced
+        left to the end of the send (`deferred`; _outcomeSeen, _bookHop).
+        Whether it applied anything."""
+        acted = self._current_facts(s, block)
+        for order in [o for o in s["pendingOrders"] if s["outcomes"].get(o, 0)]:
+            self._book(s, order)
+            s.setdefault("deferred", []).append(order)
+            acted = True
+        return acted
+
+    def _current_facts(self, s, block):
+        """What _sync applies of the booking left to it and of the current
+        order's facts; whether it applied anything."""
         acted = False
         now = self.chain.time_of(block)
         if s["pending"]:
@@ -807,7 +908,65 @@ class Broker:
         else:
             s["current"], s["switchFrom"] = None, current
             s["dueSince"] = now
+        s["pendingOrders"].append(current)
         return True
+
+    @staticmethod
+    def _book(s, order, paid=True):
+        """`order` booked on `s` (_book): out of the pending orders, its
+        window's result share 0 where the PoX paid nothing for it."""
+        if order in s["pendingOrders"]:
+            s["pendingOrders"].remove(order)
+        if order not in s["bookedOrders"]:
+            s["bookedOrders"].append(order)
+        window = s["windows"].get(order)
+        if window is not None and not paid:
+            window["share"] = 0
+
+    def _settle(self, orders, block):
+        """At the end of a send mined in `block`, after its credits, the
+        deposit of the window each of `orders` announced, booked and not
+        settled, settled once (_settleHop, _settleLate, _settleDeposit). The
+        logs."""
+        logs = []
+        for order in dict.fromkeys(orders):
+            s = self.state(block)
+            window = s["windows"].get(order)
+            if window is None or window["settled"] or order not in s["bookedOrders"]:
+                continue
+            found = []
+            self.write(block, lambda t: found.extend(self._settle_deposit(t, order, block)))
+            logs += found
+        return logs
+
+    def _settle_deposit(self, s, order, block):
+        """The deposit of the window `order` announced settled on `s`
+        (ReservationSteps.sol _settleDeposit): of what is left beside the
+        credits drawn, while the window stands provisional with its acceptor
+        and none placed the result's share alone into the allocation, with no
+        log; else the window settled, the whole into the allocation for a
+        missed window, the share for a result at or after fromBlock of a
+        window not dropped, nothing otherwise, the rest returned, and
+        HandoverGasSettled. Its logs."""
+        window = s["windows"][order]
+        remainder = max(0, window["deposit"] - window["drawn"])
+        if window["acceptedBy"] != ZERO and not window["successorPlaced"] and window["provisional"]:
+            share = min(window["share"], remainder)
+            window["share"], window["drawn"] = 0, window["drawn"] + share
+            s["allocation"] += share
+            return []
+        window["settled"] = True
+        landed = s["results"].get(order)
+        if window["missed"]:
+            to_allocation = remainder
+        elif not window["dropped"] and landed is not None and landed >= window["fromBlock"]:
+            to_allocation = min(window["share"], remainder)
+        else:
+            to_allocation = 0
+        s["allocation"] += to_allocation
+        return [self.chain.emit(self.address, "HandoverGasSettled", block, id=RESERVATION, orderId=order,
+                                dproc=window["announcer"], toAllocationWei=to_allocation,
+                                returnedWei=remainder - to_allocation)]
 
     def _due(self, s, block):
         """(why, due) of the placement due on `s` at `block` (_due): `why`
@@ -911,7 +1070,10 @@ class Broker:
         placement names an acceptor, else NONE; or the order the PoX places
         on the offer (placed) made the successor or the current order, the
         notice ended, for a third sender BrokerMissed, OrderPlaced, and the
-        credits (_record, keeperRefund)."""
+        credits (_record, keeperRefund); at its end the deposits its _sync's
+        bookings left, and the one of the window its placement names whose
+        order an earlier send booked, settled (_placeHop, _settleHop)."""
+        deferred = s.pop("deferred", [])
         logs = []
         if kind == "none" and value == "exhausted":
             logs.append(self.chain.emit(self.address, "Exhausted", block, id=RESERVATION,
@@ -955,7 +1117,7 @@ class Broker:
                 if credit:
                     logs.append(self.chain.emit(self.address, "KeeperRefunded", block, id=RESERVATION, keeper=keeper,
                                                 amountWei=credit))
-        return logs
+        return logs + self._settle(deferred + ([] if source == "allocation" else [source]), block)
 
     # ------------------------------------------------------------ a block
 
@@ -1046,9 +1208,13 @@ class Broker:
         and the notice's sender credited gContest, then the caller gFail,
         from the window's deposit; past it the void,
         HandoverAcceptanceVoided, a provisional window provisional no more,
-        no credit; either way the acceptor cleared. Its logs."""
+        no credit; either way the acceptor cleared, and at the end of the
+        send the deposit of the window, its order booked by this send's
+        _sync or an earlier send, settled (_settleLate, _settleHop). Its
+        logs."""
         s = copy.deepcopy(self.state(block))
         self._sync(s, block)
+        deferred = s.pop("deferred", [])
         window = s["windows"][order]
         acceptor, past, logs = window["acceptedBy"], block > window["toBlock"], []
         if past:
@@ -1068,18 +1234,22 @@ class Broker:
                 if credit:
                     logs.append(self.chain.emit(self.address, "KeeperRefunded", block, id=RESERVATION,
                                                 keeper=keeper, amountWei=credit))
-        return logs
+        return logs + self._settle(deferred + [order], block)
 
     def _announce(self, args, block, sender):
         """The window of requestHandover recorded on its order and on the
-        reservation, the node's handoverAllowedAfter set to its toBlock's
-        projected time and handoverCooldownSeconds; its HandoverRequested."""
+        reservation, the result's share reserved from its deposit and where
+        the rest returns, the node's handoverAllowedAfter set to its
+        toBlock's projected time and handoverCooldownSeconds; its
+        HandoverRequested."""
         order, first, last, appointee = int(args[0]), int(args[1]), int(args[2]), str(args[3])
         after = self.project(last, block) + int(self.params["handoverCooldownSeconds"])
+        farm = self.farms.get(sender.lower(), ZERO)
 
         def record(s):
             s["windows"][order] = self._window(first, last, s["version"], announced_at=self.chain.time_of(block),
-                                               farm=self.farms.get(sender.lower(), ZERO), appointed=appointee)
+                                               farm=farm, appointed=appointee, announcer=sender,
+                                               share=self._share(order), deposit_to=self._deposit_to(farm, sender))
             s["commitments"].setdefault(sender.lower(), {})["handoverAllowedAfter"] = after
         self.write(block, record)
         return self.chain.emit(self.address, "HandoverRequested", block, id=RESERVATION, orderId=order, dproc=sender,
@@ -1089,30 +1259,52 @@ class Broker:
     def _switch(self, s, block):
         """The current order's window switched by its fail of
         HANDOVER_MISSED or past its toBlock (_windowClosed): missed unless
-        dropped, the successor placed the current order; with none placed
-        its acceptor cleared and the next placement due from the block's
-        time."""
+        dropped, the order pending, the successor placed the current order;
+        with none placed its acceptor cleared and the next placement due from
+        the block's time."""
         order = s["current"]
         window = s["windows"][order]
         window["switched"] = True
         window["missed"] = not window["dropped"]
+        s["pendingOrders"].append(order)
         if s["successor"] is not None:
             s["current"], s["successor"] = s["successor"], None
             return
         window["acceptedBy"] = ZERO
         s["current"], s["switchFrom"], s["dueSince"] = None, order, self.chain.time_of(block)
 
+    def credit_of(self, order, kind, block):
+        """keeperCreditOf(order, kind) of the PoX at `block` (the credit
+        before the broker divides kinds 0 to 2 by the gas level): the
+        table's constant of the kind (CREDIT_KINDS) times the factor; 0 for
+        another kind, with no table, and but for kind 4 for an unknown
+        order."""
+        if self.table is None or not 0 <= kind < len(CREDIT_KINDS):
+            return 0
+        if kind < len(CREDIT_KINDS) - 1 and order not in self.state(block)["orders"]:
+            return 0
+        return int(getattr(self.table, CREDIT_KINDS[kind])) * self.factor
+
     def _credit(self, constant, block, source):
         """The keeper's credit of a send mined in `block`: the constant of
         the table times the factor, at most what its source holds, taken
         from it: the allocation (a credit above 0 ends the standing notice),
         the assigned broker's held rewards ("held"), or the deposit of the
-        window of the order `source`."""
+        window of the order `source`, what is left of it beside the result's
+        share and the credits drawn, the allocation in its place once it is
+        settled (keeperRefund)."""
         if self.table is None:
             return 0
         s = self.state(block)
-        holds = s["allocation"] if source == "allocation" else s["held"] if source == "held" else \
-            s["windows"][source]["deposit"]
+        if source not in ("allocation", "held") and s["windows"][source]["settled"]:
+            source = "allocation"
+        if source == "allocation":
+            holds = s["allocation"]
+        elif source == "held":
+            holds = s["held"]
+        else:
+            window = s["windows"][source]
+            holds = max(0, window["deposit"] - window["share"] - window["drawn"])
         credit = max(0, min(int(getattr(self.table, constant)) * self.factor, holds))
 
         def change(t):
@@ -1123,7 +1315,7 @@ class Broker:
             elif source == "held":
                 t["held"] -= credit
             else:
-                t["windows"][source]["deposit"] -= credit
+                t["windows"][source]["drawn"] += credit
         self.write(block, change)
         return credit
 

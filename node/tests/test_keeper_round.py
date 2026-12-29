@@ -84,7 +84,7 @@ class Round:
             farms={NODE: FARM, ACCEPTOR.address: FARM}, pull=self._pull, offers={ACCEPTOR_OFFER: (ACCEPTOR.address, 250)},
             gflops={PREDECESSOR: 250}, versions={1: TEMPLATE}, table=table_of(rows_net.gas_words("bloxberg_testnet")),
             commitment=lambda node, b: {"until": 2**40} if node == ACCEPTOR.address.lower() else {},
-            placed=lambda offer, node, block: SUCCESSOR, next_order=lambda block: SUCCESSOR)
+            placed=lambda offer, node, block: SUCCESSOR, next_order=lambda block: SUCCESSOR, order_terms=True)
         self._answers()
         self.sessions = {SUCCESSOR: rows_net.Session(None, SUCCESSOR), PREDECESSOR: rows_net.Session(900, PREDECESSOR)}
         self.facts = standing.RunFacts(PREDECESSOR, SimpleNamespace(reserved=True, owner=OWNER), self.order_end, None)

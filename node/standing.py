@@ -9,8 +9,9 @@ the node holds beside the chain (Held) to at most one step, in this order:
 the operator's money command (--withdraw, --unbond: a request file the
 running agent answers once its sends are mined; command_step) or its
 hand-over (--handover: the announcement of a window of the reserved order
-the node runs, a request file the running agent answers once its sends are
-mined; handover_step); while no
+the node runs, with what its deposit pays, a request file the running agent
+answers once its sends are mined, the window kept for the void of its
+acceptance past toBlock, own_handover; handover_step); while no
 parameter set is in force, the bond and the record alone; a ban,
 under which the AVAILABLE offer is cancelled and nothing else is sent; a
 leave (--leave, a request file the running agent answers), under which the
@@ -75,6 +76,7 @@ import matching
 import matching_node
 import matching_rules as rules
 import node_record
+import own_handover
 import sends
 from constants import CU_REMEASURE_MARGIN_SECONDS, RPC_REPLICA_LAG_BLOCKS
 from offer_shape import OFFER_RESOURCE_MAX
@@ -174,13 +176,19 @@ Reading = namedtuple('Reading', 'head params record offers bond terms ledger all
 # newest header it read (pox_client.Header, None for none).
 RunFacts = namedtuple('RunFacts', 'order windows end head')
 # What a hand-over of the reserved order the node runs is decided on, read
-# of its data owner `owner` but the token's: the order, the reservation's
-# id (orderReservation; None where it names none) and reservationOf, the
-# current template (templateOf), orderEndSlot, the node's commitmentOf, the
-# broker's params(), farmOf the node, the token's allowance of the owner and
-# balance of the node, and the order's end (RunFacts).
+# of its data owner `owner` but the token's and the PoX's: the order, the
+# reservation's id (orderReservation; None where it names none) and
+# reservationOf, the current template (templateOf), orderEndSlot, the node's
+# commitmentOf, the broker's params(), farmOf the node, the token's
+# allowance of the owner and balance of the node, the order's end
+# (RunFacts); of the PoX the order's resultGasOf, its orderTerms and
+# keeperCreditOf(order, 0), the credit of a place on it before the broker
+# divides it by the gas level of the order's template version; and the
+# address the rest of the deposit returns to, the reward address of the
+# node's farm (farmRewardOf) where it has one, else the node.
 HandoverReading = namedtuple('HandoverReading', 'order owner id reservation template end_slot commitment params farm '
-                                                'allowance tokens end', defaults=(None,) * 10)
+                                                'allowance tokens end result_gas terms credit returns',
+                             defaults=(None,) * 14)
 # What the node holds beside the chain for a decision: the id of the offer
 # it holds (standing.json, None for none), the record and templates under
 # which a cancel of its offer for a reason of the validators holds it back
@@ -581,7 +589,9 @@ def handover_step(r, held):
     pulls from it; else the token's approve of the data owner for exactly
     the deposit where the allowance is below it, then requestHandover(order,
     fromBlock, toBlock, the appointee or the zero address) of the window
-    computed at the reading's head."""
+    computed at the reading's head, which carries what the deposit pays
+    (deposit_terms) and the data owner. A deposit whose rest stands below
+    the credit of the successor's placement is announced all the same."""
     asked, h = held.command, r.handover
     announced = [entry for entry in asked.sent if entry.get('send') == 'requestHandover']
     if announced:
@@ -614,7 +624,27 @@ def handover_step(r, held):
     farmless = str(h.farm).lower() == ZERO_ADDRESS
     return Step('requestHandover', (dict(window, order=h.order, reservation=h.id, appointee=appointee,
                                          deposit=deposit, open=farmless and appointee == ZERO_ADDRESS,
-                                         suspension=int(h.params.openHandoverSuspensionSeconds)),))
+                                         suspension=int(h.params.openHandoverSuspensionSeconds),
+                                         owner=str(h.owner).lower(), **deposit_terms(h, deposit)),))
+
+
+def deposit_terms(h, deposit):
+    """What the deposit `deposit` of a hand-over decided on the reading `h`
+    (HandoverReading) pays, as the broker counts it (ReservationNodes.sol
+    requestHandover; ReservationLibrary.keeperRefund): the result's share
+    the announcement reserves from it, resultGasOf x gasPriceCapWei x
+    tokenPerPol / 1e18 floored (`share`), which the order's booking moves
+    into the reservation's allocation where the window was not dropped and
+    the order's result stands at or after fromBlock (0 where the PoX paid
+    nothing for the result); the rest, the deposit less the share, 0 where
+    the share is the larger (`rest`), from which the broker credits the
+    sends of the node's own window, each at most what is left of it; the
+    credit of the successor's placement before the broker divides it by
+    the gas level of the order's template version, 1e18 or above, its bound
+    (`placeCredit`); and the address the rest returns to (`returnsTo`)."""
+    share = int(h.result_gas) * int(h.terms.gasPriceCapWei) * int(h.terms.tokenPerPol) // 10**18
+    return {'share': share, 'rest': max(0, int(deposit) - share), 'placeCredit': int(h.credit),
+            'returnsTo': str(h.returns).lower()}
 
 
 def renewal_due(r, changed, renewing):
@@ -909,13 +939,15 @@ class Standing:
     `withdraw_above` <NETWORK>_WITHDRAW_ABOVE_WEI, above which the node
     withdraws its payout address's ledger balance (withdraw_step);
     `accepting()` what the node's acceptance of a hand-over asks of the
-    standing (Accepting, None for none).
+    standing (Accepting, None for none); `handover_file` the records of the
+    node's own announced hand-overs (own_handover.HandoverFile, None: none
+    is kept), into which each window a --handover announced is written.
     `clock` is time.monotonic in the agent."""
 
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
                  clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple,
                  request_folder=None, keep_percent=10, broker=None, accept_reserved=False, withdraw_above=0,
-                 accepting=lambda: None):
+                 accepting=lambda: None, handover_file=None):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -936,6 +968,7 @@ class Standing:
         self.accept_reserved = bool(accept_reserved)
         self.withdraw_above = int(withdraw_above)
         self.accepting = accepting
+        self.handover_file = handover_file
         self.logger = logger
         self.clock = clock
         self.out = None
@@ -1209,8 +1242,9 @@ class Standing:
         """The HandoverReading at `block` of the reserved order the look's
         run runs, None where no reserved order runs: every read of its data
         owner (orderReservation, reservationOf, templateOf, orderEndSlot,
-        commitmentOf, params, farmOf) but the token's allowance of it and
-        balance."""
+        commitmentOf, params, farmOf, and farmRewardOf the node's farm where
+        it has one), the token's allowance of it and balance, and the PoX's
+        resultGasOf, orderTerms and keeperCreditOf(order, 0) of the order."""
         run = self._reserved_run()
         if run is None:
             return None
@@ -1219,14 +1253,19 @@ class Standing:
         if not found.found:
             return HandoverReading(order, owner)
         rid = int(found.id)
+        farm = view('farmOf', self.node, block=block, at=owner)
+        reward = (ZERO_ADDRESS if str(farm).lower() == ZERO_ADDRESS
+                  else str(view('farmRewardOf', farm, block=block, at=owner)).lower())
         return HandoverReading(order, owner, rid, view('reservationOf', rid, block=block, at=owner),
                                view('templateOf', rid, block=block, at=owner),
                                view('orderEndSlot', order, block=block, at=owner),
                                view('commitmentOf', self.node, block=block, at=owner),
-                               view('params', block=block, at=owner),
-                               view('farmOf', self.node, block=block, at=owner),
+                               view('params', block=block, at=owner), farm,
                                view('allowance', self.node, owner, block=block),
-                               view('balanceOf', self.node, block=block), int(run.end))
+                               view('balanceOf', self.node, block=block), int(run.end),
+                               view('resultGasOf', order, block=block), view('orderTerms', order, block=block),
+                               view('keeperCreditOf', order, 0, block=block),
+                               self.node if reward == ZERO_ADDRESS else reward)
 
     def _reserved(self):
         """Whether the node's offers accept reserved orders: its
@@ -1598,8 +1637,10 @@ class Standing:
 
     def _count_out(self, block):
         """The command's send out, mined in `block`: a money command's
-        counted in standing.json (commands), its block the newest, and moved
-        to its request file's sends with its block."""
+        counted in standing.json (commands), its block the newest, a
+        requestHandover's window kept as a record of the node's own
+        hand-over (own_handover.record_of, where handover_file is given),
+        and moved to its request file's sends with its block."""
         record = read_request(self._path(self.asked.command))
         out = None if record is None else record.get('out')
         money = not isinstance(out, dict) or out.get('send') in MONEY_SENDS
@@ -1607,17 +1648,28 @@ class Standing:
                          commands=int(self.file['commands']) + (1 if money else 0))
         if not isinstance(out, dict):
             return
+        if out.get('send') == 'requestHandover' and self.handover_file is not None:
+            kept = own_handover.record_of(out.get('window'), block)
+            if kept is not None:
+                self.handover_file.add(kept)
         write_into(self._path(self.asked.command), sent=list(record.get('sent', [])) + [dict(out, block=int(block))],
                    out=None)
 
     def _answer(self, answer):
         """Writes the command's answer into its request file and says it,
-        the network named by its folder; the next look is made at the next
+        the network named by its folder, and, for a hand-over announced
+        whose deposit's rest stands below the credit of the successor's
+        placement, says that at WARNING; the next look is made at the next
         tick."""
         command = self.asked.command
         write_answer(self._path(command), answer)
         network = os.path.basename(self.request_folder)
         self.logger.info(f"The --{command} request is answered: {answer_text(command, network, answer)}")
+        window = answer.get('announced') if command == HANDOVER else None
+        if window is not None and short_deposit(window):
+            self.logger.warning(f"The hand-over of order {window['order']} (reservation {window['reservation']}) is "
+                                f"announced with a deposit of {window['deposit']} wei of the token: "
+                                f"{short_text(window)}")
         self.look_at = None
 
     def _ended(self, out, status):
@@ -1799,16 +1851,48 @@ def open_text(reservation, suspension):
             f"and excludes it from reservation {reservation} to its end")
 
 
+def short_deposit(window):
+    """Whether the rest of the deposit of the hand-over the window `window`
+    announced (handover_step's window) stands below the credit of the
+    successor's placement before the broker divides it by the gas level."""
+    return 'rest' in window and int(window['rest']) < int(window['placeCredit'])
+
+
+def short_text(window):
+    """What a rest of the deposit below the credit of the successor's
+    placement (short_deposit) leaves that placement's sender."""
+    paid = "nothing" if int(window['rest']) == 0 else f"at most the rest, {window['rest']} wei"
+    return (f"the rest of {window['rest']} wei stands below the {window['placeCredit']} wei of the credit of the "
+            f"successor's placement before the broker divides it by the gas level of the order's template version: "
+            f"the sender of that placement is credited {paid}")
+
+
+def deposit_text(window):
+    """What the deposit of the hand-over the window `window` announced pays
+    (deposit_terms), as the answer states it."""
+    paid = f"the node's wallet paid the broker a deposit of {window['deposit']} wei of the token"
+    if 'rest' not in window:
+        return paid
+    text = (f"{paid}: {window['share']} wei of it are the result's share, which the order's booking moves into the "
+            f"reservation's allocation where its result lands at or after fromBlock and the PoX paid for it; the "
+            f"rest, {window['rest']} wei, pays, each credit at most what is left of it, the broker's credits of the "
+            f"sends of the node's own window: the placement of its successor (at most {window['placeCredit']} wei), "
+            f"the failure of a node that accepted the hand-over and was not placed on, and a failure of the order "
+            f"itself; what is left of it returns to {window['returnsTo']}, and a window that passes its toBlock "
+            f"without the order's result in it leaves the node none of the deposit")
+    return text + (f"; {short_text(window)}" if short_deposit(window) else "")
+
+
 def handover_text(network, answer):
     """The line of the running agent's answer `answer` to --handover on
-    `network`: the window announced, or why none is."""
+    `network`: the window announced with what its deposit pays, or why
+    none is."""
     window = answer.get('announced')
     if window is not None:
         whom = f"appointee {window['appointee']}" if window['appointee'] != ZERO_ADDRESS else "no appointee"
         return (f"the hand-over of order {window['order']} is announced on {network} in block {window['block']}: "
                 f"blocks {window['fromBlock']} to {window['toBlock']}, projected to {utc(window['fromTime'])} and "
-                f"{utc(window['toTime'])}, about the slot {utc(window['slot'])}; {whom}; the node's wallet paid the "
-                f"broker a deposit of {window['deposit']} wei of the token"
+                f"{utc(window['toTime'])}, about the slot {utc(window['slot'])}; {whom}; {deposit_text(window)}"
                 + (f"; {open_text(window['reservation'], window['suspension'])}" if window['open'] else ""))
     refused = answer.get('refused')
     none = "; no hand-over is announced and the order is served to its end"

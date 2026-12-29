@@ -85,6 +85,9 @@ class CacheConfig:
         # The reservations the node follows for a keeper's place
         # (keeper_place.KeeperFile).
         self.keeper_filepath = base_path / 'keeper.json'
+        # The node's own announced hand-overs and the void of their
+        # acceptance (own_handover.HandoverFile).
+        self.own_handover_filepath = base_path / 'own_handover.json'
 
         # The files and folders of state under the base path that belong to
         # the PoX POX_FILE names, beside the tested LAS files
@@ -92,7 +95,8 @@ class CacheConfig:
         self.pox_state = (self.esr_progress_filepath, self.capability_filepath,
                           self.bench_filepath, self.gas_profile_filepath, self.farm_refusal_filepath,
                           self.orders_path, self.record_filepath, self.standing_filepath, self.placement_filepath,
-                          self.verdicts_filepath, self.acceptance_filepath, self.keeper_filepath)
+                          self.verdicts_filepath, self.acceptance_filepath, self.keeper_filepath,
+                          self.own_handover_filepath)
 
         # Define all cache limits
         self.ipfs_version_cache_limit = 10_000

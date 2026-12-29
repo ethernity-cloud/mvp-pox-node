@@ -9,8 +9,8 @@ of a ledger balance) leave at a block, a mined withdrawFor's receipt
 holding the PoX's Withdrawn log of what it moved; with the wallet's real
 queue of sends (sends.Sends), the release's PoX reads (pox_client.PoxClient),
 the node's matching standing (matching_node.MatchingNode on a
-ChainAdapter) and a standing.Standing over standing.json in a folder, ticked
-as the idle loop ticks it. `lag` holds the RPC that many blocks behind."""
+ChainAdapter) and a standing.Standing over standing.json and
+own_handover.json in a folder, ticked as the idle loop ticks it. `lag` holds the RPC that many blocks behind."""
 import json
 import logging
 from pathlib import Path
@@ -26,6 +26,7 @@ import config
 import matching
 import matching_node
 import node_record
+import own_handover
 import pox20
 import pox_client
 import sends
@@ -173,6 +174,9 @@ class Net:
         self.standing = self.new_standing()
 
     def new_standing(self):
+        """The standing over the folder's files, the records of the node's
+        own hand-overs (own_handover.json, `handover_file`) among them."""
+        self.handover_file = own_handover.HandoverFile(self.folder / "own_handover.json", POX)
         return standing.Standing(NODE, POX_SENDS, TOKEN_SENDS, CLIENT_BROKER if self.broker else CLIENT, self.sender,
                                  self.matching, self.record_tick,
                                  standing.StandingFile(self.folder / "standing.json", POX), lambda: set(NAMES),
@@ -180,7 +184,8 @@ class Net:
                                  stated=lambda t: self.stated,
                                  busy=lambda: self.busy, settings=lambda: self.settings,
                                  request_folder=self.folder, broker=BROKER_SENDS if self.broker else None,
-                                 accept_reserved=self.accept_reserved, withdraw_above=self.withdraw_above)
+                                 accept_reserved=self.accept_reserved, withdraw_above=self.withdraw_above,
+                                 handover_file=self.handover_file)
 
     def restart(self):
         """The process ended and started again: a new queue taking up its

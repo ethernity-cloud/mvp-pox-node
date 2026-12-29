@@ -9,7 +9,10 @@ which the answer says; the end slot and the reservation's end bound the
 slot; the deposit, its approve and the order of the two sends behind a row
 in flight; a requestHandover held waiting asked anew on the later head; a
 process started again between the two sends; the answers of each case,
-the open hand-over's among them; a leave in a reserved order's run asks
+the open hand-over's among them, and what the deposit pays (the result's
+share, the rest, the bound of the successor's placement's credit, where the
+rest returns, a rest below that bound said at WARNING); the window kept in
+own_handover.json before the answer; a leave in a reserved order's run asks
 nothing of a broker; --appoint; the announced window is the order's own
 window."""
 import importlib.util
@@ -20,10 +23,12 @@ from types import SimpleNamespace
 import pytest
 
 import order_windows
+import own_handover
 import sends
 import standing
-from broker_net import RESERVATION, Broker
+from broker_net import RESERVATION, Broker, table_of
 from chain_stand_in import Chain, Revert
+from rows_net import gas_words
 from standing_net import BOND_PER_OFFER, NAMED, NODE, POX, Net
 from test_money_commands import QUIET, ROW_KEY, ROWS, ORDER as ROW_ORDER
 
@@ -33,6 +38,12 @@ ORDER = 41
 ZERO = "0x" + "00" * 20
 DEPOSIT = 5 * 10**16
 DAY = 86400
+# The gas table of keeperCreditOf, and an order's result gas constant and
+# gas price cap.
+TABLE = table_of(gas_words("bloxberg_testnet"))
+RESULT_GAS, CAP = 1_000_000, 10**10
+FARM = "0x" + "f3" * 20
+REWARD = "0x" + "f4" * 20
 # The bloxberg testnet broker's figures of a hand-over, the projection at
 # the stand-in's 5 s a block.
 PARAMS = {"handoverNoticeSeconds": 14_400, "handoverWindowBlocks": 116, "handoverWindowMinBlocks": 38,
@@ -60,13 +71,16 @@ def pull(net, node, amount, block):
 
 
 def handover_net(folder, ahead=6 * 3600, params=None, end_slot=None, end=None, order_end=None, farm=None,
-                 tokens=10**21, allowance=0):
+                 tokens=10**21, allowance=0, result_gas=0, cap=0, rate=0, table=None, rewards=None):
     """A node of rows' order ORDER, the current order of RESERVATION on a
     broker at OWNER, the order's data owner, whose template's slot stands
     `ahead` seconds past the head's time; the order's end slot `end_slot`
     (two days past the head where None; 0: the term's last order, bound by
     the reservation's `end`), its end on the PoX `order_end`, the node's
-    farm `farm` (none where None), its tokens and its allowance of OWNER."""
+    farm `farm` (none where None), its tokens and its allowance of OWNER;
+    of the deposit the order's result gas constant `result_gas`, its gas
+    price cap `cap` and its tokenPerPol `rate`, the gas table `table` of
+    the PoX's keeperCreditOf, and the farms' reward addresses `rewards`."""
     net = Net(folder, bond=BOND_PER_OFFER, sets=QUIET, tokens=tokens)
     net.deposit = DEPOSIT
     net.start["broker_allowance"] = allowance
@@ -77,7 +91,9 @@ def handover_net(folder, ahead=6 * 3600, params=None, end_slot=None, end=None, o
                     end_slots={ORDER: now + 2 * DAY if end_slot is None else end_slot},
                     order_ends={ORDER: now + 3 * DAY if order_end is None else order_end},
                     farms={} if farm is None else {NODE: farm}, pull=lambda node, amount, block: pull(net, node,
-                                                                                                       amount, block))
+                                                                                                       amount, block),
+                    order_terms=True, result_gas={ORDER: result_gas}, caps={ORDER: cap}, rates={ORDER: rate},
+                    table=table, rewards=rewards, deposit=DEPOSIT)
     return net, broker
 
 
@@ -361,6 +377,88 @@ def test_an_appointee_is_named_in_the_send_and_the_answer(tmp_path):
     found = answered(net, facts(net))
     assert args_of(net, "requestHandover")[0][3].lower() == appointee.lower()
     assert found["announced"]["open"] is False and f"appointee {standing.appointee(appointee)}" in text(found)
+
+
+def deposit_of(net, caplog):
+    """The answer of --handover on `net`, and the lines said at WARNING."""
+    caplog.set_level(logging.INFO)
+    ask(net)
+    found = answered(net, facts(net))
+    return found, [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+
+
+def test_the_answer_states_the_share_the_rest_the_bound_of_the_places_credit_and_where_the_rest_returns(tmp_path,
+                                                                                                      caplog):
+    rate = 6 * 10**17
+    net, broker = handover_net(tmp_path, allowance=DEPOSIT, result_gas=RESULT_GAS, cap=CAP, rate=rate, table=TABLE)
+    found, warnings = deposit_of(net, caplog)
+    window = found["announced"]
+    share = RESULT_GAS * CAP * rate // 10**18
+    credit = int(TABLE.gPlace) * broker.factor
+    assert window["share"] == share == broker.state(net.chain.head)["windows"][ORDER]["share"]
+    assert window["rest"] == DEPOSIT - share and window["placeCredit"] == credit == broker.credit_of(
+        ORDER, 0, net.chain.head)
+    assert window["returnsTo"] == NODE.lower() and window["owner"] == OWNER.lower()
+    line = text(found)
+    assert (f"a deposit of {DEPOSIT} wei of the token: {share} wei of it are the result's share, which the order's "
+            f"booking moves into the reservation's allocation where its result lands at or after fromBlock and the "
+            f"PoX paid for it; the rest, {DEPOSIT - share} wei, pays, each credit at most what is left of it, the "
+            f"broker's credits of the sends of the node's own window: the placement of its successor (at most "
+            f"{credit} wei), the failure of a node that accepted the hand-over and was not placed on, and a failure "
+            f"of the order itself; what is left of it returns to {NODE.lower()}, and a window that passes its toBlock "
+            f"without the order's result in it leaves the node none of the deposit") in line
+    assert "stands below" not in line and warnings == []
+
+
+@pytest.mark.parametrize("rewards, returns", [({FARM: REWARD}, REWARD), ({}, NODE)],
+                         ids=["a farm with a reward address", "a farm with none"])
+def test_the_rest_returns_to_the_reward_address_of_the_nodes_farm_where_it_has_one(tmp_path, caplog, rewards,
+                                                                                    returns):
+    net, broker = handover_net(tmp_path, allowance=DEPOSIT, farm=FARM, rewards=rewards)
+    found, _ = deposit_of(net, caplog)
+    assert found["announced"]["returnsTo"] == returns.lower()
+    assert broker.state(net.chain.head)["windows"][ORDER]["depositTo"] == returns.lower()
+    assert f"what is left of it returns to {returns.lower()}" in text(found)
+
+
+@pytest.mark.parametrize("rate, rest", [(49 * 10**17, 10**15), (10**19, 0)],
+                         ids=["a rest below the bound", "a share above the deposit"])
+def test_a_rest_below_the_bound_of_the_places_credit_is_announced_and_said_once_at_warning(tmp_path, caplog, rate,
+                                                                                          rest):
+    net, broker = handover_net(tmp_path, allowance=DEPOSIT, result_gas=RESULT_GAS, cap=CAP, rate=rate, table=TABLE)
+    found, warnings = deposit_of(net, caplog)
+    window = found["announced"]
+    credit = int(TABLE.gPlace) * broker.factor
+    assert window["rest"] == rest < credit and window["share"] == RESULT_GAS * CAP * rate // 10**18
+    paid = "nothing" if rest == 0 else f"at most the rest, {rest} wei"
+    short = (f"the rest of {rest} wei stands below the {credit} wei of the credit of the successor's placement "
+             f"before the broker divides it by the gas level of the order's template version: the sender of that "
+             f"placement is credited {paid}")
+    assert short in text(found)
+    assert warnings == [f"The hand-over of order {ORDER} (reservation {RESERVATION}) is announced with a deposit of "
+                        f"{DEPOSIT} wei of the token: {short}"]
+    for _ in range(3):
+        order_tick(net, facts(net))
+    assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 1
+
+
+def test_the_announced_window_is_kept_as_the_nodes_own_hand_over_before_the_answer(tmp_path, monkeypatch):
+    rate = 6 * 10**17
+    net, broker = handover_net(tmp_path, allowance=DEPOSIT, result_gas=RESULT_GAS, cap=CAP, rate=rate, table=TABLE)
+    kept = []
+    write_answer = standing.write_answer
+
+    def answering(path, found):
+        kept.append(own_handover.HandoverFile(net.folder / "own_handover.json", POX).records)
+        write_answer(path, found)
+    monkeypatch.setattr(standing, "write_answer", answering)
+    ask(net)
+    window = answered(net, facts(net))["announced"]
+    record = {"owner": OWNER.lower(), "reservation": RESERVATION, "order": ORDER, "fromBlock": window["fromBlock"],
+              "toBlock": window["toBlock"], "deposit": DEPOSIT, "share": RESULT_GAS * CAP * rate // 10**18,
+              "returnsTo": NODE.lower(), "announced": window["block"], "key": None, "reverts": 0}
+    assert kept == [[record]]
+    assert own_handover.HandoverFile(net.folder / "own_handover.json", POX).records == [record]
 
 
 def test_the_announced_window_is_the_orders_own_window_the_run_keeps(tmp_path):
