@@ -21,7 +21,7 @@ import pytest
 
 LITVM_ENV = "POX_SMART_CONTRACT_LITVM"
 # The commit of pox-smart-contract-litvm whose spec/ files the tests read.
-SPEC_COMMIT = "8c985f84"
+SPEC_COMMIT = "e38cabf7"
 MANIFEST = "MANIFEST.sha256"
 REPO = Path(__file__).resolve().parents[2]
 # The directory of the local copies of SPEC_COMMIT's spec/ files, and the

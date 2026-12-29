@@ -105,11 +105,11 @@ SIMULATED = {'_placeOrder': 'pox', 'notice': 'broker', 'requestHandover': 'broke
 GAS_TABLE_LAYOUT = (
     ('first', (('gStart', 0, 24), ('gStartSession', 24, 24), ('gResult', 48, 24), ('gResultSession', 72, 24),
                ('gRow', 96, 24), ('gRowFirst', 120, 24), ('gCommitInRow', 144, 24), ('gKeyFirst', 168, 24),
-               ('gVerdict', 192, 24), ('threshold', 240, 8), ('road', 248, 8))),
+               ('gVerdict', 192, 24), ('gNoticeSpot', 216, 24), ('threshold', 240, 8), ('road', 248, 8))),
     ('second', (('gVote', 0, 24), ('gNotice', 24, 24), ('gExpire', 48, 24), ('gBuy', 72, 24), ('gDrop', 96, 24),
                 ('gEpoch', 120, 24), ('gStep', 144, 24), ('gPlace', 168, 24), ('gFail', 192, 24),
-                ('gContest', 216, 20), ('gEnd', 236, 20))),
-    ('third', (('gBack', 0, 24),)),
+                ('gContest', 216, 24))),
+    ('third', (('gBack', 0, 24), ('gEnd', 24, 24))),
 )
 # The newest gas table: its version (0: none added, every constant 0) and
 # its constants by name.

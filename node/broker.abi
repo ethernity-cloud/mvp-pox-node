@@ -258,6 +258,30 @@
   {
     "inputs": [
       {
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      },
+      {
+        "internalType": "address",
+        "name": "broker",
+        "type": "address"
+      }
+    ],
+    "name": "collectOwed",
+    "outputs": [
+      {
+        "internalType": "uint256",
+        "name": "takenWei",
+        "type": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable",
+    "type": "function"
+  },
+  {
+    "inputs": [
+      {
         "internalType": "address",
         "name": "dproc",
         "type": "address"
@@ -755,6 +779,11 @@
         "internalType": "uint256",
         "name": "repaidWei",
         "type": "uint256"
+      },
+      {
+        "internalType": "uint16",
+        "name": "decidedHours",
+        "type": "uint16"
       }
     ],
     "name": "onVerdictRepaid",
@@ -3017,6 +3046,37 @@
       }
     ],
     "name": "Contested",
+    "type": "event"
+  },
+  {
+    "anonymous": false,
+    "inputs": [
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "id",
+        "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "uint256",
+        "name": "orderId",
+        "type": "uint256"
+      },
+      {
+        "indexed": true,
+        "internalType": "address",
+        "name": "broker",
+        "type": "address"
+      },
+      {
+        "indexed": false,
+        "internalType": "uint256",
+        "name": "repaidWei",
+        "type": "uint256"
+      }
+    ],
+    "name": "ContestRepaid",
     "type": "event"
   },
   {
