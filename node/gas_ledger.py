@@ -47,8 +47,9 @@ def gas_wait_active(base_fee_wei, params, cap_wei, now, order_end, in_window=Fal
 def capped_fee_fields(cap_wei, priority_fee_wei, ceiling_wei):
     """(price per gas, EIP-1559 fee fields) of a row, commit or result of a
     recorded 2.0 order outside a gas wait: maxFeePerGas the cap, at most the
-    operator's ceiling, and maxPriorityFeePerGas the pricing's priority fee,
-    at most maxFeePerGas."""
-    max_fee = min(int(cap_wei), int(ceiling_wei))
+    operator's ceiling where that is above 0 (0 bounds nothing), and
+    maxPriorityFeePerGas the pricing's priority fee, at most
+    maxFeePerGas."""
+    max_fee = min(int(cap_wei), int(ceiling_wei)) if int(ceiling_wei) else int(cap_wei)
     priority = min(int(priority_fee_wei), max_fee)
     return max_fee, {'type': 2, 'maxFeePerGas': max_fee, 'maxPriorityFeePerGas': priority}

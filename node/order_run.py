@@ -552,7 +552,7 @@ class OrderChain:
     def fees(self, cap, priority, in_window=False):
         """The fee fields of an order's send: the capped fields of an
         EIP-1559 network under a cap above 0 (gas_ledger.capped_fee_fields,
-        the operator's MAX_FEE_PER_GAS the ceiling), else None, the
+        the operator's MAX_FEE_PER_GAS the ceiling, 0 for none), else None, the
         network's price (sends.network_price); the network's price inside
         the order's own hand-over window (`in_window`), whatever the cap."""
         network = self.network
