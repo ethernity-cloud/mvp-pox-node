@@ -3323,7 +3323,8 @@ class EtnyPoXNode:
         order's folder, messageMaxBytes and fileMaxBytes of the parameter
         set in force at `approved_at` (__message_max_bytes,
         __file_max_bytes), a daemon thread for each fetch; the pins of the
-        rows' objects (__pins); the registry's validatorCount()
+        rows' objects (__pins) and the files of the spool of pending pins
+        (Storage.spooled_files); the registry's validatorCount()
         (__validator_count)."""
         store = self.swift_stream_service
         pins = self.__pins()
@@ -3339,7 +3340,7 @@ class EtnyPoXNode:
             remove=lambda name: store.delete_file(bucket_name, name),
             folder=self.order_path(order_id), message_max=self.__message_max_bytes(approved_at),
             file_max=self.__file_max_bytes(approved_at), spawn=spawn, pin=pins.pin, pinning=pins.pinning,
-            pinned=pins.pinned, validators=self.__validator_count)
+            pinned=pins.pinned, spooled=lambda: self.storage.spooled_files(), validators=self.__validator_count)
 
     @staticmethod
     def __image_limits():

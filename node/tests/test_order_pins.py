@@ -6,7 +6,9 @@ Kubo takes no add of for longer than the attempts of its ask is asked again
 once they are over, 300 s after the ask at the soonest, while the run lasts
 and, where it is not recorded at the run's end, while the window is open;
 none while an ask's attempts wait or run, none once the window is over. The
-object's file stands in the order's folder, one of its row's own, until its
+objects of the rows that landed before the agent's process was started
+again are asked so too (order_rows.Service._take_earlier), from the order's
+folder or the spool (Storage.spooled_files). The object's file stands in the order's folder, one of its row's own, until its
 pin is recorded. On rows_net's stand-ins with the agent's spool of pending
 pins (test_bucket_object_bounds.spool_storage), the executor's work run by
 the test and each pause between two attempts moving the clock."""
@@ -53,9 +55,17 @@ class Pinning:
         self.storage.add_file_raw = add_file_raw
         self.storage.connect = lambda *args, **kwargs: not self.away
 
-        def sleep(seconds):
-            net.clock.t += seconds
-        monkeypatch.setattr(utils.time, "sleep", sleep)
+        class Time:
+            """The time module as utils reads it: its sleep, the pause between
+            two attempts, moves the net's clock. No other module's sleep
+            does."""
+
+            def sleep(self, seconds):
+                net.clock.t += seconds
+
+            def __getattr__(self, name):
+                return getattr(time, name)
+        monkeypatch.setattr(utils, "time", Time())
         net.node.pin = lambda path, name: self.storage.pin_file_deferred(
             path, name=name, attempts=order_rows.PIN_ATTEMPTS, delay=order_rows.PIN_RETRY_SECONDS)
         net.node.pinning = self.storage.pinning
@@ -64,6 +74,14 @@ class Pinning:
     def attempts(self):
         """The attempts of the ask that waits, run to their end."""
         self.queued.pop(0)()
+
+    def until(self, done):
+        """Ticks of the net, a block each, until `done()`, within 40."""
+        for _ in range(40):
+            if done():
+                return
+            self.net.tick(mine=True)
+        raise AssertionError(f"not done at {self.net.clock()} s: {self.net.run.state}, {self.net.run.said}")
 
     def file(self, position=0):
         return os.path.join(self.net.node.folder, order_rows.ROWS_FOLDER, f"{position}.bin")
@@ -139,6 +157,93 @@ def test_a_pin_is_asked_from_a_file_that_stands_alone(tmp_path):
     assert pin.ask(node, 5) is False and asks == [str(path)]
     path.unlink()
     assert pin.ask(node, 5 + ATTEMPTS_SECONDS) is False and asks == [str(path)]
+
+
+# ----------------------------------------------- a process started again
+
+def started_again(p, tmp_path):
+    """The agent's process of the Pinning `p` ended and started again: its
+    queue and its run taken up from their files, the attempts of the asks it
+    made gone."""
+    p.queued.clear()
+    utils._file_pins.clear()
+    p.net.queue._keep_file()
+    p.net.restart(str(tmp_path / "sends_31337.json"))
+
+
+@pytest.mark.parametrize("held", ["the order's folder", "the spool alone"])
+def test_the_pin_of_a_row_that_landed_before_a_restart_is_recorded_once_the_ipfs_node_answers(tmp_path, monkeypatch,
+                                                                                             held):
+    p = Pinning(tmp_path, monkeypatch)
+    net = p.net
+    net.node.spooled = p.storage.spooled_files
+    net.queue.take_up(str(tmp_path / "sends_31337.json"))
+    net.stage(0, data=ANSWER)
+    p.until(lambda: net.session.outputs)
+    net.tick(mine=True)
+    if held == "the spool alone":
+        os.remove(p.file())
+    started_again(p, tmp_path)
+    net.tick(mine=True)
+    pin, = net.run.rows.unpinned
+    assert pin.cid == CID and pin.name == f"session.output.0.bin of order {ORDER}" and len(p.queued) == 1
+    assert net.run.rows.pending == {}
+    p.attempts()
+    assert not p.storage.cache.contains(CID)
+    p.away = False
+    net.tick(mine=True)
+    p.attempts()
+    net.tick(mine=True)
+    assert p.storage.cache.contains(CID) and net.run.rows.unpinned == [] and not os.path.exists(p.file())
+    assert os.listdir(p.spool) == [] and len(net.sent("addOutput")) == 1
+
+
+def test_a_landed_rows_file_that_does_not_give_its_frames_pointer_is_not_pinned_after_a_restart(tmp_path, monkeypatch):
+    """The file of row 0 holds other bytes and no spool file stands; the
+    state object of row 1 stands whole, and is asked."""
+    p = Pinning(tmp_path, monkeypatch)
+    net = p.net
+    net.queue.take_up(str(tmp_path / "sends_31337.json"))
+    net.stage(0, data=ANSWER)
+    stage_records(net, 1, order_rows.NO_ACK, [record(0)])
+    p.until(lambda: len(net.session.outputs) == 2)
+    with open(p.file(), "wb") as f:
+        f.write(ANSWER[:3])
+    started_again(p, tmp_path)
+    net.tick(mine=True)
+    assert [pin.cid for pin in net.run.rows.unpinned] == [record(0)["cid"]]
+
+
+def test_the_frame_of_a_landed_row_the_store_gives_no_answer_for_is_read_again_at_the_next_tick(tmp_path, monkeypatch):
+    p = Pinning(tmp_path, monkeypatch)
+    net = p.net
+    net.queue.take_up(str(tmp_path / "sends_31337.json"))
+    net.stage(0, data=ANSWER)
+    p.until(lambda: net.session.outputs)
+    started_again(p, tmp_path)
+    net.store.down = True
+    net.tick()
+    assert net.run.rows.unpinned == [] and not net.run.rows.earlier_taken
+    net.store.down = False
+    net.tick()
+    assert [pin.cid for pin in net.run.rows.unpinned] == [CID]
+
+
+def test_a_run_that_ended_before_its_rows_were_read_leaves_their_pins_not_recorded_to_the_window(tmp_path, monkeypatch):
+    """The result's send is mined while no process runs: the next one's
+    first look at the chain ends the run."""
+    p = Pinning(tmp_path, monkeypatch)
+    net = p.net
+    net.queue.take_up(str(tmp_path / "sends_31337.json"))
+    net.stage(0, data=ANSWER)
+    net.finish(1)
+    p.until(lambda: getattr(net.queue.status(f"result:{ORDER}"), "tx_hash", None) is not None)
+    started_again(p, tmp_path)
+    net.chain.mine()
+    net.queue.step()
+    end = net.run.tick()
+    assert end is not None and end.kind == order_run.POSTED
+    assert [pin.cid for pin in net.run.rows.unpinned] == [CID]
 
 
 # ------------------------------------------------------------ after the run

@@ -112,6 +112,8 @@ class Node:
         self.pins = []
         self.recorded = set()
         self.record = True
+        # The spool of pending pins as Storage.spooled_files answers it.
+        self.spool = []
         # The names of the bucket's objects whose size the store gives no
         # answer for.
         self.unanswered = set()
@@ -178,6 +180,9 @@ class Node:
 
     def pinned(self, cid):
         return cid in self.recorded
+
+    def spooled(self):
+        return self.spool
 
     def validators(self):
         return self.validator_count
@@ -359,17 +364,22 @@ class Net:
                                                                                       digest=digest)
         return row
 
-    def finish(self, outputs):
+    def finish(self, outputs, result=None):
         """The enclave's end in the bucket: transaction.txt of the vectors'
         plain result and transaction.call covering the first `outputs` rows
-        staged, the start head folded over them, no input, no result.txt."""
+        staged, the start head folded over them, no input, and result.txt of
+        the bytes `result`, the call naming their pointer, none where
+        None."""
         head = START_HEAD
+        kind, digest = (0, bytes(32)) if result is None else pointer_of(result)
+        if result is not None:
+            self.store.objects[order_run.RESULT_OBJECT] = result
         for row in sorted(self.signed, key=self.signed.get)[:outputs]:
             head = order_rows.fold(head, row)
         plain = spec_json("agent-objects.json")["vectors"]["result"]["plain"]
         self.store.objects[order_run.TRANSACTION_OBJECT] = plain["transactionTxt"].encode()
-        self.store.objects[order_run.CALL_OBJECT] = (f"v3:{ORDER}:{outputs}:0:0x{head.hex()}:0x{'00' * 32}:0:"
-                                                     f"{'00' * 32}").encode()
+        self.store.objects[order_run.CALL_OBJECT] = (f"v3:{ORDER}:{outputs}:0:0x{head.hex()}:0x{'00' * 32}:{kind}:"
+                                                     f"{digest.hex()}").encode()
 
     def run_of(self, state=None):
         """A run of ORDER on the net, from the run file's `state` where

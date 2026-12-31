@@ -28,7 +28,8 @@ bytes by the strict reading (utils.result_transaction) and, where the call
 names a pointer, result.txt into a file within the order's fileMaxBytes,
 whose bytes give that pointer (pointer_cid), each read again at every tick
 until the wait ends where it is not there or its bytes do not give the
-pointer; the stored result is v3: and the transaction, with a colon and the
+pointer, result.txt on disk before the run's file names the result; the
+stored result is v3: and the transaction, with a colon and the
 pointer's CID where there is one (stored_result), at most STORED_MAX_BYTES.
 A call outside its grammar or of another order, and a transaction.txt the
 strict reading refuses, close the order at once; at the end of the wait with
@@ -36,8 +37,11 @@ no stored result taken the node closes the order.
 
 The stored result is posted (_post): the pin of result.txt and its
 announcement asked first (order_rows.FilePin) and waited for at most
-order_rows.PIN_WAIT_SECONDS; a start not recorded sent before it; the
-order's rows below the call's count of outputs sent first, where the service
+order_rows.PIN_WAIT_SECONDS; where a process started again finds the result
+named by the run's file and result.txt not whole in the order's folder, the
+file is read again from the bucket before its pin is asked
+(_read_result_again); a start not recorded sent before it, and before any
+row; the order's rows below the call's count of outputs sent first, where the service
 of its rows holds the result (order_rows.Service.holds_result), until the
 wait for transaction.call is over (Run.wait_over): from then on a last pass
 asks the rows that are read with no wait for their pins
@@ -65,7 +69,8 @@ of outputs (rows_held). A refusal at its estimate
 (or a revert) ends nothing until sessionOf, read at a block at least
 RPC_REPLICA_LAG_BLOCKS past the last receipt of the order's own sends,
 contradicts the call: a start of another task wallet, or another cover with
-no send of the order still out; the node then closes the order. The run ends
+no send of the order still out nor one of a row its cover counts waiting in
+the queue; the node then closes the order. The run ends
 once the chain holds the order CLOSED or CANCELED: POSTED where its result
 was mined.
 Until transaction.call is read, the trustedzone's container is
@@ -105,7 +110,8 @@ from constants import RPC_REPLICA_LAG_BLOCKS
 from gas_ledger import capped_fee_fields, gas_wait_active
 from order_rows import pointer_cid
 from pox_client import ReadEnd
-from utils import RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, result_transaction, unixfs_file_cid
+from utils import (RESULT_TRANSACTION_REFUSALS, TRANSACTION_TEXT_MAX_BYTES, result_transaction, sync_file,
+                   unixfs_file_cid)
 
 TICK_SECONDS = 5
 CONTAINER_SECONDS = 10
@@ -634,6 +640,10 @@ class Run:
         self.file_max_bytes = file_max_bytes
         self.pins = pins
         self._result_pin = None
+        # Whether result.txt was looked for by this process: taken by it, or
+        # read again for a stored result the run's file names
+        # (_read_result_again).
+        self.result_read = False
         self.pin_from = None
         self.pin_waited = False
         self.head_at = None
@@ -912,15 +922,12 @@ class Run:
         if call['kind']:
             cid = pointer_cid(call['kind'], bytes.fromhex(call['digest'][2:]))
             try:
-                found, why = self.store(RESULT_OBJECT, self.file_max_bytes, self.result_path)
+                why = self._read_result(cid)
             except Exception as e:
                 return self._missing(f"its {RESULT_OBJECT} was not read", e)
-            if not found:
-                return self._missing(f"its {RESULT_OBJECT} was not taken ({why})")
-            if unixfs_file_cid(self.result_path) != cid:
-                os.remove(self.result_path)
-                return self._missing(f"the bytes of its {RESULT_OBJECT} do not give the pointer its {CALL_OBJECT} "
-                                     f"names ({cid})")
+            if why is not None:
+                return self._missing(why)
+            self.result_read = True
         stored = stored_result(transaction.text, cid)
         if len(stored.encode()) > STORED_MAX_BYTES:
             self.close(f"Order {self.order_id}: Task execution failed, its stored result holds "
@@ -932,6 +939,46 @@ class Run:
         self.logger.info(f"Order {self.order_id}: the enclave finished the execution; its result is taken (task code "
                          f"{self.state['result']['code']}, {len(stored.encode())} bytes stored"
                          f"{f', result.txt {cid}' if cid else ''})")
+
+    def _read_result(self, cid):
+        """result.txt read from the order's bucket into result_path within
+        file_max_bytes, on disk (utils.sync_file) once its bytes give the
+        CID `cid`: None then, else why it is not taken. Raises where the
+        store gives no answer or the file is not written."""
+        found, why = self.store(RESULT_OBJECT, self.file_max_bytes, self.result_path)
+        if not found:
+            return f"its {RESULT_OBJECT} was not taken ({why})"
+        if unixfs_file_cid(self.result_path) != cid:
+            os.remove(self.result_path)
+            return f"the bytes of its {RESULT_OBJECT} do not give the pointer its {CALL_OBJECT} names ({cid})"
+        sync_file(self.result_path)
+        return None
+
+    def _read_result_again(self, cid):
+        """The result.txt of a stored result the run's file names, whose
+        process took it before this one: where result_path holds no file
+        whose bytes give its CID `cid`, it is read again from the order's
+        bucket (_read_result), said once; where the bucket gives none, one
+        line says that the node does not hold it, and the result is posted
+        all the same. A store that gives no answer is asked again at the
+        next tick while the result is not posted."""
+        path = self.result_path
+        try:
+            if os.path.isfile(path) and unixfs_file_cid(path) == cid:
+                self.result_read = True
+                return
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            why = self._read_result(cid)
+        except Exception as e:
+            self._say('result file', f"Order {self.order_id}: its {RESULT_OBJECT} was not read again ({e}); next tick")
+            return
+        self.result_read = True
+        if why is None:
+            self.logger.info(f"Order {self.order_id}: its {RESULT_OBJECT} did not stand whole in the order's folder; "
+                             f"it is read again from its bucket ({cid})")
+        else:
+            self.logger.warning(f"Order {self.order_id}: the node does not hold its {RESULT_OBJECT} ({cid}): {why}; "
+                                f"its result is posted and its file is not served")
 
     def _missing(self, why, detail=None):
         """`why` an object of the result is read again for, said once while
@@ -1141,7 +1188,9 @@ class Run:
         return self.state['start'] is not None and self.state['start'].get('block') is not None
 
     def _post(self, now):
-        """The enclave's result posted: the pin of result.txt asked first and
+        """The enclave's result posted: result.txt of a result an earlier
+        process took read again where it does not stand
+        (_read_result_again); its pin asked first and
         waited for at most order_rows.PIN_WAIT_SECONDS (the pin asked again while the
         run lasts where it is not recorded); a start not recorded sent first,
         where the start object is read; the rows below the call's count of
@@ -1162,6 +1211,8 @@ class Run:
         if self.state['posted'] is not None:
             return
         if result['cid'] is not None and self.pins is not None:
+            if not self.result_read:
+                self._read_result_again(result['cid'])
             pinned = self.result_pin.ask(self.pins, now)
             if self.pin_from is None:
                 self.pin_from = now
@@ -1216,8 +1267,10 @@ class Run:
         at least RPC_REPLICA_LAG_BLOCKS past the last receipt of the order's
         own sends (or the session's start block): a start of another task
         wallet recorded, or a session whose cover is not the call's with no
-        send of the order still out (its start waiting or out, a row's out);
-        None where nothing does or the read is not made yet."""
+        send of the order still out (its start waiting or out, a row's out,
+        or waiting where the call's cover counts it:
+        order_rows.Service.out); None where nothing does or the read is not
+        made yet."""
         last = max(int(self.state['receipt'] or 0), int(getattr(self.session, 'startBlock', 0) or 0))
         try:
             head = self.chain.head()
@@ -1231,7 +1284,7 @@ class Run:
         if int(session.startedAt) and start is not None and str(session.taskWallet).lower() != start['wallet']:
             return f"a start of another task wallet ({session.taskWallet}) is recorded"
         out = (self._state_of(self.start_key) in (sends.WAITING, sends.OUT)
-               or (self.rows is not None and self.rows.out()))
+               or (self.rows is not None and self.rows.out(self.call_cover[0])))
         cover = cover_of(session)
         if not out and cover != self.call_cover:
             return (f"the session holds {cover[0]} outputs and {cover[1]} inputs to the heads 0x{cover[2].hex()} and "

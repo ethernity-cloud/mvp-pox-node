@@ -498,6 +498,7 @@ def taken_up_node(agent, monkeypatch, tmp_path, state=None, status=None):
     node.storage.cache = SimpleNamespace(contains=lambda cid: False)
     node.storage.pin_file_deferred = lambda path, **kwargs: None
     node.storage.pinning = lambda cid: False
+    node.storage.spooled_files = lambda: []
     node._EtnyPoXNode__dial_validators = lambda: None
     node._EtnyPoXNode__enclave_up = False
     if status is not None:

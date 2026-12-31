@@ -307,6 +307,27 @@ def test_the_node_closes_no_order_while_the_send_of_a_row_below_the_cover_is_out
     assert net.decoded(net.chain.mined[1])["cover"]["outputs"] == 1
 
 
+def test_the_node_closes_no_order_while_the_send_of_a_row_below_the_cover_waits_and_asks_the_result_again(tmp_path):
+    """The result is refused while its row's object is not in the bucket; at
+    the next tick the object is there, and the row is asked of the queue in
+    the tick that looks at the refused result."""
+    net = ending_soon(tmp_path)
+    net.stage(0, data=PIECE[0])
+    del net.store.objects["session.output.0.bin"]
+    net.finish(1)
+    net.tick(mine=True)
+    while net.clock() < net.run.wait_end:
+        net.tick(mine=True)
+    net.tick(mine=True)
+    assert net.queue.status(f"result:{ORDER}").state == sends.REFUSED
+    net.store.objects["session.output.0.bin"] = PIECE[0]
+    net.run.tick()
+    assert net.queue.status(f"row:{ORDER}:0").state == sends.WAITING and net.run.state["closing"] is None
+    assert net.queue.status(f"result:{ORDER}").state == sends.WAITING
+    assert until(net, lambda: net.run.end is not None) and net.run.end.kind == order_run.POSTED
+    assert [t["name"] for t in net.chain.mined if t["status"] == 1] == ["addOutput", "_addResultToOrderV2"]
+
+
 def test_a_row_read_just_before_the_end_of_the_wait_goes_then_with_no_wait_for_its_pin_and_the_result_after_it(
         tmp_path):
     net = ending_soon(tmp_path)

@@ -11,14 +11,21 @@ start window and past it, and with the result's send out in the queue's
 file; also where the start took no run up. An object store that gives no
 answer is asked again, and nothing is closed meanwhile. A start read and not
 recorded, output rows below the call's cover not sent and a stored result,
-all in one run file, go to the chain in that order, each once. On rows_net's
-chain, bucket and rows, with a real queue and its file, docker answering no
-container (test_run_file's start_state)."""
+all in one run file, go to the chain in that order, each once, whether the
+pins of the rows' objects are recorded or not and where the rows name no
+object. result.txt is on disk before the run file names the stored result,
+and one missing or short at the next process's start is read again from the
+bucket before its pin is asked; where the bucket holds none the result is
+posted without it. On rows_net's chain, bucket and rows, with a real queue
+and its file, docker answering no container (test_run_file's start_state)."""
+import json
+import os
 import time
 from types import SimpleNamespace
 
 import pytest
 
+import order_rows
 import order_run
 import placement
 import pox_client
@@ -35,6 +42,7 @@ BUCKET = utils.order_bucket_name(TRUSTEDZONE, "v3")
 STRINGS = pox_client.RequestStrings(3, *METADATA[1:5])
 START_TIMEOUT = 900
 ANSWERS = [b"the answer of step %d" % n for n in range(2)]
+RESULT = b"the result of the session"
 
 
 class Processes:
@@ -43,13 +51,18 @@ class Processes:
     process that ends, which a test ticks; again() is the process started
     after it, its reads, its queue and its bucket the net's, whose every
     sleep is a pass of the queue, a block of the chain and 5 s of its clock,
-    the pins asked before it recorded then."""
+    the pins asked before it recorded then. Both read result.txt into
+    `result_path` and ask its pin of the net's node."""
 
     def __init__(self, agent, monkeypatch, tmp_path, started=True):
         self.agent = agent
         self.monkeypatch = monkeypatch
         self.base = tmp_path / NETWORK
-        self.net = Net(self.base / "orders" / str(ORDER), state=order_run.run_state(ORDER, BUCKET, POX))
+        self.net = Net(self.base / "orders" / str(ORDER))
+        self.result_path = self.base / "orders" / str(ORDER) / f"etny-order-{ORDER}" / order_run.RESULT_OBJECT
+        self.result_path.parent.mkdir(parents=True)
+        self.net.pins, self.net.result_path = self.net.node, str(self.result_path)
+        self.net.run = self.net.run_of(order_run.run_state(ORDER, BUCKET, POX))
         self.queue_file = str(tmp_path / "sends_31337.json")
         self.net.queue.take_up(self.queue_file)
         if not started:
@@ -121,7 +134,8 @@ class Processes:
             setattr(node, f"_EtnyPoXNode__{name}", value)
         node.storage = SimpleNamespace(
             stated_size=net.node.stat, own_file=net.node.fetch, cache=SimpleNamespace(contains=net.node.pinned),
-            pinning=net.node.pinning, pin_file_deferred=lambda path, name, attempts, delay: net.node.pin(path, name))
+            pinning=net.node.pinning, spooled_files=net.node.spooled,
+            pin_file_deferred=lambda path, name, attempts, delay: net.node.pin(path, name))
 
         def of(bucket, call, *args):
             assert bucket == BUCKET
@@ -166,10 +180,11 @@ def the_results_send_out(p):
     assert p.net.queue.status(f"result:{ORDER}").state == sends.OUT and p.run_file()["end"] is None
 
 
-def posted_once(p, start_state, sent, rows=0):
+def posted_once(p, start_state, sent, rows=0, cid=None):
     """The order ended POSTED: the sends `sent` mined with status 1, in that
     order, each handed under one hash, the result the stored one with the
-    call's cover of `rows` rows; no closing asked, no line at ERROR, and of
+    call's cover of `rows` rows and the CID `cid` of its result.txt (None
+    for none); no closing asked, no line at ERROR, and of
     docker the start's one look at the trustedzone and the listings of the
     enclaves' removal alone."""
     net = p.net
@@ -180,7 +195,7 @@ def posted_once(p, start_state, sent, rows=0):
     result = list(net.decoded(net.sent("_addResultToOrderV2")[0]).values())
     plain = spec_json("agent-objects.json")["vectors"]["result"]["plain"]
     cover = result[2]
-    assert result[1] == f"v3:{plain['transactionTxt']}"
+    assert result[1] == f"v3:{plain['transactionTxt']}" + (f":{cid}" if cid else "")
     assert (tuple(cover.values()) if isinstance(cover, dict) else tuple(cover))[:2] == (rows, 0)
     assert net.queue.status(f"close:{ORDER}") is None and f"close:{ORDER}" not in state["sends"] and p.errors == []
     commands = [c[:3] for c in start_state.commands]
@@ -232,15 +247,18 @@ def test_an_object_store_that_gives_no_answer_is_asked_again_and_nothing_is_clos
         f"read again"]
 
 
+@pytest.mark.parametrize("answers, recorded", [(ANSWERS, False), (ANSWERS, True), ([None, None], True)],
+                         ids=["the objects' pins not recorded", "the objects' pins recorded", "no object"])
 def test_a_start_not_recorded_rows_not_sent_and_a_stored_result_go_to_the_chain_in_their_order_each_once(
-        agent, monkeypatch, tmp_path, start_state):
+        agent, monkeypatch, tmp_path, start_state, answers, recorded):
     """The process ends with nothing of the order handed: its start object
     read and no start recorded, the two output rows below its call's cover
-    counted and not sent, the pins of their objects not recorded, its stored
-    result taken."""
+    read and not asked of the queue, since no start is recorded, their
+    objects `answers` pinned and `recorded` or not, its stored result
+    taken."""
     p = Processes(agent, monkeypatch, tmp_path, started=False)
-    p.net.node.record = False
-    for position, data in enumerate(ANSWERS):
+    p.net.node.record = recorded
+    for position, data in enumerate(answers):
         p.net.stage(position, data=data)
     p.net.finish(2)
     for _ in range(8):
@@ -248,8 +266,81 @@ def test_a_start_not_recorded_rows_not_sent_and_a_stored_result_go_to_the_chain_
         p.net.clock.t += order_run.TICK_SECONDS
     state = p.run_file()
     assert "block" not in state["start"] and state["call"]["cover"][0] == 2 and state["result"] is not None
-    assert state["rows"]["next"] == 2 and state["sends"] == [f"start:{ORDER}"] and p.net.chain.handed == []
+    assert state["rows"]["next"] == 0 and state["sends"] == [f"start:{ORDER}"] and p.net.chain.handed == []
+    assert [p.net.queue.status(f"row:{ORDER}:{n}") for n in range(2)] == [None, None]
     p.again()
     assert NETWORK in p.taken
     posted_once(p, start_state, ["start", "addOutput", "addOutput", "_addResultToOrderV2"], rows=2)
     assert [row for _, row in p.net.session.outputs] == sorted(p.net.signed, key=p.net.signed.get)
+
+
+# ------------------------------------------------------------- result.txt
+
+def result_taken(agent, monkeypatch, tmp_path):
+    """The Processes whose first process took the stored result with its
+    result.txt of RESULT and asked its pin, not recorded; and its CID."""
+    p = Processes(agent, monkeypatch, tmp_path)
+    p.net.node.record = False
+    p.net.finish(0, result=RESULT)
+    p.net.run.tick()
+    cid = utils.unixfs_cid(RESULT)
+    assert p.run_file()["result"]["cid"] == cid and p.result_path.read_bytes() == RESULT
+    assert [asked for asked, _ in p.net.node.pins] == [cid]
+    p.net.node.pins.clear()
+    return p, cid
+
+
+def test_result_txt_is_on_disk_before_the_run_file_names_the_result(agent, monkeypatch, tmp_path):
+    p = Processes(agent, monkeypatch, tmp_path)
+    events, fsync, keep = [], os.fsync, p.net.run.keep
+    monkeypatch.setattr(utils.os, "fsync", lambda descriptor: (events.append(os.fstat(descriptor).st_size),
+                                                              fsync(descriptor))[1])
+    p.net.run.keep = lambda text: (keep(text), events.append(json.loads(text)["result"] is not None))
+    p.net.finish(0, result=RESULT)
+    p.net.run.tick()
+    assert len(RESULT) in events and events.index(len(RESULT)) < events.index(True)
+
+
+@pytest.mark.parametrize("left", [None, RESULT[:7]], ids=["missing", "short"])
+def test_a_result_txt_missing_or_short_at_the_next_start_is_read_again_from_the_bucket_pinned_and_posted(
+        agent, monkeypatch, tmp_path, start_state, left):
+    p, cid = result_taken(agent, monkeypatch, tmp_path)
+    if left is None:
+        p.result_path.unlink()
+        p.result_path.parent.rmdir()
+    else:
+        p.result_path.write_bytes(left)
+    p.again()
+    posted_once(p, start_state, ["_addResultToOrderV2"], cid=cid)
+    assert p.result_path.read_bytes() == RESULT
+    assert p.net.node.pins == [(cid, f"the result of order {ORDER}")]
+
+
+def test_a_result_txt_neither_in_the_folder_nor_in_the_bucket_is_posted_without_it_said_in_one_line(
+        agent, monkeypatch, tmp_path, start_state, caplog):
+    monkeypatch.setattr(order_rows, "PIN_WAIT_SECONDS", 0)
+    p, cid = result_taken(agent, monkeypatch, tmp_path)
+    p.result_path.unlink()
+    del p.net.store.objects[order_run.RESULT_OBJECT]
+    p.again()
+    posted_once(p, start_state, ["_addResultToOrderV2"], cid=cid)
+    assert p.net.node.pins == [] and not p.result_path.exists()
+    assert [r.getMessage() for r in caplog.records if "does not hold" in r.getMessage()] == [
+        f"Order {ORDER}: the node does not hold its result.txt ({cid}): its result.txt was not taken (is not in the "
+        f"bucket); its result is posted and its file is not served"]
+
+
+def test_a_bucket_that_gives_no_answer_for_result_txt_is_asked_again_and_its_pin_asked_then(
+        agent, monkeypatch, tmp_path, start_state):
+    p, cid = result_taken(agent, monkeypatch, tmp_path)
+    p.result_path.unlink()
+    p.net.store.down = True
+
+    def answering():
+        if p.sleeps == 3:
+            assert p.net.node.pins == [] and p.net.queue.sends == {}
+            p.net.store.down = False
+    p.on_sleep = answering
+    p.again()
+    posted_once(p, start_state, ["_addResultToOrderV2"], cid=cid)
+    assert p.net.node.pins == [(cid, f"the result of order {ORDER}")] and p.result_path.read_bytes() == RESULT

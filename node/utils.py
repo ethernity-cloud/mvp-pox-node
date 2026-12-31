@@ -1525,19 +1525,34 @@ def _write_new_file(path, chunks, cid, kind, limit=None):
         os.close(descriptor)
 
 
-def _sync_directories(result, kinds):
-    """On POSIX, syncs (os.fsync) each directory `kinds` names (_unpack:
-    '' is `result` itself), so the entries an unpack made in it are on disk.
-    Windows opens no directory as a file; there none is synced."""
+def _sync_directory(path):
+    """On POSIX, syncs (os.fsync) the directory `path`, so the entries made
+    in it are on disk. Windows opens no directory as a file; there it is not
+    synced."""
     if os.name != 'posix':
         return
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _sync_directories(result, kinds):
+    """Syncs (_sync_directory) each directory `kinds` names (_unpack: '' is
+    `result` itself)."""
     for relative, kind in kinds.items():
         if kind == DIRECTORY_KIND:
-            descriptor = os.open(os.path.join(result, *relative.split('/')) if relative else result, os.O_RDONLY)
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
+            _sync_directory(os.path.join(result, *relative.split('/')) if relative else result)
+
+
+def sync_file(path):
+    """Syncs (os.fsync) the file `path` and then its directory
+    (_sync_directory): its bytes and, on POSIX, its name are on disk once it
+    returns. Raises the OSError of either."""
+    with open(path, 'rb+') as written:
+        os.fsync(written.fileno())
+    _sync_directory(os.path.dirname(os.path.abspath(path)))
 
 
 # The entries of a staging directory (_staging): the answer a fetch wrote,
@@ -5201,6 +5216,26 @@ class Storage:
         except Exception as e:
             self.logger.warning(f"Could not spool pending pin for {name} ({cid}): {e}")
             return None
+
+    def spooled_files(self):
+        """[(cid, path, name)] of the spooled pins of the network: each file
+        of the spool named by a CID in canonical text, `name` what its pin
+        was asked under ('' where no name file stands beside it). [] where
+        the spool does not read."""
+        folder = os.path.join(self.target, 'pending_pins')
+        try:
+            cids = sorted(filter(canonical_cid, os.listdir(folder)))
+        except OSError:
+            return []
+        found = []
+        for cid in cids:
+            try:
+                with open(os.path.join(folder, f"{cid}.name")) as f:
+                    name = f.read().strip()
+            except (OSError, ValueError):
+                name = ''
+            found.append((cid, os.path.join(folder, cid), name))
+        return found
 
     @contextlib.contextmanager
     def spooled_read(self):

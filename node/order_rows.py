@@ -167,6 +167,14 @@ PIN_WAIT_SECONDS = 30
 # values: a pin not recorded is asked again once they are over (FilePin).
 PIN_ATTEMPTS = 10
 PIN_RETRY_SECONDS = 30
+# What the log and the spool of pending pins call the object `name` of an
+# output row of the order `order` (FilePin, utils.Storage.spooled_files).
+PIN_NAME = '{name} of order {order}'
+# The files of ROWS_FOLDER (Service._objects_of): <p>.bin the stored object
+# of the row at position p, <p>.<cid>.enc a state object of it; and the
+# names of those objects in the bucket (OUTPUT_BIN, STATE_OBJECT).
+ROW_FILE = re.compile(r'(0|[1-9][0-9]{0,9})\.(?:bin|([A-Za-z0-9]+)\.enc)')
+ROW_OBJECT = re.compile(r'session\.output\.[0-9]+\.bin|state\.[A-Za-z0-9]+\.enc')
 # The members' window of an order's files (verdict-word.json
 # memberRecords.servedFiles.window): each file is done SEND_SECONDS for each
 # FILE_CHUNK_BYTES or part of them its root states, times the registry's
@@ -1172,12 +1180,14 @@ class FilePin:
     (utils.Storage.pin_file_deferred); pinning(cid) answers whether the
     attempts of an ask of the CID wait or run; pinned(cid) whether the pin
     cache records the CID. `asked_at` is the caller's clock at the last ask,
-    None before the first."""
+    None before the first. `spooled` is whether `path` is the spool's file
+    of the CID, which the spool's own drain removes."""
 
-    def __init__(self, path, cid, name):
+    def __init__(self, path, cid, name, spooled=False):
         self.path = path
         self.cid = cid
         self.name = name
+        self.spooled = spooled
         self.asked_at = None
 
     def ask(self, node, now):
@@ -1196,8 +1206,10 @@ class FilePin:
         return node.pinned(self.cid)
 
     def remove_file(self):
-        """The file removed, its pin recorded."""
-        _remove_file(self.path)
+        """The file removed, its pin recorded; the spool's file left to the
+        spool."""
+        if not self.spooled:
+            _remove_file(self.path)
 
 
 class _Object:
@@ -1374,8 +1386,9 @@ class Service:
     is the agent's side of it (order_run.Run's `rows`): Files' members, and
     `file_max`, fileMaxBytes of the parameter set in force at the order's
     approval; pin(path, name), pinning(cid) and pinned(cid), the pins of
-    FilePin; validators(), the registry's validatorCount(), None where it
-    gives no answer.
+    FilePin; spooled(), the files of the spool of pending pins
+    (utils.Storage.spooled_files); validators(), the registry's
+    validatorCount(), None where it gives no answer.
 
     The output rows: their frames are read from sessionOf's count of
     outputs on, at most ROWS_A_TICK a tick and while fewer than ROWS_A_TICK
@@ -1388,7 +1401,9 @@ class Service:
     row going all the same. The pins of a row's objects are asked first and
     waited for at most PIN_WAIT_SECONDS; one not recorded is asked again
     while the run lasts, once its last ask's attempts are over, whether its
-    row landed or not (unpinned, FilePin). A row's records are read from its
+    row landed or not (unpinned, FilePin); those of the rows that landed
+    before the process took the run up are among them, from the files the
+    node still holds (_take_earlier). A row's records are read from its
     .commits object first (records_of; none where the bucket holds none,
     the row and those behind it held back where it is not read or is
     outside its form), and the state object of each record is a file of the
@@ -1406,7 +1421,8 @@ class Service:
     session running, at most sends.SENDS_OF_ONE_MAX sends of a row where
     each before ended refused or reverted, and no row once it holds it
     closed or once the order's sends ended so sends.ORDER_ENDS_MAX times
-    (order_run.Run.rows_stop). Each row seen landed enters
+    (order_run.Run.rows_stop), nor before a start of the order is recorded
+    (order_run.Run._start_recorded). Each row seen landed enters
     the members' running count of the order's files (file_done), its block's
     time and its objects' sizes. The run's file keeps the next position to
     ask, the running count and the validators' count it was made with; a
@@ -1430,8 +1446,11 @@ class Service:
         self.pending = {}
         self.entries = []
         # The pins of the rows' objects asked and not recorded (FilePin),
-        # those of rows that landed among them.
+        # those of rows that landed among them, and whether those of the rows
+        # that landed before the first frame read are taken in
+        # (_take_earlier).
         self.unpinned = []
+        self.earlier_taken = False
         self.closed = False
         if run.state['rows'] is None:
             run.state['rows'] = {'next': 0, 'done': None, 'validators': None}
@@ -1469,6 +1488,8 @@ class Service:
             self.files.add(position, row, now)
         if self.frame_next is None and self.session is not None:
             self.frame_next = self.first_frame = int(self.session.outputs)
+        if not self.earlier_taken and self.first_frame is not None:
+            self.earlier_taken = self._take_earlier(self.first_frame)
         windows = run.windows
         if self.replays is None and windows is not None and windows.predecessor is not None:
             self.replays = Replays(self, windows.predecessor)
@@ -1485,9 +1506,13 @@ class Service:
 
     def stop(self):
         """The run ended: every fetch of the queue and of the states asked
-        for ended."""
+        for ended; on a run that ended before its rows' session was read, the
+        objects of its rows whose pins are not recorded taken in
+        (_take_earlier), for the window of the order's files."""
         self.files.close()
         self.wants.stop()
+        if not self.earlier_taken:
+            self.earlier_taken = self._take_earlier()
 
     def last_pass(self, now):
         """The rows that are read asked of the queue in position order with
@@ -1526,10 +1551,15 @@ class Service:
                 return True
         return False
 
-    def out(self):
-        """Whether a send of the order's rows is out."""
+    def out(self, outputs):
+        """Whether a send of the order's rows is out, or one of a row below
+        position `outputs` waiting in the queue."""
         run = self.run
-        return any(run._state_of(self._key(position)) == sends.OUT for position in self.pending)
+        for position in self.pending:
+            state = run._state_of(self._key(position))
+            if state == sends.OUT or (state == sends.WAITING and position < int(outputs)):
+                return True
+        return False
 
     def keys(self):
         """The keys of the sends of the rows that wait to land."""
@@ -1612,6 +1642,55 @@ class Service:
                 if obj.found == OTHER:
                     self._read_again(obj, now)
         self._ask_rows(now)
+
+    def _take_earlier(self, landed=None):
+        """The objects of the order's rows below position `landed` (None:
+        of every row) whose bytes the node holds, into `unpinned`: each file
+        of ROWS_FOLDER (ROW_FILE) whose bytes give the CID of its object, a
+        stored object's by the pointer of its row's frame, read from the
+        bucket, a state object's by the file's name; then each file of the
+        spool of pending pins named for an object of a row of the order
+        whose CID none of those gives. They are the rows of a run a process
+        started again took up, landed before it, which it reads no more. One
+        whose pin is recorded leaves the list at the next look (_rows).
+        Whether it was done: False where the store gives no answer, said
+        once."""
+        run, taken = self.run, []
+        folder = os.path.join(self.node.folder, ROWS_FOLDER)
+        try:
+            names = sorted(os.listdir(folder))
+        except OSError:
+            names = []
+        for found in filter(None, map(ROW_FILE.fullmatch, names)):
+            position, cid = int(found.group(1)), found.group(2)
+            if landed is not None and position >= int(landed):
+                continue
+            name = OUTPUT_BIN.format(position=position) if cid is None else STATE_OBJECT.format(cid=cid)
+            if cid is None:
+                try:
+                    there, data = run.store(OUTPUT_FRAME.format(position=position), FRAME_BOUND)
+                except Exception as e:
+                    run._say('earlier', f"Order {run.order_id}: the frame of its output row {position}, on the chain "
+                                        f"already, was not read ({e}); its object's pin waits for it")
+                    return False
+                frame = frame_of(bytes(data), run.order_id, position)[0] if there else None
+                if frame is None or not frame.kind:
+                    continue
+                cid = pointer_cid(frame.kind, frame.digest)
+            path = os.path.join(folder, found.group(0))
+            try:
+                gives = unixfs_file_cid(path) == cid
+            except OSError:
+                continue
+            if gives:
+                taken.append(FilePin(path, cid, PIN_NAME.format(name=name, order=run.order_id)))
+        named = PIN_NAME.format(name='', order=run.order_id)
+        for cid, path, name in self.node.spooled():
+            if (name.endswith(named) and ROW_OBJECT.fullmatch(name[:-len(named)])
+                    and all(pin.cid != cid for pin in taken)):
+                taken.append(FilePin(path, cid, name, spooled=True))
+        self.unpinned.extend(taken)
+        return True
 
     def _objects_of(self, row):
         """The objects of `row` the agent pins, in their order: its stored
@@ -1714,7 +1793,7 @@ class Service:
         bound."""
         run = self.run
         if obj.found == GIVES:
-            pin = FilePin(obj.path, obj.cid, f"{obj.name} of order {run.order_id}")
+            pin = FilePin(obj.path, obj.cid, PIN_NAME.format(name=obj.name, order=run.order_id))
             if pin.ask(self.node, now):
                 pin.remove_file()
             else:
@@ -1755,12 +1834,16 @@ class Service:
         below the head, holds the session running (no row is asked once it
         holds it closed), at most sends.SENDS_OF_ONE_MAX sends of a row
         where each before ended refused or reverted; every other is asked
-        (_ask). None is asked once the order's rows stop
+        (_ask). None is asked while no start of the order is recorded
+        (order_run.Run._start_recorded), whose send goes first; none once the
+        order's rows stop
         (order_run.Run.rows_stop), said once; on an order whose own window
         is kept, none from the position order_run.Run.rows_held names on
         that is not signed yet, a waiting send of it taken out of the queue
         (sends.Sender.drop), said once."""
         run = self.run
+        if not run._start_recorded():
+            return
         stop = run.rows_stop()
         if stop is not None:
             run._say('rows stop', f"Order {run.order_id}: {stop}; no output row of it is sent any more, and its "
