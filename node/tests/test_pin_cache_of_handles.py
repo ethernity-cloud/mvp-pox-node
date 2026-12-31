@@ -59,8 +59,9 @@ class Storage:
         self.cache = args[4]
 
 
-def test_every_handle_of_a_network_holds_the_one_pin_cache_of_its_file_and_its_storage_keeps_it(
-        agent, monkeypatch, tmp_path):
+def network_of_handles(agent, monkeypatch, tmp_path, rpc_url="http://rpc.invalid"):
+    """A network at `rpc_url` whose replication-only handles __init__ builds
+    on the module's stand-ins, its folder under `tmp_path`."""
     monkeypatch.chdir(tmp_path)
     folder = cache_config.CacheConfig
 
@@ -82,10 +83,15 @@ def test_every_handle_of_a_network_holds_the_one_pin_cache_of_its_file_and_its_s
         monkeypatch.setattr(agent.HardwareInfoProvider, probe, staticmethod(lambda: 8))
     monkeypatch.setattr(agent, "CacheConfig", config_of)
     monkeypatch.setattr(agent, "Storage", Storage)
-    network = SimpleNamespace(name="bloxberg_testnet", rpc_url="http://rpc.invalid",
-                              middleware=None, contract_address=ADDRESS, minimum_gas_at_start=0,
-                              image_registry_contract_address=ADDRESS, chain_id=8995, token_name="tETNY",
-                              trustedzone_images="etny-pynithy-testnet", integration_test_images="etny-pynithy-testnet")
+    return SimpleNamespace(name="bloxberg_testnet", rpc_url=rpc_url,
+                           middleware=None, contract_address=ADDRESS, minimum_gas_at_start=0,
+                           image_registry_contract_address=ADDRESS, chain_id=8995, token_name="tETNY",
+                           trustedzone_images="etny-pynithy-testnet", integration_test_images="etny-pynithy-testnet")
+
+
+def test_every_handle_of_a_network_holds_the_one_pin_cache_of_its_file_and_its_storage_keeps_it(
+        agent, monkeypatch, tmp_path):
+    network = network_of_handles(agent, monkeypatch, tmp_path)
     first = agent.EtnyPoXNode(network, replication_only=True)
     second = agent.EtnyPoXNode(network, replication_only=True)
     path = tmp_path / "node" / "bloxberg_testnet" / "ipfs_cache.txt"

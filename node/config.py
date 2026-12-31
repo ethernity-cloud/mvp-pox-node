@@ -1,15 +1,17 @@
-import os, sys, signal
+import os, re, sys, signal
 import argparse
 import logging.handlers
 from dataclasses import dataclass, fields, replace, MISSING
 from typing import List
 from pathlib import Path
+from urllib.parse import urlsplit
 import dependency_manager
 from distutils.util import strtobool
 
 dependency_manager.check_dependencies()
 
 import psutil
+from requests.utils import requote_uri
 from utils import HardwareInfoProvider, UNSAFE_TRUSTEDZONE_SUFFIX
 from minio import Minio
 # The agent's release (node/version.py).
@@ -27,6 +29,74 @@ formatter = logging.Formatter('%(asctime)s [%(levelname)s] %(message)s')
 handler.setFormatter(formatter)
 logger.addHandler(handler)
 logger.setLevel(logging.DEBUG if log_level == 'debug' else logging.INFO)
+
+
+def shown_rpc_url(url):
+    """What the log shows of the RPC URL `url`: its scheme and its host, not
+    its user, its port, its path or its query, which may hold a provider's
+    key; a text with no scheme and host is not shown."""
+    try:
+        parts = urlsplit(str(url))
+        if parts.scheme and parts.hostname:
+            return f"{parts.scheme}://{parts.hostname}"
+    except ValueError:
+        pass
+    return "(not a URL)"
+
+
+class RpcUrls(logging.Filter):
+    """The filter of the agent's logger that keeps the RPC URLs of the
+    process's networks (add; parse_networks) out of every record: in its
+    text, and in that of an exception logged with it, each URL, as it is set
+    and as the RPC's client names it (without its user, its characters
+    quoted), and its path and its query, which a failed request's text names
+    apart from its host, stand as shown_rpc_url shows the URL."""
+
+    def __init__(self):
+        super().__init__()
+        self.texts = {}
+        self.pattern = None
+
+    def add(self, url):
+        """The RPC URL `url` of a network, taken out of the records from here
+        on."""
+        shown = shown_rpc_url(url)
+        for text in {str(url), requote_uri(str(url))}:
+            forms = {text, text.rstrip('/')}
+            try:
+                parts = urlsplit(text)
+            except ValueError:
+                parts = None
+            if parts is not None and (parts.path.strip('/') or parts.query):
+                target = (parts.path or '/') + (f"?{parts.query}" if parts.query else '')
+                host = parts.netloc.rpartition('@')[2]
+                forms |= {f"{parts.scheme}://{host}{target}", f"{host}{target}", target, parts.query,
+                          parts.path.rstrip('/')}
+            self.texts.update({form: shown for form in forms if form and form != shown})
+        if self.texts:
+            self.pattern = re.compile('|'.join(re.escape(form) for form in sorted(self.texts, key=len, reverse=True)))
+
+    def shown(self, text):
+        """`text` with each of the URLs' texts as shown_rpc_url shows its
+        URL."""
+        return text if self.pattern is None else self.pattern.sub(lambda found: self.texts[found.group(0)], text)
+
+    def filter(self, record):
+        try:
+            text = record.getMessage()
+        except Exception:
+            # Its arguments do not fit its text: the handler says so.
+            return True
+        shown = self.shown(text)
+        if shown != text:
+            record.msg, record.args = shown, None
+        if record.exc_info and not record.exc_text:
+            record.exc_text = self.shown(formatter.formatException(record.exc_info))
+        return True
+
+
+rpc_urls = RpcUrls()
+logger.addFilter(rpc_urls)
 
 # The IPFS swarm peers, newline-separated multiaddrs (utils.Storage
 # _swarm_addrs): the bootnode's.
@@ -919,6 +989,7 @@ def parse_networks(arguments: argparse.Namespace, network_names: list) -> List[N
                 config_kwargs[field.name] = row[field.name]
 
         network_config = NetworkConfig(**config_kwargs)
+        rpc_urls.add(network_config.rpc_url)
         if network_config.logs_chunk_blocks < 1:
             raise EnvironmentError(
                 f"{prefix}_LOGS_CHUNK_BLOCKS must be at least 1 block, not {network_config.logs_chunk_blocks}")

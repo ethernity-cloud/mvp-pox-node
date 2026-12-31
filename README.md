@@ -244,7 +244,10 @@ one in the service's environment (`<NETWORK>_<FIELD>` of a release fact,
 `VALIDATOR_REGISTRY_ADDRESS`, `IPFS_ENDPOINTS_ADDRESS` and their
 `<NETWORK>_` forms) is named in the one warning `Ignored environment
 variables of values networks.ini sets: ...`. The warnings name options and
-variables alone, never their values.
+variables alone, never their values. Of a network's `RPC_URL` the log shows
+the scheme and the host alone: in every line, the text of a failed request
+among them, the URL, its path and its query stand as
+`<scheme>://<host>`.
 
 ### The operator's settings of a network
 

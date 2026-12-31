@@ -895,7 +895,7 @@ class EtnyPoXNode:
 
         logger.info(f"NodeID: {self.__address}");
         logger.info(f"Network: {self.__network}");
-        logger.info(f"RPC URL: {self.__network_config.rpc_url}");
+        logger.info(f"RPC URL: {config.shown_rpc_url(self.__network_config.rpc_url)}");
         logger.info(f"ChainID: {self.__network_config.chain_id}");
         logger.info(f"Protocol Contract Address: %s", self.__network_config.contract_address);
         logger.info(f"Image Registry Address: %s", self.__network_config.image_registry_contract_address);
