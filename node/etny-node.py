@@ -3092,8 +3092,9 @@ class EtnyPoXNode:
         objects not recorded at the run's end (order_rows.Service.unpinned,
         each object's file kept in the order's folder until its pin is
         recorded) tried on and the validators' IPFS nodes looked at every
-        order_run.PEERS_SECONDS until it is over (__file_windows_upkeep);
-        nothing is held where neither names a file."""
+        order_run.PEERS_SECONDS until it is over (__file_windows_upkeep). A
+        result.txt that does not stand in the order's folder is counted with
+        no bytes. Nothing is held where neither names a file."""
         result = run.state['result'] if run.end.kind == order_run.POSTED else None
         rows = run.state['rows'] or {}
         named = result is not None and result['cid'] is not None
@@ -3103,17 +3104,17 @@ class EtnyPoXNode:
                                  f"is held for it")
             return
         params = self.__matching.params(approved_at) if self.__matching is not None else None
-        hold = CollectionHold()
-        hold.take()
+        stands = named and os.path.isfile(run.result_path)
         window = SimpleNamespace(
             order=order_id, at=int(run.state['posted_at']) if named else int(time.time()),
-            size=os.path.getsize(run.result_path) if named else 0, rows=rows.get('done'),
+            size=os.path.getsize(run.result_path) if stands else 0, rows=rows.get('done'),
             validators=rows.get('validators'),
             limit=(order_run.unset_limit(self.__network_config.chain_id) if params is None
                    else int(params.limitSeconds)), end=None,
-            half=None, hold=hold, pin=run.result_pin if named else None,
+            half=None, hold=CollectionHold(), pin=run.result_pin if named else None,
             unpinned=[] if run.rows is None else list(run.rows.unpinned), cid=result['cid'] if named else None,
             code=result['code'] if result is not None else None, said=False)
+        window.hold.take()
         self.__file_windows.append(window)
         self.__file_window_end(window)
         self.__last_ipfs_peer_sync_at = 0

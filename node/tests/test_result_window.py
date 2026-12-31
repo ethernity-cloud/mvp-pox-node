@@ -15,6 +15,7 @@ one line from half of it on where no validator is connected. The window of
 100 MB and of nothing; the next order begins inside a window. Driven on
 test_order_bucket's agent."""
 import logging
+import os
 import time
 from types import SimpleNamespace
 
@@ -116,6 +117,29 @@ def test_a_result_posted_on_chain_80002_with_no_parameter_set_ends_its_window_36
              if row["network"] == "amoy"]
     assert window.limit == amoy == 360
     assert window.end == window.at + 0.5 * 1 * (0 + 1) + 360
+
+
+def test_a_result_whose_file_does_not_stand_at_the_runs_end_is_posted_and_its_window_holds_until_its_end(
+        agent, monkeypatch, tmp_path):
+    """The stored result is taken and its result.txt is not in the order's
+    folder after it: the result is posted with no pin asked, and the window
+    counts the file with no bytes."""
+    monkeypatch.setattr(order_rows, "PIN_WAIT_SECONDS", 0)
+    node, events, results = bucket_node(agent, monkeypatch, tmp_path, Client())
+    take = order_run.Run._take_objects
+
+    def taken_and_lost(run_):
+        take(run_)
+        os.remove(run_.result_path)
+    monkeypatch.setattr(order_run.Run, "_take_objects", taken_and_lost)
+    run(node)
+    assert results == [] and node.storage.pins == []
+    assert [key for key, *_ in node._EtnyPoXNode__sender.wanted] == [f"result:{ORDER}"]
+    window, = node._EtnyPoXNode__file_windows
+    hold, = node.holds
+    assert window.size == 0 and window.end == window.at + order_run.unset_limit(8995) and hold.held
+    node._EtnyPoXNode__file_windows_upkeep(None)
+    assert node._EtnyPoXNode__file_windows == [] and not hold.held
 
 
 def test_a_result_that_names_no_file_holds_nothing(agent, monkeypatch, tmp_path):
