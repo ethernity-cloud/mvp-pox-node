@@ -712,15 +712,15 @@ class Sends:
         out = cancel.fields if send.cancelling() else send.fields
         try:
             base_fee = self.header(head)[2] if network.eip1559 else None
+            fields = network_price(network, base_fee)
         except Exception as e:
             send.note = f"the header of block {head} was not read ({e})"
             return
         if send.cancelling() or cancel.behind:
-            if not network.eip1559 or 'maxFeePerGas' not in (out or {}) or base_fee is None:
+            if not network.eip1559 or 'maxFeePerGas' not in out:
                 return
             if base_fee + _wei(network.max_priority_fee_per_gas, network.gas_price_measure) <= int(out['maxFeePerGas']):
                 return
-        fields = network_price(network, base_fee)
         fields = None if fields is None else _stepped(fields, out)
         ceiling = self._ceiling(send)
         if fields is None or (ceiling and _fee(fields) > ceiling):
