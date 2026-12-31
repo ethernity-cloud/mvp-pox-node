@@ -20,7 +20,10 @@ RPC, hands them again and settles them (step, which the queue's thread
 runs every PASS_SECONDS while a send is held). The sends out and mined
 stand in the file node/sends_<chain id>.json, written before a send's
 bytes are first handed and taken up at the process's start, before any
-handle (take_up)."""
+handle (take_up): each with its calldata, from which a send at its
+network's price is signed again as any other though its caller does not ask
+its key, and with the fee fields its caller gave it, which alone price such
+a send until its caller asks its key."""
 import json
 import os
 import threading
@@ -151,10 +154,20 @@ class _Send:
         self.ended_at = None
         # Whether its caller priced it anew while it is out (Sends.reprice).
         self.repriced = False
+        # Its calldata, 0x and hex, once its bytes are signed (Sends._sign),
+        # which the queue's file keeps: what a send taken up from the file,
+        # which holds no call, is signed again from. None before, and of a
+        # file that holds none.
+        self.data = None
 
     def status(self):
         return Status(self.state, self.nonce, self.versions[-1][1] if self.versions else None, self.block,
                       self.receipt, self.reason)
+
+    def signable(self):
+        """Whether its bytes can be signed again: it holds its call, or, taken
+        up from the queue's file, its calldata."""
+        return self.call is not None or self.data is not None
 
     def label(self):
         return f"send {self.key} ({self.kind})"
@@ -242,8 +255,8 @@ class Sends:
         the row before it or the start, the result the last row), None for
         none: a send with a Table whose estimate is refused goes at the
         table's figure behind that send alone (_follows). A send taken up
-        from the queue's file takes the call, the test and the rest of its
-        first want."""
+        from the queue's file takes the call, the test, the fee fields and
+        the rest of its first want that hands a call."""
         now = self.clock()
         with self.lock:
             self._forget_ended(now)
@@ -251,9 +264,10 @@ class Sends:
             if send is not None and send.state in HELD:
                 if urgent:
                     send.urgent = True
-                if send.call is None:
+                if send.call is None and call is not None:
                     send.call, send.test, send.network, send.fees = call, test, network, fees
                     send.gas_rule, send.percent, send.after = gas, int(percent or 0), after
+                    self.dirty = True
                 return send.status()
             self.seq += 1
             send = _Send(key, kind, call, test, network, fees, gas, urgent, percent, self.seq, now, after)
@@ -281,6 +295,7 @@ class Sends:
                 return False
             send.fees = fees
             send.repriced = send.state == OUT
+            self.dirty = True
             return True
 
     def drop(self, key):
@@ -498,9 +513,13 @@ class Sends:
         Nothing where the price is at the ceiling or the ceiling is 0, or
         where a header was not read. It counts from the block of the send's
         first signing or of its last signing by itself or by its caller's
-        reprice; a signing of _follow_base_fee does not move that block.
-        Whether it signed."""
-        if not send.percent or send.call is None or send.signed_head is None or head <= send.signed_head:
+        reprice; a signing of _follow_base_fee does not move that block. A
+        send taken up from the file is raised from the calldata the file
+        keeps, but for one with fee fields of its caller's, which waits at
+        them until its caller asks its key. Whether it signed."""
+        if not send.percent or not send.signable() or send.signed_head is None or head <= send.signed_head:
+            return False
+        if send.call is None and send.fees is not None:
             return False
         try:
             full = sum(1 for n in range(send.signed_head + 1, head + 1)
@@ -530,13 +549,13 @@ class Sends:
 
     def _follow_base_fee(self, send, head):
         """Signs `send` again at its nonce (_reprice) where it is out at its
-        network's price (no fee fields of its caller's), holds its call (a
-        send taken up from the file holds none until a caller asks its
-        key), its network is EIP-1559, and the base fee of `head` and the
-        network's priority fee stand above the maxFeePerGas of its newest
-        bytes. A header not read is tried at the next pass."""
+        network's price (no fee fields of its caller's), a send taken up from
+        the file among them (_Send.signable), its network is EIP-1559, and
+        the base fee of `head` and the network's priority fee stand above the
+        maxFeePerGas of its newest bytes. A header not read is tried at the
+        next pass."""
         network = send.network or self.network
-        if (send.fees is not None or send.call is None or not network.eip1559
+        if (send.fees is not None or not send.signable() or not network.eip1559
                 or 'maxFeePerGas' not in (send.fields or {})):
             return
         try:
@@ -672,9 +691,18 @@ class Sends:
         return fields
 
     def _sign(self, send, nonce, fields):
+        """(raw, hash) of the bytes of `send` at `nonce` priced by `fields`,
+        signed by the wallet: its call's, whose calldata it keeps, or, where
+        it holds none (a send taken up from the file), those of the calldata
+        the file keeps to the contract it was sent to, with no value, as no
+        send of the queue carries one."""
         transaction = dict(fields, **{'from': self.address, 'nonce': int(nonce), 'chainId': self.chain_id,
                                       'gas': int(send.gas)})
-        built = send.call.build_transaction(transaction)
+        if send.call is not None:
+            built = send.call.build_transaction(transaction)
+            send.data = _hex(built['data'])
+        else:
+            built = dict(transaction, to=send.to, value=0, data=send.data)
         raw = bytes(self.w3.eth.account.sign_transaction(built, private_key=self.account.key).raw_transaction)
         return raw, self.w3.to_hex(self.w3.keccak(raw))
 
@@ -734,8 +762,13 @@ class Sends:
     def take_up(self, path):
         """Takes the queue's file `path` (file_of) and the sends out and
         mined it holds, of this wallet, before any handle attaches: each
-        with its nonce, its bytes, its gas limit and price and its block,
-        and no call or test until a caller asks for its key (want). A file
+        with its nonce, its bytes, its calldata, its gas limit, its price,
+        the fee fields its caller gave it (None for none) and its block,
+        and no call or test until a caller asks for its key (want). Until
+        then one with no fee fields of its caller's is signed again at its
+        nonce from its calldata as any send (_raise, _follow_base_fee,
+        _reprice), and one with them keeps its bytes. An entry without
+        calldata keeps its bytes until its key is asked. A file
         that does not read, or that holds another wallet's sends, is logged
         and none of it is taken up. The bytes of a send out are handed again
         at the first pass."""
@@ -757,9 +790,10 @@ class Sends:
             self.floor = max(self.floor, int(held.get('floor', 0)))
             for item in held.get('sends', []):
                 self.seq += 1
-                send = _Send(item['key'], item['kind'], None, None, None, None, None, False, item['percent'],
-                             self.seq, now)
+                send = _Send(item['key'], item['kind'], None, None, None, item.get('fees'), None, False,
+                             item['percent'], self.seq, now)
                 send.state, send.nonce, send.gas, send.to = item['state'], int(item['nonce']), item['gas'], item['to']
+                send.data = item.get('data')
                 send.fields, send.signed_head = item['fields'], item['signedHead']
                 send.versions = [(bytes.fromhex(raw[2:]), tx_hash) for raw, tx_hash in item['versions']]
                 # Its bytes are handed again at the first pass.
@@ -786,9 +820,9 @@ class Sends:
             held = [s for s in self.sends.values() if s.state in (OUT, MINED)]
             text = json.dumps({
                 'chainId': self.chain_id, 'wallet': self.address, 'floor': self.floor,
-                'sends': [{'key': s.key, 'kind': s.kind, 'to': s.to, 'state': s.state, 'nonce': s.nonce,
-                           'gas': s.gas, 'fields': s.fields, 'signedHead': s.signed_head, 'percent': s.percent,
-                           'block': s.block,
+                'sends': [{'key': s.key, 'kind': s.kind, 'to': s.to, 'data': s.data, 'state': s.state,
+                           'nonce': s.nonce, 'gas': s.gas, 'fees': s.fees, 'fields': s.fields,
+                           'signedHead': s.signed_head, 'percent': s.percent, 'block': s.block,
                            'minedHash': _hex(s.receipt['transactionHash']) if s.receipt is not None else None,
                            'versions': [['0x' + raw.hex(), tx_hash] for raw, tx_hash in s.versions]}
                           for s in held]})
@@ -865,12 +899,13 @@ def network_price(network, base_fee):
     (config.NetworkConfig): on an EIP-1559 network maxFeePerGas the base
     fee `base_fee` and a tenth plus the network's priority fee, which is
     maxPriorityFeePerGas, None where that stands above the network's
-    max_fee_per_gas; else gasPrice the network's gas_price."""
+    max_fee_per_gas, a max_fee_per_gas of 0 bounding nothing; else gasPrice
+    the network's gas_price."""
     measure = network.gas_price_measure
     if network.eip1559:
         priority = _wei(network.max_priority_fee_per_gas, measure)
         max_fee = int(base_fee * 1.1) + priority
-        if max_fee > _wei(network.max_fee_per_gas, measure):
+        if network.max_fee_per_gas and max_fee > _wei(network.max_fee_per_gas, measure):
             return None
         return {'type': '0x2', 'maxFeePerGas': max_fee, 'maxPriorityFeePerGas': priority}
     return {'gasPrice': _wei(network.gas_price, measure)}

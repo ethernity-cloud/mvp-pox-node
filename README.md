@@ -580,7 +580,7 @@ and never waits for a receipt.
   start at the full-block price; a send still out after two full blocks is
   signed again at its nonce at twice its price, up to `MAX_FEE_PER_GAS`
   (128,000,000 wei on the bloxberg testnet pair, 64 times its price; 0
-  raises nothing). On an EIP-1559 network a send out at the network's price
+  bounds no price and raises nothing). On an EIP-1559 network a send out at the network's price
   (none of an order's capped fee) is signed again at its nonce at the first
   pass whose base fee and `MAX_PRIORITY_FEE_PER_GAS` stand above the max fee
   of its newest bytes: at the network's price then, each fee field at least
@@ -595,10 +595,14 @@ and never waits for a receipt.
   a minute between.
 - The sends out and mined stand in `node/sends_<chain id>.json`, written
   before a send's bytes are first handed; at the agent's start they are
-  taken up before any network is started, and their bytes handed again. A
-  caller that asks for its key again is answered by the send taken up; one
-  no caller asks for is settled by its receipt, else lost 8 blocks after
-  the wallet's count passed its nonce.
+  taken up before any network is started, and their bytes handed again. The
+  file keeps each send's calldata and the fee fields its caller gave it: a
+  send taken up is signed again at its nonce by the rules above though no
+  caller asks its key, but for one with an order's capped fee, which is
+  priced by it alone until its caller asks. A caller that asks for its key
+  again is answered by the send taken up; one no caller asks for is settled
+  by its receipt, else lost 8 blocks after the wallet's count passed its
+  nonce.
 
 ## PoX 2.0 matching
 

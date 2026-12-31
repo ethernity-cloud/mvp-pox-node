@@ -19,9 +19,11 @@ again at its nonce at twice its price, up to the ceiling. On an EIP-1559
 network a send out at its network's price is signed again at its nonce at
 the pass whose base fee and priority fee stand above the max fee of its
 newest bytes, each fee field at least a tenth above them, up to the
-ceiling; an order's capped send, a send taken up that no caller asked and
-a send on a network that is not EIP-1559 are not; the queue's file holds
-every version."""
+ceiling, 0 bounding nothing; an order's capped send and a send on a network
+that is not EIP-1559 are not; the queue's file holds every version, the
+calldata of each send and the fee fields its caller gave it, so that a send
+taken up from it is priced as any other of its kind though its caller does
+not ask its key."""
 import json
 import logging
 from pathlib import Path
@@ -564,6 +566,14 @@ def test_a_ceiling_of_0_raises_no_send():
     assert len(stand.queue.sends["row:4101:0"].versions) == 1
 
 
+def test_a_ceiling_of_0_bounds_no_price_on_an_eip1559_network():
+    stand = Stand(network(eip1559=True, gas_price=0, max_fee_per_gas=0, max_priority_fee_per_gas=2 * GWEI))
+    stand.chain.header_fields["all"] = {"baseFeePerGas": hex(10 * GWEI)}
+    stand.want("beat:41550", stand.beat(), "beat")
+    stand.step()
+    assert [(t["price"], t["priority"]) for t in stand.chain.handed] == [(13 * GWEI, 2 * GWEI)]
+
+
 # ------------------------------------------------------ an own send seen
 
 def test_a_read_of_what_an_own_send_changed_stands_at_or_past_its_block():
@@ -996,15 +1006,121 @@ def test_on_a_network_that_is_not_eip1559_no_base_fee_signs_a_send_again():
     assert len(stand.queue.sends["pause:3"].versions) == 1
 
 
-def test_a_send_taken_up_that_no_caller_asks_for_is_not_signed_again_until_its_key_is_asked(monkeypatch, tmp_path):
+def bound(stand, kind, address, name, *args):
+    """The call `name` with `args` of the contract at `address` under the
+    ABI of `kind`, deployed where it is not."""
+    if address.lower() not in stand.chain.contracts:
+        stand.chain.deploy(address, kind)
+    contract = stand.w3.eth.contract(address=Web3.to_checksum_address(address), abi=entries(kind, (name,)))
+    return getattr(contract.functions, name)(*args)
+
+
+FARM = "0x" + "fa" * 20
+# The sends their callers do not ask again while the queue holds them: the
+# key, the kind and the call of a heartbeat of a slot that is over, of the
+# node's reject of an order and of its join of a farm.
+NOT_ASKED_AGAIN = {
+    "beat:41550": ("beat", lambda stand: stand.beat()),
+    f"reject:{ORDER}": ("reject", lambda stand: bound(stand, "pox", POX, "rejectOrder", ORDER)),
+    f"joinFarm:{FARM}": ("joinFarm", lambda stand: bound(stand, "broker", BROKER, "joinFarm",
+                                                         Web3.to_checksum_address(FARM), 1_900_000_000,
+                                                         b"\x1c" * 65)),
+}
+
+
+@pytest.mark.parametrize("key", list(NOT_ASKED_AGAIN))
+def test_a_send_taken_up_and_not_asked_again_is_signed_again_behind_the_base_fee_and_those_behind_it_are_handed(
+        monkeypatch, tmp_path, key):
+    kind, call = NOT_ASKED_AGAIN[key]
     stand = rising()
     restarted(stand, monkeypatch, tmp_path)
-    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.want(key, call(stand), kind)
+    stand.step()
+    restarted(stand, monkeypatch, tmp_path)
+    block(stand, 40 * GWEI, take=True)
+    for p in range(8):
+        stand.want(f"row:{ORDER}:{p}", stand.row(p), "row")
+    stand.step()
+    send = stand.queue.sends[key]
+    first, second = [next(t for t in stand.chain.handed if t["hash"] == tx_hash) for _, tx_hash in send.versions]
+    assert send.call is None and [second[name] for name in ("name", "to", "data", "nonce")] == [
+        first[name] for name in ("name", "to", "data", "nonce")]
+    assert second["nonce"] == 0 and stepped_from((second["price"], second["priority"]), (first["price"],
+                                                                                        first["priority"]))
+    assert len(out_keys(stand)) == sends.MAX_OUT and state(stand, f"row:{ORDER}:7") == sends.WAITING
+    block(stand, 40 * GWEI, take=True)
+    stand.step()
+    assert state(stand, key) == sends.MINED and state(stand, f"row:{ORDER}:7") == sends.OUT
+    assert stand.nonces() == list(range(8))
+
+
+CAPPED = {"type": 2, "maxFeePerGas": 15 * GWEI, "maxPriorityFeePerGas": GWEI}
+
+
+@pytest.mark.parametrize("key, kind, percent, call", [
+    (f"result:{ORDER}", "result", 90, lambda stand: stand.pox.functions._addResultToOrderV2(
+        ORDER, "v3:0x00", (0, 0, bytes(32), bytes(32)))),
+    ("notice:7", "notice", 0, lambda stand: bound(stand, "broker", BROKER, "notice", 5, 7, 8)),
+], ids=["an order's result", "a notice"])
+def test_a_capped_send_taken_up_is_priced_by_its_cap_alone_until_its_caller_asks_its_key(monkeypatch, tmp_path, key,
+                                                                                       kind, percent, call):
+    stand = rising()
+    restarted(stand, monkeypatch, tmp_path)
+    stand.want(key, call(stand), kind, fees=CAPPED, percent=percent)
+    stand.step()
+    restarted(stand, monkeypatch, tmp_path)
+    for _ in range(3):
+        block(stand, 40 * GWEI, full=True)
+        stand.step()
+    assert signed(stand, key) == [(15 * GWEI, GWEI)] and state(stand, key) == sends.OUT
+    # Its caller asks its key at the network's price: it is taken as any.
+    stand.want(key, call(stand), kind)
+    stand.step()
+    assert len(signed(stand, key)) == 2
+
+
+def test_a_capped_send_taken_up_that_its_caller_prices_anew_is_signed_at_the_networks_price(monkeypatch, tmp_path):
+    stand = rising()
+    restarted(stand, monkeypatch, tmp_path)
+    stand.want("notice:7", bound(stand, "broker", BROKER, "notice", 5, 7, 8), "notice", fees=CAPPED)
     stand.step()
     restarted(stand, monkeypatch, tmp_path)
     block(stand, 40 * GWEI)
+    assert stand.queue.reprice("notice:7", None) is True
     stand.step()
+    assert len(signed(stand, "notice:7")) == 2
+    restarted(stand, monkeypatch, tmp_path)
+    block(stand, 80 * GWEI)
     stand.step()
+    assert len(signed(stand, "notice:7")) == 3
+
+
+def test_a_heartbeat_taken_up_is_raised_after_two_full_blocks_with_its_call(monkeypatch, tmp_path):
+    stand = file_stand(monkeypatch, tmp_path)
+    stand.want("beat:41550", stand.beat(), "beat", percent=90)
+    stand.step()
+    restarted(stand, monkeypatch, tmp_path)
+    full(stand, 2)
+    stand.step()
+    assert [price for price, _ in signed(stand, "beat:41550")] == [2_000_000, 4_000_000]
+    assert {(t["name"], t["data"], t["nonce"]) for t in stand.chain.handed} == {
+        ("beat", stand.beat()._encode_transaction_data(), 0)}
+
+
+def test_an_entry_of_the_queues_file_without_calldata_keeps_its_bytes_until_its_key_is_asked(monkeypatch, tmp_path):
+    stand = rising()
+    restarted(stand, monkeypatch, tmp_path)
+    stand.want("pause:3", stand.matching.functions.pause(), "pause", percent=90)
+    stand.step()
+    path = tmp_path / "sends_8995.json"
+    held = json.loads(path.read_text())
+    for name in ("data", "fees"):
+        del held["sends"][0][name]
+    path.write_text(json.dumps(held))
+    restarted(stand, monkeypatch, tmp_path)
+    for _ in range(3):
+        block(stand, 40 * GWEI, full=True)
+        stand.step()
     assert len(stand.queue.sends["pause:3"].versions) == 1
     stand.want("pause:3", stand.matching.functions.pause(), "pause")
     stand.step()
