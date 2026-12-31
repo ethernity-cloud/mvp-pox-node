@@ -75,6 +75,14 @@ def test_a_state_reads_back_from_its_text_and_each_member_of_another_form_is_ref
         assert order_run.run_of(order_run.run_text(dict(state, **{name: value})).encode(), 7, POX) is None, name
     extra = dict(state, more=1)
     assert order_run.run_of(order_run.run_text(extra).encode(), 7, POX) is None
+    window = {"at": 1_800_000_000, "size": 5, "limit": 600, "end": 1_800_000_601.5, "bins": "1f"}
+    for value in (window, dict(window, end=None)):
+        ended = dict(state, window=value)
+        assert order_run.run_of(order_run.run_text(ended).encode(), 7, POX) == ended
+    for name, value in (("at", -1), ("size", "5"), ("limit", None), ("end", -1.0), ("bins", "1F"), ("bins", ""),
+                        ("more", 1)):
+        ended = dict(state, window=dict(window, **{name: value}))
+        assert order_run.run_of(order_run.run_text(ended).encode(), 7, POX) is None, name
     assert order_run.run_of(order_run.run_text(state).encode(), 8, POX) is None
     assert order_run.run_of(order_run.run_text(state).encode(), 7, "0x" + "bb" * 20) is None
 

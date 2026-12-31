@@ -26,7 +26,7 @@ from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
 from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
-from utils import container_look, trustedzone_refused, CollectionHold, shown
+from utils import container_look, trustedzone_refused, CollectionHold, shown, spooled_pins
 import scone_image
 import compose_form
 import pox20
@@ -3039,8 +3039,9 @@ class EtnyPoXNode:
         the image is not held, and it is not started again). The windows of
         a reserved order are read (order_windows.Windows). Its heartbeat is
         what an order's run ticks (__in_order_tick). A run whose result is
-        posted ends at INFO, and the members' window of its result's file is
-        opened (__open_file_window); any other end of an order the chain
+        posted ends at INFO, and the members' window of its files, which the
+        write of its end puts into its run file with its limitSeconds
+        (__file_window_limit), is opened (__open_file_window); any other end of an order the chain
         holds CLOSED or CANCELED at WARNING; the order enters verdicts.json
         before its end's line (__run_ended). The enclaves are removed, and
         the slot is free once the run returns."""
@@ -3057,13 +3058,14 @@ class EtnyPoXNode:
                             heartbeat=self.__in_order_tick, peers=self.__dial_validators, state=state,
                             result_path=os.path.join(self.order_folder, 'result.txt'),
                             file_max_bytes=self.__file_max_bytes(approved_at), pins=self.__pins(),
-                            keep=keep, rows=self.__order_rows(order_id, bucket_name, approved_at), windows=True)
+                            keep=keep, rows=self.__order_rows(order_id, bucket_name, approved_at), windows=True,
+                            window_limit=lambda: self.__file_window_limit(approved_at))
         end = run.tick()
         while end is None:
             time.sleep(order_run.TICK_SECONDS)
             end = run.tick()
         self.__run_ended(order_id, end, logging.INFO if end.kind == order_run.POSTED else logging.WARNING)
-        self.__open_file_window(order_id, run, approved_at)
+        self.__open_file_window(run)
         self.__enclave_environment_down()
 
     def __run_keep(self, order_id):
@@ -3164,58 +3166,53 @@ class EtnyPoXNode:
                                  f"Order {order_id}: its bucket")
         return size is not None and size <= order_run.CALL_BOUND
 
-    def __open_file_window(self, order_id, run, approved_at):
-        """The members' window of the files of order `order_id`, whose run
-        `run` ended: its output rows' objects as the run counted them (the
+    def __file_window_limit(self, approved_at):
+        """limitSeconds of the members' window of the files of an order
+        approved at `approved_at`: of the parameter set in force then, where
+        none is the figure of the network's chain (order_run.unset_limit)."""
+        params = self.__matching.params(approved_at) if self.__matching is not None else None
+        return order_run.unset_limit(self.__network_config.chain_id) if params is None else int(params.limitSeconds)
+
+    def __open_file_window(self, run):
+        """The members' window of the files of the order whose run `run`
+        ended, as the run's file names it (order_run.Run._files_window): its
+        output rows' objects as the run counted them (the
         running count of order_rows.Service, from each row's block) and,
         where its result is posted naming a file, result.txt after them at
         the time the PoX records the result (order_run.files_window, the
-        registry's validatorCount() and limitSeconds of the parameter set in
-        force at `approved_at`, where none is the figure of the network's
-        chain, order_run.unset_limit). Kubo's collection is held off
+        registry's validatorCount()). Kubo's collection is held off
         (utils.CollectionHold), the pins of result.txt and of the rows'
         objects not recorded at the run's end (order_rows.Service.unpinned,
         each object's file kept in the order's folder until its pin is
         recorded) tried on and the validators' IPFS nodes looked at every
-        order_run.PEERS_SECONDS until it is over (__file_windows_upkeep). A
-        result.txt that does not stand in the order's folder is counted with
-        no bytes. Nothing is held where neither names a file."""
-        result = run.state['result'] if run.end.kind == order_run.POSTED else None
-        rows = run.state['rows'] or {}
-        named = result is not None and result['cid'] is not None
-        if not named and rows.get('done') is None:
-            if result is not None:
-                self.logger.info(f"Order {order_id}: its result (task code {result['code']}) names no file; nothing "
-                                 f"is held for it")
+        order_run.PEERS_SECONDS until it is over (__file_windows_upkeep), by
+        the next process where this one ends before (take_up_file_windows).
+        Nothing is held where neither names a file."""
+        state = run.state
+        if state.get(order_run.WINDOW_MEMBER) is None:
+            if run.end.kind == order_run.POSTED:
+                self.logger.info(f"Order {run.order_id}: its result (task code {state['result']['code']}) names no "
+                                 f"file; nothing is held for it")
             return
-        params = self.__matching.params(approved_at) if self.__matching is not None else None
-        stands = named and os.path.isfile(run.result_path)
-        window = SimpleNamespace(
-            order=order_id, at=int(run.state['posted_at']) if named else int(time.time()),
-            size=os.path.getsize(run.result_path) if stands else 0, rows=rows.get('done'),
-            validators=rows.get('validators'),
-            limit=(order_run.unset_limit(self.__network_config.chain_id) if params is None
-                   else int(params.limitSeconds)), end=None,
-            half=None, hold=CollectionHold(), pin=run.result_pin if named else None,
-            unpinned=[] if run.rows is None else list(run.rows.unpinned), cid=result['cid'] if named else None,
-            code=result['code'] if result is not None else None, said=False)
-        window.hold.take()
+        window = file_window(state, None if order_run.posted_file(state) is None else run.result_pin,
+                             [] if run.rows is None else list(run.rows.unpinned))
         self.__file_windows.append(window)
         self.__file_window_end(window)
         self.__last_ipfs_peer_sync_at = 0
 
     def __bind_file_windows(self):
         """The open windows of the files of the network's orders
-        (file_windows_of), those an earlier handle of the process opened
-        among them, which this handle looks after from here on
-        (__file_windows_upkeep); on a replication-only handle, which runs no
-        order, a list of its own that stays empty."""
+        (file_windows_of), those an earlier handle of the process opened and
+        those the process's start took up among them, which this handle looks
+        after from here on (__file_windows_upkeep); on a replication-only
+        handle, which runs no order, a list of its own that stays empty."""
         return [] if self.__replication_only else file_windows_of(self.__network)
 
     def __file_window_end(self, window):
         """The end of `window` once the registry's validatorCount() is read
         (0 where the network names no registry; the count the rows' running
-        count was made with where it was), and half of it; logged once with
+        count was made with where it was), and half of it, the end written
+        into the order's run file; logged once with
         the result's task code, or the rows' files alone."""
         if window.end is not None:
             return
@@ -3225,6 +3222,12 @@ class EtnyPoXNode:
         files = [(window.at, window.size)] if window.cid is not None else []
         window.end = order_run.files_window(files, count, window.limit, done=window.rows)
         window.half = window.at + (window.end - window.at) / 2
+        window.state[order_run.WINDOW_MEMBER]['end'] = window.end
+        try:
+            self.__run_keep(window.order)(order_run.run_text(window.state))
+        except OSError as e:
+            self.logger.warning(f"Order {window.order}: the end of the members' window of its files was not written "
+                                f"into its run file ({e}); a start of the agent before it counts it again")
         until = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(window.end))
         if window.cid is None:
             self.logger.info(f"Order {window.order}: the members may refund the order for the files of its output "
@@ -6559,8 +6562,9 @@ def take_over_task_slot(name):
 
 
 # The open members' windows of the files of each network's orders
-# (EtnyPoXNode.__open_file_window), each with its hold of Kubo's collection,
-# its end and its pins until it is over: {network: [window]}.
+# (EtnyPoXNode.__open_file_window, take_up_file_windows), each with its hold
+# of Kubo's collection, its end and its pins until it is over (file_window):
+# {network: [window]}.
 _file_windows = {}
 _file_windows_lock = threading.Lock()
 
@@ -6571,6 +6575,51 @@ def file_windows_of(network):
     a window takes it up with its hold."""
     with _file_windows_lock:
         return _file_windows.setdefault(network, [])
+
+
+def file_window(state, pin, unpinned):
+    """The open window of the files of an order whose run ended, as its
+    network's handles look after it (EtnyPoXNode.__file_windows_upkeep),
+    from the state `state` of the order's run file, which names it
+    (order_run.WINDOW_MEMBER), with a hold of Kubo's collection taken:
+    `pin` the pin of result.txt, None where the posted result names none,
+    and `unpinned` those of the rows' objects not recorded
+    (order_rows.FilePin); `rows` the rows' running count and `validators`
+    the count it was made with, `half` the middle of the window once its end
+    is read, `said` whether the line of that middle is logged."""
+    kept, rows, result = state[order_run.WINDOW_MEMBER], state['rows'] or {}, order_run.posted_file(state)
+    posted = state['end'][0] == order_run.POSTED
+    hold = CollectionHold()
+    hold.take()
+    return SimpleNamespace(
+        order=state['order'], state=state, at=kept['at'], size=kept['size'], limit=kept['limit'], end=kept['end'],
+        half=None if kept['end'] is None else kept['at'] + (kept['end'] - kept['at']) / 2, rows=rows.get('done'),
+        validators=rows.get('validators'), hold=hold, pin=pin, unpinned=unpinned,
+        cid=None if result is None else result['cid'], code=state['result']['code'] if posted else None, said=False)
+
+
+def take_up_file_windows(network):
+    """The process's start, before any handle is built: the members' windows
+    of the files of `network`'s orders that stood open when the process
+    before this one ended (order_run.open_windows), taken up for the
+    network's handles (file_windows_of) with a hold of Kubo's collection
+    each: the pin of result.txt from the order's folder, those of the rows'
+    objects whose files the node still holds (order_rows.kept_pins). A pin
+    recorded meanwhile leaves its window at the first look. Each is said in
+    one line."""
+    base_path = str(CacheConfig(network.name).base_path)
+    orders = os.path.join(base_path, ORDERS_DIR)
+    for order_id, state in order_run.open_windows(orders, network.contract_address, time.time()):
+        folder, result = os.path.join(orders, str(order_id)), order_run.posted_file(state)
+        path = os.path.join(folder, f'etny-order-{order_id}', order_run.RESULT_OBJECT)
+        window = file_window(state, None if result is None else order_run.result_file_pin(path, result['cid'], order_id),
+                             order_rows.kept_pins(folder, order_id, state[order_run.WINDOW_MEMBER]['bins'],
+                                                  spooled_pins(base_path)))
+        file_windows_of(network.name).append(window)
+        until = ("its end is read at the first look" if window.end is None
+                 else f"it is over at {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(window.end))}")
+        logger.info(f"[{network.name}] Order {order_id}: the members' window of its files stands open: Kubo's "
+                    f"collection is held and the pins not recorded are asked until it is over ({until})")
 
 
 # The run the process's start took up from its run file (take_up_runs), its
@@ -6629,12 +6678,15 @@ def take_up_runs(network_configs):
     network's placement.json names, which needs no container. The task slot
     is taken for that network (take_up_task_slot); with none taken up, for
     the first network whose placement.json names an order or a placement in
-    flight. Each run file found is said in one line.
+    flight. Each run file found is said in one line. The members' windows of
+    the files of the orders whose run ended are taken up first
+    (take_up_file_windows).
     Returns the compose project the start's removal passes over
     (terminate_stale_enclave_containers): that of the run taken up where its
     trustedzone runs, None otherwise."""
     found = []
     for network in network_configs:
+        take_up_file_windows(network)
         orders = os.path.join(str(CacheConfig(network.name).base_path), ORDERS_DIR)
         found.extend((network, order_id, state, os.path.join(orders, str(order_id)))
                      for order_id, state in order_run.live_runs(orders, network.contract_address))

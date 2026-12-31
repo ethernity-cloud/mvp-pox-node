@@ -3164,6 +3164,28 @@ class _ResponseStream:
         self._resp.close()
 
 
+def spooled_pins(target):
+    """[(cid, path, name)] of the spool of pending pins of the network whose
+    folder is `target` (Storage._pending_pin_dir): each file of the spool
+    named by a CID in canonical text, `name` what its pin was asked under
+    ('' where no name file stands beside it). [] where the spool does not
+    read."""
+    folder = os.path.join(target, 'pending_pins')
+    try:
+        cids = sorted(filter(canonical_cid, os.listdir(folder)))
+    except OSError:
+        return []
+    found = []
+    for cid in cids:
+        try:
+            with open(os.path.join(folder, f"{cid}.name")) as f:
+                name = f.read().strip()
+        except (OSError, ValueError):
+            name = ''
+        found.append((cid, os.path.join(folder, cid), name))
+    return found
+
+
 class Storage:
     def __init__(self, ipfs_swarm, ipfs_timeout, client_connect_url, gateway_url, cache, ipfs_version_cache, logger, target, kubo_url, kubo_version, network_name):
         self.ipfs_swarm = ipfs_swarm
@@ -5218,24 +5240,8 @@ class Storage:
             return None
 
     def spooled_files(self):
-        """[(cid, path, name)] of the spooled pins of the network: each file
-        of the spool named by a CID in canonical text, `name` what its pin
-        was asked under ('' where no name file stands beside it). [] where
-        the spool does not read."""
-        folder = os.path.join(self.target, 'pending_pins')
-        try:
-            cids = sorted(filter(canonical_cid, os.listdir(folder)))
-        except OSError:
-            return []
-        found = []
-        for cid in cids:
-            try:
-                with open(os.path.join(folder, f"{cid}.name")) as f:
-                    name = f.read().strip()
-            except (OSError, ValueError):
-                name = ''
-            found.append((cid, os.path.join(folder, cid), name))
-        return found
+        """The spooled pins of the network (spooled_pins)."""
+        return spooled_pins(self.target)
 
     @contextlib.contextmanager
     def spooled_read(self):

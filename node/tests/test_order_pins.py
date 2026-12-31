@@ -8,10 +8,13 @@ and, where it is not recorded at the run's end, while the window is open;
 none while an ask's attempts wait or run, none once the window is over. The
 objects of the rows that landed before the agent's process was started
 again are asked so too (order_rows.Service._take_earlier), from the order's
-folder or the spool (Storage.spooled_files). The object's file stands in the order's folder, one of its row's own, until its
+folder or the spool (Storage.spooled_files), and so are the pins of an order
+whose run had ended with the window open, named by its run file
+(order_run.WINDOW_MEMBER, etny-node.py take_up_file_windows). The object's file stands in the order's folder, one of its row's own, until its
 pin is recorded. On rows_net's stand-ins with the agent's spool of pending
 pins (test_bucket_object_bounds.spool_storage), the executor's work run by
 the test and each pause between two attempts moving the clock."""
+import json
 import logging
 import os
 import time
@@ -23,8 +26,9 @@ import order_rows
 import order_run
 import utils
 from litvm_spec import spec_json
-from rows_net import ORDER, Net
+from rows_net import ORDER, POX, Net
 from test_bucket_object_bounds import spool_storage
+from test_ipfs_bounds import collecting_storage
 from test_order_run import agent
 from test_order_run_tick import TIME0
 from test_session_whole import record, stage_records
@@ -41,7 +45,7 @@ class Pinning:
     `queued` until the test runs it (attempts)."""
 
     def __init__(self, tmp_path, monkeypatch):
-        self.net = net = Net(tmp_path / "order")
+        self.net = net = Net(tmp_path / "orders" / str(ORDER))
         self.queued = []
         self.storage, self.added = spool_storage(tmp_path, self.queued)
         self.spool = tmp_path / "pending_pins"
@@ -248,33 +252,67 @@ def test_a_run_that_ended_before_its_rows_were_read_leaves_their_pins_not_record
 
 # ------------------------------------------------------------ after the run
 
-@pytest.fixture
-def ended(agent, monkeypatch, tmp_path):
-    """The Pinning of an order whose run ended POSTED, its row landed and the
-    pin of the row's object not recorded, its first ask's attempts waiting;
-    `node` the handle that opened the members' window of the order's files,
-    whose clocks are the net's."""
-    p = Pinning(tmp_path, monkeypatch)
-    net = p.net
-    net.stage(0, data=ANSWER)
-    net.finish(1)
-    end = None
-    while end is None:
-        end = net.tick(mine=True)
-        assert net.clock() < 1200
-    assert end.kind == order_run.POSTED and len(p.queued) == 1
-    monkeypatch.setattr(agent, "time", SimpleNamespace(
-        time=lambda: TIME0 + net.clock() - 1000, monotonic=net.clock, strftime=time.strftime, gmtime=time.gmtime))
+NETWORK = "local"
+
+
+def handle_of(agent, p, tmp_path):
+    """A handle of the network NETWORK, whose folder is `tmp_path`, on the
+    Storage of the Pinning `p`: its open windows those of the process."""
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("order-pins")
     node.storage = p.storage
+    node.cache_config = SimpleNamespace(base_path=tmp_path)
+    node._EtnyPoXNode__network = NETWORK
+    node._EtnyPoXNode__replication_only = False
     node._EtnyPoXNode__matching = None
-    node._EtnyPoXNode__network_config = SimpleNamespace(name="local", chain_id=31337)
-    node._EtnyPoXNode__file_windows = []
-    node._EtnyPoXNode__open_file_window(ORDER, net.run, 0)
+    node._EtnyPoXNode__network_config = SimpleNamespace(name=NETWORK, chain_id=31337)
+    node._EtnyPoXNode__file_windows = node._EtnyPoXNode__bind_file_windows()
     p.node = node
-    p.window, = node._EtnyPoXNode__file_windows
     p.upkeep = lambda: node._EtnyPoXNode__file_windows_upkeep(None)
+    return node
+
+
+def ended_order(agent, monkeypatch, tmp_path, stage):
+    """The Pinning of an order whose run ended POSTED, after `stage(net)`
+    staged its rows and its enclave's end, no pin of its files recorded;
+    `node` the handle that opened the members' window `window` of the
+    order's files, whose clocks are the net's."""
+    monkeypatch.setattr(agent, "_file_windows", {})
+    monkeypatch.setattr(agent, "CacheConfig", lambda name: SimpleNamespace(
+        base_path=tmp_path, placement_filepath=tmp_path / "placement.json"))
+    p = Pinning(tmp_path, monkeypatch)
+    net = p.net
+    folder = tmp_path / "orders" / str(ORDER) / f"etny-order-{ORDER}"
+    folder.mkdir(parents=True)
+    net.pins, net.result_path = net.node, str(folder / order_run.RESULT_OBJECT)
+    net.run = net.run_of()
+    monkeypatch.setattr(agent, "time", SimpleNamespace(
+        time=lambda: TIME0 + net.clock() - 1000, monotonic=net.clock, strftime=time.strftime, gmtime=time.gmtime))
+    node = handle_of(agent, p, tmp_path)
+    net.run.window_limit = lambda: node._EtnyPoXNode__file_window_limit(0)
+    stage(net)
+    end = None
+    while end is None:
+        end = net.tick(mine=True)
+        assert net.clock() < 1300
+    assert end.kind == order_run.POSTED
+    node._EtnyPoXNode__open_file_window(net.run)
+    p.window, = node._EtnyPoXNode__file_windows
+    return p
+
+
+def one_row(net):
+    net.stage(0, data=ANSWER)
+    net.finish(1)
+
+
+@pytest.fixture
+def ended(agent, monkeypatch, tmp_path):
+    """The Pinning of an order whose run ended POSTED, its row landed and the
+    pin of the row's object not recorded, its first ask's attempts
+    waiting."""
+    p = ended_order(agent, monkeypatch, tmp_path, one_row)
+    assert len(p.queued) == 1
     yield p
     p.window.hold.give()
 
@@ -303,3 +341,136 @@ def test_no_pin_is_asked_once_the_window_is_over_and_the_objects_bytes_stay_in_t
     p.net.clock.t += ATTEMPTS_SECONDS
     p.upkeep()
     assert p.queued == [] and (p.spool / CID).read_bytes() == ANSWER
+
+
+# ----------------------------- a process started again inside the window
+
+RESULT = b"the result of the session"
+STATE = record(0)["cid"]
+CIDS = {CID, STATE, utils.unixfs_cid(RESULT)}
+
+
+def two_rows_and_a_result(net):
+    """Row 0 with its stored object, row 1 with a state object, and
+    result.txt."""
+    net.stage(0, data=ANSWER)
+    stage_records(net, 1, order_rows.NO_ACK, [record(0)])
+    net.finish(2, result=RESULT)
+
+
+def next_process(agent, p, tmp_path):
+    """The process of the Pinning `p` ended after its order's run, its holds,
+    its windows and the attempts of its asks with it, and started again: the
+    start's take-up (take_up_runs), then a handle. Its open windows."""
+    for window in agent.file_windows_of(NETWORK):
+        window.hold.give()
+    agent._file_windows.clear()
+    p.queued.clear()
+    utils._file_pins.clear()
+    assert not utils.collection_held()
+    assert agent.take_up_runs([SimpleNamespace(name=NETWORK, contract_address=POX)]) is None
+    return handle_of(agent, p, tmp_path)._EtnyPoXNode__file_windows
+
+
+@pytest.fixture
+def stopped(agent, monkeypatch, tmp_path):
+    p = ended_order(agent, monkeypatch, tmp_path, two_rows_and_a_result)
+    assert {pin.cid for pin in p.window.unpinned} | {p.window.pin.cid} == CIDS
+    yield p
+    for window in agent.file_windows_of(NETWORK):
+        window.hold.give()
+
+
+def test_a_process_started_again_inside_the_window_asks_each_pin_not_recorded_and_holds_the_collection_to_its_end(
+        agent, tmp_path, stopped, caplog):
+    p = stopped
+    end = p.window.end
+    with caplog.at_level(logging.INFO):
+        window, = next_process(agent, p, tmp_path)
+    assert (window.order, window.end, window.half, window.cid, window.size) == (
+        ORDER, end, p.window.half, utils.unixfs_cid(RESULT), len(RESULT))
+    until = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(end))
+    assert [r.getMessage() for r in caplog.records if "stands open" in r.getMessage()] == [
+        f"[{NETWORK}] Order {ORDER}: the members' window of its files stands open: Kubo's collection is held and the "
+        f"pins not recorded are asked until it is over (it is over at {until})"]
+    other, asked, _ = collecting_storage()
+    assert other.collect_garbage() is False and asked == []
+    p.away = False
+    p.upkeep()
+    assert len(p.queued) == 3 and not [cid for cid in CIDS if p.storage.cache.contains(cid)]
+    for _ in range(3):
+        p.attempts()
+    assert p.net.clock() < 1000 + end - TIME0
+    p.upkeep()
+    assert all(p.storage.cache.contains(cid) for cid in CIDS) and window.unpinned == [] and p.queued == []
+    assert os.listdir(os.path.join(p.net.node.folder, order_rows.ROWS_FOLDER)) == []
+    assert os.path.isfile(p.net.result_path) and other.collect_garbage() is False
+    p.net.clock.t = 1000 + end - TIME0
+    p.upkeep()
+    assert p.node._EtnyPoXNode__file_windows == [] and other.collect_garbage() is True
+    assert asked[-1][0] == "repo/gc"
+
+
+def test_a_process_started_again_after_the_windows_end_asks_no_pin_and_holds_nothing(agent, tmp_path, stopped):
+    p = stopped
+    p.net.clock.t = 1000 + p.window.end - TIME0
+    assert next_process(agent, p, tmp_path) == [] and not utils.collection_held()
+    p.upkeep()
+    assert p.queued == [] and os.path.isfile(p.file())
+
+
+def test_a_run_file_without_its_window_is_one_with_none_open(agent, tmp_path, stopped):
+    p = stopped
+    state = order_run.read_run(str(p.net.run_file), ORDER, POX)
+    del state[order_run.WINDOW_MEMBER]
+    p.net.run_file.write_text(order_run.run_text(state))
+    assert order_run.read_run(str(p.net.run_file), ORDER, POX) == state
+    assert next_process(agent, p, tmp_path) == [] and not utils.collection_held()
+
+
+def test_a_window_whose_end_was_not_read_is_taken_up_and_its_end_read_then(agent, monkeypatch, tmp_path):
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__validator_count", lambda self: None)
+    p = ended_order(agent, monkeypatch, tmp_path, lambda net: net.finish(0, result=RESULT))
+    assert p.window.end is None
+    window, = next_process(agent, p, tmp_path)
+    try:
+        p.upkeep()
+        assert window.end is None and utils.collection_held()
+        monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__validator_count", lambda self: 3)
+        p.upkeep()
+        assert window.end == window.at + 0.5 * 4 + window.limit
+        kept = order_run.read_run(str(p.net.run_file), ORDER, POX)[order_run.WINDOW_MEMBER]
+        assert kept == {"at": window.at, "size": len(RESULT), "limit": window.limit, "end": window.end, "bins": "0"}
+    finally:
+        window.hold.give()
+
+
+def test_the_write_of_the_runs_end_carries_its_window(agent, monkeypatch, tmp_path):
+    written = []
+
+    def stage(net):
+        keep = net.run.keep
+        net.run.keep = lambda text: (written.append(json.loads(text)), keep(text))
+        two_rows_and_a_result(net)
+    p = ended_order(agent, monkeypatch, tmp_path, stage)
+    p.window.hold.give()
+    first = next(state for state in written if state["end"] is not None)
+    assert first[order_run.WINDOW_MEMBER]["end"] is None and first[order_run.WINDOW_MEMBER]["bins"] == "1"
+    assert all(order_run.WINDOW_MEMBER not in state for state in written if state["end"] is None)
+
+
+def test_of_the_orders_folder_the_named_rows_and_the_whole_state_objects_are_taken(tmp_path):
+    rows = tmp_path / order_rows.ROWS_FOLDER
+    rows.mkdir()
+    for name, data in (("0.bin", ANSWER), ("5.bin", b"a part"), (f"1.{STATE}.enc", b"state 0"),
+                       (f"2.{record(1)['cid']}.enc", b"sta"), ("another", b"x")):
+        (rows / name).write_bytes(data)
+    pins = [order_rows.FilePin(str(rows / name), "c", "n") for name in ("0.bin", "70.bin", f"1.{STATE}.enc")]
+    assert order_rows.bins_of(pins) == f"{1 | 1 << 70:x}" and order_rows.bins_of([]) == "0"
+    held = [("c1", "p1", f"session.output.9.bin of order {ORDER}"), (CID, "p2", f"session.output.0.bin of order {ORDER}"),
+            ("c3", "p3", "session.output.9.bin of order 8")]
+    assert [(pin.cid, pin.name, pin.spooled) for pin in order_rows.kept_pins(str(tmp_path), ORDER,
+                                                                             order_rows.bins_of(pins), held)] == [
+        (CID, f"session.output.0.bin of order {ORDER}", False),
+        (STATE, f"state.{STATE}.enc of order {ORDER}", False),
+        ("c1", f"session.output.9.bin of order {ORDER}", True)]

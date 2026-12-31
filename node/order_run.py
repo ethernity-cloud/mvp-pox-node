@@ -93,7 +93,10 @@ prepared, and by the run (Run._keep) before each send it asks of the queue,
 whose key it names among its sends, before each start of the trustedzone
 for the registry's next member, and at the end of each tick where the state
 changed, its end among it. A process started again reads it (read_run,
-live_runs) and the run goes on from it."""
+live_runs) and the run goes on from it. The write of its end carries the
+members' window of the order's files where one opens (WINDOW_MEMBER,
+Run._files_window), which a process started again before the window's end
+takes up (open_windows)."""
 import json
 import math
 import os
@@ -204,6 +207,15 @@ ENDS_MEMBER = 'ends'
 # such a file reads, and the state taken from it leaves the member out
 # (run_of).
 ROWS_BYTES = 'bytes'
+# The member a file holds beside RUN_MEMBERS once its run ended with the
+# members' window of the order's files open (Run._files_window): `at` the time
+# the PoX records the posted result at, or the run's end where no result.txt
+# is posted, `size` the bytes of result.txt, `limit` limitSeconds, `end` the
+# window's end by the chain's time, None until the registry's
+# validatorCount() is read, and `bins` the output rows whose stored object's
+# pin was not recorded at the run's end (order_rows.bins_of). A file without
+# it is one with no window open.
+WINDOW_MEMBER = 'window'
 WALLET_TEXT = re.compile(r'0x[0-9a-f]{40}')
 # A set of positions below order_rows.SESSION_ROW_BOUND as the bits of a
 # number in lower-case hex.
@@ -381,11 +393,19 @@ def _ends_form(value):
 
 
 def _rows_form(value):
-    done = None if value is None or not isinstance(value, dict) else value.get('done')
     return value is None or (isinstance(value, dict) and set(value) - {ROWS_BYTES} == {'next', 'done', 'validators'}
                              and _count(value['next']) and _count(value.get(ROWS_BYTES, 0))
-                             and (done is None or (type(done) in (int, float) and math.isfinite(done) and done >= 0))
-                             and _count_or_none(value['validators']))
+                             and _time_or_none(value['done']) and _count_or_none(value['validators']))
+
+
+def _time_or_none(value):
+    return value is None or (type(value) in (int, float) and math.isfinite(value) and value >= 0)
+
+
+def _window_form(value):
+    return value is None or (isinstance(value, dict) and set(value) == {'at', 'size', 'limit', 'end', 'bins'}
+                             and all(_count(value[name]) for name in ('at', 'size', 'limit'))
+                             and _time_or_none(value['end']) and _matches(order_rows.BINS_TEXT, value['bins']))
 
 
 # The form of each member of a run's file.
@@ -400,10 +420,11 @@ MEMBER_FORMS = {
 def run_of(data, order_id, pox):
     """The state the bytes `data` of a run file hold of order `order_id` on
     the PoX `pox`; None where they do not read as one: JSON of an object of
-    the members RUN_MEMBERS alone, or of them but ENDS_MEMBER (then none
-    counted), or but ROWS_MEMBERS and ENDS_MEMBER (then None and none
-    counted), each of its form (MEMBER_FORMS), its order `order_id` and its
-    PoX `pox`, in any case. Its `rows` is taken without ROWS_BYTES."""
+    the members RUN_MEMBERS, WINDOW_MEMBER beside them or not, or of them but
+    ENDS_MEMBER (then none counted), or but ROWS_MEMBERS and ENDS_MEMBER (then
+    None and none counted), each of its form (MEMBER_FORMS), its order
+    `order_id` and its PoX `pox`, in any case. Its `rows` is taken without
+    ROWS_BYTES."""
     try:
         state = json.loads(data)
     except ValueError:
@@ -413,9 +434,9 @@ def run_of(data, order_id, pox):
         if missing in ({ENDS_MEMBER}, set(ROWS_MEMBERS) | {ENDS_MEMBER}):
             state.update({name: None for name in missing - {ENDS_MEMBER}})
             state[ENDS_MEMBER] = {}
-    if not isinstance(state, dict) or set(state) != set(RUN_MEMBERS):
+    if not isinstance(state, dict) or set(state) - {WINDOW_MEMBER} != set(RUN_MEMBERS):
         return None
-    if not all(MEMBER_FORMS[name](state[name]) for name in RUN_MEMBERS):
+    if not all(MEMBER_FORMS[name](state[name]) for name in RUN_MEMBERS) or not _window_form(state.get(WINDOW_MEMBER)):
         return None
     if state['order'] != int(order_id) or state['pox'] != str(pox).lower():
         return None
@@ -436,23 +457,50 @@ def read_run(path, order_id, pox):
     return None if len(data) > RUN_FILE_MAX_BYTES else run_of(data, order_id, pox)
 
 
-def live_runs(orders_dir, pox):
+def _runs_of(orders_dir, pox, taken):
     """[(order id, state)] of the runs of the folder of orders `orders_dir`
-    on the PoX `pox` that have not ended: each folder named by a decimal
-    order id whose run file reads (read_run) with no end, in the order of
-    the ids."""
+    on the PoX `pox` whose state `taken(state)` takes: each folder named by
+    a decimal order id whose run file reads (read_run), in the order of the
+    ids."""
     try:
         names = os.listdir(orders_dir)
     except OSError:
         return []
     found = []
-    for name in names:
-        if not re.fullmatch(r'0|[1-9][0-9]{0,19}', name):
-            continue
-        state = read_run(os.path.join(orders_dir, name, RUN_FILE), int(name), pox)
-        if state is not None and state['end'] is None:
-            found.append((int(name), state))
-    return sorted(found)
+    for order_id in sorted(int(name) for name in names if re.fullmatch(r'0|[1-9][0-9]{0,19}', name)):
+        state = read_run(os.path.join(orders_dir, str(order_id), RUN_FILE), order_id, pox)
+        if state is not None and taken(state):
+            found.append((order_id, state))
+    return found
+
+
+def live_runs(orders_dir, pox):
+    """[(order id, state)] of the runs of `orders_dir` on the PoX `pox` that
+    have not ended (_runs_of)."""
+    return _runs_of(orders_dir, pox, lambda state: state['end'] is None)
+
+
+def open_windows(orders_dir, pox, now):
+    """[(order id, state)] of the runs of `orders_dir` on the PoX `pox` that
+    ended with the members' window of the order's files open
+    (WINDOW_MEMBER), its end not read or after the time `now` (_runs_of)."""
+    def is_open(state):
+        window = state.get(WINDOW_MEMBER)
+        return state['end'] is not None and window is not None and (window['end'] is None or now < window['end'])
+    return _runs_of(orders_dir, pox, is_open)
+
+
+def posted_file(state):
+    """The stored result of the run state `state` where the run ended with it
+    posted and it names a result.txt, None otherwise."""
+    result = state['result'] if state['end'][0] == POSTED else None
+    return result if result is not None and result['cid'] is not None else None
+
+
+def result_file_pin(path, cid, order_id):
+    """The pin of result.txt of the order `order_id`, the file at `path`
+    whose bytes give the CID `cid` (order_rows.FilePin)."""
+    return order_rows.FilePin(path, cid, f"the result of order {order_id}")
 
 
 # The runs that tick in the process, each from its first tick to its end
@@ -610,7 +658,9 @@ class Run:
     served); `windows` whether the run reads the order's windows
     (order_windows.Windows, its `windows`; None where it reads none) and,
     with them, sends the notice and the fail of a missed window it succeeds
-    (missed_window.MissedWindow, its `missed`). The
+    (missed_window.MissedWindow, its `missed`); `window_limit()` limitSeconds
+    of the members' window of the order's files, asked at the run's end
+    (None: no window is kept). The
     newest header the run or its rows' service read is `newest`
     (saw).
     `state` is the run's data (run_state, the state of the run's file where a
@@ -629,15 +679,17 @@ class Run:
     its output rows the next position to ask, the running count of their
     files and the validators' count it was made with
     (order_rows.Service), and the ends of its sends, refused or reverted,
-    by key (ends, _may_ask)."""
+    by key (ends, _may_ask); with its end, the members' window of the
+    order's files where one opens (window, _files_window)."""
 
     def __init__(self, order_id, bucket, deadline, order_end, chain, store, containers, sender, params, logger,
                  heartbeat=None, peers=None, clock=time.monotonic, state=None, result_path=None,
-                 file_max_bytes=None, pins=None, keep=None, rows=None, windows=False):
+                 file_max_bytes=None, pins=None, keep=None, rows=None, windows=False, window_limit=None):
         self.chain = chain
         self.store = store
         self.result_path = result_path
         self.file_max_bytes = file_max_bytes
+        self.window_limit = window_limit
         self.pins = pins
         self._result_pin = None
         # Whether result.txt was looked for by this process: taken by it, or
@@ -710,8 +762,7 @@ class Run:
         while no stored result is taken, and for one that names no file."""
         result = self.state['result']
         if self._result_pin is None and result is not None and result['cid'] is not None:
-            self._result_pin = order_rows.FilePin(self.result_path, result['cid'],
-                                                  f"the result of order {self.order_id}")
+            self._result_pin = result_file_pin(self.result_path, result['cid'], self.order_id)
         return self._result_pin
 
     @property
@@ -729,20 +780,43 @@ class Run:
     def tick(self):
         """One step of the run (_tick) under the run's lock, the run among
         those that tick in the process (keep_running) from its first tick to
-        its end, at which the service of its rows stops; its end, None while
-        it goes on."""
+        its end; its end, None while it goes on. At its end the service of
+        its rows and the look at a missed window stop, and the run's file is
+        written once with the end and the members' window of the order's
+        files (_files_window)."""
         with _running_lock:
             _running.add(self)
         with self.lock:
             end = self._tick()
+            if end is not None:
+                if self.rows is not None:
+                    self.rows.stop()
+                if self.missed is not None:
+                    self.missed.stop()
+                window = self._files_window()
+                if window is not None:
+                    self.state[WINDOW_MEMBER] = window
+            self._keep()
         if end is not None:
-            if self.rows is not None:
-                self.rows.stop()
-            if self.missed is not None:
-                self.missed.stop()
             with _running_lock:
                 _running.discard(self)
         return end
+
+    def _files_window(self):
+        """The members' window of the order's files at the run's end, as the
+        run's file keeps it (WINDOW_MEMBER), its end not read yet: of
+        result.txt where the result is posted naming one, a result.txt that
+        does not stand in the order's folder counted with no bytes, and of
+        the output rows' files the state's running count holds. None where
+        neither names a file, or where the run keeps no window
+        (`window_limit` None)."""
+        result = posted_file(self.state)
+        if self.window_limit is None or (result is None and (self.state['rows'] or {}).get('done') is None):
+            return None
+        stands = result is not None and os.path.isfile(self.result_path)
+        return {'at': int(time.time()) if result is None else int(self.state['posted_at']),
+                'size': os.path.getsize(self.result_path) if stands else 0, 'limit': int(self.window_limit()),
+                'end': None, 'bins': order_rows.bins_of([] if self.rows is None else self.rows.unpinned)}
 
     def _tick(self):
         now = self.clock()
@@ -783,7 +857,6 @@ class Run:
             missing = self.missing or f"no {CALL_OBJECT} was read"
             self.close(f"Order {self.order_id}: Task execution failed, {missing} by the end of the wait for it, "
                        f"{WAIT_BEFORE_DEADLINE_SECONDS} s before the order's result deadline")
-        self._keep()
         return self.end
 
     def wait_over(self, now):

@@ -175,6 +175,12 @@ PIN_NAME = '{name} of order {order}'
 # names of those objects in the bucket (OUTPUT_BIN, STATE_OBJECT).
 ROW_FILE = re.compile(r'(0|[1-9][0-9]{0,9})\.(?:bin|([A-Za-z0-9]+)\.enc)')
 ROW_OBJECT = re.compile(r'session\.output\.[0-9]+\.bin|state\.[A-Za-z0-9]+\.enc')
+# The output rows a run's file names once its run ended (bins_of): positions
+# below BINS_ROWS, a chosen value whose text of at most 32,768 characters
+# stays within the bytes a run's file is read within
+# (order_run.RUN_FILE_MAX_BYTES), as the bits of a number in lower-case hex.
+BINS_ROWS = 131072
+BINS_TEXT = re.compile(r'[0-9a-f]{1,%d}' % (BINS_ROWS // 4))
 # The members' window of an order's files (verdict-word.json
 # memberRecords.servedFiles.window): each file is done SEND_SECONDS for each
 # FILE_CHUNK_BYTES or part of them its root states, times the registry's
@@ -1212,6 +1218,55 @@ class FilePin:
             _remove_file(self.path)
 
 
+def _with_spooled(pins, order_id, spooled):
+    """`pins` (FilePin) and after them one for each file of the spool of
+    pending pins `spooled` (utils.spooled_pins) named for an object of an
+    output row of the order `order_id` whose CID none of them has."""
+    named = PIN_NAME.format(name='', order=order_id)
+    return pins + [FilePin(path, cid, name, spooled=True) for cid, path, name in spooled
+                   if name.endswith(named) and ROW_OBJECT.fullmatch(name[:-len(named)])
+                   and all(pin.cid != cid for pin in pins)]
+
+
+def bins_of(pins):
+    """The output rows whose stored object's file in the order's folder
+    (<p>.bin) is one of `pins` (FilePin), their positions the bits of a
+    number in lower-case hex: those below BINS_ROWS, the most a run's file
+    holds."""
+    found = 0
+    for pin in pins:
+        name = ROW_FILE.fullmatch(os.path.basename(pin.path))
+        if name is not None and name.group(2) is None and int(name.group(1)) < BINS_ROWS:
+            found |= 1 << int(name.group(1))
+    return f"{found:x}"
+
+
+def kept_pins(folder, order_id, bins, spooled):
+    """The pins (FilePin) of the objects of the output rows of the order
+    `order_id` that ended, whose files its folder `folder` or the spool of
+    pending pins `spooled` (utils.spooled_pins) holds still: in ROWS_FOLDER
+    the stored object of each row `bins` names (bins_of), its CID the one
+    its bytes give, and each state object whose bytes give the CID of its
+    file's name; then those the spool alone holds."""
+    rows, pins = os.path.join(folder, ROWS_FOLDER), []
+    try:
+        names = sorted(os.listdir(rows))
+    except OSError:
+        names = []
+    for found in filter(None, map(ROW_FILE.fullmatch, names)):
+        position, cid, path = int(found.group(1)), found.group(2), os.path.join(rows, found.group(0))
+        if cid is None and not int(bins, 16) >> position & 1:
+            continue
+        try:
+            gives = unixfs_file_cid(path)
+        except OSError:
+            continue
+        if cid is None or gives == cid:
+            name = OUTPUT_BIN.format(position=position) if cid is None else STATE_OBJECT.format(cid=cid)
+            pins.append(FilePin(path, gives, PIN_NAME.format(name=name, order=order_id)))
+    return _with_spooled(pins, order_id, spooled)
+
+
 class _Object:
     """An object of an output row the agent pins: its name in the bucket,
     its CID, the file it is read into (its row's own), the bytes it was read
@@ -1684,12 +1739,7 @@ class Service:
                 continue
             if gives:
                 taken.append(FilePin(path, cid, PIN_NAME.format(name=name, order=run.order_id)))
-        named = PIN_NAME.format(name='', order=run.order_id)
-        for cid, path, name in self.node.spooled():
-            if (name.endswith(named) and ROW_OBJECT.fullmatch(name[:-len(named)])
-                    and all(pin.cid != cid for pin in taken)):
-                taken.append(FilePin(path, cid, name, spooled=True))
-        self.unpinned.extend(taken)
+        self.unpinned.extend(_with_spooled(taken, run.order_id, self.node.spooled()))
         return True
 
     def _objects_of(self, row):
