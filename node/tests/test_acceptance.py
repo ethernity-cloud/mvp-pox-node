@@ -43,6 +43,7 @@ import matching_rules
 import node_record
 import placement
 import pox_client
+import sends
 import utils
 from broker_net import ASSIGNED, RESERVATION, Broker
 from chain_stand_in import Revert, abi_of
@@ -591,6 +592,44 @@ def test_the_record_is_written_before_the_send_and_read_back_with_the_acceptance
     h.restart()
     h.run(3)
     assert h.file.record["accepted"] == h.accepted()[0]["block"] and len({t["hash"] for t in h.asked()}) == 1
+
+
+@pytest.mark.parametrize("kind", [acceptance.ACCEPT, acceptance.WITHDRAW])
+def test_a_send_of_the_record_out_at_a_restart_is_asked_once_and_settled_by_its_own_test(tmp_path, kind):
+    """The process ends with the acceptance, or the withdrawal, handed and
+    not mined: the next one's first look gives the send its call and its
+    test and hands no second transaction. Mined with no receipt answered,
+    it is settled by that test."""
+    key = f"{kind}:{ANNOUNCED}"
+    if kind == acceptance.ACCEPT:
+        h = Handover(tmp_path)
+        h.announce()
+        for _ in range(12):
+            h.acc.look_at = None
+            if h.acc.look(lambda: ()) == "asked":
+                break
+            h.net.chain.mine()
+    else:
+        h = accepted_net(tmp_path)
+        h.acc.look_at = None
+        assert h.acc.look(lambda: REASON) == "withdrawn"
+    h.net.queue.step()
+    h.net.chain.mine(take=False)
+    h.restart()
+    taken_up = h.net.queue.sends[key]
+    assert taken_up.state == sends.OUT and (taken_up.call, taken_up.test) == (None, None)
+    for _ in range(2):
+        h.acc.look_at = None
+        assert h.acc.look(lambda: ()) == "held"
+        h.net.queue.step()
+        assert taken_up.call is not None and taken_up.test is not None
+    h.net.chain.mine()
+    h.net.chain.receipts.clear()
+    h.net.queue.step()
+    assert h.net.queue.status(key).state == sends.MINED
+    assert len({t["hash"] for t in h.net.chain.handed if t["name"] == kind}) == 1
+    h.acc.tick()
+    assert (h.file.record is None) if kind == acceptance.WITHDRAW else (h.file.record["accepted"] is not None)
 
 
 def test_a_refusal_of_the_broker_ends_the_record_and_is_not_asked_again(tmp_path, caplog):

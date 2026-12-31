@@ -133,7 +133,7 @@ from constants import RPC_REPLICA_LAG_BLOCKS
 from keeper_place import NONE, Strings
 from matching_rules import SLOT_ELSEWHERE
 from pox_client import ReadEnd, Refused
-from sends import LOST, MINED, REFUSED, REVERTED
+from sends import LOST, MINED, OUT, REFUSED, REVERTED, WAITING
 from utils import block_ranges, request_cids, shown, write_beside
 
 # HANDOVER_NOT_SERVED of IReservationBroker.FailureReason (its tenth name).
@@ -332,6 +332,9 @@ class Acceptance:
         # for, ended in the process: the offer states the word's GFLOPS
         # again (standing.Accepting with no GFLOPS).
         self.narrowed = False
+        # The keys of the acceptance's and the withdrawal's sends this
+        # process asked of the queue.
+        self.wanted = set()
 
     @property
     def record(self):
@@ -630,16 +633,30 @@ class Acceptance:
         self.bound, self.narrowed = None, False
         del self.found[(a['reservation'], a['order'])]
         self._stand(record)
-        self._want_accept(record)
+        self._want(record, ACCEPT)
         self.logger.info(f"The node accepts the hand-over of order {a['order']} (reservation {a['reservation']}, "
                          f"blocks {a['fromBlock']} to {a['toBlock']}, announced in block {a['block']}): "
                          f"acceptHandover is asked of the queue as {key}; the successor falls due at block "
                          f"{ready['dueBlock']}")
 
-    def _want_accept(self, record):
-        broker = self.client.contract_at('broker', record['broker'])
-        self.sender.want(record['sends'][ACCEPT], broker.functions.acceptHandover(record['order']), ACCEPT,
-                         self._acceptor_test(record, True))
+    def _want(self, record, kind):
+        """The record's send of `kind` (ACCEPT, WITHDRAW) asked of the queue
+        under the key the record names. One the queue holds that this process
+        did not ask (one taken up from the queue's file) takes its call and
+        its test from this ask and is sent no second time."""
+        functions = self.client.contract_at('broker', record['broker']).functions
+        call = (functions.acceptHandover if kind == ACCEPT else functions.withdrawAcceptance)(record['order'])
+        self.wanted.add(record['sends'][kind])
+        self.sender.want(record['sends'][kind], call, kind, self._acceptor_test(record, kind == ACCEPT))
+
+    def _want_taken_up(self, record):
+        """The record's acceptance and withdrawal that the queue holds waiting
+        or out and this process did not ask yet asked of it (_want)."""
+        for kind in (ACCEPT, WITHDRAW):
+            key = record['sends'].get(kind)
+            status = None if key is None or key in self.wanted else self.sender.status(key)
+            if status is not None and status.state in (WAITING, OUT):
+                self._want(record, kind)
 
     def _acceptor_test(self, record, accepts):
         """The queue's test of the acceptance (`accepts`) or of its
@@ -654,7 +671,9 @@ class Acceptance:
         return test
 
     def _held(self, head, holding, leaving):
-        """With a record: its ends; an acceptance asked again where its send
+        """With a record: its ends; its sends a process started again took up
+        from the queue's file asked once (_want_taken_up); an acceptance
+        asked again where its send
         is lost or no more in the queue unmined; once mined, the image
         judged and fetched, and while the claim is open the withdrawal where
         its reasons stand (the module's text), once it is closed the line of
@@ -662,13 +681,14 @@ class Acceptance:
         if self.ended(head) is not None:
             return 'ended'
         record = self.record
+        self._want_taken_up(record)
         key = record['sends'][ACCEPT]
         if record['accepted'] is None:
             status = self.sender.status(key)
             if status is None and self._acceptor_test(record, True)(head.number):
                 self.file.update(accepted=int(head.number))
             elif status is None or status.state == LOST:
-                self._want_accept(record)
+                self._want(record, ACCEPT)
             return 'held'
         what = f"the hand-over of order {record['order']} (reservation {record['reservation']})"
         strings = self.strings.of(record['broker'], record['reservation'], record['version'], head.number)
@@ -697,9 +717,7 @@ class Acceptance:
             return 'held'
         key = f"{WITHDRAW}:{record['order']}"
         self.file.name(WITHDRAW, key)
-        broker = self.client.contract_at('broker', record['broker'])
-        self.sender.want(key, broker.functions.withdrawAcceptance(record['order']), WITHDRAW,
-                         self._acceptor_test(record, False))
+        self._want(self.record, WITHDRAW)
         self.logger.info(f"The node withdraws its acceptance of {what} inside the claim: {why}; withdrawAcceptance is "
                          f"asked of the queue as {key}")
         return 'withdrawn'
