@@ -196,6 +196,22 @@ def orders_after(due):
         return sorted(n for n, deadline in _orders.items() if deadline is None or deadline > int(due))
 
 
+def stand(network, record):
+    """The acceptance `record` of `network` stands as one fact of the
+    process."""
+    with _lock:
+        _accepted[network] = int(record['dueAt'])
+
+
+def take_up(network, path, pox):
+    """The process's start, before any handle is built: the record the file
+    `path` of the PoX `pox` holds stands for `network` (stand), as the
+    network's own ticks have it from then on."""
+    record = AcceptanceFile(path, pox).record
+    if record is not None:
+        stand(network, record)
+
+
 def earliest_due():
     """The earliest successor's due moment of the process's standing
     acceptances, None for none."""
@@ -359,11 +375,6 @@ class Acceptance:
             return standing.Accepting(self.bound[2], False)
         return standing.Accepting(None, False) if self.narrowed else None
 
-    def _stand(self, record):
-        """The record stands as one fact of the process."""
-        with _lock:
-            _accepted[self.network] = int(record['dueAt'])
-
     # -------------------------------------------------------------- the sends
 
     def tick(self):
@@ -374,7 +385,7 @@ class Acceptance:
         record = self.record
         if record is None:
             return
-        self._stand(record)
+        stand(self.network, record)
         what = f"the hand-over of order {record['order']} (reservation {record['reservation']})"
         key = record['sends'].get(ACCEPT)
         status = None if key is None or record['accepted'] is not None else self.sender.status(key)
@@ -666,7 +677,7 @@ class Acceptance:
         self.file.put(record)
         self.bound, self.narrowed = None, False
         del self.found[(a['reservation'], a['order'])]
-        self._stand(record)
+        stand(self.network, record)
         self._want(record, ACCEPT)
         self.logger.info(f"The node accepts the hand-over of order {a['order']} (reservation {a['reservation']}, "
                          f"blocks {a['fromBlock']} to {a['toBlock']}, announced in block {a['block']}): "

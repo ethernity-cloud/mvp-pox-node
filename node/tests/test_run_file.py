@@ -343,7 +343,9 @@ def start_state(agent, monkeypatch, tmp_path):
     monkeypatch.setattr(agent, "_enclave_cleanup_done", False)
     monkeypatch.setattr(agent, "integration_tests_settled", {})
     monkeypatch.setattr(agent, "CacheConfig", lambda name: SimpleNamespace(
-        base_path=tmp_path / name, placement_filepath=tmp_path / name / "placement.json"))
+        base_path=tmp_path / name, placement_filepath=tmp_path / name / "placement.json",
+        acceptance_filepath=tmp_path / name / "acceptance.json"))
+    monkeypatch.setattr(agent.acceptance, "_accepted", {})
     state = SimpleNamespace(commands=[], look=None, listed="")
 
     def bounded(args, timeout):
@@ -409,8 +411,22 @@ def test_a_run_whose_trustedzone_does_not_stand_is_not_taken_up_and_the_start_re
     assert agent._runs_taken_up == {} and agent.get_task_running_on() is None and not utils.collection_held()
 
 
+def test_an_acceptance_a_networks_file_holds_stands_from_the_process_start_on(agent, tmp_path, start_state):
+    """acceptance.json of B's PoX holds a record, A's one of another PoX:
+    B's stands before any handle is built."""
+    record = {"broker": "0x" + "b7" * 20, "reservation": 1, "order": 41, "fromBlock": 9, "toBlock": 10, "version": 1,
+              "announced": 1, "announcedAt": 1, "dueBlock": 5, "dueAt": 77, "gflops": 1, "offer": 1, "accepted": 2,
+              "sends": {}, "reverts": 0}
+    for name, pox in (("A", "0x" + "bb" * 20), ("B", POX)):
+        (tmp_path / name).mkdir()
+        agent.acceptance.AcceptanceFile(tmp_path / name / "acceptance.json", pox).put(record)
+    assert agent.take_up_runs(NETWORKS) is None
+    assert agent.acceptance._accepted == {"B": 77} and agent.acceptance.earliest_due() == 77
+    assert agent.acceptance.accepted_elsewhere("A") and not agent.acceptance.accepted_elsewhere("B")
+
+
 # transaction.call as a run's state keeps it, one output and no result.txt.
-CALL = {"cover": [1, 0, "0x" + "11" * 32, "0x" + "00" * 32], "kind": 0, "digest": "0x" + "00" * 32}
+CALL ={"cover": [1, 0, "0x" + "11" * 32, "0x" + "00" * 32], "kind": 0, "digest": "0x" + "00" * 32}
 
 
 def placement_names(tmp_path, network, order_id):

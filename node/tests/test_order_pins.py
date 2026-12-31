@@ -279,7 +279,8 @@ def ended_order(agent, monkeypatch, tmp_path, stage):
     order's files, whose clocks are the net's."""
     monkeypatch.setattr(agent, "_file_windows", {})
     monkeypatch.setattr(agent, "CacheConfig", lambda name: SimpleNamespace(
-        base_path=tmp_path, placement_filepath=tmp_path / "placement.json"))
+        base_path=tmp_path, placement_filepath=tmp_path / "placement.json",
+        acceptance_filepath=tmp_path / "acceptance.json"))
     p = Pinning(tmp_path, monkeypatch)
     net = p.net
     folder = tmp_path / "orders" / str(ORDER) / f"etny-order-{ORDER}"

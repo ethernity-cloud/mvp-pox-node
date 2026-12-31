@@ -10,7 +10,9 @@ and in the wait (every ENCLAVE_CONTAINER_POLL_SECONDS). Its environment and
 the integration bucket go where it had taken the slot, the slot is given
 back for the order, the test counts as no failed run and doubles no backoff,
 and it runs again once the order is gone. A test an order's backstop runs
-under the order's slot gives way to nothing. Driven on
+under the order's slot gives way to nothing. None is started while the
+successor of a hand-over the node accepted on any network of the process
+falls due nearer than the bounds of its run (__acceptance_near). Driven on
 test_integration_test_fetches's node and test_probe_run's probe node, the
 docker commands, the store and the clocks stand-ins."""
 import logging
@@ -184,6 +186,95 @@ def test_the_idle_pass_ends_at_a_test_that_gives_way_and_settles_nothing(agent, 
     # The first test gave way: the second was not fetched.
     assert [hashes for hashes, _, _, _ in fetches] == [[TREE_COMPOSE], [TREE]]
     assert not agent.tests_settled("bloxberg_testnet").is_set() and agent.integration_test_retry == {}
+
+
+# --------------------------------- an acceptance whose successor falls due
+
+@pytest.fixture
+def accepted(agent, monkeypatch):
+    """Sets the due moment of an acceptance of another network of the
+    process, `seconds` from the clock (None: none stands)."""
+    standing_ones = {}
+    monkeypatch.setattr(agent.acceptance, "_accepted", standing_ones)
+
+    def due_in(seconds):
+        standing_ones.clear()
+        if seconds is not None:
+            standing_ones[OTHER] = int(agent.time.time()) + seconds
+    return due_in
+
+
+def test_the_bound_is_the_sum_of_what_a_run_may_take(agent):
+    assert agent.OWN_RUN_SECONDS == (agent.REGISTRY_PULL_SECONDS + agent.ORDER_FETCH_SECONDS + agent.ORDER_START_SECONDS
+                                     + agent.INTEGRATION_TEST_SECONDS) == 6000
+
+
+def test_no_test_is_started_while_an_acceptance_falls_due_nearer_than_its_bounds(agent, monkeypatch, tmp_path, looks,
+                                                                               accepted, caplog):
+    caplog.set_level(logging.INFO)
+    node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks)
+    for seconds in (agent.OWN_RUN_SECONDS - 60, 0, -3600):
+        accepted(seconds)
+        for _ in range(2):
+            assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is None
+    assert fetches == [] and started == [] and agent.integration_test_retry == {}
+    lines = [m for m in caplog.messages if "falls due at" in m]
+    assert len(lines) == 3 and lines[0].endswith(
+        ": no integration test or memory probe is started until the acceptance has ended")
+    # A test an order's backstop runs is the order's.
+    assert agent.try_acquire_task_slot("bloxberg_testnet")
+    try:
+        assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, 10**12) is True
+    finally:
+        assert agent.release_task_slot("bloxberg_testnet")
+    agent.integration_test_passed.clear()
+    # Its due moment further than the bounds, or the acceptance ended.
+    for seconds in (agent.OWN_RUN_SECONDS + 60, None):
+        accepted(seconds)
+        assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is True
+        assert agent.integration_test_passed.pop(IMAGE) == TREE
+
+
+def test_the_starts_tests_and_the_idle_pass_wait_for_the_acceptances_end(agent, monkeypatch, tmp_path, looks,
+                                                                        accepted):
+    node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks)
+    monkeypatch.setattr(agent, "integration_tests_settled", {})
+    monkeypatch.setattr(agent, "_slot_taken_up", {})
+    monkeypatch.setattr(agent.config, "skip_integration_test", False)
+    logged = []
+    for name, value in (("replication_only", False), ("integration_images", [IMAGE]), ("passes_loaded", True),
+                        ("last_registry_check_at", agent.time.monotonic()),
+                        ("stopped_on_unsafe_only_platform", lambda: False), ("probe_due", lambda now, monotonic: True),
+                        ("run_probe_if_due", lambda: logged.append("probe")),
+                        ("log_runnable_trustedzones", lambda: logged.append("runnable"))):
+        setattr(node, f"_EtnyPoXNode__{name}", value)
+    accepted(600)
+    assert node._EtnyPoXNode__run_start_integration_tests() is False
+    node._EtnyPoXNode__maybe_retry_integration_tests()
+    assert fetches == [] and logged == [] and not agent.tests_settled("bloxberg_testnet").is_set()
+    accepted(None)
+    assert node._EtnyPoXNode__run_start_integration_tests() is True
+    assert started == ["bloxberg_testnet"] and agent.tests_settled("bloxberg_testnet").is_set()
+    node._EtnyPoXNode__maybe_retry_integration_tests()
+    assert logged == ["runnable", "probe"]
+
+
+def test_the_probe_of_each_size_waits_for_the_acceptances_end_its_backoff_as_it_stands(agent, monkeypatch, tmp_path,
+                                                                                    accepted, caplog):
+    """The acceptance falls due nearer than a run's bounds once the first
+    size has run: the next size is not started."""
+    import test_probe_run
+    caplog.set_level(logging.INFO)
+    node = test_probe_run.probe_node(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe", lambda self, size: test_probe_run.probe(size))
+    ran = []
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe",
+                        lambda self, probe, claim: ran.append(probe.size) or accepted(600))
+    accepted(None)
+    node._EtnyPoXNode__run_probe_if_due()
+    assert ran == [16] and node._EtnyPoXNode__probe_retry == (0, 0.0)
+    assert "The memory probe gives way: the successor of a hand-over the node accepted falls due" in caplog.text
 
 
 def test_the_look_of_a_handle_answers_its_nodes_live_order(agent):

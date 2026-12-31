@@ -229,6 +229,10 @@ ENCLAVE_PULL_RETRY_SECONDS = 2
 # (utils.run_ended_at).
 PLACEMENT_PULL_SECONDS = 600
 PLACEMENT_PULL_CLOSING_SECONDS = 2 * DOCKER_CHANGE_SECONDS + 3 * DOCKER_INSPECT_SECONDS
+# The longest one integration test, or the memory probe of one size, holds
+# the idle loop that runs it, in seconds: the pull of the registry image, its
+# fetches, its start and its wait at their bounds (__acceptance_near).
+OWN_RUN_SECONDS = REGISTRY_PULL_SECONDS + ORDER_FETCH_SECONDS + ORDER_START_SECONDS + INTEGRATION_TEST_SECONDS
 # The registry image the agent holds, shared by the network threads, one
 # docker serving them all (held_registry_image, under registry_image_lock):
 #   id          the image ID last read for REGISTRY_IMAGE, None before one is
@@ -617,6 +621,9 @@ class EtnyPoXNode:
     # The image tree of the integration test or memory probe that runs, None
     # while none does (__trees_in_use).
     __test_tree = None
+    # The due moment of the acceptance that last held the tests back, None
+    # before one (__acceptance_near).
+    __near_due_said = None
     # The time.monotonic() of the last try of the collection asked for, None
     # before one (__collect_asked_garbage).
     __collection_tried_at = None
@@ -5440,6 +5447,22 @@ class EtnyPoXNode:
             network, order = appeared
             raise GaveWay(f"order {order} of the node appeared on {network}")
 
+    def __acceptance_near(self):
+        """Whether an acceptance of a hand-over stands on a network of the
+        process whose successor falls due within OWN_RUN_SECONDS, or fell due
+        already (acceptance.earliest_due): no integration test and no memory
+        probe that takes the task slot itself is started while it does, so
+        that the idle loop asks the acceptor's place (__keeper_tick) at each
+        pass from the due block on. Said once a due moment."""
+        due = acceptance.earliest_due()
+        if due is None or due - time.time() >= OWN_RUN_SECONDS:
+            return False
+        if self.__near_due_said != due:
+            self.__near_due_said = due
+            self.logger.info(f"The successor of a hand-over the node accepted falls due at {standing.utc(due)}: no "
+                             f"integration test or memory probe is started until the acceptance has ended")
+        return True
+
     def __take_slot_for_run(self):
         """The task slot of an integration test or a memory probe that takes
         it itself (__own_slot_run), its files fetched: taken where no order of
@@ -5699,7 +5722,9 @@ class EtnyPoXNode:
         way (GaveWay): its environment and the integration bucket are removed
         where it had taken the slot, nothing of the test is recorded (no
         failure, no backoff), one line says so and None is returned; it runs
-        again once it is due and the slot is free.
+        again once it is due and the slot is free. Nor is it started, None
+        too, while the successor of a hand-over the node accepted falls due
+        nearer than the test's bounds (__acceptance_near).
 
         `deadline` (time.monotonic(), None for none) is an order's, whose
         backstop runs the test (__retest_requirement): the registry image's
@@ -5717,6 +5742,8 @@ class EtnyPoXNode:
             failures, due_at = integration_test_retry.get(image, (0, 0.0))
             if time.monotonic() < due_at:
                 return True
+            if own_slot and self.__acceptance_near():
+                return None
             self.__own_slot_run = bool(own_slot)
             try:
                 try:
@@ -5865,7 +5892,9 @@ class EtnyPoXNode:
         and then the memory probe, fetches its files without the task slot
         and then takes it itself, as an order does, never waiting for it
         (__run_integration_test_if_due with own_slot, __run_probe_if_due); a
-        test that gives way ends the pass, the next pass tests again. The
+        test that gives way ends the pass, the next pass tests again. None is
+        started while the successor of a hand-over the node accepted falls
+        due nearer than their bounds (__acceptance_near). The
         probe runs after the tests, whose trustedzone record its share check
         reads; the tests alone set tests_settled."""
         if self.__replication_only or config.skip_integration_test:
@@ -5878,7 +5907,7 @@ class EtnyPoXNode:
             due = integration_tests_due(self.__integration_images, integration_test_passed, integration_test_remeasure,
                                         integration_test_retry, now)
         probe = self.__probe_due(time.time(), now)
-        if not due and not probe:
+        if not (due or probe) or self.__acceptance_near():
             return
         ran = []
         for image in due:
@@ -5978,7 +6007,11 @@ class EtnyPoXNode:
         """__run_probe of `probe` on the EPC claim `claim` taking the task slot
         itself once its files are fetched, given back at its end; a run that
         gives way (GaveWay) removes its environment and the integration
-        bucket where it had taken the slot and raises on."""
+        bucket where it had taken the slot and raises on. GaveWay too, and
+        no run, while the successor of a hand-over the node accepted falls
+        due nearer than the run's bounds (__acceptance_near)."""
+        if self.__acceptance_near():
+            raise GaveWay("the successor of a hand-over the node accepted falls due")
         self.__own_slot_run = True
         try:
             return self.__run_probe(probe, claim)
@@ -6680,13 +6713,16 @@ def take_up_runs(network_configs):
     the first network whose placement.json names an order or a placement in
     flight. Each run file found is said in one line. The members' windows of
     the files of the orders whose run ended are taken up first
-    (take_up_file_windows).
+    (take_up_file_windows), and each network's acceptance of a hand-over
+    stands from here on (acceptance.take_up), before the tests of a handle's
+    start.
     Returns the compose project the start's removal passes over
     (terminate_stale_enclave_containers): that of the run taken up where its
     trustedzone runs, None otherwise."""
     found = []
     for network in network_configs:
         take_up_file_windows(network)
+        acceptance.take_up(network.name, CacheConfig(network.name).acceptance_filepath, network.contract_address)
         orders = os.path.join(str(CacheConfig(network.name).base_path), ORDERS_DIR)
         found.extend((network, order_id, state, os.path.join(orders, str(order_id)))
                      for order_id, state in order_run.live_runs(orders, network.contract_address))
