@@ -34,7 +34,10 @@ placed as any other); its image:
 no request goes further before its compose and its image tree are held
 (Images), which a thread of their own fetches outside the task slot, one
 image at a time, while the passes go on, a reason to take no order
-standing or not; a compose outside the form, and a compose or tree whose
+standing or not, no tree while the free disk is under the agent's floor nor
+a further one while IMAGE_TREES_UNPLACED_MAX stand for requests the node has
+not placed on and requests of the last pass name each (Images._room); a
+compose outside the form, and a compose or tree whose
 content the node refuses or that passes its bound in bytes, make the
 request out for good; while an acceptance of a hand-over of the node stands
 in the process, not now where the order's result deadline (its hours and the
@@ -266,14 +269,19 @@ class PlacementFile:
 # compose in the form; asked for, or being fetched; refused (a compose outside
 # the form, content the node refuses, a bound in bytes passed); and, kept
 # with the time from which it is asked for again, an image whose fetch ended
-# without it.
+# without it or was not made.
 HELD = 'held'
 WANTED = 'wanted'
 REFUSED = 'refused'
 AGAIN = 'again'
 # How long after a fetch of an image that ended without it (no answer, its
-# deadline) the image is fetched again, in seconds; a chosen value.
+# deadline), or that was not made (Images._room), the image is asked for
+# again, in seconds; a chosen value.
 IMAGE_AGAIN_SECONDS = 300
+# The most image trees that stand fetched for requests the node holds no
+# placement and no order of (Images._room), a chosen value: five extracted
+# trees of ORDER_TREE_MAX_BYTES are 10 GiB of directories.
+IMAGE_TREES_UNPLACED_MAX = 5
 
 
 class Images:
@@ -281,8 +289,10 @@ class Images:
     request's compose (metadata1 field 3) and image tree (metadata1 field
     1), fetched one image at a time on a thread of its own, the oldest asked
     first, each fetch of an image within ORDER_FETCH_SECONDS, through what
-    the newest handle attached (attach). `clock` is time.monotonic in the
-    agent."""
+    the newest handle attached (attach). No tree is fetched while the free
+    disk is short, nor while IMAGE_TREES_UNPLACED_MAX trees stand for
+    requests the node has not placed on that requests of the last pass name
+    (_room). `clock` is time.monotonic in the agent."""
 
     def __init__(self, logger, clock=time.monotonic):
         self.logger = logger
@@ -291,36 +301,61 @@ class Images:
         self.wanted = []
         self.known = {}
         self.thread = None
+        # The trees the requests of the last pass name (passed) with those
+        # asked for since, None before the first pass ended; the tree being
+        # removed (_room), None for none; and why each image waits, as last
+        # said (_waits).
+        self.named = None
+        self.leaving = None
+        self.said = {}
         self.fetch_compose = self.read_compose = self.fetch_tree = self.tree_held = None
+        self.disk_short = self.unplaced_trees = self.remove_tree = None
 
-    def attach(self, fetch_compose, read_compose, fetch_tree, tree_held):
+    def attach(self, fetch_compose, read_compose, fetch_tree, tree_held, disk_short, unplaced_trees, remove_tree):
         """What a handle fetches and reads with: `fetch_compose(cid,
         deadline)` and `fetch_tree(cid, deadline)` answer whether they
         fetched it (utils.ArchiveRefused, utils.BoundReached and
         utils.DeadlinePassed raised through); `read_compose(cid)` the
         compose stored as `cid`, (compose_form.ComposeValues, None), (None,
         why) for one outside the form, None where no stored file gives the
-        CID; `tree_held(cid)` whether the tree is held."""
+        CID; `tree_held(cid)` whether the tree is held; `disk_short()` why
+        the free disk takes no further image, None where it does;
+        `unplaced_trees()` the trees that stand for requests the node holds no
+        placement and no order of, the oldest first, raising where a read of
+        the others gives no answer; `remove_tree(cid)` removes one."""
         with self.lock:
             self.fetch_compose, self.read_compose = fetch_compose, read_compose
             self.fetch_tree, self.tree_held = fetch_tree, tree_held
+            self.disk_short, self.unplaced_trees, self.remove_tree = disk_short, unplaced_trees, remove_tree
+
+    def passed(self, named):
+        """A pass over the requests ended: the trees `named` its requests
+        name are the ones no fetch's room is made from (_room)."""
+        with self.lock:
+            self.named = set(named)
+
+    def _stands(self, tree):
+        return tree != self.leaving and self.tree_held(tree)
 
     def state(self, tree, compose):
         """(state, what) of the image (tree, compose): (HELD, the compose's
         ComposeValues), (REFUSED, why), else (WANTED, None), the image asked
         for where it is not: first, again IMAGE_AGAIN_SECONDS after a fetch
-        that ended without it, again where a tree held is no longer. An
+        that ended without it or was not made, again where a tree held is no
+        longer. An
         image not known whose compose is stored and in the form and whose
         tree is held is held at once."""
         image = (tree, compose)
         with self.lock:
+            if self.named is not None:
+                self.named.add(tree)
             known = self.known.get(image)
-            if known is not None and known[0] == HELD and not self.tree_held(tree):
+            if known is not None and known[0] == HELD and not self._stands(tree):
                 del self.known[image]
                 known = None
             if known is None:
                 read = self.read_compose(compose)
-                if read is not None and read[1] is None and self.tree_held(tree):
+                if read is not None and read[1] is None and self._stands(tree):
                     known = self.known[image] = (HELD, read[0])
             if known is not None and known[0] in (HELD, REFUSED):
                 return known
@@ -347,7 +382,7 @@ class Images:
     def _fetch(self, tree, compose):
         """The image's state after one fetch of it: the compose fetched where
         no stored file gives its CID, read through the form, then the tree
-        fetched where it is not held."""
+        fetched where it is not held and there is room for it (_room)."""
         deadline = self.clock() + ORDER_FETCH_SECONDS
         field = 'compose'
         try:
@@ -362,8 +397,12 @@ class Images:
             if why is not None:
                 return self._refused(tree, why)
             field = 'tree'
-            if not self.tree_held(tree) and not self.fetch_tree(tree, deadline):
-                return self._again(tree, "its image tree was not fetched")
+            if not self.tree_held(tree):
+                waits = self._room(tree)
+                if waits is not None:
+                    return waits
+                if not self.fetch_tree(tree, deadline):
+                    return self._again(tree, "its image tree was not fetched")
         except BoundReached as reached:
             return self._refused(tree, str(reached))
         except ArchiveRefused:
@@ -373,8 +412,49 @@ class Images:
             return self._again(tree, str(passed))
         except Exception as e:
             return self._again(tree, f"its fetch raised {e!r}")
+        self.said.pop(tree, None)
         self.logger.info(f"The image {tree} is held: the requests of it are placed")
         return HELD, values
+
+    def _room(self, tree):
+        """None where the tree `tree` is fetched now; else the image's state,
+        asked for again later (_waits): while the free disk is short
+        (disk_short), and while IMAGE_TREES_UNPLACED_MAX trees stand for
+        requests the node has not placed on (unplaced_trees) that requests
+        of the last pass name. A tree none of them names leaves for it, the
+        oldest first: forgotten here, then removed (remove_tree). Before the
+        first pass ended no tree leaves, and the image is asked for again at
+        its next ask."""
+        short = self.disk_short()
+        if short is not None:
+            return self._waits(tree, short)
+        standing = self.unplaced_trees()
+        while len(standing) >= IMAGE_TREES_UNPLACED_MAX:
+            with self.lock:
+                if self.named is None:
+                    return AGAIN, self.clock()
+                self.leaving = next((held for held in standing if held not in self.named), None)
+                for image in [image for image in self.known if image[0] == self.leaving]:
+                    del self.known[image]
+            if self.leaving is None:
+                return self._waits(tree, f"{len(standing)} image trees stand for requests the node has not placed on "
+                                         f"and each is named by one it judges")
+            try:
+                self.remove_tree(self.leaving)
+            finally:
+                standing.remove(self.leaving)
+                with self.lock:
+                    self.leaving = None
+        return None
+
+    def _waits(self, tree, why):
+        """The state of an image not asked of the network now, `why` said
+        once while it stands."""
+        if self.said.get(tree) != why:
+            self.said[tree] = why
+            self.logger.info(f"The image {tree} is not fetched now: {why}; it is looked at again every "
+                             f"{IMAGE_AGAIN_SECONDS} s")
+        return AGAIN, self.clock() + IMAGE_AGAIN_SECONDS
 
     def _refused(self, tree, why):
         self.logger.info(f"The image {tree} is refused: {why}")
@@ -459,6 +539,8 @@ class Placement:
         # up.
         self.created = {}
         self.seconds = {}
+        # The image trees the requests of the pass that runs name (_check).
+        self.named = set()
 
     # ------------------------------------------------------------ a tick
 
@@ -490,6 +572,18 @@ class Placement:
         if found is not None and found.taken and not holding:
             self._place(found, found.taken[0])
         return found
+
+    def trees(self):
+        """The image trees of the placement in flight and of the order held,
+        those placement.json names among them before the process's start took
+        them up: the trees of their requests' strings. A read that gives no
+        answer raises its ReadEnd."""
+        held = [h for h in (self.placing, self.order, self.file.placing, self.file.order) if h is not None]
+        if not held:
+            return set()
+        head = self.client.header().number
+        found = [request_cids(self.client.request_strings(h['request'], head))[0] for h in held]
+        return {cids.tree for cids in found if cids is not None}
 
     # --------------------------------------------- the placement and its order
 
@@ -850,7 +944,7 @@ class Placement:
         if self.uncovered_offer != offer.dp_request_id:
             self.uncovered, self.uncovered_offer = {}, offer.dp_request_id
         self.file.forget_before(int(head.timestamp) - self.max_age, int(head.timestamp) - LAPSED_SECONDS)
-        taken, seen_ids, self.created, self.seconds = [], set(), {}, {}
+        taken, seen_ids, self.created, self.seconds, self.named = [], set(), {}, {}, set()
         for request_id in range(count - 1, -1, -1):
             created = self._created(request_id)
             stamp = None
@@ -874,6 +968,7 @@ class Placement:
                 self.created[request_id] = created
                 self.seconds[request_id] = int(stamp.durationSec)
         self._forget_unseen(seen_ids)
+        self.images.passed(self.named)
         return Pass(head, offer, taken)
 
     def _created(self, request_id):
@@ -995,7 +1090,8 @@ class Placement:
         its metadata3's suite SUITE; the offer covering it (matching.covers
         without the template); fewer than DECLINED_MAX declined orders of its
         data owner kept (PlacementFile.declined, those within LAPSED_SECONDS
-        of the pass's time); its image tree registered with a certificate
+        of the pass's time), its image tree named from here on for the pass
+        (Images.passed); its image tree registered with a certificate
         and metadata1 field 3 as its compose; not reserved. A request that
         buys rows (a session, or relaysPerHour above 0 in doTerms) is
         placed as any other: the order's run serves its rows
@@ -1018,7 +1114,8 @@ class Placement:
         if len(self.file.declined.get(facts.owner, ())) >= DECLINED_MAX:
             return NOT_NOW, (f"{DECLINED_MAX} orders of the node on requests of its data owner ended unapproved within "
                              f"{LAPSED_SECONDS // 3600} h")
-        record =self._image_record(cids.tree, block)
+        self.named.add(cids.tree)
+        record = self._image_record(cids.tree, block)
         if record is None:
             return NOT_NOW, "the image registry gave no answer for its image tree"
         if not record['certPublicKey']:

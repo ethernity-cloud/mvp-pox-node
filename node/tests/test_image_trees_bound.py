@@ -1,0 +1,436 @@
+"""The image trees that stand for requests the node has not placed on
+(placement.Images._room, passed; placement.IMAGE_TREES_UNPLACED_MAX) and the
+free disk they are fetched under: no tree is fetched while the free disk of
+the network's folder or of `/` is under ESR_MIN_FREE_STORAGE_GB, a collection
+of Kubo's asked, but for the image of an order the node holds; with five
+standing a sixth is fetched only once one that no request of the last pass
+names has left, the oldest first, its directory removed, unpinned and out of
+the pin cache; while each of the five is named none is fetched and none
+removed, said once. Not counted: the latest trustedzone images, the tree of a
+test that runs, those of the placement in flight and of the order held, of a
+standing acceptance and of a reservation followed. On placement_net's passes
+with test_placement_images' store, and on the agent's own hooks."""
+import logging
+import os
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import placement
+import utils
+from placement_net import STRINGS, Net
+from test_order_run import agent
+from test_placement import kind_of, taken
+from test_placement_images import Clock, Store, images_on, settled
+from test_probe_run import probe, run_node
+from test_tests_give_way import IMAGE, giving_node
+from test_tests_give_way import TREE as TEST_TREE
+
+LOG = logging.getLogger("test-image-trees-bound")
+TREES = [utils.unixfs_cid(b"image tree %d" % n) for n in range(7)]
+SHORT = "the disk holds less than 10 GB free (ESR_MIN_FREE_STORAGE_GB)"
+
+
+def strings_of(tree):
+    fields = STRINGS[0].split(":")
+    fields[1] = tree
+    return (":".join(fields),) + STRINGS[1:]
+
+
+class Trees:
+    """The node's passes over requests of one tree each, its images over a
+    Store: `ask(tree)` adds a request of a tree, `look()` passes until every
+    fetch the pass asked has ended, IMAGE_AGAIN_SECONDS after the one
+    before."""
+
+    def __init__(self, tmp_path):
+        self.store = Store()
+        self.clock = Clock()
+        self.net = Net(tmp_path)
+        self.net.held = images_on(self.store, self.clock)
+        self.net.placement = self.net.new_placement()
+        self.net.images.update({tree: dict(next(iter(self.net.images.values()))) for tree in TREES})
+
+    def ask(self, tree):
+        request_id = self.net.add(strings=strings_of(tree))
+        self.net.chain.mine()
+        return request_id
+
+    def look(self):
+        found = taken(self.net)
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            with self.net.held.lock:
+                if not self.net.held.wanted and self.net.held.thread is None:
+                    break
+            time.sleep(0.01)
+        self.clock.t += placement.IMAGE_AGAIN_SECONDS
+        return found
+
+    def fetched(self):
+        return [cid for kind, cid in self.store.fetched if kind == "tree"]
+
+
+@pytest.fixture
+def five(tmp_path):
+    """Trees whose first five trees stand, each named by a request."""
+    trees = Trees(tmp_path)
+    trees.requests = [trees.ask(tree) for tree in TREES[:5]]
+    trees.look()
+    # The pass that asked them ends after its asks: the images stand in the
+    # order of the pass, the newest request first.
+    assert sorted(trees.store.standing) == sorted(TREES[:5]) and len(trees.look()) == 5
+    return trees
+
+
+def test_no_tree_is_fetched_while_the_disk_is_short_said_once_and_it_is_fetched_after(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    trees = Trees(tmp_path)
+    trees.store.short = SHORT
+    request_id = trees.ask(TREES[0])
+    for _ in range(3):
+        assert trees.look() == []
+    assert trees.fetched() == [] and kind_of(trees.net, request_id) is None
+    assert [m for m in caplog.messages if SHORT in m] == [
+        f"The image {TREES[0]} is not fetched now: {SHORT}; it is looked at again every 300 s"]
+    trees.store.short = None
+    trees.look()
+    assert trees.look() == [request_id] and trees.fetched() == [TREES[0]]
+
+
+def test_a_sixth_tree_is_fetched_once_the_oldest_that_no_request_names_has_left(five):
+    oldest_first = list(five.store.standing)
+    gone = [oldest_first[1], oldest_first[3]]
+    for tree in gone:
+        five.net.at("cancel", request=five.requests[TREES.index(tree)])
+    sixth = five.ask(TREES[5])
+    # The pass that asks the sixth ends with the two named by none.
+    five.look()
+    if five.store.removed == []:
+        five.look()
+    assert five.store.removed == gone[:1] and five.fetched()[5:] == [TREES[5]]
+    assert sixth in five.look() and five.store.removed == gone[:1]
+    # The image that left is known no more: a request of it asks for it again.
+    again = five.ask(gone[0])
+    five.look()
+    five.look()
+    assert again in five.look() and five.fetched()[6:] == [gone[0]] and five.store.removed == gone
+
+
+def test_while_each_of_five_trees_is_named_no_sixth_is_fetched_and_none_leaves_at_every_pass(five, caplog):
+    caplog.set_level(logging.INFO)
+    sixth = five.ask(TREES[5])
+    for _ in range(4):
+        assert sorted(five.look()) == sorted(five.requests)
+    assert five.store.removed == [] and five.fetched()[5:] == [] and kind_of(five.net, sixth) is None
+    assert [m for m in caplog.messages if TREES[5] in m] == [
+        f"The image {TREES[5]} is not fetched now: 5 image trees stand for requests the node has not placed on and "
+        f"each is named by one it judges; it is looked at again every 300 s"]
+    five.net.at("cancel", request=five.requests[2])
+    five.net.chain.mine()
+    five.look()
+    five.look()
+    assert sixth in five.look() and five.store.removed == [TREES[2]]
+
+
+def standing_images(count=5):
+    store, clock = Store(), Clock()
+    store.composes["compose"] = ("compose values", None)
+    store.standing = TREES[:count]
+    store.trees = set(store.standing)
+    return store, images_on(store, clock), clock
+
+
+def test_a_tree_asked_for_since_the_last_pass_does_not_leave():
+    store, images, _ = standing_images()
+    images.passed(TREES[2:5])
+    assert images.state(TREES[0], "compose")[0] == placement.HELD
+    images.state(TREES[5], "compose")
+    assert settled(images, TREES[5], "compose")[0] == placement.HELD
+    assert store.removed == [TREES[1]] and images.state(TREES[0], "compose")[0] == placement.HELD
+
+
+def test_no_tree_leaves_before_a_pass_has_ended_and_the_image_is_asked_for_again_at_once():
+    store, images, _ = standing_images()
+    images.state(TREES[5], "compose")
+    end = time.monotonic() + 10
+    while images.known[(TREES[5], "compose")][0] == placement.WANTED and time.monotonic() < end:
+        time.sleep(0.01)
+    assert images.known[(TREES[5], "compose")][0] == placement.AGAIN and store.removed == []
+    images.passed([])
+    images.state(TREES[5], "compose")
+    assert settled(images, TREES[5], "compose")[0] == placement.HELD and store.removed == [TREES[0]]
+
+
+def test_trees_whose_use_is_not_read_do_not_leave_and_nothing_is_fetched():
+    store, images, clock = standing_images()
+    images.passed([])
+    store.unread = ConnectionError("the RPC gave no answer")
+    images.state(TREES[5], "compose")
+    assert settled(images, TREES[5], "compose") == (placement.WANTED, None)
+    assert store.removed == [] and store.fetched == []
+
+
+def test_a_tree_that_leaves_is_not_held_from_its_choice_on():
+    store, images, _ = standing_images()
+    images.passed(TREES[1:5])
+    seen = []
+    remove = store.remove_tree
+
+    def removing(cid):
+        seen.append(images.state(cid, "compose"))
+        remove(cid)
+    images.remove_tree = removing
+    images.state(TREES[5], "compose")
+    assert settled(images, TREES[5], "compose")[0] == placement.HELD
+    assert seen == [(placement.WANTED, None)]
+
+
+# -------------------------------------------------------------- the agent
+
+class Kubo:
+    """The pins of the node's Kubo: each unpin recorded, answered by
+    `answer` (True, False, or an exception raised)."""
+
+    def __init__(self, answer=True):
+        self.answer = answer
+        self.unpinned = []
+
+    def pin_rm(self, cid):
+        self.unpinned.append(cid)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def tree_node(agent, monkeypatch, tmp_path, count=5):
+    """A handle whose folder holds the first `count` of TREES, extracted by
+    it, the oldest first, each pinned and in the pin cache; nothing in
+    use."""
+    monkeypatch.setattr(agent, "_registered_image_gc", {"at": 0, "due": False})
+    node = object.__new__(agent.EtnyPoXNode)
+    node.logger = LOG
+    node.cache_config = SimpleNamespace(base_path=tmp_path)
+    node.ipfs_cache = utils.ListCacheWithTimestamp(100, tmp_path / "ipfs_cache.txt", LOG)
+    node.esr_progress = {}
+    node.storage = Kubo()
+    for n, tree in enumerate(TREES[:count]):
+        (tmp_path / tree / utils.IMAGE_TREE_REGISTRY).mkdir(parents=True)
+        os.utime(tmp_path / tree, (1_700_000_000 + n, 1_700_000_000 + n))
+        utils.record_extracted_image_tree(str(tmp_path), tree)
+        node.ipfs_cache.add(tree)
+    node._EtnyPoXNode__trustedzones = {"a trustedzone": "dcap", "another": "dcap"}
+    node._EtnyPoXNode__latest_trustedzone_image = lambda name: None
+    node._EtnyPoXNode__pox_client = SimpleNamespace(header=lambda: SimpleNamespace(number=1000))
+    node._EtnyPoXNode__placement = SimpleNamespace(trees=set)
+    node._EtnyPoXNode__acceptance = SimpleNamespace(record=None, strings=None)
+    node._EtnyPoXNode__reservation_look = SimpleNamespace(strings=None, broker="0xb0", file=SimpleNamespace(follows={}))
+    return node
+
+
+def template_strings(of):
+    """keeper_place.Strings of the templates `of` ({(reservation, version):
+    tree})."""
+    def strings(broker, reservation, version, block):
+        return strings_of(of[(reservation, version)])[:3]
+    return SimpleNamespace(of=strings)
+
+
+def latest_trustedzone(node):
+    node._EtnyPoXNode__latest_trustedzone_image = lambda name: (TREES[0], "compose") if name == "another" else None
+
+
+def running_test(node):
+    node._EtnyPoXNode__test_tree = TREES[0]
+
+
+def placement_or_order(node):
+    node._EtnyPoXNode__placement = SimpleNamespace(trees=lambda: {TREES[0]})
+
+
+def standing_acceptance(node):
+    node._EtnyPoXNode__acceptance = SimpleNamespace(record={"broker": "0xb0", "reservation": 4, "version": 2},
+                                                    strings=template_strings({(4, 2): TREES[0]}))
+
+
+def followed_reservation(node):
+    node._EtnyPoXNode__reservation_look = SimpleNamespace(
+        strings=template_strings({(7, 1): TREES[0]}), broker="0xb0",
+        file=SimpleNamespace(follows={7: {"version": 1}}))
+
+
+def test_the_trees_that_stand_are_those_the_agent_extracted_the_oldest_first(agent, monkeypatch, tmp_path):
+    node = tree_node(agent, monkeypatch, tmp_path)
+    assert node._EtnyPoXNode__unplaced_trees() == TREES[:5]
+    os.utime(tmp_path / TREES[0], (1_700_000_100, 1_700_000_100))
+    (tmp_path / TREES[6]).mkdir()
+    utils.record_extracted_image_tree(str(tmp_path), TREES[5])
+    assert node._EtnyPoXNode__unplaced_trees() == TREES[1:5] + TREES[:1]
+
+
+@pytest.mark.parametrize("use", [latest_trustedzone, running_test, placement_or_order, standing_acceptance,
+                                 followed_reservation], ids=lambda f: f.__name__.replace("_", " "))
+def test_a_tree_in_use_is_not_counted_and_so_does_not_leave(agent, monkeypatch, tmp_path, use):
+    node = tree_node(agent, monkeypatch, tmp_path)
+    use(node)
+    assert node._EtnyPoXNode__unplaced_trees() == TREES[1:5]
+
+
+def test_a_use_that_is_not_read_raises_and_is_not_read_below_the_bound(agent, monkeypatch, tmp_path):
+    def unread(name):
+        raise ConnectionError("the RPC gave no answer")
+    node = tree_node(agent, monkeypatch, tmp_path)
+    node._EtnyPoXNode__latest_trustedzone_image = unread
+    with pytest.raises(ConnectionError):
+        node._EtnyPoXNode__unplaced_trees()
+    (tmp_path / "four").mkdir()
+    fewer = tree_node(agent, monkeypatch, tmp_path / "four", count=4)
+    fewer._EtnyPoXNode__latest_trustedzone_image = unread
+    assert fewer._EtnyPoXNode__unplaced_trees() == TREES[:4]
+
+
+def in_use_at_its_fetch(node):
+    """The tree in use at each fetch of a file by `node`, as it goes."""
+    seen, download = [], node.storage.download_many
+
+    def download_many(hashes, *args, **rest):
+        seen.append(node._EtnyPoXNode__test_tree)
+        return download(hashes, *args, **rest)
+    node.storage = SimpleNamespace(download_many=download_many)
+    return seen
+
+
+def test_the_tree_of_an_integration_test_and_of_a_probe_is_in_use_while_it_runs(agent, monkeypatch, tmp_path):
+    monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "a" * 64)
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__admit_capability_record", lambda self, *args: None)
+    for name, value in (("integration_test_passed", {}), ("integration_test_retry", {}),
+                        ("integration_test_remeasure", set()), ("order_appeared", lambda logger: None)):
+        monkeypatch.setattr(agent, name, value)
+    (tmp_path / "test").mkdir()
+    node, *_ = giving_node(agent, monkeypatch, tmp_path / "test", SimpleNamespace(appeared=None))
+    seen = in_use_at_its_fetch(node)
+    node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True)
+    assert seen == [TEST_TREE, TEST_TREE] and node._EtnyPoXNode__test_tree is None
+    (tmp_path / "probe").mkdir()
+    node, _ = run_node(agent, monkeypatch, tmp_path / "probe")
+    node._EtnyPoXNode__network = "bloxberg_testnet"
+    seen = in_use_at_its_fetch(node)
+    node._EtnyPoXNode__run_probe_own_slot(probe(2), 1024)
+    assert seen == [probe(2).image_hash] and node._EtnyPoXNode__test_tree is None
+
+
+def test_a_tree_removed_leaves_its_file_its_directory_kubos_pins_and_the_pin_cache_and_asks_a_collection(
+        agent, monkeypatch, tmp_path):
+    node = tree_node(agent, monkeypatch, tmp_path)
+    node._EtnyPoXNode__remove_unplaced_tree(TREES[1])
+    assert not (tmp_path / TREES[1]).exists() and TREES[1] not in utils.extracted_image_trees(str(tmp_path))
+    assert node.storage.unpinned == [TREES[1]] and not node.ipfs_cache.contains(TREES[1])
+    assert agent._registered_image_gc["due"] is True
+    assert node.ipfs_cache.contains(TREES[0]) and (tmp_path / TREES[0]).is_dir()
+
+
+@pytest.mark.parametrize("answer", [False, ConnectionError("no answer")], ids=["no Kubo connected", "a failed unpin"])
+def test_a_tree_whose_unpin_is_not_answered_stays_in_the_pin_cache_for_the_clean_up(agent, monkeypatch, tmp_path,
+                                                                                    answer):
+    node = tree_node(agent, monkeypatch, tmp_path)
+    node.storage = Kubo(answer)
+    node._EtnyPoXNode__remove_unplaced_tree(TREES[1])
+    assert not (tmp_path / TREES[1]).exists() and node.ipfs_cache.contains(TREES[1])
+
+
+def test_a_tree_the_registered_images_replication_keeps_stays_pinned(agent, monkeypatch, tmp_path):
+    node = tree_node(agent, monkeypatch, tmp_path)
+    node.esr_progress = {"registered_images": {TREES[1]: {"verified_under": "bounds"}}}
+    node._EtnyPoXNode__remove_unplaced_tree(TREES[1])
+    assert node.storage.unpinned == [] and node.ipfs_cache.contains(TREES[1])
+    assert not (tmp_path / TREES[1]).exists()
+
+
+def disks(agent, monkeypatch, folder, root):
+    """The free disk of the network's folder's filesystem and of `/`, in
+    GiB, under the default floor of 10."""
+    monkeypatch.setattr(agent.config, "esr_min_free_storage_gb", 10.0)
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_storage_bytes",
+                        staticmethod(lambda path: (10 ** 13, int(folder * 1024 ** 3))))
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_free_storage", staticmethod(lambda: root))
+
+
+@pytest.mark.parametrize("folder, root, short", [(9.9, 100, True), (100, 9, True), (10, 10, False)],
+                         ids=["the network's folder", "the root", "at the floor"])
+def test_the_floor_is_the_lesser_of_the_two_filesystems_and_asks_a_collection(agent, monkeypatch, tmp_path, folder,
+                                                                              root, short):
+    node = tree_node(agent, monkeypatch, tmp_path)
+    disks(agent, monkeypatch, folder, root)
+    assert node._EtnyPoXNode__disk_short() == (SHORT if short else None)
+    assert agent._registered_image_gc["due"] is short
+
+
+def test_the_image_of_an_order_the_node_holds_is_fetched_whatever_the_free_disk(agent, monkeypatch, tmp_path):
+    from test_order_run import COMPOSE, COMPOSE_TEXT, ORDER, TREE, registry_of
+    node = tree_node(agent, monkeypatch, tmp_path)
+    disks(agent, monkeypatch, 0, 0)
+    assert node._EtnyPoXNode__disk_short() is not None
+    node._EtnyPoXNode__image_registry = registry_of({TREE: ("certificate", COMPOSE)})
+    fetched = []
+
+    def download_many(hashes, kind, attempts, delay, **bounds):
+        for cid in hashes:
+            fetched.append(cid)
+            if cid == COMPOSE:
+                (tmp_path / cid).write_bytes(COMPOSE_TEXT.encode())
+            else:
+                (tmp_path / cid / utils.IMAGE_TREE_REGISTRY).mkdir(parents=True)
+        return True
+    node.storage.download_many = download_many
+    assert node._EtnyPoXNode__fetch_order_image(ORDER, TREE, COMPOSE, time.monotonic() + 60, "late") is None
+    assert fetched == [COMPOSE, TREE] and node._EtnyPoXNode__placement_tree_held(TREE)
+
+
+def test_a_collection_asked_is_made_in_the_idle_loop_once_an_hour_at_most_and_again_where_it_did_not_end(
+        agent, monkeypatch, tmp_path):
+    node = tree_node(agent, monkeypatch, tmp_path)
+    monkeypatch.delenv("IPFS_PERIODIC_GC", raising=False)
+    made, answers, clock = [], [False, True, True], [1000.0]
+    node.storage = SimpleNamespace(collect_garbage=lambda: made.append(clock[0]) or answers.pop(0))
+    monkeypatch.setattr(agent, "time", SimpleNamespace(monotonic=lambda: clock[0], time=lambda: clock[0] + 10 ** 9))
+    collect = node._EtnyPoXNode__collect_asked_garbage
+    collect()
+    assert made == []
+    agent._registered_image_gc["due"] = True
+    collect()
+    collect()
+    assert made == [1000.0] and agent._registered_image_gc["due"] is True
+    clock[0] += agent.ASKED_COLLECTION_RETRY_SECONDS
+    collect()
+    assert made == [1000.0, 1300.0] and agent._registered_image_gc == {"at": 1300.0 + 10 ** 9, "due": False}
+    agent._registered_image_gc["due"] = True
+    clock[0] += 3599
+    collect()
+    assert len(made) == 2
+    clock[0] += 1
+    monkeypatch.setenv("IPFS_PERIODIC_GC", "0")
+    collect()
+    assert len(made) == 2
+    monkeypatch.delenv("IPFS_PERIODIC_GC")
+    collect()
+    assert len(made) == 3 and agent._registered_image_gc["due"] is False
+
+
+# ------------------------------------------------------- the placement's trees
+
+def test_the_placement_names_the_trees_of_the_one_in_flight_and_of_the_order_held(tmp_path):
+    net = Net(tmp_path)
+    net.images.update({tree: dict(next(iter(net.images.values()))) for tree in TREES})
+    assert net.placement.trees() == set()
+    net.add(strings=strings_of(TREES[0]))
+    net.chain.mine()
+    net.placement.tick(())
+    assert net.placement.placing is not None and net.placement.trees() == {TREES[0]}
+    # A process started again names it before its first tick too.
+    net.restart()
+    assert net.placement.placing is None and net.placement.trees() == {TREES[0]}
+    for _ in range(4):
+        net.tick()
+    assert net.placement.order is not None and net.placement.trees() == {TREES[0]}
+    assert net.held.named is None or net.held.named <= {TREES[0]}

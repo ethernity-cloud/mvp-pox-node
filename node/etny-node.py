@@ -511,7 +511,16 @@ IMAGE_REGISTRY_V2_ABI = json.dumps([
 # pin's growth bound reads the repository every attempt writes, and a mirror's
 # garbage collection waits for every pin in flight.
 _registered_image_lock = threading.Lock()
+# Whether a collection of Kubo's is asked for (`due`), by a registered image's
+# attempt, by the floor of free disk or by the removal of an image tree
+# (EtnyPoXNode.__disk_short, __remove_unplaced_tree), and time.time() of the
+# last one that ended whole: a mirror makes it after an attempt
+# (__collect_garbage_if_due), a node in its idle loop
+# (__collect_asked_garbage), each at most once an hour.
 _registered_image_gc = {'at': 0, 'due': False}
+# How long after a try of a node's asked collection that did not end whole the
+# next one is made, in seconds: a chosen value.
+ASKED_COLLECTION_RETRY_SECONDS = 300
 # How many times, how far apart, an attempt dials a registered image's
 # publisher before calling it unreachable (__peer_publisher).
 PUBLISHER_DIALS = 6
@@ -524,14 +533,21 @@ def collect_garbage(storage, logger):
     registered-image attempt of this process holds _registered_image_lock: a
     collector queued behind that attempt's pin holds every later add and pin
     of the node until the pin ends. Skipped then; the next collection runs
-    it."""
+    it. One that ended whole is the one asked for (_registered_image_gc)."""
     if not _registered_image_lock.acquire(blocking=False):
         logger.info("IPFS garbage collection skipped: a registered-image attempt is in flight")
         return
     try:
-        storage.collect_garbage()
+        if storage.collect_garbage():
+            _registered_image_gc.update(at=time.time(), due=False)
     finally:
         _registered_image_lock.release()
+
+
+def periodic_collection():
+    """Whether the node's own passes collect Kubo's garbage: the variable
+    IPFS_PERIODIC_GC, 0 or false disabling it."""
+    return str(os.environ.get('IPFS_PERIODIC_GC', '1')).strip() not in ('0', 'false', 'False')
 
 class NetworkLoggerAdapter(logging.LoggerAdapter):
     def __init__(self, logger, network):
@@ -566,6 +582,12 @@ class EtnyPoXNode:
     # the slot (an order's backstop); and whether it has taken the slot.
     __own_slot_run = False
     __run_slot_taken = False
+    # The image tree of the integration test or memory probe that runs, None
+    # while none does (__trees_in_use).
+    __test_tree = None
+    # The time.monotonic() of the last try of the collection asked for, None
+    # before one (__collect_asked_garbage).
+    __collection_tried_at = None
     # Whether the start's integration tests loaded the passed ones
     # (__run_start_integration_tests).
     __passes_loaded = False
@@ -1952,6 +1974,26 @@ class EtnyPoXNode:
             self.logger.warning(f"Periodic IPFS cleanup skipped: {e}")
             self.__last_ipfs_cleanup_at = time.time()
 
+    def __collect_asked_garbage(self):
+        """The collection of Kubo's asked for (_registered_image_gc: the free
+        disk under its floor, an image tree removed) made on the node's idle
+        loop (collect_garbage), at most once an hour from the last one that
+        ended whole, the clean-up pass's own among them; none where
+        IPFS_PERIODIC_GC disables the node's collections. One held off, or
+        that raises, stays asked and is tried again
+        ASKED_COLLECTION_RETRY_SECONDS later. Never raises."""
+        now = time.monotonic()
+        if (not _registered_image_gc['due'] or not periodic_collection()
+                or time.time() - _registered_image_gc['at'] < 3600
+                or (self.__collection_tried_at is not None
+                    and now - self.__collection_tried_at < ASKED_COLLECTION_RETRY_SECONDS)):
+            return
+        self.__collection_tried_at = now
+        try:
+            collect_garbage(self.storage, self.logger)
+        except Exception as e:
+            self.logger.warning(f"The IPFS garbage collection asked for failed ({e}); it stays asked")
+
     def __maybe_sync_ipfs_peers(self):
         """Keep Kubo peered with the configured IPFS_SWARM peers and every
         active validator's IPFS node (Storage.sync_chain_peers) and re-announce
@@ -2187,7 +2229,7 @@ class EtnyPoXNode:
         # (IPFS_PERIODIC_GC=0 disables it). A datastore that passes StorageMax
         # without it makes Kubo collect at every add, which drops pins in
         # flight. A GC failure does not disturb order processing.
-        if str(os.environ.get('IPFS_PERIODIC_GC', '1')).strip() not in ('0', 'false', 'False'):
+        if periodic_collection():
             try:
                 logger.info("Running periodic IPFS garbage collection to reclaim unpinned data")
                 collect_garbage(self.storage, logger)
@@ -4724,7 +4766,8 @@ class EtnyPoXNode:
         network = self.__network_config
         images = placement.images_of(self.__network, self.logger)
         images.attach(self.__placement_fetch_compose, self.__placement_compose, self.__placement_fetch_tree,
-                      self.__placement_tree_held)
+                      self.__placement_tree_held, self.__disk_short, self.__unplaced_trees,
+                      self.__remove_unplaced_tree)
         name = self.__network
         hold = self.__placement_hold = CollectionHold()
 
@@ -4814,6 +4857,93 @@ class EtnyPoXNode:
         base path."""
         base = str(self.cache_config.base_path)
         return cid in extracted_image_trees(base) and os.path.isdir(os.path.join(base, cid))
+
+    def __disk_short(self):
+        """Why the node fetches no image tree of a request, None where it
+        does: the free disk, the lesser of that of the network's folder's
+        filesystem and of `/`, under ESR_MIN_FREE_STORAGE_GB, as the
+        registered images' replication reads its floor
+        (__registered_image_attempt); a collection of Kubo's is asked then
+        (_registered_image_gc). An order's own image is fetched whatever the
+        free disk (__fetch_order_image)."""
+        floor = config.esr_min_free_storage_gb
+        _, free = HardwareInfoProvider.get_storage_bytes(self.cache_config.base_path)
+        if min(free // 1024 ** 3, HardwareInfoProvider.get_free_storage()) >= floor:
+            return None
+        _registered_image_gc['due'] = True
+        return f"the disk holds less than {floor:g} GB free (ESR_MIN_FREE_STORAGE_GB)"
+
+    def __unplaced_trees(self):
+        """The image trees that stand under the network's folder for requests
+        the node holds no placement and no order of (placement.Images), the
+        oldest first by the directory's time: those the agent's file of
+        extracted trees names, less the ones in use (__trees_in_use), which
+        are read only where IMAGE_TREES_UNPLACED_MAX or more stand."""
+        base = str(self.cache_config.base_path)
+        standing = {}
+        for tree in extracted_image_trees(base):
+            try:
+                if os.path.isdir(os.path.join(base, tree)):
+                    standing[tree] = os.path.getmtime(os.path.join(base, tree))
+            except OSError:
+                continue
+        if len(standing) >= placement.IMAGE_TREES_UNPLACED_MAX:
+            used = self.__trees_in_use()
+            standing = {tree: at for tree, at in standing.items() if tree not in used}
+        return sorted(standing, key=standing.get)
+
+    def __trees_in_use(self):
+        """The image trees kept for more than a request that waits: the
+        latest trustedzone images of the network's names, which the tests
+        run and __remove_stale_image_trees keeps; that of the integration
+        test or the memory probe that runs; those of the placement in flight
+        and of the order held (placement.Placement.trees), whose run is the
+        placement's; that of the node's standing acceptance of a hand-over
+        and those of the reservations it follows, by their template
+        versions' strings (keeper_place.Strings). Raises where a read of
+        them gives no answer, and while the handle is being built."""
+        if self.__placement is None or self.__acceptance is None:
+            raise RuntimeError("the handle is being built")
+        latest = [self.__latest_trustedzone_image(name) for name in self.__trustedzones]
+        trees = {found[0] for found in latest if found is not None}
+        trees.add(self.__test_tree)
+        trees |= self.__placement.trees()
+        head = self.__pox_client.header().number
+        record, look = self.__acceptance.record, self.__reservation_look
+        followed = [] if record is None else [(self.__acceptance.strings, record['broker'], record['reservation'],
+                                               record['version'])]
+        followed += [(look.strings, look.broker, rid, follow['version']) for rid, follow in
+                     list(look.file.follows.items())]
+        for strings, contract, reservation, version in followed:
+            cids, _ = request_cids((None,) + tuple(strings.of(contract, reservation, version, head)))
+            if cids is not None:
+                trees.add(cids.tree)
+        return trees
+
+    def __remove_unplaced_tree(self, tree):
+        """The image tree `tree` removed for the bound of the trees that
+        stand (placement.Images._room): taken out of the agent's file of
+        extracted trees, its directory removed (utils.remove_tree), unpinned
+        in Kubo and, once Kubo answered, taken out of the pin cache, and a
+        collection asked (_registered_image_gc). A tree the registered
+        images' replication keeps stays pinned and named; one whose unpin
+        was not answered stays in the pin cache, whose clean-up unpins it at
+        its age."""
+        base = str(self.cache_config.base_path)
+        forget_extracted_image_tree(base, tree)
+        remove_tree(os.path.join(base, tree))
+        registered = (self.esr_progress.get('registered_images') or {}).get(tree) or {}
+        unpinned = False
+        if not registered.get('verified_under'):
+            try:
+                unpinned = self.storage.pin_rm(tree)
+            except Exception as e:
+                self.logger.warning(f"The image tree {tree} was not unpinned ({e}); the clean-up unpins it at its age")
+        if unpinned:
+            self.ipfs_cache.rem(tree)
+            _registered_image_gc['due'] = True
+        self.logger.info(f"Removed the image tree {tree}, which no request of the last pass names: "
+                         f"{placement.IMAGE_TREES_UNPLACED_MAX} stand at most for requests the node has not placed on")
 
     def __placement_trustedzone(self, image_metadata):
         """(kind, why) of a request whose trustedzone (its image metadata's
@@ -5021,9 +5151,11 @@ class EtnyPoXNode:
                 self.__farm_tick()
                 self.__verdicts_tick()
                 # Reclaim expired pins, at most once per
-                # IPFS_CLEANUP_INTERVAL_MINUTES, and peer with the validators'
+                # IPFS_CLEANUP_INTERVAL_MINUTES, make the collection the
+                # free disk or a removed image tree asks, and peer with the validators'
                 # IPFS nodes, at most once per IPFS_PEER_SYNC_SECONDS.
                 self.__maybe_clear_ipfs_cache()
+                self.__collect_asked_garbage()
                 self.__maybe_sync_ipfs_peers()
                 # The Storage's connection state follows the daemon's answer.
                 self.storage.api_up = self.storage.connect(1)
@@ -5116,12 +5248,14 @@ class EtnyPoXNode:
         self.__run_slot_taken = True
 
     def __end_own_slot_run(self):
-        """The end of a run that takes the task slot itself: the slot given
-        back where it was taken."""
+        """The end of the run of an integration test or a memory probe: the
+        slot given back where the run took it itself, and its image tree no
+        more one in use."""
         if self.__run_slot_taken:
             release_task_slot(self.__network)
         self.__run_slot_taken = False
         self.__own_slot_run = False
+        self.__test_tree = None
 
     def __clean_up_integration_test(self):
         """Removes the environment of the integration test or memory probe
@@ -5171,6 +5305,7 @@ class EtnyPoXNode:
             logger.warning(f'Integration test of {image}: the image registry holds no such image.')
             return None
         enclave_image_hash, docker_compose_hash = found
+        self.__test_tree = enclave_image_hash
         self.integration_bucket_name = INTEGRATION_BUCKET
         order_id = 'integration_test'
         integration_test_file = 'context_test.etny'
@@ -5703,6 +5838,7 @@ class EtnyPoXNode:
         object_name = bench_record.PROBE_OBJECT.format(size=size)
         time_name = bench_record.PROBE_TIME_OBJECT.format(size=size)
         self.integration_bucket_name = INTEGRATION_BUCKET
+        self.__test_tree = probe.image_hash
         order_id = f'probe_{size}'
         logger.info(f"Probe {size} GiB ({probe.name}): image {probe.image_hash}, compose {probe.compose_hash}")
         fetch_deadline = time.monotonic() + ORDER_FETCH_SECONDS

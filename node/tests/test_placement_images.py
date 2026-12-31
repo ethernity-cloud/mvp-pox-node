@@ -38,11 +38,18 @@ class Store:
     """The node's IPFS and disk as Images reads and fetches them: the
     composes stored ({cid: (values, why)}), the trees held, and each fetch
     held until its Event is set (`hold`), answering as `answers` gives
-    (True, False, or an exception raised)."""
+    (True, False, or an exception raised). `short` is why the disk takes no
+    further image; the trees of `standing` stand for requests not placed on,
+    the oldest first, each fetched tree after them, and a tree removed is
+    recorded in `removed`; `unread` is raised where they are asked for."""
 
     def __init__(self):
         self.composes = {}
         self.trees = set()
+        self.short = None
+        self.standing = []
+        self.removed = []
+        self.unread = None
         self.hold = {}
         self.answers = {}
         self.fetched = []
@@ -67,15 +74,30 @@ class Store:
             raise answer
         if answer:
             self.trees.add(cid)
+            self.standing.append(cid)
         return answer
 
     def tree_held(self, cid):
         return cid in self.trees
 
+    def disk_short(self):
+        return self.short
+
+    def unplaced_trees(self):
+        if self.unread is not None:
+            raise self.unread
+        return list(self.standing)
+
+    def remove_tree(self, cid):
+        self.removed.append(cid)
+        self.trees.discard(cid)
+        self.standing.remove(cid)
+
 
 def images_on(store, clock=time.monotonic):
     images = placement.Images(LOG, clock)
-    images.attach(store.fetch_compose, store.read_compose, store.fetch_tree, store.tree_held)
+    images.attach(store.fetch_compose, store.read_compose, store.fetch_tree, store.tree_held, store.disk_short,
+                  store.unplaced_trees, store.remove_tree)
     return images
 
 

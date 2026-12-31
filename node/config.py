@@ -713,8 +713,9 @@ members_private_addresses = bool(strtobool(os.environ.get('MEMBERS_PRIVATE_ADDRE
 # How far back to scan for StateCommitted events on the first pass, in blocks.
 # After that the node continues from the last block it processed.
 esr_scan_lookback_blocks = int(os.environ.get('ESR_SCAN_LOOKBACK_BLOCKS', 50_000))
-# Keep pinning replicated state only while at least this much free disk (in GB)
-# remains, so replication can never fill the disk the node needs to run tasks.
+# Keep pinning replicated state, and fetching the image trees of requests the
+# node has not placed on, only while at least this much free disk (in GB)
+# remains, so neither can fill the disk the node needs to run tasks.
 esr_min_free_storage_gb = float(os.environ.get('ESR_MIN_FREE_STORAGE_GB', 10))
 # How often (seconds) the replication thread pins current ESR state and
 # recent protocol-contract result CIDs into the node's IPFS.

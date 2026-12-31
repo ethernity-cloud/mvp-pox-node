@@ -1044,7 +1044,21 @@ tree within `ORDER_TREE_MAX_BYTES` and the refusals of its unpacking, both
 within 3,600 s (`ORDER_FETCH_SECONDS`) a fetch. A compose outside the form,
 and a compose or tree whose content the node refuses or that passes its
 bound, make the request out for good; an image whose fetch ended without
-it is fetched again 300 s later, the next image fetched meanwhile. A
+it is fetched again 300 s later, the next image fetched meanwhile. No image
+tree is fetched while the free disk is under `ESR_MIN_FREE_STORAGE_GB` (10),
+the lesser of that of the network's folder's filesystem and of `/`: the
+image is looked at again every 300 s, a collection of Kubo's is asked, and
+one line says so; the image of an order the node holds is fetched whatever
+the free disk. At most five image trees of a network stand for requests the
+node has not placed on (`IMAGE_TREES_UNPLACED_MAX`, a chosen value): the trees the agent
+extracted, less the latest trustedzone images, the tree of a test or probe
+that runs, those of the placement in flight and of the order held, and that
+of a standing acceptance of a hand-over or of a reservation the node
+follows. With five standing, the oldest that no request of the last pass
+names leaves before the sixth is fetched: its directory is removed, it is
+unpinned and a collection is asked; while each is named the sixth is not
+fetched, said once. The collection asked runs in the idle loop, at most once
+an hour, unless `IPFS_PERIODIC_GC` is 0. A
 request whose image is held is taken up before a newer one whose image is
 not. The line a node needs is therefore one that fetches an image tree by
 its size ahead of the placement, and, within the start time-out after an
@@ -1175,7 +1189,8 @@ Settings, in the environment: `ESR_REPLICATION_INTERVAL_SECONDS` (300) is
 the cadence of the replication round, which scans the registry for new
 registrations and handles one image per round, the most recently registered
 of those with the fewest attempts first; `ESR_MIN_FREE_STORAGE_GB`
-(10) stops pinning below that free disk; `IMAGE_REGISTRY_SCAN_BLOCKS`
+(10) stops pinning below that free disk, and, on a node, the fetch of a
+request's image tree (section "The placement"); `IMAGE_REGISTRY_SCAN_BLOCKS`
 (200000) is how far back the first scan looks;
 `REGISTERED_IMAGE_MAX_BYTES` (3 GiB), `REGISTERED_COMPOSE_MAX_BYTES` (1 MiB),
 `REGISTERED_IMAGE_SCAN_MAX_BYTES` (1 GiB),

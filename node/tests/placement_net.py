@@ -89,10 +89,16 @@ class TimedChain(Chain):
 
 
 class Held:
-    """Images that are all held, their compose's values None."""
+    """Images that are all held, their compose's values None; the trees each
+    pass named in `named`."""
+
+    named = None
 
     def state(self, tree, compose):
         return placement.HELD, None
+
+    def passed(self, named):
+        self.named = set(named)
 
 
 class Slot:
