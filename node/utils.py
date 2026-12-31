@@ -141,6 +141,11 @@ SPOOL_READ_PREFIX = 'bucket-object.'
 SPOOL_READ_SUFFIX = '.read'
 _spool_reads = set()
 _spool_reads_lock = threading.Lock()
+# The files whose asked pin (Storage.pin_file_deferred) has attempts that
+# wait on an executor of the process or run (Storage.pinning): {the absolute
+# path of the file's spool: the asks whose attempts are not over}.
+_file_pins = {}
+_file_pins_lock = threading.Lock()
 # The MFS folder of the trees the agent holds (Storage.hold_tree), one for
 # the Storages of the process, which share one Kubo. A hold is the MFS
 # reference <TREE_HOLD_FOLDER>/<time.time() of the hold, in whole
@@ -5037,22 +5042,53 @@ class Storage:
         """pin_bytes_deferred of the bytes of the file `path`, never held
         whole: the CID computed one block at a time (unixfs_file_cid), the
         file copied into the spool, and the add's body read from the spool
-        (add_file_raw), or from `path` where the copy failed."""
+        (add_file_raw), or from `path` where the copy failed. pinning
+        answers True for the CID from here until the attempts are over."""
         cid = unixfs_file_cid(path)
         spool = self._spool_pending_file(cid, path, name)
+        key = self._file_pin_key(cid)
+        with _file_pins_lock:
+            _file_pins[key] = _file_pins.get(key, 0) + 1
+
+        def ended():
+            with _file_pins_lock:
+                _file_pins[key] -= 1
+                if not _file_pins[key]:
+                    del _file_pins[key]
         return self._pin_in_background(
             cid, lambda: self.add_file_raw(spool if spool is not None and os.path.exists(spool) else path, name=name),
-            name, attempts, delay)
+            name, attempts, delay, ended=ended)
 
-    def _pin_in_background(self, cid, add, name, attempts, delay, spool=None):
+    def _file_pin_key(self, cid):
+        """The key of the file of the CID `cid` in _file_pins: the absolute
+        path of its spool, one for every Storage of the network."""
+        return os.path.abspath(os.path.join(self.target, 'pending_pins', cid))
+
+    def pinning(self, cid):
+        """Whether the attempts of an asked pin of a file of the CID `cid`
+        (pin_file_deferred) wait on an executor of the process or run,
+        whichever Storage of the network asked it."""
+        with _file_pins_lock:
+            return self._file_pin_key(cid) in _file_pins
+
+    def _pin_in_background(self, cid, add, name, attempts, delay, spool=None, ended=None):
         """Queues on the executor the add and pin of `cid` (`add`, a call
         that answers the CID Kubo stored) and its record, as
         pin_bytes_deferred describes, and returns `cid`. Where `spool`, the
         one file `add` reads, is given, it is read before each attempt and
         after an attempt whose add raised; where it is gone the work ends
         there (_spool_gone): no further attempt, no connect, and the
-        Storage's connection left as it is. Never raises."""
+        Storage's connection left as it is. `ended`, where given, is called
+        once the attempts are over, or where the work is not queued. Never
+        raises."""
         def _work():
+            try:
+                _attempts()
+            finally:
+                if ended is not None:
+                    ended()
+
+        def _attempts():
             for attempt in range(attempts):
                 if spool is not None and self._spool_gone(cid, spool, name):
                     return
@@ -5104,6 +5140,8 @@ class Storage:
             # The caller keeps its CID; the spool holds the bytes for
             # drain_pending_pins.
             self.logger.warning(f"Could not queue background pin for {name}: {e}")
+            if ended is not None:
+                ended()
         return cid
 
     def _spool_gone(self, cid, spool, name):

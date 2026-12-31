@@ -121,7 +121,7 @@ class Processes:
             setattr(node, f"_EtnyPoXNode__{name}", value)
         node.storage = SimpleNamespace(
             stated_size=net.node.stat, own_file=net.node.fetch, cache=SimpleNamespace(contains=net.node.pinned),
-            pin_file_deferred=lambda path, name, attempts, delay: net.node.pin(path, name))
+            pinning=net.node.pinning, pin_file_deferred=lambda path, name, attempts, delay: net.node.pin(path, name))
 
         def of(bucket, call, *args):
             assert bucket == BUCKET

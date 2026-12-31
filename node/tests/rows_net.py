@@ -108,7 +108,7 @@ class Node:
         self.validator_count = 3
         # The pins asked, (CID, name) by utils.unixfs_file_cid of the file,
         # and the CIDs the pin cache records: each pin at its ask where
-        # `record`.
+        # `record`. No ask's attempts wait or run after it.
         self.pins = []
         self.recorded = set()
         self.record = True
@@ -172,6 +172,9 @@ class Node:
         if self.record:
             self.recorded.add(cid)
         return cid
+
+    def pinning(self, cid):
+        return False
 
     def pinned(self, cid):
         return cid in self.recorded
@@ -242,9 +245,9 @@ class Net:
 
     def __init__(self, folder, head=1000, session=True, state=None, windows=False):
         self.windows = windows
-        # The pin of result.txt (order_run.ResultPin, None: none asked) and
-        # the file result.txt is read into.
-        self.pin = None
+        # The agent's side of the pin of result.txt (order_rows.FilePin's
+        # `node`, None: none asked) and the file result.txt is read into.
+        self.pins = None
         self.result_path = None
         self.chain = Chain(chain_id=31337, head=head, block_seconds=5, start_time=TIME0 - 5000)
         self.pox = self.chain.deploy(POX, "pox")
@@ -377,7 +380,7 @@ class Net:
         return order_run.Run(ORDER, "bucket", 0, self.order_end, chain, self.store, Containers(),
                              sends.Sender(self.queue, self.network), lambda t: None, LOG, clock=self.clock,
                              state=state if state is not None else order_run.run_state(ORDER, "bucket", POX),
-                             keep=self.keep, rows=self.node, windows=self.windows, pin=self.pin,
+                             keep=self.keep, rows=self.node, windows=self.windows, pins=self.pins,
                              result_path=self.result_path, file_max_bytes=104_857_600)
 
     def reserve(self, owner=OWNER, succeeded=None, own=None):

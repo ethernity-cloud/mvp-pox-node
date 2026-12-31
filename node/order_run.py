@@ -35,7 +35,7 @@ strict reading refuses, close the order at once; at the end of the wait with
 no stored result taken the node closes the order.
 
 The stored result is posted (_post): the pin of result.txt and its
-announcement asked first (ResultPin) and waited for at most
+announcement asked first (order_rows.FilePin) and waited for at most
 order_rows.PIN_WAIT_SECONDS; a start not recorded sent before it; the
 order's rows below the call's count of outputs sent first, where the service
 of its rows holds the result (order_rows.Service.holds_result), until the
@@ -144,13 +144,6 @@ STORED_MAX_BYTES = 2768
 # The seconds before the order's result deadline at which the wait for
 # transaction.call ends (agent-objects.json result.agent.wait: no sooner).
 WAIT_BEFORE_DEADLINE_SECONDS = 300
-# The attempts of one ask of the pin of result.txt, or of a row's object,
-# and the seconds between them (utils.Storage.pin_file_deferred), chosen
-# values; a pin of result.txt not recorded is asked again once they are
-# over. The result's send waits for its pin at most
-# order_rows.PIN_WAIT_SECONDS.
-PIN_ATTEMPTS = 10
-PIN_RETRY_SECONDS = 30
 # The seconds before a session's end from which no gas wait holds its
 # result (session-rows.json times.hardDeadline).
 HARD_DEADLINE_SECONDS = 120
@@ -477,29 +470,6 @@ def keep_running(seconds):
                 run.lock.release()
 
 
-class ResultPin:
-    """The pin of an order's result.txt and its announcement:
-    `pin_file(path)` asks them (utils.Storage.pin_file_deferred, which pins
-    in the background, PIN_ATTEMPTS times PIN_RETRY_SECONDS apart, and
-    announces the CID once pinned), `pinned(cid)` answers whether the pin
-    cache records the CID. A pin not recorded is asked again (ask) once the
-    attempts of the last ask are over."""
-
-    def __init__(self, pin_file, pinned):
-        self.pin_file = pin_file
-        self.pinned = pinned
-        self.asked_at = None
-
-    def ask(self, path, cid, now):
-        """Asks the pin of the file `path` (its CID `cid`) at `now` (the
-        run's clock) where it is not recorded and no ask's attempts run."""
-        if self.pinned(cid):
-            return
-        if self.asked_at is None or now - self.asked_at >= PIN_ATTEMPTS * PIN_RETRY_SECONDS:
-            self.asked_at = now
-            self.pin_file(path)
-
-
 class OrderChain:
     """The reads and the bound calls of one order's run: `client`
     (pox_client.PoxClient) for the PoX's views and the newest header, `pox`
@@ -626,11 +596,10 @@ class Run:
     order's compose names a CAS); `sender` the wallet's queue
     (sends.Sender); `params(t)` the parameter set in force at time `t`;
     `heartbeat(run)` the heartbeat's tick, handed the run; `peers()` the
-    look at the validators' IPFS nodes; `pin` the ResultPin of result.txt
-    (None: no
-    pin is asked); `clock` time.monotonic in the agent; `keep(text)` the
-    write of the run's file (run_text; None: no file is written); `rows`
-    the agent's side of the service of the order's rows
+    look at the validators' IPFS nodes; `pins` the agent's side of the pin of
+    result.txt (order_rows.FilePin's `node`; None: no pin is asked); `clock`
+    time.monotonic in the agent; `keep(text)` the write of the run's file
+    (run_text; None: no file is written); `rows` the agent's side of the service of the order's rows
     (order_rows.Service, ticked at each tick of the run; None: no row is
     served); `windows` whether the run reads the order's windows
     (order_windows.Windows, its `windows`; None where it reads none) and,
@@ -658,12 +627,13 @@ class Run:
 
     def __init__(self, order_id, bucket, deadline, order_end, chain, store, containers, sender, params, logger,
                  heartbeat=None, peers=None, clock=time.monotonic, state=None, result_path=None,
-                 file_max_bytes=None, pin=None, keep=None, rows=None, windows=False):
+                 file_max_bytes=None, pins=None, keep=None, rows=None, windows=False):
         self.chain = chain
         self.store = store
         self.result_path = result_path
         self.file_max_bytes = file_max_bytes
-        self.pin = pin
+        self.pins = pins
+        self._result_pin = None
         self.pin_from = None
         self.pin_waited = False
         self.head_at = None
@@ -723,6 +693,16 @@ class Run:
             return None
         outputs, inputs, output_head, input_head = call['cover']
         return int(outputs), int(inputs), bytes.fromhex(output_head[2:]), bytes.fromhex(input_head[2:])
+
+    @property
+    def result_pin(self):
+        """The pin of result.txt (order_rows.FilePin), one for the run; None
+        while no stored result is taken, and for one that names no file."""
+        result = self.state['result']
+        if self._result_pin is None and result is not None and result['cid'] is not None:
+            self._result_pin = order_rows.FilePin(self.result_path, result['cid'],
+                                                  f"the result of order {self.order_id}")
+        return self._result_pin
 
     @property
     def start_key(self):
@@ -1181,12 +1161,11 @@ class Run:
         result = self.state['result']
         if self.state['posted'] is not None:
             return
-        if result['cid'] is not None and self.pin is not None:
-            self.pin.ask(self.result_path, result['cid'], now)
+        if result['cid'] is not None and self.pins is not None:
+            pinned = self.result_pin.ask(self.pins, now)
             if self.pin_from is None:
                 self.pin_from = now
-            if (not self.pin_waited and not self.pin.pinned(result['cid'])
-                    and now - self.pin_from < order_rows.PIN_WAIT_SECONDS):
+            if not self.pin_waited and not pinned and now - self.pin_from < order_rows.PIN_WAIT_SECONDS:
                 return
         self.pin_waited = True
         if not self._start_recorded():

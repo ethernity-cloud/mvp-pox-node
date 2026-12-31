@@ -300,6 +300,7 @@ def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None, wait_over=Fa
     node._EtnyPoXNode__sender = Mined(chain)
     node.storage.pins = []
     node.storage.pin_file_deferred = lambda path, name, attempts, delay: node.storage.pins.append(path)
+    node.storage.pinning = lambda cid: False
     node.storage.cache = SimpleNamespace(contains=lambda cid: bool(node.storage.pins))
     node.holds = []
 

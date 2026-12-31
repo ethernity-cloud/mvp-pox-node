@@ -160,6 +160,11 @@ ROWS_FOLDER = 'rows'
 # The most seconds a row's send, and the result's, waits for the pins of
 # its objects (session-rows.json times.pinWaitSeconds).
 PIN_WAIT_SECONDS = 30
+# The attempts of one ask of the pin of a row's object, or of result.txt,
+# and the seconds between them (utils.Storage.pin_file_deferred), chosen
+# values: a pin not recorded is asked again once they are over (FilePin).
+PIN_ATTEMPTS = 10
+PIN_RETRY_SECONDS = 30
 # The members' window of an order's files (verdict-word.json
 # memberRecords.servedFiles.window): each file is done SEND_SECONDS for each
 # FILE_CHUNK_BYTES or part of them its root states, times the registry's
@@ -1150,10 +1155,47 @@ class Wants:
         self.run.logger.warning(f"Order {self.run.order_id}: the state {shown(cid)} it asks for is left: {why}")
 
 
+class FilePin:
+    """The pin of one file of an order, an output row's object or
+    result.txt, and its announcement: the file at `path`, its CID `cid`,
+    `name` what the log calls it. They are asked of the agent's side `node`
+    (Service's; order_run.Run's `pins`): pin(path, name) asks them in the
+    background, PIN_ATTEMPTS times PIN_RETRY_SECONDS apart
+    (utils.Storage.pin_file_deferred); pinning(cid) answers whether the
+    attempts of an ask of the CID wait or run; pinned(cid) whether the pin
+    cache records the CID. `asked_at` is the caller's clock at the last ask,
+    None before the first."""
+
+    def __init__(self, path, cid, name):
+        self.path = path
+        self.cid = cid
+        self.name = name
+        self.asked_at = None
+
+    def ask(self, node, now):
+        """Whether the pin is recorded. One that is not is asked at `now`
+        (the caller's clock) from the file while it stands: the first time,
+        and again once the attempts of the last ask are over, no sooner than
+        PIN_ATTEMPTS times PIN_RETRY_SECONDS after it."""
+        if node.pinned(self.cid):
+            return True
+        if node.pinning(self.cid) or not os.path.isfile(self.path):
+            return False
+        if self.asked_at is not None and now - self.asked_at < PIN_ATTEMPTS * PIN_RETRY_SECONDS:
+            return False
+        self.asked_at = now
+        node.pin(self.path, self.name)
+        return node.pinned(self.cid)
+
+    def remove_file(self):
+        """The file removed, its pin recorded."""
+        _remove_file(self.path)
+
+
 class _Object:
     """An object of an output row the agent pins: its name in the bucket,
-    its CID, the file it is read into, the bytes it was read at (None
-    before), and what its last read found."""
+    its CID, the file it is read into (its row's own), the bytes it was read
+    at (None before), and what its last read found."""
 
     def __init__(self, name, cid, path):
         self.name = name
@@ -1323,10 +1365,9 @@ class Service:
     its enclaves run, one tick of it at each tick of the run (tick); `node`
     is the agent's side of it (order_run.Run's `rows`): Files' members, and
     `file_max`, fileMaxBytes of the parameter set in force at the order's
-    approval; pin(path, name), the pin and announcement of a file asked
-    (utils.Storage.pin_file_deferred), its CID; pinned(cid), whether the pin
-    cache records `cid`; validators(), the registry's validatorCount(), None
-    where it gives no answer.
+    approval; pin(path, name), pinning(cid) and pinned(cid), the pins of
+    FilePin; validators(), the registry's validatorCount(), None where it
+    gives no answer.
 
     The output rows: their frames are read from sessionOf's count of
     outputs on, at most ROWS_A_TICK a tick and while fewer than ROWS_A_TICK
@@ -1337,7 +1378,9 @@ class Service:
     held to the frame's pointer by the pointer rule (utils.unixfs_file_cid),
     pinned and announced, else not pinned and read again at each tick, the
     row going all the same. The pins of a row's objects are asked first and
-    waited for at most PIN_WAIT_SECONDS. A row's records are read from its
+    waited for at most PIN_WAIT_SECONDS; one not recorded is asked again
+    while the run lasts, once its last ask's attempts are over, whether its
+    row landed or not (unpinned, FilePin). A row's records are read from its
     .commits object first (records_of; none where the bucket holds none,
     the row and those behind it held back where it is not read or is
     outside its form), and the state object of each record is a file of the
@@ -1378,6 +1421,8 @@ class Service:
         self.frame_next = None
         self.pending = {}
         self.entries = []
+        # The pins of the rows' objects asked and not recorded (FilePin),
+        # those of rows that landed among them.
         self.unpinned = []
         self.closed = False
         if run.state['rows'] is None:
@@ -1531,10 +1576,12 @@ class Service:
 
     def _rows(self, now):
         """The rows sessionOf holds leave the rows that wait, each into the
-        running count of the files; the files whose pins are recorded are
-        removed; the rows that wait are prepared in position order up to the
-        first held back, their objects read again where their bytes gave
-        another CID; then asked (_ask_rows)."""
+        running count of the files; each pin of an object not recorded is
+        asked again where its last ask's attempts are over (FilePin.ask),
+        and the files whose pins are recorded are removed; the rows that
+        wait are prepared in position order up to the first held back, their
+        objects read again where their bytes gave another CID; then asked
+        (_ask_rows)."""
         if self.session is None:
             return
         if int(self.session.status) == CLOSED_STATUS and not self.closed:
@@ -1545,17 +1592,17 @@ class Service:
         for position in sorted(p for p in self.pending if p < landed):
             self._landed(self.pending.pop(position))
         self._count_files()
-        for cid, path in list(self.unpinned):
-            if self.node.pinned(cid):
-                self.unpinned.remove((cid, path))
-                _remove_file(path)
+        for pin in list(self.unpinned):
+            if pin.ask(self.node, now):
+                self.unpinned.remove(pin)
+                pin.remove_file()
         for position in sorted(self.pending):
             row = self.pending[position]
             if row.objects is None and not self._prepare(row, now):
                 break
             for obj in row.objects:
                 if obj.found == OTHER:
-                    self._read_again(row, obj)
+                    self._read_again(obj, now)
         self._ask_rows(now)
 
     def _objects_of(self, row):
@@ -1569,7 +1616,8 @@ class Service:
                                    pointer_cid(row.frame.kind, row.frame.digest),
                                    os.path.join(folder, f"{row.position}.bin")))
         for cid in dict.fromkeys(record['cid'] for record in row.records):
-            objects.append(_Object(STATE_OBJECT.format(cid=cid), cid, os.path.join(folder, f"{cid}.enc")))
+            objects.append(_Object(STATE_OBJECT.format(cid=cid), cid,
+                                   os.path.join(folder, f"{row.position}.{cid}.enc")))
         return objects
 
     def _read_records(self, row):
@@ -1629,7 +1677,7 @@ class Service:
                 return False
         run.said.pop(f"row {row.position}", None)
         for obj in objects:
-            self._found(row, obj)
+            self._found(obj, now)
         row.objects = objects
         row.asked_at = now
         return True
@@ -1651,16 +1699,18 @@ class Service:
         obj.size = int(count)
         return GIVES if unixfs_file_cid(obj.path) == obj.cid else OTHER
 
-    def _found(self, row, obj):
+    def _found(self, obj, now):
         """The pin of `obj` asked where its bytes give its CID and the pin
-        cache does not record it; one line where they do not or it is above
-        its bound."""
+        cache does not record it (FilePin), its file kept while it is not
+        recorded (unpinned); one line where they do not or it is above its
+        bound."""
         run = self.run
-        if obj.found == GIVES and self.node.pinned(obj.cid):
-            _remove_file(obj.path)
-        elif obj.found == GIVES:
-            self.node.pin(obj.path, f"{obj.name} of order {run.order_id}")
-            self.unpinned.append((obj.cid, obj.path))
+        if obj.found == GIVES:
+            pin = FilePin(obj.path, obj.cid, f"{obj.name} of order {run.order_id}")
+            if pin.ask(self.node, now):
+                pin.remove_file()
+            else:
+                self.unpinned.append(pin)
         elif obj.found == OTHER:
             _remove_file(obj.path)
             run._say(f"object {obj.name}", f"Order {run.order_id}: the bytes of its {obj.name} do not give {obj.cid}; "
@@ -1669,7 +1719,7 @@ class Service:
             run.logger.warning(f"Order {run.order_id}: its {obj.name} holds {obj.size} bytes, above the bound it is "
                                f"read within; it is not pinned, and its row is sent")
 
-    def _read_again(self, row, obj):
+    def _read_again(self, obj, now):
         """`obj`, whose bytes gave another CID, read again: pinned once they
         give its CID."""
         try:
@@ -1681,7 +1731,7 @@ class Service:
         if obj.found == GIVES:
             self.run.said.pop(f"object {obj.name}", None)
         if obj.found != OTHER:
-            self._found(row, obj)
+            self._found(obj, now)
         else:
             _remove_file(obj.path)
 

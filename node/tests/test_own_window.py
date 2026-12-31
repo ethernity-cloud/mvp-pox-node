@@ -10,6 +10,8 @@ not signed yet is sent until transaction.call is read, and then none at or
 above its count of outputs, the rows below it before the result; a row out
 when the call is read and mined after it makes the PoX refuse the result,
 and the node closes the order. On rows_net's stand-ins."""
+from types import SimpleNamespace
+
 from chain_stand_in import abi_of
 import order_run
 import sends
@@ -169,7 +171,7 @@ def test_the_forced_vectors_result_asked_after_its_pin_wait_lands_below_to_block
     net = windowed(tmp_path, first=1110, last=vector["toBlock"])
     net.chain.block_seconds = vector["blockSeconds"]
     net.order_end = net.chain.time_of(vector["toBlock"]) + 7200
-    net.pin = order_run.ResultPin(lambda path: None, lambda cid: False)
+    net.pins = SimpleNamespace(pin=lambda path, name: None, pinning=lambda cid: False, pinned=lambda cid: False)
     net.result_path = str(tmp_path / "result.txt")
     net.run = net.run_of()
     net.chain.head = vector["controlAtHead"] - 1

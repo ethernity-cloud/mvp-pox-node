@@ -46,6 +46,7 @@ import record_request
 import record_step
 import standing
 import placement
+import order_rows
 import order_run
 import verdicts
 import acceptance
@@ -2954,7 +2955,7 @@ class EtnyPoXNode:
                             containers, self.__sender, self.__params_in_force(), logger,
                             heartbeat=self.__in_order_tick, peers=self.__dial_validators, state=state,
                             result_path=os.path.join(self.order_folder, 'result.txt'),
-                            file_max_bytes=self.__file_max_bytes(approved_at), pin=self.__result_pin(order_id),
+                            file_max_bytes=self.__file_max_bytes(approved_at), pins=self.__pins(),
                             keep=keep, rows=self.__order_rows(order_id, bucket_name, approved_at), windows=True)
         end = run.tick()
         while end is None:
@@ -3070,9 +3071,11 @@ class EtnyPoXNode:
         the time the PoX records the result (order_run.files_window, the
         registry's validatorCount() and limitSeconds of the parameter set in
         force at `approved_at`, where none is the figure of the network's
-        chain, order_run.unset_limit). Kubo's
-        collection is held off (utils.CollectionHold), the pin of result.txt
-        tried on and the validators' IPFS nodes looked at every
+        chain, order_run.unset_limit). Kubo's collection is held off
+        (utils.CollectionHold), the pins of result.txt and of the rows'
+        objects not recorded at the run's end (order_rows.Service.unpinned,
+        each object's file kept in the order's folder until its pin is
+        recorded) tried on and the validators' IPFS nodes looked at every
         order_run.PEERS_SECONDS until it is over (__file_windows_upkeep);
         nothing is held where neither names a file."""
         result = run.state['result'] if run.end.kind == order_run.POSTED else None
@@ -3092,8 +3095,9 @@ class EtnyPoXNode:
             validators=rows.get('validators'),
             limit=(order_run.unset_limit(self.__network_config.chain_id) if params is None
                    else int(params.limitSeconds)), end=None,
-            half=None, hold=hold, pin=run.pin if named else None, path=run.result_path,
-            cid=result['cid'] if named else None, code=result['code'] if result is not None else None, said=False)
+            half=None, hold=hold, pin=run.result_pin if named else None,
+            unpinned=[] if run.rows is None else list(run.rows.unpinned), cid=result['cid'] if named else None,
+            code=result['code'] if result is not None else None, said=False)
         self.__file_windows.append(window)
         self.__file_window_end(window)
         self.__last_ipfs_peer_sync_at = 0
@@ -3139,12 +3143,14 @@ class EtnyPoXNode:
             return None
 
     def __file_windows_upkeep(self, validators):
-        """Each open window of a result's file (__open_file_window): its end
+        """Each open window of an order's files (__open_file_window): its end
         read where it is not yet; past its end its collection hold given back
-        and the window closed; before it, the pin of the file tried on
-        (order_run.ResultPin), and one line from half of it on where no
-        validator's IPFS node of `validators` (their multiaddrs, None where
-        not read) is connected."""
+        and the window closed; before it, the pin of result.txt and that of
+        each row's object not recorded tried on (order_rows.FilePin), an
+        object's file removed once its pin is recorded, and one line from
+        half of it on where no validator's IPFS node of `validators` (their
+        multiaddrs, None where not read) is connected."""
+        pins = self.__pins()
         for window in list(self.__file_windows):
             self.__file_window_end(window)
             if window.end is not None and time.time() >= window.end:
@@ -3153,7 +3159,11 @@ class EtnyPoXNode:
                 self.logger.info(f"Order {window.order}: the members' window of its result's file is over")
                 continue
             if window.pin is not None:
-                window.pin.ask(window.path, window.cid, time.monotonic())
+                window.pin.ask(pins, time.monotonic())
+            for pin in list(window.unpinned):
+                if pin.ask(pins, time.monotonic()):
+                    window.unpinned.remove(pin)
+                    pin.remove_file()
             if window.said or window.half is None or time.time() < window.half or validators is None:
                 continue
             peers = {found.group(1) for found in map(PEER_MULTIADDR.fullmatch, validators) if found}
@@ -3167,15 +3177,17 @@ class EtnyPoXNode:
                 self.logger.warning(f"Order {window.order}: half of the members' window of its result's file has "
                                     f"passed and no validator's IPFS node is connected ({len(peers)} named)")
 
-    def __result_pin(self, order_id):
-        """The pin of order `order_id`'s result.txt (order_run.ResultPin):
-        Storage.pin_file_deferred, which pins in the background and announces
-        the CID once pinned, and the pin cache's record of the CID."""
-        return order_run.ResultPin(
-            lambda path: self.storage.pin_file_deferred(path, name=f"the result of order {order_id}",
-                                                        attempts=order_run.PIN_ATTEMPTS,
-                                                        delay=order_run.PIN_RETRY_SECONDS),
-            self.storage.cache.contains)
+    def __pins(self):
+        """The agent's side of the pins of an order's files
+        (order_rows.FilePin): `pin` Storage.pin_file_deferred, which pins in
+        the background and announces the CID once pinned; `pinning` whether
+        the attempts of an ask of the CID wait or run (Storage.pinning);
+        `pinned` the pin cache's record of the CID."""
+        return SimpleNamespace(
+            pin=lambda path, name: self.storage.pin_file_deferred(path, name=name, attempts=order_rows.PIN_ATTEMPTS,
+                                                                  delay=order_rows.PIN_RETRY_SECONDS),
+            pinning=lambda cid: self.storage.pinning(cid),
+            pinned=lambda cid: self.storage.cache.contains(cid))
 
     @staticmethod
     def __enclave_compose_env():
@@ -3285,11 +3297,11 @@ class EtnyPoXNode:
         delete_file), the
         order's folder, messageMaxBytes and fileMaxBytes of the parameter
         set in force at `approved_at` (__message_max_bytes,
-        __file_max_bytes), a daemon thread for each fetch; the pin and
-        announcement of a row's object (Storage.pin_file_deferred) and the
-        pin cache's record of its CID; the registry's validatorCount()
+        __file_max_bytes), a daemon thread for each fetch; the pins of the
+        rows' objects (__pins); the registry's validatorCount()
         (__validator_count)."""
         store = self.swift_stream_service
+        pins = self.__pins()
 
         def spawn(target, name):
             threading.Thread(target=target, name=name, daemon=True).start()
@@ -3301,10 +3313,8 @@ class EtnyPoXNode:
             put=lambda name, path: store.upload_file(bucket_name, name, path),
             remove=lambda name: store.delete_file(bucket_name, name),
             folder=self.order_path(order_id), message_max=self.__message_max_bytes(approved_at),
-            file_max=self.__file_max_bytes(approved_at), spawn=spawn,
-            pin=lambda path, name: self.storage.pin_file_deferred(path, name=name, attempts=order_run.PIN_ATTEMPTS,
-                                                                  delay=order_run.PIN_RETRY_SECONDS),
-            pinned=lambda cid: self.storage.cache.contains(cid), validators=self.__validator_count)
+            file_max=self.__file_max_bytes(approved_at), spawn=spawn, pin=pins.pin, pinning=pins.pinning,
+            pinned=pins.pinned, validators=self.__validator_count)
 
     @staticmethod
     def __image_limits():

@@ -131,7 +131,7 @@ def window_at(node, at, end, said=False):
     hold = utils.CollectionHold()
     hold.take()
     window = SimpleNamespace(order=ORDER, at=at, size=1, limit=600, end=end, half=at + (end - at) / 2, hold=hold,
-                             pin=SimpleNamespace(ask=lambda path, cid, now: asks.append(now)), path="r", cid="c",
+                             pin=SimpleNamespace(ask=lambda node, now: asks.append(now)), unpinned=[], cid="c",
                              code=0, said=said)
     node._EtnyPoXNode__file_windows.append(window)
     return window, asks

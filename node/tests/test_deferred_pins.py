@@ -3,8 +3,9 @@ drain_pending_pins): the pin cache names a CID once Kubo answered its add
 with it, the bytes stored and pinned, and not before. Each add holds its CID
 among the fetches of the process (Storage.fetch_of) until the record, so a
 fetch of the same CID that made its own pin and ends meanwhile leaves the
-release to the add's hold, which spares the pin the cache names by then.
-Driven on Storage objects built without __init__, over a stand-in of Kubo's
+release to the add's hold, which spares the pin the cache names by then. The
+pin of a file (Storage.pin_file_deferred) is one asked for
+(Storage.pinning) until its attempts are over. Driven on Storage objects built without __init__, over a stand-in of Kubo's
 API; the same on Windows and on POSIX."""
 import contextlib
 import json
@@ -130,6 +131,30 @@ def test_a_deferred_pin_whose_add_raises_is_not_recorded_and_stays_spooled(tmp_p
     storage.pin_bytes_deferred(BLOB, name="state.k.enc", attempts=1, delay=0)
     queued[0]()
     assert not storage.cache.contains(CID) and (tmp_path / "pending_pins" / CID).exists()
+
+
+@pytest.mark.parametrize("road", ["its add answered", "its add raises", "its work not queued"])
+def test_a_files_pin_is_pinning_from_its_ask_until_its_attempts_are_over_for_every_storage_of_its_spool(tmp_path,
+                                                                                                       road):
+    def refused(*args, **kwargs):
+        raise Exception("IPFS API error: add 500")
+
+    (tmp_path / "blob").write_bytes(BLOB)
+    storage, queued = storage_on(tmp_path, refused if road == "its add raises" else Kubo())
+    other, _ = storage_on(tmp_path, Kubo())
+    another_network, _ = storage_on(tmp_path / "other", Kubo())
+    if road == "its work not queued":
+        def full(work):
+            assert storage.pinning(CID)
+            raise RuntimeError("cannot schedule new futures after shutdown")
+        storage.executor = SimpleNamespace(submit=full)
+    assert not storage.pinning(CID)
+    assert storage.pin_file_deferred(tmp_path / "blob", name="blob", attempts=1, delay=0) == CID
+    if road != "its work not queued":
+        assert storage.pinning(CID) and other.pinning(CID) and not another_network.pinning(CID)
+        queued[0]()
+    assert not storage.pinning(CID) and not other.pinning(CID)
+    assert storage.cache.contains(CID) is (road == "its add answered")
 
 
 def test_a_fetch_that_ends_during_a_deferred_pins_add_leaves_the_pin_the_add_records(tmp_path):

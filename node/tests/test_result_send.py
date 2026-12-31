@@ -1,4 +1,4 @@
-"""The result's send (order_run.Run._post, _refuted, ResultPin): the pin of
+"""The result's send (order_run.Run._post, _refuted; order_rows.FilePin): the pin of
 result.txt asked first and waited for at most 30 s; a start not recorded
 sent before the result; _addResultToOrderV2(orderId, stored, the call's
 cover) through the wallet's queue behind the start, held by the gas wait
@@ -303,16 +303,20 @@ def test_a_refusal_read_past_the_lag_as_another_task_wallets_start_closes_the_or
 # ------------------------------------------------------------ the pin and the gas wait
 
 class Pin:
-    """The pin of result.txt as order_run.ResultPin asks it: each ask
-    recorded with the clock; recorded where `done`."""
+    """The agent's side of the pin of result.txt (order_rows.FilePin): each
+    ask recorded with the clock, no attempt of it waiting or running after
+    it; recorded where `done`."""
 
     def __init__(self, clock):
         self.clock = clock
         self.asks = []
         self.done = False
 
-    def pin_file(self, path):
+    def pin(self, path, name):
         self.asks.append(self.clock[0])
+
+    def pinning(self, cid):
+        return False
 
     def pinned(self, cid):
         return self.done
@@ -322,7 +326,7 @@ def session_result(tmp_path, pin_done_at=None):
     from test_result_objects import result_txt, written
     run, chain, store, sender, clock = run_on(result_path=tmp_path / "result.txt")
     pin = Pin(clock)
-    run.pin = order_run.ResultPin(pin.pin_file, pin.pinned)
+    run.pins = pin
     session = spec_json("agent-objects.json")["vectors"]["result"]["session"]
     written(store, session["transactionTxt"], session["call"], result_txt())
     store.objects[order_run.START_OBJECT] = vector()["object"].encode()
@@ -347,7 +351,7 @@ def test_the_result_waits_at_most_30_s_for_its_pin_which_is_asked_again_once_its
     pin, asked = session_result(tmp_path)
     figures = {f["name"]: f.get("seconds") for f in spec_json("session-rows.json")["times"]["figures"]}
     assert asked == order_rows.PIN_WAIT_SECONDS == figures["pinWaitSeconds"]
-    assert pin.asks == [0, order_run.PIN_ATTEMPTS * order_run.PIN_RETRY_SECONDS]
+    assert pin.asks == [0, order_rows.PIN_ATTEMPTS * order_rows.PIN_RETRY_SECONDS]
 
 
 def test_the_gas_wait_holds_the_result_until_the_orders_end_and_a_sessions_until_its_hard_deadline():
