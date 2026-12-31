@@ -24,13 +24,6 @@ URL = f"https://rpc.example.org:8545/v3/{KEY}?token=t0ken"
 SHOWN = "https://rpc.example.org"
 
 
-@pytest.fixture(autouse=True)
-def urls(monkeypatch):
-    """The filter with no URL yet: those a test adds leave it at its end."""
-    monkeypatch.setattr(config.rpc_urls, "texts", {})
-    monkeypatch.setattr(config.rpc_urls, "pattern", None)
-
-
 def loaded(monkeypatch, url, by_argument=False):
     """The network NETWORK as the agent's start loads it with its RPC_URL set
     to `url`."""

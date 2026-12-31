@@ -158,6 +158,18 @@ def no_tree_hold_known(monkeypatch):
         monkeypatch.setattr(utils, "_tree_holds_known", {"holds": []})
 
 
+@pytest.fixture(autouse=True)
+def no_rpc_url_known(monkeypatch):
+    """Each test that runs with config loaded starts with no network's RPC
+    URL in the filter of the agent's logger (config.rpc_urls), which takes
+    each one config.parse_networks was given out of every record, and leaves
+    none to the tests after it."""
+    config = sys.modules.get("config")
+    if config is not None:
+        monkeypatch.setattr(config.rpc_urls, "texts", {})
+        monkeypatch.setattr(config.rpc_urls, "pattern", None)
+
+
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item):
     """Fails a test whose calls named a program of GUARDED_PROGRAMS
