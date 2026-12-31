@@ -10,7 +10,9 @@ and in the wait (every ENCLAVE_CONTAINER_POLL_SECONDS). Its environment and
 the integration bucket go where it had taken the slot, the slot is given
 back for the order, the test counts as no failed run and doubles no backoff,
 and it runs again once the order is gone. A test an order's backstop runs
-under the order's slot gives way to nothing. None is started while the
+under the order's slot gives way to nothing. No slot is taken where a
+network's look raises; one that raises once the slot is taken ends nothing.
+None is started while the
 successor of a hand-over the node accepted on any network of the process
 falls due nearer than the bounds of its run (__acceptance_near). Driven on
 test_integration_test_fetches's node and test_probe_run's probe node, the
@@ -92,6 +94,38 @@ def test_an_order_that_appears_in_the_fetch_takes_the_slot_and_the_test_runs_aft
     assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is True
     assert tried == ["bloxberg_testnet"] and started == ["bloxberg_testnet"]
     assert agent.integration_test_passed == {IMAGE: TREE} and agent.integration_test_retry == {}
+
+
+def no_answer():
+    raise ConnectionError("no answer")
+
+
+def test_a_test_takes_no_slot_and_removes_nothing_where_a_networks_orders_are_not_read(agent, monkeypatch, tmp_path,
+                                                                                      looks, caplog):
+    caplog.set_level(logging.INFO)
+    node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks)
+    monkeypatch.setitem(agent._order_looks, "a third network", no_answer)
+    assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is None
+    assert len(fetches) == 2 and prepared == [] and started == [] and removed == []
+    assert agent.integration_test_retry == {} and agent.get_task_running_on() is None
+    assert (f"Integration test of {IMAGE} gives way: the orders of the node on a third network were not read; it runs "
+            f"again once the task slot is free, counted as no failure") in caplog.messages
+    monkeypatch.setitem(agent._order_looks, "a third network", lambda: None)
+    assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is True
+    assert started == ["bloxberg_testnet"]
+
+
+def test_a_look_that_raises_once_the_slot_is_taken_ends_no_test(agent, monkeypatch, tmp_path, looks):
+    node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks)
+    start = node._EtnyPoXNode__start_enclave_environment
+
+    def starting(*args):
+        monkeypatch.setitem(agent._order_looks, OTHER, no_answer)
+        node._EtnyPoXNode__give_way()
+        start(*args)
+    node._EtnyPoXNode__start_enclave_environment = starting
+    assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is True
+    assert started == ["bloxberg_testnet"] and agent.integration_test_passed == {IMAGE: TREE}
 
 
 def test_a_slot_another_network_holds_is_tried_after_the_fetches_and_the_test_gives_way(agent, monkeypatch, tmp_path,
@@ -292,12 +326,16 @@ def test_the_look_of_a_handle_answers_its_nodes_live_order(agent):
     live = 0
     assert node._EtnyPoXNode__live_order() is None
     assert answers == [("ordersOfNode", ("0x" + "11" * 20,), 2000)] * 2
-    # A look that raises answers none; the first that answers an order is
-    # the order.
-    agent.set_order_look("one", lambda: (_ for _ in ()).throw(ConnectionError("no answer")))
+    # The first look that answers an order is the order, whatever others
+    # raise; with none, the network whose look raised is named with no order.
+    agent.set_order_look("one", no_answer)
     agent.set_order_look("two", lambda: 9)
     try:
         assert agent.order_appeared(logging.getLogger("test")) == ("two", 9)
+        agent.set_order_look("two", lambda: None)
+        assert agent.order_appeared(logging.getLogger("test")) == ("one", None)
+        agent.set_order_look("one", lambda: None)
+        assert agent.order_appeared(logging.getLogger("test")) is None
     finally:
         for name in ("one", "two"):
             agent._order_looks.pop(name)

@@ -4464,9 +4464,10 @@ class EtnyPoXNode:
         # order's, so one left by an interrupted integration test would run
         # that test in place of this order.
         # The answers are recorded by bucket (__object_store_step,
-        # record_bucket_preparation): the first step that does not answer Ok,
-        # or that the deadline ends, holds back the orders of its bucket's
-        # trustedzone, every trustedzone's for the integration bucket.
+        # record_bucket_preparation): the first step that does not answer Ok
+        # holds back the orders of its bucket's trustedzone, every
+        # trustedzone's for the integration bucket; one the deadline ends
+        # holds back none.
         steps = [("the clean-up of the order's bucket", bucket_name, STEP_CLEAN_UP,
                   lambda: store.delete_bucket(bucket_name)),
                  ("the clean-up of the integration bucket", INTEGRATION_BUCKET, STEP_CLEAN_UP,
@@ -4502,8 +4503,8 @@ class EtnyPoXNode:
         with, which holds no ':', the store's answer, or the exception the call
         raised, logged with order `order_id`, and the bucket `bucket` held
         back for the step of `kind` (record_bucket_preparation). A deadline
-        that ends the call (utils.DeadlinePassed) holds the bucket back the
-        same way and is raised again; the log tells a store that did not take
+        that ends the call (utils.DeadlinePassed) says nothing of the store
+        and holds no bucket back: it is raised again; the log tells a store that did not take
         the call's requests up to the deadline
         (swift_stream_service.StoreNotReached) from one that answered."""
         try:
@@ -4514,7 +4515,6 @@ class EtnyPoXNode:
                                   f"the order's deadline ({passed.__cause__})")
             else:
                 self.logger.error(f"Order {order_id}: {step} was ended at the order's deadline ({passed})")
-            record_bucket_preparation(self.logger, bucket, f"{step} was ended at the deadline", kind)
             raise
         except Exception as e:
             status, answer = False, repr(e)
@@ -5172,9 +5172,13 @@ class EtnyPoXNode:
     def __placement_tick(self):
         """The placement's tick (placement.Placement.tick) with the reasons
         the node takes no order; a tick that raises is logged and the next
-        runs again."""
+        runs again. The slot the process's start took for the network
+        (slot_taken_up) is given back once the placement has read that the
+        node holds neither an order nor a placement."""
         try:
             self.__placement.tick(self.__matching_hold_reasons())
+            if self.__placement.taken_up and not self.__placement.slot_taken and slot_taken_up(self.__network):
+                release_task_slot(self.__network)
         except Exception as e:
             self.logger.warning(f"The placement: the pass failed ({e}); next pass")
 
@@ -5333,7 +5337,8 @@ class EtnyPoXNode:
         the minute's read of the ended
         orders' outcomes (__verdicts_tick), the IPFS
         cleanup and peering, the storage's connection state and,
-        while no task runs, the start's integration tests where the slot
+        while no task runs, the holds of the enclave environment and of the
+        object store's buckets tried again (__retry_holds), then the start's integration tests where the slot
         held them back (__run_start_integration_tests), else those that are
         due (__maybe_retry_integration_tests). No duty waits for the task
         slot. A duty that raises is logged and the next pass runs it
@@ -5372,6 +5377,7 @@ class EtnyPoXNode:
                 # The Storage's connection state follows the daemon's answer.
                 self.storage.api_up = self.storage.connect(1)
                 if not get_task_running_on():
+                    self.__retry_holds()
                     if self.__start_tests_pending:
                         self.__start_tests_pending = not self.__run_start_integration_tests()
                     else:
@@ -5400,7 +5406,7 @@ class EtnyPoXNode:
         this call made) and the upload of .env; otherwise the text of the
         first call that did not (__object_store_step), nothing after it
         asked of the store. The answers are recorded for the bucket
-        (record_bucket_preparation), a step the deadline ends among them. The
+        (record_bucket_preparation), but for a step the deadline ends. The
         store's calls and the compose's CAS resolution end by `deadline`
         (time.monotonic(); SwiftStreamService.within, __write_order_compose),
         and utils.DeadlinePassed is raised where it passes among them."""
@@ -5435,17 +5441,23 @@ class EtnyPoXNode:
         orders = self.__pox_client.view('ordersOfNode', self.__address, block=head.number)
         return int(orders.lastOrderId) if int(orders.liveOrders) and orders.found else None
 
-    def __give_way(self):
+    def __give_way(self, taking=False):
         """Where the integration test or memory probe that runs takes the
         task slot itself (__own_slot_run), raises GaveWay naming an order of
         the node that appeared on a network of the process
-        (order_appeared)."""
+        (order_appeared); where it is about to take the slot (`taking`), also
+        where a network's orders were not read: no slot is taken, and nothing
+        of an order's enclaves removed, on a read that failed."""
         if not self.__own_slot_run:
             return
         appeared = order_appeared(self.logger)
-        if appeared is not None:
-            network, order = appeared
+        if appeared is None:
+            return
+        network, order = appeared
+        if order is not None:
             raise GaveWay(f"order {order} of the node appeared on {network}")
+        if taking:
+            raise GaveWay(f"the orders of the node on {network} were not read")
 
     def __acceptance_near(self):
         """Whether an acceptance of a hand-over stands on a network of the
@@ -5465,12 +5477,13 @@ class EtnyPoXNode:
 
     def __take_slot_for_run(self):
         """The task slot of an integration test or a memory probe that takes
-        it itself (__own_slot_run), its files fetched: taken where no order of
-        the node appeared (__give_way) and it is free; GaveWay where it is
+        it itself (__own_slot_run), its files fetched: taken where every
+        network's orders were read, none of the node appeared (__give_way)
+        and it is free; GaveWay where it is
         held. Nothing where the caller holds the slot."""
         if not self.__own_slot_run:
             return
-        self.__give_way()
+        self.__give_way(taking=True)
         if not try_acquire_task_slot(self.__network):
             raise GaveWay(f"the task slot is held by {get_task_running_on() or 'another network'}")
         self.__run_slot_taken = True
@@ -6338,20 +6351,41 @@ class EtnyPoXNode:
         fields = str(image_metadata or '').split(':')
         return fields[2] if fields[0] == 'v3' and len(fields) > 2 else None
 
+    def __retry_holds(self):
+        """The holds that keep the node from every order of a trustedzone
+        tried again between orders (resume_processing), each at its own pace
+        while it stands: the removal of an enclave environment that was not
+        read back (__environment_holds_back), and the preparation of the
+        object store's bucket of each trustedzone the node runs, the
+        integration bucket's with it (__store_holds_back)."""
+        self.__environment_holds_back()
+        with _buckets_unprepared_lock:
+            held = bool(_buckets_unprepared)
+        if held:
+            for trustedzone in sorted(self.__runnable_trustedzones()):
+                self.__store_holds_back(trustedzone)
+
+    def __take_slot_for_hold(self):
+        """The task slot taken for the try of a hold, which removes the
+        enclaves' containers or a bucket of theirs: where every network's
+        orders of the node were read and none is live (order_appeared), and
+        the slot is free. Whether it was taken."""
+        return order_appeared(self.logger) is None and try_acquire_task_slot(self.__network)
+
     def __store_holds_back(self, trustedzone):
         """Whether the object store holds back the orders of `trustedzone`:
         the last preparation of its bucket <trustedzone>-v3, or of
         INTEGRATION_BUCKET, did not answer Ok (_buckets_unprepared). Each
         such bucket whose last try is STORE_PREPARATION_RETRY_SECONDS old is
-        tried again first, where the task slot is free and taken for it
-        (__retry_bucket_preparation), and its answer recorded
-        (record_bucket_preparation)."""
+        tried again first, where the task slot is taken for it
+        (__take_slot_for_hold, __retry_bucket_preparation), and its answer
+        recorded (record_bucket_preparation)."""
         buckets = [order_bucket_name(trustedzone, 'v3'), INTEGRATION_BUCKET]
         with _buckets_unprepared_lock:
             due = [(b, _buckets_unprepared[b][2]) for b in buckets if b in _buckets_unprepared
                    and time.monotonic() - _buckets_unprepared[b][1] >= STORE_PREPARATION_RETRY_SECONDS]
         for bucket, kind in due:
-            if not try_acquire_task_slot(self.__network):
+            if not self.__take_slot_for_hold():
                 break
             try:
                 failed = self.__retry_bucket_preparation(bucket, kind)
@@ -6367,11 +6401,11 @@ class EtnyPoXNode:
         removal is ENVIRONMENT_REMOVAL_RETRY_SECONDS old, it is made again
         first (remove_enclave_environment of ENVIRONMENT_CONTAINER_NAMES and
         the project's label, which records its read-back), where the task
-        slot is free and taken for it."""
+        slot is taken for it (__take_slot_for_hold)."""
         with _environment_standing_lock:
             due = (_environment_standing is not None
                    and time.monotonic() - _environment_standing[1] >= ENVIRONMENT_REMOVAL_RETRY_SECONDS)
-        if due and try_acquire_task_slot(self.__network):
+        if due and self.__take_slot_for_hold():
             try:
                 remove_enclave_environment(self.logger, ENVIRONMENT_CONTAINER_NAMES)
             finally:
@@ -6560,8 +6594,21 @@ def release_task_slot(name):
 # The task slot the process's start took (take_up_task_slot), before any
 # handle is built, for the network whose order holds it: {network: the hold
 # of Kubo's collection taken with it}, until that network's placement takes
-# it over (take_over_task_slot) or it is released.
+# it over (take_over_task_slot) or finds that the node holds no order there
+# (EtnyPoXNode.__placement_tick). A handle that ends before, or that could
+# not be built, leaves it as it is (give_back_task_slot).
 _slot_taken_up = {}
+
+
+def give_back_task_slot(name):
+    """The task slot at the end of a handle of `name`, or of a construction
+    of one that failed (TaskManager.resilient_process): released where
+    `name` holds it, but for the slot the process's start took for an order
+    whose run has not taken it over yet (slot_taken_up), which the
+    network's next handle finds held, so that no integration test, no
+    memory probe and no other network's order runs before that order."""
+    if not slot_taken_up(name):
+        release_task_slot(name)
 
 
 def take_up_task_slot(name):
@@ -6796,19 +6843,22 @@ def set_order_look(network, look):
 
 def order_appeared(logger):
     """(network, order id) of the first network whose look answers a live
-    order of the node; None where none does. A look that raises answers
-    none, logged at debug."""
+    order of the node; where none does, (network, None) of the first whose
+    look raised, logged at debug: whether the node has an order there is not
+    known; None where every look answered none."""
     with _order_looks_lock:
         looks = list(_order_looks.items())
+    unread = None
     for network, look in looks:
         try:
             order = look()
         except Exception as e:
             logger.debug(f"The orders of the node on {network} were not read ({e})")
+            unread = unread or (network, None)
             continue
         if order is not None:
             return network, order
-    return None
+    return unread
 
 # A container's or a network's ID as `docker ps -q` and `docker network ls
 # -q` print it: 12 lower-case hex digits, or the full 64.
@@ -6830,8 +6880,9 @@ def listed_ids(output):
 # bucket <trustedzone>-v3 or INTEGRATION_BUCKET stands here
 # (EtnyPoXNode.__store_holds_back). A preparation that answers Ok removes its
 # buckets (record_bucket_preparation); a bucket held back is tried again,
-# with no order and under the task slot, at the next placement or approval
-# of its trustedzone once STORE_PREPARATION_RETRY_SECONDS, a chosen value,
+# with no order and under the task slot, by the idle loop of a network that
+# runs its trustedzone (EtnyPoXNode.__retry_holds) once
+# STORE_PREPARATION_RETRY_SECONDS, a chosen value,
 # have passed since its last try, each try within
 # STORE_PREPARATION_TRY_SECONDS (EtnyPoXNode.__retry_bucket_preparation).
 # Each try past STORE_PREPARATION_TRIES_WARNED that does not end the hold is
@@ -6872,8 +6923,8 @@ def record_bucket_preparation(logger, bucket, failed, kind=STEP_CLEAN_UP, retry=
     if failed is not None and entry is None:
         logger.warning(f"The object store did not prepare the bucket {bucket} ({failed}); no order of "
                        f"{'any trustedzone' if bucket == INTEGRATION_BUCKET else 'its trustedzone'} is placed or "
-                       f"approved until a preparation answers Ok, tried again at its next placement or approval "
-                       f"once {STORE_PREPARATION_RETRY_SECONDS} s have passed")
+                       f"approved until a preparation answers Ok, tried again between orders every "
+                       f"{STORE_PREPARATION_RETRY_SECONDS} s")
     elif failed is not None and tries > STORE_PREPARATION_TRIES_WARNED:
         logger.error(f"The object store's bucket {bucket} is held back after {tries} tries ({failed})")
     elif failed is None and entry is not None:
@@ -6885,9 +6936,9 @@ def record_bucket_preparation(logger, bucket, failed, kind=STEP_CLEAN_UP, retry=
 # removal], or None where it answered that nothing stands: one docker for
 # every network of the process. While it stands the node places and approves
 # no order (EtnyPoXNode.__environment_holds_back), and the removal is made
-# again, with no order and under the task slot, at the next placement or
-# approval once ENVIRONMENT_REMOVAL_RETRY_SECONDS, a chosen value, have
-# passed since the last one.
+# again, with no order and under the task slot, by the idle loop
+# (EtnyPoXNode.__retry_holds) once ENVIRONMENT_REMOVAL_RETRY_SECONDS, a
+# chosen value, have passed since the last one.
 _environment_standing = None
 _environment_standing_lock = threading.Lock()
 ENVIRONMENT_REMOVAL_RETRY_SECONDS = 300
@@ -6903,8 +6954,8 @@ def record_environment_removal(logger, standing):
         _environment_standing = None if standing is None else [standing, time.monotonic()]
     if standing is not None and not held:
         logger.warning(f"The enclave environment was not removed ({standing}); no order is placed or approved "
-                       f"until a removal reads back that nothing stands, made again at the next placement or "
-                       f"approval once {ENVIRONMENT_REMOVAL_RETRY_SECONDS} s have passed")
+                       f"until a removal reads back that nothing stands, made again between orders every "
+                       f"{ENVIRONMENT_REMOVAL_RETRY_SECONDS} s")
     elif standing is None and held:
         logger.info("The enclave environment is removed; the orders it held back are placed again")
 
@@ -6925,7 +6976,9 @@ def remove_enclave_environment(logger, names=(), deadline=None):
     output's words of an ID's form are taken (listed_ids); a removal runs for
     at most DOCKER_CHANGE_SECONDS; each command for at most what is left
     before `deadline` (time.monotonic(), None for none), and none is begun
-    once it has passed (utils.DeadlinePassed). No compose file is read.
+    once it has passed (utils.DeadlinePassed), which a listing of the
+    read-back it ended raises too: neither is a read-back, and nothing is
+    recorded of it. No compose file is read.
     Measured on docker-compose v5.6.1 and docker 29.9.2: docker-compose
     labels each container of a project with it, and the filter lists those
     containers (the containers and the network an ended `up` left carry it,
@@ -6955,7 +7008,9 @@ def enclave_environment_left(names, bound):
     networks that carry the project's label; otherwise the text, with no
     ':', of the first listing that did not answer or of the IDs listed.
     `bound(seconds)` gives each listing's time limit from
-    DOCKER_INSPECT_SECONDS."""
+    DOCKER_INSPECT_SECONDS, and raises utils.DeadlinePassed once the
+    caller's deadline has passed: asked again of a listing that did not
+    answer, it tells one the deadline ended."""
     label = ['--filter', f'label={COMPOSE_PROJECT_LABEL}={ENCLAVE_COMPOSE_PROJECT}']
     listings = [('containers', ['docker', 'ps', '-aq', *label]),
                 ('networks', ['docker', 'network', 'ls', '-q', *label])]
@@ -6966,6 +7021,7 @@ def enclave_environment_left(names, bound):
     for what, listing in listings:
         code, output = run_subprocess_bounded(listing, bound(DOCKER_INSPECT_SECONDS))
         if code != 0:
+            bound(DOCKER_INSPECT_SECONDS)
             return f"docker did not answer the listing of the enclave {what}"
         standing.extend(listed_ids(output))
     if standing:
@@ -7234,10 +7290,10 @@ class TaskManager:
                 process_network(network)
             except Exception as e:
                 logger.error(f"[{network.name}] Restarting due to error: {e}")
-                release_task_slot(network.name)
+                give_back_task_slot(network.name)
                 time.sleep(2)  # brief delay before retry
             else:
-                release_task_slot(network.name)
+                give_back_task_slot(network.name)
                 logger.info(f"[{network.name}] Process exited cleanly. Restarting.")
                 time.sleep(2)  # restart after clean exit
 

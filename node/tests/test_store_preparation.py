@@ -7,7 +7,8 @@ one_call).
 A preparation whose step does not answer Ok holds back the orders of its
 bucket's trustedzone, of every trustedzone for the integration bucket: no
 order of it is placed or approved, the state is logged once, and the
-bucket is cleaned again with no order, under the task slot, once
+bucket is cleaned again with no order, under the task slot, by the idle loop
+(resume_processing, __retry_holds) once
 STORE_PREPARATION_RETRY_SECONDS have passed; an Ok releases it. An
 integration test's preparation reads every answer, and a test whose bucket
 is not prepared fails and starts no enclave. An upload makes no bucket.
@@ -19,7 +20,7 @@ A deadline is the thread's that holds it, and an upload sends its parts
 from that thread; past it the store's pool raises an Exception and the
 service's call raises DeadlinePassed in the caller. A request the store did
 not take is sent again while the deadline lets it, and the log tells that
-from a step the store answered. A step the deadline ends holds its bucket
+from a step the store answered. A step the deadline ends holds no bucket
 back. The clean-up removes a bucket's versions, each by the version ID
 the listing gives ('null' among them) and by its name where it gives none,
 over a stand-in that holds what was measured of the node's MinIO image (a
@@ -27,7 +28,9 @@ bucket never versioned, one whose versioning is
 enabled, one where it is suspended); the try of a held bucket
 makes the step that did not answer Ok, and each try past the third that
 does not end the hold is logged as an error. While an environment's removal
-does not read back that nothing stands, no order is placed or approved.
+does not read back that nothing stands, no order is placed or approved, and
+the idle loop makes it again at the same pace; neither is tried while an
+order of the node is live or a network's orders are not read.
 Driven on EtnyPoXNode objects built without __init__ (the harnesses of
 test_order_bucket, test_request_cids and test_enclave_compose_runs), the
 agent's SwiftStreamService over the MinIO client's stand-in and its pool
@@ -323,20 +326,27 @@ def test_a_store_that_takes_nothing_up_to_the_deadline_ends_as_not_reached(monke
     assert len(asked) == 5
 
 
-def test_a_preparation_step_the_store_did_not_take_is_logged_as_such_and_holds_its_bucket(
-        agent, monkeypatch, tmp_path, caplog):
+@pytest.mark.parametrize("ended, line", [
+    (swift_stream_service.StoreNotReached("the object store did not take a request up to the deadline "
+                                          "(NewConnectionError)"),
+     "did not take the requests of the clean-up of the order's bucket"),
+    (swift_stream_service.StoreDeadlinePassed("a request of the object store: the deadline passed"),
+     "the clean-up of the order's bucket was ended at the order's deadline")],
+    ids=["not taken by the store", "ended at the deadline"])
+def test_a_preparation_step_the_orders_deadline_ends_is_logged_as_such_and_holds_no_bucket(
+        agent, monkeypatch, tmp_path, caplog, ended, line):
     caplog.set_level(logging.INFO)
     client = Client()
-    client.failing[("bucket_exists", BUCKET)] = swift_stream_service.StoreNotReached(
-        "the object store did not take a request up to the deadline (NewConnectionError)")
+    client.failing[("bucket_exists", BUCKET)] = ended
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
     run(node)
     assert results[-1] == (ORDER, f"Order {ORDER}: Task execution failed, the enclave environment did not start "
                                   f"within the order's start time-out of 900 s from its approval")
     lines = [r.getMessage() for r in caplog.records]
-    assert [line for line in lines if "did not take the requests of the clean-up of the order's bucket" in line]
-    assert not [line for line in lines if "did not answer Ok" in line]
-    assert agent._buckets_unprepared[BUCKET][0] == "the clean-up of the order's bucket was ended at the deadline"
+    assert [said for said in lines if line in said]
+    assert not [said for said in lines if "did not answer Ok" in said]
+    assert agent._buckets_unprepared == {} and held_lines(caplog) == []
+    assert node._EtnyPoXNode__store_holds_back(TRUSTEDZONE) is False
 
 
 # --------------------------------------------------------- the held buckets
@@ -504,3 +514,112 @@ def test_the_environment_holds_back_while_its_removal_does_not_read_back_clean(a
     lines = [r.getMessage() for r in caplog.records if "enclave environment" in r.getMessage()]
     assert len([line for line in lines if line.startswith("The enclave environment was not removed")]) == 1
     assert lines[-1] == "The enclave environment is removed; the orders it held back are placed again"
+
+
+# ------------------------------------------------ the idle loop tries them again
+
+@pytest.fixture
+def idle_node(agent, monkeypatch):
+    """(node, client, docker): a node of the network of TRUSTEDZONE, which it
+    runs, with a store over `client` whose bucket holds an object that is
+    not removed, docker's commands over `docker`, whose container `las` is
+    not removed; both held back, their last tries 300 s old. pass_() is a
+    pass of its idle loop, whose every other duty is a stand-in."""
+    from test_environment_removal import Docker, on
+    client = Client({BUCKET: {"left": b"x"}})
+    client.failing[("remove_object", "left")] = "InternalError"
+    docker = Docker({"las": "a" * 12})
+    on(monkeypatch, agent, docker)
+    node = held_node(agent, client)
+    for name, value in (("replication_only", False), ("trustedzones", {TRUSTEDZONE: "dcap"}),
+                        ("integration_images", [TRUSTEDZONE]), ("matching", None),
+                        ("network_config", SimpleNamespace(block_time=5)), ("verdicts", None),
+                        ("start_tests_pending", False), ("stopped_on_unsafe_only_platform", lambda: False)):
+        setattr(node, f"_EtnyPoXNode__{name}", value)
+    for name in ("farm_tick", "verdicts_tick", "maybe_clear_ipfs_cache", "collect_asked_garbage",
+                 "maybe_sync_ipfs_peers", "maybe_retry_integration_tests"):
+        setattr(node, f"_EtnyPoXNode__{name}", lambda: None)
+    node.storage = SimpleNamespace(connect=lambda attempts: True, api_up=False)
+    monkeypatch.setattr(agent, "integration_test_passed", {TRUSTEDZONE: "a tree"})
+    monkeypatch.setattr(agent.config, "skip_integration_test", False)
+    monkeypatch.setattr(agent, "_order_looks", {})
+
+    class OnePass(threading.Event):
+        def wait(self, timeout=None):
+            self.set()
+            return True
+    monkeypatch.setattr(agent, "stop_of", lambda name: OnePass())
+    kept = docker.status
+    monkeypatch.setattr(agent, "run_subprocess_status", lambda args, timeout, logger, env=None: (1, "refused"))
+    assert agent.remove_enclave_environment(node.logger, ("las",)) is not None
+    monkeypatch.setattr(agent, "run_subprocess_status", kept)
+    agent.record_bucket_preparation(node.logger, BUCKET, "the clean-up of the order's bucket")
+    agent.record_bucket_preparation(node.logger, "another-v3", "the clean-up of the order's bucket")
+    client.calls.clear()
+    docker.commands.clear()
+    return node, client, docker
+
+
+def aged(agent):
+    """Each hold's last try STORE_PREPARATION_RETRY_SECONDS and more ago."""
+    if agent._environment_standing is not None:
+        agent._environment_standing[1] -= agent.ENVIRONMENT_REMOVAL_RETRY_SECONDS
+    for entry in agent._buckets_unprepared.values():
+        entry[1] -= agent.STORE_PREPARATION_RETRY_SECONDS
+
+
+def test_the_idle_loop_tries_each_hold_again_at_its_pace_until_it_ends(agent, monkeypatch, idle_node, caplog):
+    caplog.set_level(logging.INFO)
+    node, client, docker = idle_node
+    # Within 300 s of the last try nothing is tried.
+    node.resume_processing()
+    assert client.calls == [] and docker.commands == []
+    aged(agent)
+    node.resume_processing()
+    # The environment is removed and read back; the bucket's object stays,
+    # and the bucket of a trustedzone the node does not run is left.
+    assert agent._environment_standing is None and docker.containers == {}
+    assert ("remove_object", BUCKET, "left") in client.calls and BUCKET in agent._buckets_unprepared
+    assert not [call for call in client.calls if "another-v3" in call]
+    del client.failing[("remove_object", "left")]
+    aged(agent)
+    node.resume_processing()
+    assert list(agent._buckets_unprepared) == ["another-v3"] and BUCKET not in client.buckets
+    assert agent.get_task_running_on() is None
+    lines = [r.getMessage() for r in caplog.records]
+    assert "The enclave environment is removed; the orders it held back are placed again" in lines
+    assert f"The object store prepared the bucket {BUCKET}; the orders it held back are placed again" in lines
+
+
+@pytest.mark.parametrize("held_by", ["the slot", "an order of the node", "a look that raises"])
+def test_no_hold_is_tried_while_the_slot_is_held_an_order_is_live_or_the_orders_are_not_read(agent, monkeypatch,
+                                                                                            idle_node, held_by):
+    node, client, docker = idle_node
+    aged(agent)
+    if held_by == "an order of the node":
+        monkeypatch.setattr(agent, "_order_looks", {"another": lambda: 7})
+    elif held_by == "a look that raises":
+        monkeypatch.setattr(agent, "_order_looks", {"another": lambda: (_ for _ in ()).throw(ConnectionError("no"))})
+    else:
+        assert agent.try_acquire_task_slot("another")
+    try:
+        node.resume_processing()
+        assert node._EtnyPoXNode__environment_holds_back() and node._EtnyPoXNode__store_holds_back(TRUSTEDZONE)
+    finally:
+        agent.release_task_slot("another")
+    assert client.calls == [] and docker.commands == [] and agent.get_task_running_on() is None
+
+
+def test_the_lines_of_a_hold_say_that_it_is_tried_again_between_orders(agent, caplog):
+    caplog.set_level(logging.WARNING)
+    log = logging.getLogger("store-preparation")
+    agent.record_bucket_preparation(log, BUCKET, "a step")
+    agent.record_bucket_preparation(log, INTEGRATION, "a step")
+    agent.record_environment_removal(log, "docker still holds a container")
+    assert caplog.messages == [
+        f"The object store did not prepare the bucket {BUCKET} (a step); no order of its trustedzone is placed or "
+        f"approved until a preparation answers Ok, tried again between orders every 300 s",
+        f"The object store did not prepare the bucket {INTEGRATION} (a step); no order of any trustedzone is placed or "
+        f"approved until a preparation answers Ok, tried again between orders every 300 s",
+        "The enclave environment was not removed (docker still holds a container); no order is placed or approved until "
+        "a removal reads back that nothing stands, made again between orders every 300 s"]

@@ -116,6 +116,35 @@ def test_a_removal_takes_what_is_left_of_its_deadline_and_none_is_begun_past_it(
     assert docker.commands == []
 
 
+@pytest.mark.parametrize("ended", [True, False], ids=["ended by the deadline", "not answered with time left"])
+def test_a_listing_the_deadline_ended_is_no_read_back_and_holds_nothing_back(agent, monkeypatch, ended):
+    """The read-back's listing of the names gives no answer: at the deadline
+    of the order it was cut at, or with time left before it."""
+    monkeypatch.setattr(agent, "_environment_standing", None)
+    clock = [1_000.0]
+    monkeypatch.setattr(agent, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(utils, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    docker = Docker(unanswered={"names"})
+    listing = docker.bounded
+
+    def bounded(args, timeout):
+        code, output = listing(args, timeout)
+        if code != 0:
+            clock[0] += timeout
+        return code, output
+    monkeypatch.setattr(docker, "bounded", bounded)
+    on(monkeypatch, agent, docker)
+    deadline = clock[0] + (4 if ended else 60)
+    if ended:
+        with pytest.raises(utils.DeadlinePassed):
+            agent.remove_enclave_environment(logging.getLogger("t"), ("las",), deadline)
+        assert agent._environment_standing is None and docker.commands[-1][1] == 4
+    else:
+        assert agent.remove_enclave_environment(logging.getLogger("t"), ("las",), deadline) == (
+            "docker did not answer the listing of the enclave containers")
+        assert agent._environment_standing[0] == "docker did not answer the listing of the enclave containers"
+
+
 def test_an_earlier_environment_that_stands_closes_the_order_before_its_bucket_is_prepared(
         agent, monkeypatch, tmp_path):
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
