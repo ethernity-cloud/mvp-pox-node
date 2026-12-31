@@ -407,8 +407,8 @@ def test_a_get_that_reaches_its_bound_refuses_the_order_naming_the_object_and_th
 def test_a_deadline_that_passes_during_a_call_of_the_object_store_closes_the_order_then(agent, monkeypatch, tmp_path):
     """The removal of the earlier order's payload.etny takes the clock past
     the deadline: no further call of the store is made, no enclave starts,
-    the run ends as one whose environment did not start, and the bucket
-    is held back for the clean-up the deadline ended."""
+    the run ends as one whose environment did not start, and the clean-up
+    the deadline ended holds no bucket back."""
     monkeypatch.setattr(agent, "_buckets_unprepared", {})
     client = Client({BUCKET: {"payload.etny": b"p", "result.txt": b"r", "transaction.txt": b"t"}})
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
@@ -418,8 +418,7 @@ def test_a_deadline_that_passes_during_a_call_of_the_object_store_closes_the_ord
     assert results[-1] == (ORDER, failed(ORDER_LATE))
     assert client.calls[-1] == ("remove_object", BUCKET, "payload.etny")
     assert [event for event in events if event[0] == "start"] == []
-    assert agent._buckets_unprepared[BUCKET][0] == "the clean-up of the order's bucket was ended at the deadline"
-    assert agent._buckets_unprepared[BUCKET][2] == agent.STEP_CLEAN_UP
+    assert agent._buckets_unprepared == {}
 
 
 def test_a_request_of_the_store_while_a_deadline_holds_waits_what_is_left_and_is_not_retried(monkeypatch):
