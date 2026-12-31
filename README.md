@@ -812,7 +812,10 @@ the agent ticks the node's standing there as below.
   written before the send (`acceptHandover:<order>`, its estimate and a
   quarter, the network's price); one the broker refuses or reverts is not
   asked again. While it stands no network of the process places an order of
-  its own whose result deadline is after the successor's due moment, on
+  its own whose result deadline is after the successor's due moment, none
+  starts an integration test or the memory probe that may still run at that
+  moment (one takes at most 6,000 s: the pull of the registry image, the
+  fetches, the start and the wait) until the acceptance has ended, on
   another network where others place on the node's offer it is a reason to
   take no order, its offer states at most the announced order's GFLOPS, its
   listing is ended once by `setOfferTip` at its own tip and it is announced
