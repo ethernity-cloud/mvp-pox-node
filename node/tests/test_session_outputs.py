@@ -9,12 +9,14 @@ object waited for at most 30 s; rows strictly
 in position order, eight out at once, each landing once; a row whose send
 is lost is handed again; a process ended between a row's send and its
 receipt sends the row once; a session closed with frames left asks none;
-the result waits for the rows its cover counts; the rows' files enter the
-members' running count. On rows_net's stand-ins with the real queue."""
+the result waits for the rows its cover counts to the end of the run's wait
+for transaction.call, and from then on goes behind the rows that are read,
+whatever rows wait; the rows' files enter the members' running count. On rows_net's stand-ins with the real queue."""
 import hashlib
 import json
 from pathlib import Path
 
+import pytest
 from web3 import Web3
 
 import order_rows
@@ -23,7 +25,7 @@ import sends
 import utils
 from litvm_spec import spec_json
 from rows_net import ACCOUNT, LOG, Net, START_HEAD
-from test_order_run_tick import ORDER
+from test_order_run_tick import EPOCH, ORDER
 
 NODE = Path(__file__).resolve().parents[1]
 PIECE = [b"the answer of step %d" % n for n in range(12)]
@@ -237,6 +239,90 @@ def test_the_result_waits_for_the_rows_its_cover_counts_and_goes_after_them(tmp_
     names = [t["name"] for t in net.chain.mined if t["status"] == 1]
     assert names == ["addOutput", "addOutput", "_addResultToOrderV2"]
     assert rows_sent(net) == [0, 1]
+
+
+def ending_soon(folder, seconds=60):
+    """A Net whose run's wait for transaction.call ends `seconds` after its
+    first tick."""
+    net = Net(folder)
+    net.order_end = net.chain.time_of(net.chain.head) + seconds + order_run.WAIT_BEFORE_DEADLINE_SECONDS - EPOCH
+    net.run = net.run_of()
+    return net
+
+
+def its_bin_not_in_the_bucket(net):
+    del net.store.objects["session.output.0.bin"]
+
+
+def its_commits_outside_their_form(net):
+    net.store.objects["session.output.0.commits"] = b"{}"
+
+
+@pytest.mark.parametrize("unread", [its_bin_not_in_the_bucket, its_commits_outside_their_form],
+                         ids=lambda f: f.__name__.replace("_", " "))
+def test_a_row_never_read_holds_the_result_to_the_end_of_the_wait_then_the_pox_refuses_it_and_the_node_closes(
+        tmp_path, unread):
+    """The result asked from the end of the wait on names the row as the
+    send it follows, of which the queue holds none: it stands alone, its
+    estimate's refusal its end, and nothing of it is handed at the gas
+    table's figure. sessionOf holds no output of the two the call counts and
+    no send of the order is out: the node's own closing is asked with the
+    session's cover."""
+    net = ending_soon(tmp_path)
+    net.stage(0, data=PIECE[0])
+    net.stage(1)
+    unread(net)
+    net.finish(2)
+    net.tick(mine=True)
+    while net.clock() < net.run.wait_end:
+        assert net.queue.status(f"result:{ORDER}") is None
+        net.tick(mine=True)
+    assert net.queue.status(f"result:{ORDER}") is None
+    net.tick(mine=True)
+    result = net.queue.sends[f"result:{ORDER}"]
+    assert result.after == f"row:{ORDER}:1" and net.queue.status(result.after) is None
+    assert result.state == sends.REFUSED and net.chain.handed == []
+    assert until(net, lambda: net.run.end is not None) and net.run.end.kind == order_run.CLOSED_OWN
+    closing, = net.chain.mined
+    _, text, cover = net.decoded(closing).values()
+    assert text == net.run.state["closing"] and tuple(cover.values()) == (0, 0, START_HEAD, bytes(32))
+    assert text.startswith(f"v3:Order {ORDER}: Task execution failed, its result was refused (result does not cover "
+                           f"the outputs) and the session holds 0 outputs and 0 inputs to the heads ")
+
+
+def test_the_node_closes_no_order_while_the_send_of_a_row_below_the_cover_is_out(tmp_path):
+    net = ending_soon(tmp_path)
+    for position in range(2):
+        net.stage(position, data=PIECE[position])
+    del net.store.objects["session.output.1.bin"]
+    net.finish(2)
+    net.tick()
+    while net.clock() < net.run.wait_end + 20:
+        net.chain.mine(take=False)
+        net.tick()
+    assert net.queue.status(f"row:{ORDER}:0").state == sends.OUT
+    assert net.queue.status(f"result:{ORDER}").state == sends.REFUSED and net.run.state["closing"] is None
+    assert until(net, lambda: net.run.end is not None) and net.run.end.kind == order_run.CLOSED_OWN
+    assert [t["name"] for t in net.chain.mined] == ["addOutput", "_addResultToOrderV2"]
+    assert net.decoded(net.chain.mined[1])["cover"]["outputs"] == 1
+
+
+def test_a_row_read_just_before_the_end_of_the_wait_goes_then_with_no_wait_for_its_pin_and_the_result_after_it(
+        tmp_path):
+    net = ending_soon(tmp_path)
+    net.node.record = False
+    net.tick(mine=True)
+    while net.clock() < net.run.wait_end - 10:
+        net.tick(mine=True)
+    net.stage(0, data=PIECE[0])
+    net.finish(1)
+    while net.clock() < net.run.wait_end:
+        net.tick(mine=True)
+        assert net.queue.sends == {}
+    net.tick(mine=True)
+    assert list(net.queue.sends) == [f"row:{ORDER}:0", f"result:{ORDER}"]
+    assert until(net, lambda: net.run.end is not None) and net.run.end.kind == order_run.POSTED
+    assert [t["name"] for t in net.chain.mined if t["status"] == 1] == ["addOutput", "_addResultToOrderV2"]
 
 
 def test_the_rows_files_enter_the_running_count_and_the_window_ends_after_the_result():

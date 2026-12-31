@@ -38,7 +38,10 @@ The stored result is posted (_post): the pin of result.txt and its
 announcement asked first (ResultPin) and waited for at most
 order_rows.PIN_WAIT_SECONDS; a start not recorded sent before it; the
 order's rows below the call's count of outputs sent first, where the service
-of its rows holds the result (order_rows.Service.holds_result); then
+of its rows holds the result (order_rows.Service.holds_result), until the
+wait for transaction.call is over (Run.wait_over): from then on a last pass
+asks the rows that are read with no wait for their pins
+(order_rows.Service.last_pass) and no row holds the result; then
 _addResultToOrderV2(orderId,
 stored, the call's cover) asked of the queue under result:<order>, held by
 the gas wait alone (none from the order's end on, from a session's hard
@@ -786,12 +789,17 @@ class Run:
             self.peers_at = now
             self.peers()
         if (self.end is None and self.state['closing'] is None and self.state['result'] is None
-                and self.wait_end is not None and now >= self.wait_end):
+                and self.wait_over(now)):
             missing = self.missing or f"no {CALL_OBJECT} was read"
             self.close(f"Order {self.order_id}: Task execution failed, {missing} by the end of the wait for it, "
                        f"{WAIT_BEFORE_DEADLINE_SECONDS} s before the order's result deadline")
         self._keep()
         return self.end
+
+    def wait_over(self, now):
+        """Whether the wait for transaction.call is over at the run's clock
+        `now` (wait_end; not before the first read that sets it)."""
+        return self.wait_end is not None and now >= self.wait_end
 
     def close(self, text):
         """The node's own closing of the order before its start: `text`
@@ -1156,7 +1164,12 @@ class Run:
         """The enclave's result posted: the pin of result.txt asked first and
         waited for at most order_rows.PIN_WAIT_SECONDS (the pin asked again while the
         run lasts where it is not recorded); a start not recorded sent first,
-        where the start object is read; then _addResultToOrderV2(orderId,
+        where the start object is read; the rows below the call's count of
+        outputs waited for while the service of the rows says so
+        (order_rows.Service.holds_result) until the wait for transaction.call
+        is over (wait_over), from which on those that are read are asked with
+        no wait for their pins (order_rows.Service.last_pass) and the result
+        goes whatever rows wait; then _addResultToOrderV2(orderId,
         stored, the call's cover) asked under result_key behind the last row
         the cover counts (the start for none), the gas wait ending at the
         order's end, asked again at the next tick where it ended, at most
@@ -1187,9 +1200,14 @@ class Run:
         if status is not None and status.state in sends.HELD and self.result_key in self.asked:
             return
         if self.rows is not None and self.rows.holds_result(self.call_cover[0]):
-            self._say('result send', f"Order {self.order_id}: its result waits for its output rows below position "
-                                     f"{self.call_cover[0]} to be sent")
-            return
+            if not self.wait_over(now):
+                self._say('result send', f"Order {self.order_id}: its result waits for its output rows below position "
+                                         f"{self.call_cover[0]} to be sent")
+                return
+            self._say('last pass', f"Order {self.order_id}: the end of the wait for its {CALL_OBJECT} is reached with "
+                                   f"output rows below position {self.call_cover[0]} not on the chain: the rows that "
+                                   f"are read are sent, then its result, whatever rows wait")
+            self.rows.last_pass(now)
         if status is not None and status.state in (sends.REFUSED, sends.REVERTED):
             refuted = self._refuted()
             if refuted is not None:

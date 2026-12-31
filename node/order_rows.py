@@ -1436,9 +1436,17 @@ class Service:
         self.files.close()
         self.wants.stop()
 
+    def last_pass(self, now):
+        """The rows that are read asked of the queue in position order with
+        no wait for their pins (_ask_rows), where the result is sent whatever
+        rows wait (order_run.Run._post; agent-objects.json
+        result.agent.lastPass)."""
+        self._ask_rows(now, pins=False)
+
     def holds_result(self, outputs):
         """Whether the result's send waits for the order's rows below
-        position `outputs` (agent-objects.json result.agent.lastPass): one
+        position `outputs` while the run's wait for transaction.call lasts
+        (order_run.Run._post; agent-objects.json result.agent.lastPass): one
         read and not seen landed whose objects are not read or whose pins'
         wait is not over, or that is not asked yet, or whose send is out,
         mined and not seen landed, or waiting where its last end was no
@@ -1681,10 +1689,10 @@ class Service:
         pins = [obj.cid for obj in row.objects if obj.found == GIVES]
         return now - row.asked_at >= PIN_WAIT_SECONDS or all(self.node.pinned(cid) for cid in pins)
 
-    def _ask_rows(self, now):
+    def _ask_rows(self, now, pins=True):
         """The rows that wait, in position order, asked of the queue up to
-        the first whose objects are not read or whose pins' wait is not
-        over: a send held that the run asked is left as it stands; one that
+        the first whose objects are not read or, where `pins`, whose pins'
+        wait is not over: a send held that the run asked is left as it stands; one that
         ended is asked again where sessionOf, read RPC_REPLICA_LAG_BLOCKS
         below the head, holds the session running (no row is asked once it
         holds it closed), at most sends.SENDS_OF_ONE_MAX sends of a row
@@ -1704,7 +1712,7 @@ class Service:
         runs = None
         for position in sorted(self.pending):
             row = self.pending[position]
-            if self.closed or row.objects is None or not self._pins_waited(row, now):
+            if self.closed or row.objects is None or (pins and not self._pins_waited(row, now)):
                 return
             key = self._key(position)
             status = run.sender.status(key)
