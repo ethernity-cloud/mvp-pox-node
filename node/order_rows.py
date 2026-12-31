@@ -31,12 +31,13 @@ again; else the size its root states is read from the node's own IPFS
 node first and held to the order's messageMaxBytes, a raw block to
 RAW_BLOCK_BYTES, and the session's messages together to SESSION_BYTES;
 then the node's own IPFS node's bytes for the CID, written to a file of
-the order's folder within that size, staged only where they give the row's
-pointer by the pointer rule (utils.unixfs_file_cid). A file refused so is
-left, said once with its row's position; any other end of a fetch is asked
-again at the next tick. Two rows of one pointer name one object, removed
-from the bucket once output rows ack them both. Rows at or past
-SESSION_ROW_BOUND, the input rows the members read, stage no file.
+the order's folder within that size (a file that holds more is refused),
+staged only where they give the row's pointer by the pointer rule
+(utils.unixfs_file_cid). A file refused so is left, said once with its
+row's position; any other end of a fetch is asked again at the next tick.
+Two rows of one pointer name one object, removed from the bucket once output
+rows ack them both. Rows at or past SESSION_ROW_BOUND, the input rows the
+members read, stage no file.
 
 The acks are read from the output rows' frames, session.output.<p>.proof,
 read in position order from position 0, at most ROWS_A_TICK a tick, each
@@ -71,7 +72,8 @@ from eth_utils import keccak, to_checksum_address
 import sends
 from constants import RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd
-from utils import BLOCK_SIZE, CID_TEXT_MAX_LENGTH, canonical_cid, cid_raw, shown, unixfs_file_cid, write_beside
+from utils import (BLOCK_SIZE, CID_TEXT_MAX_LENGTH, BoundReached, canonical_cid, cid_raw, shown, unixfs_file_cid,
+                   write_beside)
 
 # The codecs of a pointer's kinds (session-rows.json pointerKinds: 2 a CIDv1
 # of codec raw, 3 a CIDv1 of codec dag-pb, each of a sha2-256 digest).
@@ -578,12 +580,12 @@ class Files:
     side: stat(cid), the size the root of `cid` states, read through the
     node's own IPFS node; fetch(cid, path, max_bytes, stop), that node's
     bytes of `cid` written to `path` within `max_bytes`, None where `stop()`
-    ended it; has(name), the size of the bucket's object `name`, None where
-    it is not there; put(name, path) and remove(name), the bucket's upload
-    and removal, (ok, why); `folder`, the order's folder; `message_max`,
-    messageMaxBytes of the parameter set in force at the order's approval;
-    spawn(target, name), a thread of its own for `target`. Each raises
-    where it gives no answer. `kept` is what the run's file keeps of it
+    ended it, utils.BoundReached raised where they are more; has(name), the
+    size of the bucket's object `name`, None where it is not there;
+    put(name, path) and remove(name), the bucket's upload and removal, (ok,
+    why); `folder`, the order's folder; `message_max`, messageMaxBytes of
+    the parameter set in force at the order's approval; spawn(target, name),
+    a thread of its own for `target`. Each raises where it gives no answer. `kept` is what the run's file keeps of it
     (kept), None for a run that begins.
 
     A replay's file (replay; agent-objects.json input.replay) stands in the
@@ -855,7 +857,10 @@ class Files:
                     return 'left', f"its {stated} bytes pass the {SESSION_BYTES} of the session's messages together"
                 file.reserved = stated
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        count = self.node.fetch(file.cid, path, stated, file.stop.is_set)
+        try:
+            count = self.node.fetch(file.cid, path, stated, file.stop.is_set)
+        except BoundReached:
+            return 'left', f"it holds more than the {stated} bytes its root states"
         if count is None or file.stop.is_set():
             return ('stopped',)
         if unixfs_file_cid(path) != file.cid:
@@ -945,8 +950,8 @@ class Wants:
     asked for and not in hand (`blocked` at the tick): its root's stated
     size read through the node's own IPFS node (nobody serving it: left
     unserved, asked again at the later looks), held to fileMaxBytes and to
-    SESSION_BYTES of the order's states together, its bytes held to the CID
-    by the pointer rule and written as state.<cid>.enc. A fetch that runs is
+    SESSION_BYTES of the order's states together, its bytes held to that
+    size and to the CID by the pointer rule and written as state.<cid>.enc. A fetch that runs is
     ended when a message's file is asked for, and begun again after it.
     Nothing of the order waits for a state, and no want or state object is
     removed. `node` is the agent's side (Service), with names(prefix,
@@ -1116,7 +1121,10 @@ class Wants:
                 if self.bytes + stated > SESSION_BYTES:
                     return 'left', f"past {SESSION_BYTES:,} bytes"
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            count = self.node.fetch(cid, path, stated, stop.is_set)
+            try:
+                count = self.node.fetch(cid, path, stated, stop.is_set)
+            except BoundReached:
+                return 'left', f"it holds more than the {stated:,} bytes its root states"
             if count is None or stop.is_set():
                 return 'stopped'
             if unixfs_file_cid(path) != cid:

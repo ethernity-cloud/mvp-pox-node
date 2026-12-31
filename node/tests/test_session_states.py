@@ -1,7 +1,8 @@
 """The states a program asks for (order_rows.Wants, ticked by the service of
 the order's rows): agent-objects.json states.cases whole, each want taken in
 ascending order and answered by the tests of states.casesRule in their
-order; a want whose name is not its CID's text is left, said once; a state
+order; a want whose name is not its CID's text, and a state of more bytes
+than its root states, are left, said once; a state
 object that stands in the bucket is served and not fetched; a want found
 while a message's file runs is fetched once the file is in hand, a fetch
 that runs ended when one is asked for and begun again after it; a run taken
@@ -73,6 +74,19 @@ def test_a_want_whose_name_is_not_its_cids_text_is_left_said_once(tmp_path, capl
     lines = [r.getMessage() for r in caplog.records if "is left" in r.getMessage()]
     assert lines == [f"Order 7: the state {cid!r} it asks for is left: its name is not its CID"]
     assert net.node.stats == [] and f"state.{cid}.enc" not in net.store.objects
+
+
+def test_a_state_of_more_bytes_than_its_root_states_is_left_and_fetched_once(tmp_path, caplog):
+    net = Net(tmp_path)
+    data = b"a state whose root states fewer bytes"
+    name = want(net, data, gives=False)
+    ticks(net)
+    cid = utils.unixfs_cid(data)
+    assert net.node.fetches == [cid] and f"state.{cid}.enc" not in net.store.objects
+    assert net.run.rows.wants.answers[name] == f"left: it holds more than the {len(data)} bytes its root states"
+    lines = [r.getMessage() for r in caplog.records if cid in r.getMessage()]
+    assert lines == [f"Order 7: the state {cid!r} it asks for is left: it holds more than the {len(data)} bytes its "
+                     f"root states"]
 
 
 def test_a_state_object_in_the_bucket_is_served_and_not_fetched(tmp_path):

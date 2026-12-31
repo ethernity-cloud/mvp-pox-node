@@ -4,8 +4,9 @@ files start in the order of the positions, one of kind 2 while fewer than
 sixteen run, one of kind 3 once no other of kind 3 runs, none past one of
 kind 3 that is not in hand (small, large, small; an unserved file before
 others); a row answered while its file runs ends its fetch; a root that
-states one byte above messageMaxBytes, a raw block above 262,144 bytes and
-bytes of another tree are not staged, said with the row's position; an
+states one byte above messageMaxBytes, a raw block above 262,144 bytes, a
+file of more bytes than its root states and bytes of another tree are not
+staged and not fetched again, said with the row's position; an
 object already in the bucket is not staged again; two rows of one pointer
 are one object, removed once output rows ack them both; the acks read as 64
 bits (agent-objects.json vectors.replayAcks, whole); a session closed while
@@ -122,6 +123,19 @@ def test_a_root_one_byte_above_message_max_bytes_is_not_fetched_and_said_with_it
     lines = [r.getMessage() for r in caplog.records if "is not staged" in r.getMessage()]
     assert lines == [f"Order 7: the file of its input row 1 ({utils.unixfs_cid(LARGE[1])}) is not staged: its root "
                      f"states 300001 bytes, more than the 300000 of messageMaxBytes"]
+
+
+def test_a_file_of_more_bytes_than_its_root_states_is_left_fetched_once_and_the_files_behind_it_start(tmp_path,
+                                                                                                      caplog):
+    net = net_of(tmp_path, LARGE[0], LARGE[1])
+    cid = utils.unixfs_cid(LARGE[0])
+    net.node.given[cid] = LARGE[0] + b"!"
+    for _ in range(4):
+        net.tick()
+    assert net.node.fetches == [cid, utils.unixfs_cid(LARGE[1])] and staged(net) == [name_of(LARGE[1])]
+    lines = [r.getMessage() for r in caplog.records if "its input row 0" in r.getMessage()]
+    assert lines == [f"Order 7: the file of its input row 0 ({cid}) is not staged: it holds more than the 300000 "
+                     f"bytes its root states"]
 
 
 def test_a_raw_block_above_262144_bytes_and_bytes_of_another_tree_are_not_staged(tmp_path, caplog):

@@ -4,9 +4,10 @@ with it, the bytes stored and pinned, and not before. Each add holds its CID
 among the fetches of the process (Storage.fetch_of) until the record, so a
 fetch of the same CID that made its own pin and ends meanwhile leaves the
 release to the add's hold, which spares the pin the cache names by then. The
-pin of a file (Storage.pin_file_deferred) is one asked for
-(Storage.pinning) until its attempts are over. Driven on Storage objects built without __init__, over a stand-in of Kubo's
-API; the same on Windows and on POSIX."""
+pin of a file (Storage.pin_file_deferred) is one asked for (Storage.pinning)
+until its attempts are over. Driven on Storage objects built without
+__init__, over a stand-in of Kubo's API; the same on Windows and on
+POSIX."""
 import contextlib
 import json
 import logging

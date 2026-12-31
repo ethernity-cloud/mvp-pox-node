@@ -186,6 +186,19 @@ def test_a_root_one_byte_above_message_max_bytes_and_bytes_of_another_tree_are_n
                      f"its 300000 bytes give another CID than the row's pointer"]
 
 
+def test_a_replays_file_of_more_bytes_than_its_root_states_is_left_fetched_once_and_the_next_one_starts(tmp_path,
+                                                                                                        caplog):
+    net = successor(tmp_path, replays=LARGE[:2])
+    net.node.given[cid(LARGE[0])] = LARGE[0] + b"!"
+    for _ in range(4):
+        net.tick()
+    assert net.node.fetches == [cid(LARGE[0]), cid(LARGE[1])]
+    assert replay(0) not in net.store.objects and net.store.objects[replay(1)] == LARGE[1]
+    lines = [r.getMessage() for r in caplog.records if "is not staged" in r.getMessage()]
+    assert lines == [f"Order {ORDER}: the file of the input 0 of order {PREDECESSOR} ({cid(LARGE[0])}) is not staged: "
+                     f"it holds more than the 300000 bytes its root states"]
+
+
 def test_a_read_of_the_predecessor_that_shows_the_input_answered_ends_its_running_fetch(tmp_path):
     net = successor(tmp_path, replays=LARGE[:1], hold=True)
     net.tick(mine=True)
