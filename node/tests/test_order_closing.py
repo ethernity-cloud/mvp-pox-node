@@ -32,7 +32,7 @@ def closings(node):
 
 
 def fail_start(node, base, agent):
-    def start(tree, compose, deadline, trustedzones=()):
+    def start(tree, compose, deadline, trustedzones=(), prepare=None):
         raise agent.EnclaveFailed("the docker registry did not start - it did not answer GET /v2/ within 30 s")
     node._EtnyPoXNode__start_enclave_environment = start
 

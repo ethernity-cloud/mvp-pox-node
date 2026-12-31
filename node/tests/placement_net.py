@@ -89,13 +89,19 @@ class TimedChain(Chain):
 
 
 class Held:
-    """Images that are all held, their compose's values None; the trees each
-    pass named in `named`."""
+    """Images that are all held, their compose's values None, docker holding
+    an image of each reference; the trees each pass named in `named`."""
 
     named = None
 
     def state(self, tree, compose):
         return placement.HELD, None
+
+    def pull(self, tree, compose):
+        return placement.HELD, False
+
+    def unstarted(self, tree):
+        return None
 
     def passed(self, named):
         self.named = set(named)

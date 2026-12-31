@@ -220,6 +220,15 @@ REGISTRY_ASK_INTERVAL_SECONDS = 0.1
 # How long after a `docker pull` of an image tree's image that exited other
 # than 0 the pull is run a second time, in seconds: a chosen value.
 ENCLAVE_PULL_RETRY_SECONDS = 2
+# How long the pull of a request's images before its placement
+# (__placement_pull) takes in all, in seconds: a chosen value. Its commands
+# end PLACEMENT_PULL_CLOSING_SECONDS before that, which are left for those
+# that keep their own bound alone: the registry container's removal, and the
+# reads and the tag of the registry image (held_registry_image). A command
+# ended at its bound that takes no SIGTERM adds its end's grace
+# (utils.run_ended_at).
+PLACEMENT_PULL_SECONDS = 600
+PLACEMENT_PULL_CLOSING_SECONDS = 2 * DOCKER_CHANGE_SECONDS + 3 * DOCKER_INSPECT_SECONDS
 # The registry image the agent holds, shared by the network threads, one
 # docker serving them all (held_registry_image, under registry_image_lock):
 #   id          the image ID last read for REGISTRY_IMAGE, None before one is
@@ -253,6 +262,8 @@ CAS_SELECTION_TTL_SECONDS = 900
 # integration test's or the memory probe's, ORDER_START_SECONDS from the end
 # of their fetches.
 START_DEADLINE_PASSED = "the enclave environment did not start by its deadline"
+# What the securelock's `up` that fails names (__enclave_up_run).
+SECURELOCK_NOT_STARTED = 'the securelock container did not start'
 # When this process started: an image tree extracted before it counts as last
 # used then (__remove_stale_image_trees).
 PROCESS_START = time.time()
@@ -267,9 +278,27 @@ misnamed_image_trees_said = set()
 misnamed_image_trees_lock = threading.Lock()
 
 
+# The kinds of a failure of an environment's start its callers tell apart
+# (EnclaveFailed.kind): its deadline passed; the registry container was not
+# started or gave no answer; `docker pull` of a reference failed twice while
+# the registry answers; `docker-compose up` exited other than 0 or was ended
+# at its bound.
+DEADLINE_FAILURE = 'deadline'
+REGISTRY_FAILURE = 'registry'
+PULL_REFUSED = 'pull refused'
+UP_FAILURE = 'up'
+
+
 class EnclaveFailed(Exception):
-    """An enclave container of the running task will not finish it; str() is
-    the reason (utils.enclave_failure)."""
+    """An enclave container of the running task will not finish it, or its
+    environment did not start; str() is the reason (utils.enclave_failure,
+    utils.environment_failure), `kind` what of a start failed where a caller
+    tells it apart (DEADLINE_FAILURE, REGISTRY_FAILURE, PULL_REFUSED,
+    UP_FAILURE), None for any other."""
+
+    def __init__(self, reason, kind=None):
+        super().__init__(reason)
+        self.kind = kind
 
 
 class GaveWay(Exception):
@@ -582,6 +611,9 @@ class EtnyPoXNode:
     # the slot (an order's backstop); and whether it has taken the slot.
     __own_slot_run = False
     __run_slot_taken = False
+    # The last order whose .env forces its probe plan, None before one
+    # (__prepare_order_bucket).
+    __probe_forced = None
     # The image tree of the integration test or memory probe that runs, None
     # while none does (__trees_in_use).
     __test_tree = None
@@ -2964,17 +2996,28 @@ class EtnyPoXNode:
             return self.__close_order(order_id, f"Order {order_id}: Task execution failed, {unprepared}")
 
         # The start of the environment ends the run where its registry or
-        # compose does not come up (EnclaveFailed), with the reason; it has
-        # removed what it started then.
+        # its first services do not come up at the second try either
+        # (EnclaveFailed), with the reason; it has removed what it started
+        # then. An environment without its securelock runs: the trustedzone
+        # signs what the order ends with, and the placement takes no further
+        # request of the image tree in this process.
         try:
             with integration_test_lock:
                 passed = dict(integration_test_passed)
-            self.__start_enclave_environment(
+            unstarted = self.__start_enclave_environment(
                 enclave_image_hash, compose, start_deadline,
-                candidate_las_names(enclave_image_name, self.__trustedzones, passed))
+                candidate_las_names(enclave_image_name, self.__trustedzones, passed),
+                prepare=lambda: self.build_prerequisites_v3(bucket_name, order_id, payload_file, input_file, compose,
+                                                            challenge_content, start_deadline))
         except EnclaveFailed as e:
             return self.__close_order(order_id, f"Order {order_id}: Task execution failed, {e}")
-        logger.info('Docker environment ready. Execution started in SGX enclave')
+        if unstarted is None:
+            logger.info('Docker environment ready. Execution started in SGX enclave')
+        else:
+            placement.images_of(self.__network, self.logger).ran_without_securelock(enclave_image_hash, order_id)
+            logger.warning(f"Order {order_id}: its run goes on without its securelock ({unstarted}): its start is sent "
+                           f"and what its trustedzone signs is posted; no further request of the image tree "
+                           f"{enclave_image_hash} is placed on in this process")
         self.__run_enclaves(order_id, bucket_name, start_deadline, order_end, order.do_req, compose, approved_at,
                             state, keep)
 
@@ -3431,10 +3474,10 @@ class EtnyPoXNode:
         where that is less. Raises EnclaveFailed when nothing is left."""
         left = deadline - time.monotonic()
         if left <= 0:
-            raise EnclaveFailed(START_DEADLINE_PASSED)
+            raise EnclaveFailed(START_DEADLINE_PASSED, DEADLINE_FAILURE)
         return min(limit, left)
 
-    def __start_enclave_environment(self, enclave_image_hash, compose, deadline, trustedzones=()):
+    def __start_enclave_environment(self, enclave_image_hash, compose, deadline, trustedzones=(), prepare=None):
         """Starts the enclave environment of the order whose compose the
         agent wrote as self.order_docker_compose_file from the values
         `compose` (compose_form.ComposeValues) the form took from the
@@ -3524,27 +3567,113 @@ class EtnyPoXNode:
         docker holds every image the services name (__enclave_up_run), so it
         pulls no image and builds none. Raises EnclaveFailed when the tree is
         not fetched, the registry, a pull or the compose fails, with the
-        failing command's error, or the deadline passes. An integration test
-        or a memory probe that takes the task slot itself gives way to an
-        order of the node that appeared (__give_way) before the removals,
-        once the images are in place and before each `up`: GaveWay is raised,
-        the environment removed as for EnclaveFailed."""
+        failing command's error, or the deadline passes.
+
+        An order's start hands `prepare`, which prepares its bucket and
+        answers None or why it did not (build_prerequisites_v3), and is tried
+        a second time by `deadline`: a trustedzone is started once for an
+        order's bucket. Where the registry container did not start or gave no
+        answer, or the first services' `up` exited other than 0 or was ended
+        at its bound, everything started is removed and the bucket prepared
+        again (__prepare_again) before the second try, which starts the
+        services other than the securelock first whatever
+        config.enclave_start_stagger_seconds is; where the first services
+        stand and the securelock's `up` failed, its container alone is
+        removed and its `up` run again. A second failure of the registry or
+        of the first services fails the start; one of the securelock, or a
+        deadline that passes once the first services stand, does not: the
+        text of that failure is returned, and the order runs without its
+        securelock. None is returned where every service is up. An
+        integration test's and a memory probe's start has one try, each
+        failure of it raised.
+
+        An integration test or a memory probe that takes the task slot
+        itself gives way to an order of the node that appeared (__give_way)
+        before the removals, once the images are in place and before each
+        `up`: GaveWay is raised, the environment removed as for
+        EnclaveFailed."""
         try:
-            self.__start_environment_steps(enclave_image_hash, compose, deadline, trustedzones)
+            return self.__start_environment_steps(enclave_image_hash, compose, deadline, trustedzones, prepare)
         except (EnclaveFailed, GaveWay):
             self.__enclave_up = True
             self.__enclave_environment_down()
             raise
 
-    def __start_environment_steps(self, enclave_image_hash, compose, deadline, trustedzones):
-        """The steps of __start_enclave_environment, in its order."""
+    def __start_environment_steps(self, enclave_image_hash, compose, deadline, trustedzones, prepare):
+        """The steps of __start_enclave_environment, in its order, and its
+        answer."""
+        try:
+            apart = self.__start_first_services(enclave_image_hash, compose, deadline, trustedzones)
+        except EnclaveFailed as failed:
+            if prepare is None or failed.kind not in (REGISTRY_FAILURE, UP_FAILURE):
+                raise
+            self.__prepare_again(failed, prepare)
+            apart = self.__start_first_services(enclave_image_hash, compose, deadline, trustedzones, apart=True)
+        if not apart:
+            return None
+        try:
+            try:
+                self.__start_securelock(deadline)
+            except EnclaveFailed as failed:
+                if prepare is None or failed.kind != UP_FAILURE:
+                    raise
+                self.logger.warning(f"{failed}; its container alone is removed and started once more")
+                run_subprocess_status(['docker', 'rm', '-f', '-v', ENCLAVE_SECURELOCK],
+                                      self.__within(deadline, DOCKER_CHANGE_SECONDS), self.logger)
+                self.__enclave_up_run([ENCLAVE_SECURELOCK], deadline, SECURELOCK_NOT_STARTED, recreate=True)
+        except EnclaveFailed as failed:
+            if prepare is None:
+                raise
+            return str(failed)
+        return None
+
+    def __prepare_again(self, failed, prepare):
+        """What stands between the two tries of an order's start: everything
+        the first, which ended with `failed`, started is removed, and the
+        order's bucket prepared again (`prepare`), so that nothing a
+        trustedzone of the first try stored is in it. Raises `failed` where
+        the removal does not read back that nothing stands, and EnclaveFailed
+        where the bucket is not prepared or the deadline passes in it."""
+        self.__enclave_up = True
+        self.__enclave_environment_down()
+        if self.__enclave_up:
+            raise failed
+        self.logger.warning(f"The enclave environment did not start ({failed}); it is removed, the order's bucket is "
+                            f"prepared again and it is started once more")
+        try:
+            unprepared = prepare()
+        except DeadlinePassed:
+            raise EnclaveFailed(START_DEADLINE_PASSED, DEADLINE_FAILURE) from None
+        if unprepared is not None:
+            raise EnclaveFailed(unprepared)
+
+    def __start_securelock(self, deadline):
+        """The securelock's `up`, once the trustedzone's enclave is created or
+        config.enclave_start_stagger_seconds have passed
+        (utils.await_enclave_runtime), at once where that is 0."""
+        if config.enclave_start_stagger_seconds > 0:
+            up, waited = await_enclave_runtime(ENCLAVE_TRUSTEDZONE,
+                                               self.__within(deadline, config.enclave_start_stagger_seconds))
+            self.logger.info(f"Trustedzone enclave {'created' if up else 'not seen created'} after {waited:.0f} s; "
+                             f"starting the securelock")
+        self.__give_way()
+        self.__enclave_up_run([ENCLAVE_SECURELOCK], deadline, SECURELOCK_NOT_STARTED)
+
+    def __start_first_services(self, enclave_image_hash, compose, deadline, trustedzones, apart=False):
+        """The steps of an environment's start up to the first `up`: the
+        removal of an earlier environment, the images, the tested LAS, and
+        `up` of the compose's services, the securelock left out where it is
+        started apart, after them: where
+        config.enclave_start_stagger_seconds is above 0 or `apart`, and the
+        compose holds both enclaves. Whether the securelock is still to be
+        started (__start_securelock)."""
         logger = self.logger
         base_path = str(self.cache_config.base_path)
         self.__give_way()
         try:
             standing = remove_enclave_environment(logger, ENVIRONMENT_CONTAINER_NAMES, deadline)
         except DeadlinePassed:
-            raise EnclaveFailed(START_DEADLINE_PASSED) from None
+            raise EnclaveFailed(START_DEADLINE_PASSED, DEADLINE_FAILURE) from None
         if standing is not None:
             raise EnclaveFailed(f"the containers of an earlier environment were not removed ({standing})")
         os.chdir(base_path)
@@ -3571,17 +3700,11 @@ class EtnyPoXNode:
                 logger.info(f"The LAS of {tested[0]}'s tested tree runs this order's enclaves ({tested[1]})")
         self.__enclave_up = True
         services = list(compose.services)
-        staggered = (config.enclave_start_stagger_seconds > 0
-                     and ENCLAVE_SECURELOCK in services and ENCLAVE_TRUSTEDZONE in services)
-        first = [service for service in services if service != ENCLAVE_SECURELOCK] if staggered else services
+        apart = ((apart or config.enclave_start_stagger_seconds > 0)
+                 and ENCLAVE_SECURELOCK in services and ENCLAVE_TRUSTEDZONE in services)
+        first = [service for service in services if service != ENCLAVE_SECURELOCK] if apart else services
         self.__enclave_up_run(first, deadline, 'the enclave containers did not start')
-        if staggered:
-            up, waited = await_enclave_runtime(ENCLAVE_TRUSTEDZONE,
-                                               self.__within(deadline, config.enclave_start_stagger_seconds))
-            logger.info(f"Trustedzone enclave {'created' if up else 'not seen created'} after {waited:.0f} s; "
-                        f"starting the securelock")
-            self.__give_way()
-            self.__enclave_up_run([ENCLAVE_SECURELOCK], deadline, 'the securelock container did not start')
+        return apart
 
     def __enclave_up_run(self, services, deadline, step, recreate=False):
         """`docker-compose up -d` of the services `services` (names of the
@@ -3595,11 +3718,11 @@ class EtnyPoXNode:
         reference (compose_form.IMAGE_REFERENCES) exits 0, each within
         DOCKER_INSPECT_SECONDS and `deadline`, so that `up` pulls nothing.
         Raises EnclaveFailed naming `step` and docker's error where `up`
-        exits other than 0 or is ended at its bound; naming the reference
-        where its inspect exits other than 0 (docker holds no image under
-        it) or gives no exit code (ended at its bound or not run); and with
-        the deadline's text (__within) where `deadline` has passed before an
-        inspect."""
+        exits other than 0 or is ended at its bound (UP_FAILURE); naming the
+        reference where its inspect exits other than 0 (docker holds no
+        image under it) or gives no exit code (ended at its bound or not
+        run); and with the deadline's text (__within) where `deadline` has
+        passed before an inspect."""
         compose_up = _compose_up
         if not compose_up.pulls_never:
             for service in services:
@@ -3619,9 +3742,10 @@ class EtnyPoXNode:
         code, output = run_subprocess_status(self.__enclave_compose('up', '-d', *compose_up.options, *anew, *services),
                                              timeout, self.logger, env=self.__enclave_compose_env())
         if code is None:
-            raise EnclaveFailed(environment_failure(step, f"docker-compose up was ended after {timeout:.0f} s"))
+            raise EnclaveFailed(environment_failure(step, f"docker-compose up was ended after {timeout:.0f} s"),
+                                UP_FAILURE)
         if code != 0:
-            raise EnclaveFailed(environment_failure(step, output))
+            raise EnclaveFailed(environment_failure(step, output), UP_FAILURE)
 
     def __enclave_images_reused(self, images, ids, deadline):
         """Whether the compose's images `images` (its distinct references,
@@ -3707,7 +3831,7 @@ class EtnyPoXNode:
             return False
         return True
 
-    def __pull_enclave_images(self, images, enclave_image_hash, deadline):
+    def __pull_enclave_images(self, images, enclave_image_hash, deadline, bounded=False):
         """Runs a docker registry serving the image tree `enclave_image_hash`
         on localhost:5000 and, once it answers `GET /v2/` there with status
         200 (registry_answers), pulls the compose's images `images` (its
@@ -3730,7 +3854,9 @@ class EtnyPoXNode:
         {reference: image ID, None when none was read}
         (utils.record_enclave_image_tree). Raises EnclaveFailed when the tree
         is not fetched or the node refuses its content, the registry does not
-        start or does not answer, or a pull fails twice or is ended, with the
+        start or does not answer (REGISTRY_FAILURE), or a pull fails twice
+        (PULL_REFUSED where the registry answers `GET /v2/` once more after
+        the second, within REGISTRY_ASK_SECONDS) or is ended, with the
         failing command's error (a pull's second);
         the references pulled before such a failure are tagged and recorded
         with the IDs read for them first (__keep_pulled and
@@ -3746,8 +3872,11 @@ class EtnyPoXNode:
         "the docker registry did not start", where the deadline ended the
         wait the deadline's text), each pull for what is left before
         `deadline` (__within), the removal of the registry container for
-        DOCKER_CHANGE_SECONDS whatever the deadline."""
+        DOCKER_CHANGE_SECONDS whatever the deadline. Where `bounded` (the
+        pull before a placement, __placement_pull) the tags and the drop of
+        earlier images end by `deadline` too."""
         logger = self.logger
+        last = deadline if bounded else math.inf
         try:
             fetched = self.__fetch_image_tree(enclave_image_hash, attempts=5, delay=3, deadline=deadline,
                                               limit=self.__image_limits()['tree'])
@@ -3756,7 +3885,7 @@ class EtnyPoXNode:
         except ArchiveRefused:
             raise EnclaveFailed("the node refuses the content of the image tree") from None
         except DeadlinePassed:
-            raise EnclaveFailed(START_DEADLINE_PASSED) from None
+            raise EnclaveFailed(START_DEADLINE_PASSED, DEADLINE_FAILURE) from None
         if not fetched:
             raise EnclaveFailed(environment_failure('the image tree was not fetched', ''))
         registry_tree = f'{self.cache_config.base_path}/{enclave_image_hash}'
@@ -3773,16 +3902,17 @@ class EtnyPoXNode:
             ], self.__within(deadline, DOCKER_CHANGE_SECONDS), logger)
             if code != 0:
                 raise EnclaveFailed(environment_failure('the docker registry did not start',
-                                                        output if code is not None else 'docker run was ended'))
+                                                        output if code is not None else 'docker run was ended'),
+                                    REGISTRY_FAILURE)
             # localhost:5000 is the registry the compose's references name.
             waited = self.__within(deadline, REGISTRY_ANSWER_SECONDS)
             begun = time.monotonic()
             if not registry_answers('localhost', 5000, waited):
                 if waited < REGISTRY_ANSWER_SECONDS:
-                    raise EnclaveFailed(START_DEADLINE_PASSED)
+                    raise EnclaveFailed(START_DEADLINE_PASSED, DEADLINE_FAILURE)
                 raise EnclaveFailed(environment_failure(
                     'the docker registry did not start',
-                    f"it did not answer GET /v2/ within {REGISTRY_ANSWER_SECONDS} s"))
+                    f"it did not answer GET /v2/ within {REGISTRY_ANSWER_SECONDS} s"), REGISTRY_FAILURE)
             logger.info(f'Pulling the enclave images of {enclave_image_hash} from the registry, which answered '
                         f'{time.monotonic() - begun:.2f} s after its start')
             for image in images:
@@ -3796,19 +3926,22 @@ class EtnyPoXNode:
                     timeout = self.__within(deadline, math.inf)
                     code, output = run_subprocess_status(['docker', 'pull', '--', image], timeout, logger)
                 if code != 0:
+                    refused = code is not None and registry_answers('localhost', 5000, REGISTRY_ASK_SECONDS)
                     raise EnclaveFailed(environment_failure(
                         'the enclave images were not pulled',
-                        output if code is not None else f"docker pull was ended after {timeout:.0f} s"))
+                        output if code is not None else f"docker pull was ended after {timeout:.0f} s"),
+                        PULL_REFUSED if refused else None)
                 pulled[image] = self.__image_id_read(image)[1]
         except EnclaveFailed:
             if pulled:
-                self.__keep_pulled(enclave_image_hash, pulled)
+                self.__keep_pulled(enclave_image_hash, pulled, last)
                 self.__drop_enclave_images(record_enclave_image_tree(
-                    str(self.cache_config.base_path), enclave_image_hash, config.enclave_image_trees_kept, pulled))
+                    str(self.cache_config.base_path), enclave_image_hash, config.enclave_image_trees_kept, pulled),
+                    last)
             raise
         finally:
             run_subprocess_status(['docker', 'rm', '-f', '-v', REGISTRY_CONTAINER], DOCKER_CHANGE_SECONDS, logger)
-        self.__keep_pulled(enclave_image_hash, pulled)
+        self.__keep_pulled(enclave_image_hash, pulled, last)
         # The registry container's removal is read back before any container
         # of the compose starts: a listing that does not answer, or one that
         # lists it, fails the start, the pulled references recorded first.
@@ -3816,24 +3949,28 @@ class EtnyPoXNode:
                                               self.__within(deadline, DOCKER_INSPECT_SECONDS))
         if code != 0 or listed_ids(output):
             self.__drop_enclave_images(record_enclave_image_tree(
-                str(self.cache_config.base_path), enclave_image_hash, config.enclave_image_trees_kept, pulled))
+                str(self.cache_config.base_path), enclave_image_hash, config.enclave_image_trees_kept, pulled), last)
             raise EnclaveFailed(environment_failure('the docker registry was not removed',
                                                     'docker did not answer its listing' if code != 0
                                                     else 'docker still lists it'))
         return pulled
 
-    def __keep_pulled(self, enclave_image_hash, pulled):
+    def __keep_pulled(self, enclave_image_hash, pulled, deadline=math.inf):
         """Tags each image of `pulled` ({reference: image ID or None}, the
         references pulled for the tree `enclave_image_hash`) whose ID was
-        read utils.tree_image_tag by its ID; a reference whose ID was not
+        read utils.tree_image_tag by its ID, no tag begun past `deadline`
+        (time.monotonic()): the record holds the ID, and the next drop gives
+        the name (__drop_enclave_images); a reference whose ID was not
         read is logged."""
         for image, pulled_id in pulled.items():
+            if time.monotonic() >= deadline:
+                return
             if pulled_id is None:
                 self.logger.warning(f"The image ID of {image} was not read after its pull; the next order of "
                                     f"{enclave_image_hash} pulls it again")
             else:
                 run_subprocess_status(['docker', 'tag', '--', pulled_id, tree_image_tag(image, enclave_image_hash)],
-                                      DOCKER_CHANGE_SECONDS, self.logger)
+                                      min(DOCKER_CHANGE_SECONDS, deadline - time.monotonic()), self.logger)
 
     def __tested_las(self, trustedzones):
         """(name, image ID) of the first trustedzone of `trustedzones` whose
@@ -3945,20 +4082,20 @@ class EtnyPoXNode:
         return [base_path] + [os.path.join(parent, name) for name in config.available_networks()
                               if os.path.join(parent, name) != base_path]
 
-    def __remove_image(self, name):
+    def __remove_image(self, name, seconds=DOCKER_CHANGE_SECONDS):
         """`docker rmi -- <name>`, `name` an image name or ID, for at most
-        DOCKER_CHANGE_SECONDS. Docker's refusal, and an end at that bound,
+        `seconds`. Docker's refusal, and an end at that bound,
         are logged and are no failure. Whether it was removed."""
-        code, output = run_subprocess_status(['docker', 'rmi', '--', name], DOCKER_CHANGE_SECONDS, self.logger)
+        code, output = run_subprocess_status(['docker', 'rmi', '--', name], seconds, self.logger)
         if code != 0:
             self.logger.info(f"Docker did not remove {name} ({environment_failure('docker rmi', output)})")
         return code == 0
 
     @staticmethod
-    def __image_id_read(name):
+    def __image_id_read(name, seconds=DOCKER_INSPECT_SECONDS):
         """(answered, image ID): the ID docker holds under the name or ID
         `name`, read with `docker image inspect --format {{.Id}} -- <name>`
-        within DOCKER_INSPECT_SECONDS. `answered` is False where the command
+        within `seconds`. `answered` is False where the command
         did not end in time or was not started, and the ID None then and
         where docker answers anything but exactly one image ID (an image it
         does not hold included). The agent reads it straight after a
@@ -3967,22 +4104,22 @@ class EtnyPoXNode:
         a dropped entry recorded, which decides only whether the name is
         removed."""
         code, output = run_subprocess_bounded(['docker', 'image', 'inspect', '--format', '{{.Id}}', '--', name],
-                                              DOCKER_INSPECT_SECONDS)
+                                              seconds)
         return code is not None, image_id(output) if code == 0 else None
 
     @staticmethod
-    def __image_has_no_name(image):
+    def __image_has_no_name(image, seconds=DOCKER_INSPECT_SECONDS):
         """Whether docker holds the image ID `image` under no name: `docker
         image inspect --format '{{len .RepoTags}} {{len .RepoDigests}}' --
-        <ID>` answers 0 and 0 within DOCKER_INSPECT_SECONDS. False when it
+        <ID>` answers 0 and 0 within `seconds`. False when it
         answers anything else or exits non-zero (an image docker does not
         hold included)."""
         code, output = run_subprocess_bounded(['docker', 'image', 'inspect', '--format',
                                                '{{len .RepoTags}} {{len .RepoDigests}}', '--', image],
-                                              DOCKER_INSPECT_SECONDS)
+                                              seconds)
         return code == 0 and output.split() == ['0', '0']
 
-    def __drop_enclave_images(self, dropped):
+    def __drop_enclave_images(self, dropped, deadline=math.inf):
         """Gives the images the agent keeps their holder names again, and
         removes what docker holds for the image trees whose entries left this
         network's record, `dropped` ([(tree, {reference: image ID})],
@@ -4037,7 +4174,10 @@ class EtnyPoXNode:
         and a read again for each reference, and a read and at most a removal
         for each ID. Within an order's start, its next command bounded by
         the deadline (__within) ends the start where the deadline passed
-        meanwhile.
+        meanwhile. In a pull before a placement (__placement_pull) each
+        command runs for what is left before `deadline` (time.monotonic())
+        too and none is begun past it: what the drop has not done is written
+        back for the next one.
 
         Measured on docker 29.9.2 (containerd image store): `docker rmi`
         takes `--`; `docker rmi -- <ID>` deletes an image that has one name,
@@ -4051,6 +4191,16 @@ class EtnyPoXNode:
         held_over = bool(leaving)
         for tree, ids in dropped:
             leaving[tree] = {**leaving.get(tree, {}), **ids}
+
+        def within(limit):
+            return min(limit, deadline - time.monotonic())
+
+        def over():
+            return time.monotonic() >= deadline
+        if over():
+            if leaving:
+                self.__keep_leaving(leaving_file, list(leaving.items()))
+            return
         try:
             keeps = [network_keeps(folder) for folder in self.__network_folders()]
         except (OSError, ValueError) as e:
@@ -4062,18 +4212,19 @@ class EtnyPoXNode:
         entries = [entry for kept_entries, _ in keeps for entry in kept_entries]
         tested = [las for _, kept_tested in keeps for las in kept_tested]
         registry_answered, registry_id = (True, registry_image['id']) if registry_image['id'] else \
-            self.__image_id_read(REGISTRY_IMAGE)
-        store_answered, store_id = self.__image_id_read(OBJECT_STORE_IMAGE)
+            self.__image_id_read(REGISTRY_IMAGE, within(DOCKER_INSPECT_SECONDS))
+        store_answered, store_id = self.__image_id_read(OBJECT_STORE_IMAGE, within(DOCKER_INSPECT_SECONDS))
         kept_names = ([(kept_id, tree_image_tag(reference, tree)) for tree, ids in entries
                        for reference, kept_id in ids.items()]
                       + [(las_id, passed_las_tag(las, trustedzone)) for trustedzone, _, las_id, las in tested
                          if las is not None]
                       + ([(registry_id, REGISTRY_HOLDER)] if registry_id is not None else []))
         for kept_id, holder in kept_names:
-            if run_subprocess_status(['docker', 'tag', '--', kept_id, holder], DOCKER_CHANGE_SECONDS, logger)[0] is None:
+            limit = within(DOCKER_CHANGE_SECONDS)
+            if limit <= 0 or run_subprocess_status(['docker', 'tag', '--', kept_id, holder], limit, logger)[0] is None:
                 if leaving:
                     self.__keep_leaving(leaving_file, list(leaving.items()))
-                logger.warning(f"docker tag of {holder} was ended after {DOCKER_CHANGE_SECONDS} s; the rest of the "
+                logger.warning(f"docker tag of {holder} was ended after {max(0, limit):.0f} s; the rest of the "
                                f"drop is left for the next one")
                 return
         kept_trees = {tree for tree, _ in entries}
@@ -4086,7 +4237,7 @@ class EtnyPoXNode:
                     | {las_id for _, _, las_id, _ in tested} | {registry_id, store_id}) - {None}
         protected = {REGISTRY_IMAGE, REGISTRY_HOLDER, OBJECT_STORE_IMAGE}
         code, output = run_subprocess_bounded(['docker', 'images', '--format', '{{.Repository}}:{{.Tag}}'],
-                                              DOCKER_INSPECT_SECONDS)
+                                              within(DOCKER_INSPECT_SECONDS))
         if code != 0:
             self.__keep_leaving(leaving_file, leaving)
             logger.warning(f"Enclave images of {', '.join(tree for tree, _ in leaving)} left the record; none is "
@@ -4095,22 +4246,25 @@ class EtnyPoXNode:
         holders = [name for name in dict.fromkeys(output.split()) if name not in protected
                    and any(name.endswith(f':{tree}') for tree, _ in leaving)]
         for name in holders:
-            self.__remove_image(name)
+            if not over():
+                self.__remove_image(name, within(DOCKER_CHANGE_SECONDS))
         references = set(compose_form.IMAGE_REFERENCES.values())
         for _, ids in leaving:
             for reference, dropped_id in ids.items():
-                if (dropped_id not in kept_ids and reference in references
-                        and self.__image_id_read(reference)[1] == dropped_id):
-                    self.__remove_image(reference)
+                if (not over() and dropped_id not in kept_ids and reference in references
+                        and self.__image_id_read(reference, within(DOCKER_INSPECT_SECONDS))[1] == dropped_id
+                        and not over()):
+                    self.__remove_image(reference, within(DOCKER_CHANGE_SECONDS))
         if registry_answered and store_answered:
             for dropped_id in dict.fromkeys(dropped_id for _, ids in leaving for dropped_id in ids.values()):
-                if dropped_id not in kept_ids and self.__image_has_no_name(dropped_id):
-                    self.__remove_image(dropped_id)
+                if (not over() and dropped_id not in kept_ids
+                        and self.__image_has_no_name(dropped_id, within(DOCKER_INSPECT_SECONDS)) and not over()):
+                    self.__remove_image(dropped_id, within(DOCKER_CHANGE_SECONDS))
         remaining = []
         for tree, ids in leaving:
             held = {reference: dropped_id for reference, dropped_id in ids.items()
-                    if dropped_id not in kept_ids and run_subprocess_bounded(
-                        ['docker', 'image', 'inspect', dropped_id], DOCKER_INSPECT_SECONDS)[0] != 1}
+                    if dropped_id not in kept_ids and (over() or run_subprocess_bounded(
+                        ['docker', 'image', 'inspect', dropped_id], within(DOCKER_INSPECT_SECONDS))[0] != 1)}
             if held:
                 remaining.append((tree, held))
         self.__keep_leaving(leaving_file, remaining)
@@ -4282,9 +4436,11 @@ class EtnyPoXNode:
         # is asked anything for the order. The first order after a new
         # capability record runs its probe plan forced (ETNY_PROBE_FIRST=1);
         # the flag is spent once the .env is uploaded, whatever the order's
-        # end.
+        # end, and stands in the .env of the same order's second preparation
+        # (__prepare_again).
         advertised = self.__advertised_record()
-        probe_first = bool(advertised) and self.__record_store.probe_first_pending(advertised[0])
+        forced = self.__probe_forced == order_id
+        probe_first = forced or (bool(advertised) and self.__record_store.probe_first_pending(advertised[0]))
         env_content = self.get_enclave_env_dictionary(order_id, challenge, probe_first)
         self.generate_enclave_env_file(f'{self.order_folder}/.env', env_content)
 
@@ -4323,7 +4479,8 @@ class EtnyPoXNode:
             return failed
         record_bucket_preparation(logger, INTEGRATION_BUCKET, None)
         record_bucket_preparation(logger, bucket_name, None)
-        if probe_first:
+        if probe_first and not forced:
+            self.__probe_forced = order_id
             self.__record_store.consume_probe_first(advertised[0])
             logger.info(f"Order {order_id}: the first order after the capability record of {advertised[0]}; "
                         f"its probe plan is forced")
@@ -4767,7 +4924,7 @@ class EtnyPoXNode:
         images = placement.images_of(self.__network, self.logger)
         images.attach(self.__placement_fetch_compose, self.__placement_compose, self.__placement_fetch_tree,
                       self.__placement_tree_held, self.__disk_short, self.__unplaced_trees,
-                      self.__remove_unplaced_tree)
+                      self.__remove_unplaced_tree, self.__placement_pull)
         name = self.__network
         hold = self.__placement_hold = CollectionHold()
 
@@ -4858,14 +5015,59 @@ class EtnyPoXNode:
         base = str(self.cache_config.base_path)
         return cid in extracted_image_trees(base) and os.path.isdir(os.path.join(base, cid))
 
+    def __placement_pull(self, tree, compose):
+        """Has docker hold an image for every reference of the services of
+        `compose` (compose_form.ComposeValues), the compose of a request
+        whose image tree `tree` is held, before the node places on it
+        (placement.Images.pull), under the task slot the placement holds:
+        (placement.HELD, whether anything was pulled), where the record
+        gives an ID for every reference and docker holds each, asked by ID
+        (__ids_held), or once the references are pulled from the tree's
+        registry as an order's start pulls them (__pull_enclave_images, a
+        registry container a process left behind removed first), the tree
+        recorded with their IDs and the images of the trees that left the
+        record dropped (__drop_enclave_images): the order's start then finds
+        them by their IDs. Otherwise (placement.REFUSED, why) where docker
+        refused a reference twice while the registry answers and the free
+        disk is not short (__disk_short), and (placement.AGAIN, why) for any
+        other end: the disk short, the tree not fetched, no registry image,
+        a registry that does not start, does not answer or is still listed
+        after its removal, a pull ended at its bound, an ID not read, the
+        bound of the whole (PLACEMENT_PULL_SECONDS). It changes neither the
+        process's working directory nor anything of the order's folder."""
+        deadline = time.monotonic() + PLACEMENT_PULL_SECONDS - PLACEMENT_PULL_CLOSING_SECONDS
+        base_path = str(self.cache_config.base_path)
+        images = [compose_form.IMAGE_REFERENCES[name] for name in compose.services]
+        ids = enclave_image_ids(base_path, tree)
+        if all(image in ids for image in images) and self.__ids_held([ids[image] for image in images]):
+            return placement.HELD, False
+        short = self.__disk_short()
+        if short is not None:
+            return placement.AGAIN, short
+        self.logger.info(f"The enclave images of {tree} are pulled before the node places on a request of it")
+        run_subprocess_status(['docker', 'rm', '-f', '-v', REGISTRY_CONTAINER], DOCKER_CHANGE_SECONDS, self.logger)
+        try:
+            pulled = self.__pull_enclave_images(images, tree, deadline, bounded=True)
+        except EnclaveFailed as failed:
+            if failed.kind == DEADLINE_FAILURE:
+                return placement.AGAIN, f"its enclave images were not pulled within {PLACEMENT_PULL_SECONDS} s"
+            refused = failed.kind == PULL_REFUSED and self.__disk_short() is None
+            return (placement.REFUSED if refused else placement.AGAIN), str(failed)
+        self.__drop_enclave_images(record_enclave_image_tree(base_path, tree, config.enclave_image_trees_kept, pulled),
+                                   deadline)
+        unread = [image for image in images if pulled.get(image) is None]
+        if unread:
+            return placement.AGAIN, f"docker gave no image ID of {', '.join(unread)} after its pull"
+        return placement.HELD, True
+
     def __disk_short(self):
-        """Why the node fetches no image tree of a request, None where it
-        does: the free disk, the lesser of that of the network's folder's
-        filesystem and of `/`, under ESR_MIN_FREE_STORAGE_GB, as the
-        registered images' replication reads its floor
-        (__registered_image_attempt); a collection of Kubo's is asked then
-        (_registered_image_gc). An order's own image is fetched whatever the
-        free disk (__fetch_order_image)."""
+        """Why the node fetches no image tree of a request and pulls no
+        image before a placement, None where it does: the free disk, the
+        lesser of that of the network's folder's filesystem and of `/`,
+        under ESR_MIN_FREE_STORAGE_GB, as the registered images' replication
+        reads its floor (__registered_image_attempt); a collection of Kubo's
+        is asked then (_registered_image_gc). An order's own image is
+        fetched whatever the free disk (__fetch_order_image)."""
         floor = config.esr_min_free_storage_gb
         _, free = HardwareInfoProvider.get_storage_bytes(self.cache_config.base_path)
         if min(free // 1024 ** 3, HardwareInfoProvider.get_free_storage()) >= floor:
@@ -6769,8 +6971,8 @@ def terminate_stale_enclave_containers(orders_dirs=(), keep=None):
     orders folders of the process's networks (remove_order_folder_projects).
     Where `keep` names the agent's compose project, whose order's run the
     start took up (take_up_runs), it passes over that project: of the fixed
-    names it removes etny-validator alone, by name, nothing by the project's
-    label, and no container or network of the project.
+    names it removes etny-validator and the registry container alone, by
+    name, nothing by the project's label, and no container or network of the project.
 
     Runs once per process (_enclave_cleanup_done), before any network thread
     starts an order's enclaves, so it never removes the containers of an
@@ -6784,14 +6986,14 @@ def terminate_stale_enclave_containers(orders_dirs=(), keep=None):
         _enclave_cleanup_done = True
 
     logger = config.logger
-    # The agent's fixed container names of the enclave services and
-    # etny-validator; 'las' is the per-order Local Attestation Service,
+    # The agent's fixed container names of the enclave services,
+    # etny-validator and the registry the images of a tree are pulled from;
+    # 'las' is the per-order Local Attestation Service,
     # distinct from the shared, always-on 'las_Qm...' service, which no exact
-    # name here matches. Each order's start removes the registry container
-    # REGISTRY_CONTAINER too (ENVIRONMENT_CONTAINER_NAMES). Each command runs
+    # name here matches. Each command runs
     # for at most DOCKER_INSPECT_SECONDS (a listing) or DOCKER_CHANGE_SECONDS
     # (a removal).
-    names = [ENCLAVE_SECURELOCK, ENCLAVE_TRUSTEDZONE, 'etny-validator', ENCLAVE_LAS]
+    names = [ENCLAVE_SECURELOCK, ENCLAVE_TRUSTEDZONE, 'etny-validator', ENCLAVE_LAS, REGISTRY_CONTAINER]
     try:
         if keep is None:
             standing = remove_enclave_environment(logger, names)
@@ -6800,7 +7002,8 @@ def terminate_stale_enclave_containers(orders_dirs=(), keep=None):
             else:
                 logger.warning(f"Startup cleanup: {standing}; each order's start removes them again")
         else:
-            run_subprocess_status(['docker', 'rm', '-f', '-v', 'etny-validator'], DOCKER_CHANGE_SECONDS, logger)
+            run_subprocess_status(['docker', 'rm', '-f', '-v', 'etny-validator', REGISTRY_CONTAINER],
+                                  DOCKER_CHANGE_SECONDS, logger)
             logger.info(f"Startup cleanup: the compose project {keep} of the order taken up is kept")
         standing = remove_order_folder_projects(logger, orders_dirs, keep)
         if standing is None:

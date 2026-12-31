@@ -93,7 +93,7 @@ def test_no_tree_is_fetched_while_the_disk_is_short_said_once_and_it_is_fetched_
         assert trees.look() == []
     assert trees.fetched() == [] and kind_of(trees.net, request_id) is None
     assert [m for m in caplog.messages if SHORT in m] == [
-        f"The image {TREES[0]} is not fetched now: {SHORT}; it is looked at again every 300 s"]
+        f"The image {TREES[0]}: it is not fetched now ({SHORT}); it is looked at again every 300 s"]
     trees.store.short = None
     trees.look()
     assert trees.look() == [request_id] and trees.fetched() == [TREES[0]]
@@ -125,8 +125,8 @@ def test_while_each_of_five_trees_is_named_no_sixth_is_fetched_and_none_leaves_a
         assert sorted(five.look()) == sorted(five.requests)
     assert five.store.removed == [] and five.fetched()[5:] == [] and kind_of(five.net, sixth) is None
     assert [m for m in caplog.messages if TREES[5] in m] == [
-        f"The image {TREES[5]} is not fetched now: 5 image trees stand for requests the node has not placed on and "
-        f"each is named by one it judges; it is looked at again every 300 s"]
+        f"The image {TREES[5]}: it is not fetched now (5 image trees stand for requests the node has not placed on "
+        f"and each is named by one it judges); it is looked at again every 300 s"]
     five.net.at("cancel", request=five.requests[2])
     five.net.chain.mine()
     five.look()

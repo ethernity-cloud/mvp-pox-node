@@ -294,7 +294,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
             raise utils.DeadlinePassed(f"the fetch of {cid}: the deadline passed")
         (base / cid).write_bytes(contents[cid])
 
-    def start(tree, compose, deadline, trustedzones=()):
+    def start(tree, compose, deadline, trustedzones=(), prepare=None):
         assert deadline - time.monotonic() > agent.ORDER_START_SECONDS - 60
         events.append(("start", tree, tuple(trustedzones), node.order_docker_compose_file, os.getcwd()))
         raise EnvironmentStarted

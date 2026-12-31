@@ -26,7 +26,9 @@ field 2) one the node runs; its strings CIDs in canonical text
 (utils.request_cids) and its metadata3 naming suite 2 (utils.suite_of); the
 offer covering it (matching.covers without the template: the resources,
 the GFLOPS it asks and its ceiling, the enclave memory and the EPC); its
-data owner's declined orders of the last 24 h fewer than two (below); the
+data owner's declined orders of the last 24 h fewer than two (below); no
+order of its image tree run without its securelock in this process
+(Images.unstarted); the
 image registry's record of its image tree (imageDetails) holding a
 certificate and naming metadata1 field 3 as its compose; not reserved (a
 request that buys rows, a session or relaysPerHour above 0 in doTerms, is
@@ -48,7 +50,12 @@ newer one whose image is not.
 
 The node places one order at a time (Placement.tick): no placement while a
 reason to take no order stands; the task slot tried, not waited for, and
-held until the order's end; _placeOrder sent through the wallet's queue
+held until the order's end; under it, before the send is asked, docker made
+to hold an image for every reference of the request's compose
+(_ask_placement, Images.pull), so that the order's start pulls nothing:
+where it refuses one the image's requests are out for good, where the pull
+fails otherwise they are not now, and no placement is sent of them;
+_placeOrder sent through the wallet's queue
 (sends.Sender), its order's id from the receipt, else read past its block;
 an OPEN order looked at each tick and rejected (rejectOrder) from its
 placement plus the start time-out frozen on it by the newest block's time,
@@ -267,9 +274,10 @@ class PlacementFile:
 
 # The states of an image (Images.state): its compose and its tree held, the
 # compose in the form; asked for, or being fetched; refused (a compose outside
-# the form, content the node refuses, a bound in bytes passed); and, kept
-# with the time from which it is asked for again, an image whose fetch ended
-# without it or was not made.
+# the form, content the node refuses, a bound in bytes passed, an image docker
+# refuses); and, kept with the time from which it is asked for again, an
+# image whose fetch ended without it or was not made, or whose images docker
+# does not hold after a pull (Images.pull).
 HELD = 'held'
 WANTED = 'wanted'
 REFUSED = 'refused'
@@ -308,10 +316,14 @@ class Images:
         self.named = None
         self.leaving = None
         self.said = {}
+        # The image trees whose securelock's container did not start for an
+        # order of the node, {tree: the order} (ran_without_securelock).
+        self.without_securelock = {}
         self.fetch_compose = self.read_compose = self.fetch_tree = self.tree_held = None
-        self.disk_short = self.unplaced_trees = self.remove_tree = None
+        self.disk_short = self.unplaced_trees = self.remove_tree = self.pull_images = None
 
-    def attach(self, fetch_compose, read_compose, fetch_tree, tree_held, disk_short, unplaced_trees, remove_tree):
+    def attach(self, fetch_compose, read_compose, fetch_tree, tree_held, disk_short, unplaced_trees, remove_tree,
+               pull_images):
         """What a handle fetches and reads with: `fetch_compose(cid,
         deadline)` and `fetch_tree(cid, deadline)` answer whether they
         fetched it (utils.ArchiveRefused, utils.BoundReached and
@@ -322,11 +334,15 @@ class Images:
         the free disk takes no further image, None where it does;
         `unplaced_trees()` the trees that stand for requests the node holds no
         placement and no order of, the oldest first, raising where a read of
-        the others gives no answer; `remove_tree(cid)` removes one."""
+        the others gives no answer; `remove_tree(cid)` removes one;
+        `pull_images(tree, values)` has docker hold an image for every
+        reference of the compose values `values`: (HELD, whether anything was
+        pulled), (REFUSED, why) or (AGAIN, why)."""
         with self.lock:
             self.fetch_compose, self.read_compose = fetch_compose, read_compose
             self.fetch_tree, self.tree_held = fetch_tree, tree_held
             self.disk_short, self.unplaced_trees, self.remove_tree = disk_short, unplaced_trees, remove_tree
+            self.pull_images = pull_images
 
     def passed(self, named):
         """A pass over the requests ended: the trees `named` its requests
@@ -366,6 +382,44 @@ class Images:
                 self.thread = threading.Thread(target=self._work, name='images', daemon=True)
                 self.thread.start()
             return WANTED, None
+
+    def ran_without_securelock(self, tree, order_id):
+        """The run of the order `order_id` of the image tree `tree` began
+        without its securelock, whose container did not start: the
+        placement's judgement takes no further request of the tree in this
+        process (unstarted). The image's state stays as it is."""
+        with self.lock:
+            self.without_securelock[tree] = int(order_id)
+
+    def unstarted(self, tree):
+        """Why the node places on no request of the image tree `tree` any
+        more (ran_without_securelock), None where nothing keeps it."""
+        order_id = self.without_securelock.get(tree)
+        return None if order_id is None else (f"the securelock's container of its image tree did not start on this "
+                                              f"node for order {order_id}")
+
+    def pull(self, tree, compose):
+        """The pull of the images of (tree, compose) before a placement on a
+        request of it (Placement._ask_placement), on the caller's thread and
+        under the task slot it holds: (HELD, whether anything was pulled)
+        where docker holds an image for every reference of its compose
+        (pull_images), else (REFUSED, why), the image refused from here on,
+        or (AGAIN, why), the image asked for again IMAGE_AGAIN_SECONDS
+        later; (AGAIN, why) too for an image that is not held."""
+        state, values = self.state(tree, compose)
+        if state == REFUSED:
+            return state, values
+        if state != HELD:
+            return AGAIN, "its image is not held"
+        try:
+            state, what = self.pull_images(tree, values)
+        except Exception as e:
+            state, what = AGAIN, f"its pull raised {e!r}"
+        if state != HELD:
+            with self.lock:
+                self.known[(tree, compose)] = (self._refused(tree, what) if state == REFUSED
+                                               else self._waits(tree, what, "its images are not pulled"))
+        return state, what
 
     def _work(self):
         """Fetches the images asked for, the oldest first, until none is."""
@@ -447,13 +501,14 @@ class Images:
                     self.leaving = None
         return None
 
-    def _waits(self, tree, why):
-        """The state of an image not asked of the network now, `why` said
-        once while it stands."""
-        if self.said.get(tree) != why:
-            self.said[tree] = why
-            self.logger.info(f"The image {tree} is not fetched now: {why}; it is looked at again every "
-                             f"{IMAGE_AGAIN_SECONDS} s")
+    def _waits(self, tree, why, what="it is not fetched now"):
+        """The state of an image not asked of the network now, or whose
+        images docker does not hold: `what` and `why` said once while they
+        stand."""
+        text = f"The image {tree}: {what} ({why}); it is looked at again every {IMAGE_AGAIN_SECONDS} s"
+        if self.said.get(tree) != text:
+            self.said[tree] = text
+            self.logger.info(text)
         return AGAIN, self.clock() + IMAGE_AGAIN_SECONDS
 
     def _refused(self, tree, why):
@@ -679,7 +734,8 @@ class Placement:
     def _place(self, found, request_id):
         """Asks for the placement of `request_id` on the pass's offer, the
         slot tried first (a slot another holds places nothing), the
-        placement written to placement.json before its send is asked for."""
+        placement written to placement.json before the images of the request
+        are pulled and its send is asked for (_ask_placement)."""
         if not self._take_slot():
             return
         offer_id = found.offer.dp_request_id
@@ -688,7 +744,30 @@ class Placement:
                         'seconds': self.seconds[request_id]}
         self.file.hold(placing=self.placing)
         self.logger.info(f"DO request {request_id}: placing an order on offer {offer_id}")
-        self._want_placement()
+        self._ask_placement(found.head.number)
+
+    def _ask_placement(self, block):
+        """The placement's send asked of the queue, which holds none of its
+        key, once docker holds an image for every reference of the request's
+        compose (Images.pull), pulled here under the task slot where it does
+        not; the strings of the request read at `block` where they are not
+        kept. Where anything was pulled the send is asked at the next tick,
+        which judges the request again first (_look_placing); where docker
+        does not hold them the placement is forgotten (_forget_placing), and
+        the image's state decides what the next pass makes of its
+        requests."""
+        try:
+            strings = self.client.request_strings(self.placing['request'], block)
+        except ReadEnd as e:
+            self._say('placing', None, f"The placement of DO request {self.placing['request']} waits: a read gave no "
+                                       f"answer ({e})")
+            return
+        cids, _ = request_cids(strings)
+        state, what = self.images.pull(cids.tree, cids.compose)
+        if state != HELD:
+            self._forget_placing(f"docker does not hold its images ({what})")
+        elif not what:
+            self._want_placement()
 
     def _want_placement(self):
         p = self.placing
@@ -746,8 +825,9 @@ class Placement:
 
     def _judge_placing(self, waiting, holding):
         """The placement whose send is not signed judged again, `waiting`
-        whether the queue holds its send, WAITING, or none of its key:
-        whether its send is asked or left to wait. Where the queue holds
+        whether the queue holds its send, WAITING, or none of its key: the
+        block it was judged at where its send is asked or left to wait, None
+        otherwise. Where the queue holds
         none the node's last order is read first: one on the placement's
         request and offer, whose send was mined and has left the queue, is
         held. Where the request is not placed on any more (_stops) the
@@ -762,34 +842,40 @@ class Placement:
         except ReadEnd as e:
             self._say('placing', None, f"The placement of DO request {p['request']} waits: a read gave no answer "
                                        f"({e})")
-            return False
+            return None
         self.said.pop('placing', None)
         if order_id is not None:
             self._hold_placed(order_id)
-            return False
+            return None
         if why is None:
-            return True
+            return head.number
         if not waiting or self.sender.drop(p['key']):
             self._forget_placing(why)
-        return False
+        return None
 
     def _look_placing(self, holding=()):
         """The placement's send looked at: while nothing of it is signed the
         request judged again with the tick's reasons `holding`
-        (_judge_placing); asked for by its key while the
-        queue holds it or holds none of it (a send taken up from the
-        queue's file gets its call and test): mined, its order held (its id
-        from the receipt's _orderPlacedEV, else the node's last order read
-        at or past its block); ended unmined, the order the node's last
-        order names held all the same, else the request's kind decided by
-        its status read at the head and the refusal's text (refusal_kind)
-        and the slot given back."""
+        (_judge_placing); where the queue holds none of its key, asked with
+        the slot taken once docker holds the request's images
+        (_ask_placement); asked for by its key while the queue holds it (a
+        send taken up from the queue's file gets its call and test): mined,
+        its order held (its id from the receipt's _orderPlacedEV, else the
+        node's last order read at or past its block); ended unmined, the
+        order the node's last order names held all the same, else the
+        request's kind decided by its status read at the head and the
+        refusal's text (refusal_kind) and the slot given back."""
         p = self.placing
         status = self.sender.status(p['key'])
-        if ((status is None or status.state == sends.WAITING)
-                and not self._judge_placing(status is not None, holding)):
-            return
-        if status is None or status.state in sends.HELD:
+        if status is None or status.state == sends.WAITING:
+            block = self._judge_placing(status is not None, holding)
+            if block is None:
+                return
+            if status is None:
+                if self._take_slot():
+                    self._ask_placement(block)
+                return
+        if status.state in sends.HELD:
             status = self._want_placement()
         if status.state in (sends.WAITING, sends.OUT):
             return
@@ -1090,8 +1176,9 @@ class Placement:
         its metadata3's suite SUITE; the offer covering it (matching.covers
         without the template); fewer than DECLINED_MAX declined orders of its
         data owner kept (PlacementFile.declined, those within LAPSED_SECONDS
-        of the pass's time), its image tree named from here on for the pass
-        (Images.passed); its image tree registered with a certificate
+        of the pass's time); no order of its image tree run without its
+        securelock on this node (Images.unstarted), the tree named from here
+        on for the pass (Images.passed); its image tree registered with a certificate
         and metadata1 field 3 as its compose; not reserved. A request that
         buys rows (a session, or relaysPerHour above 0 in doTerms) is
         placed as any other: the order's run serves its rows
@@ -1114,6 +1201,9 @@ class Placement:
         if len(self.file.declined.get(facts.owner, ())) >= DECLINED_MAX:
             return NOT_NOW, (f"{DECLINED_MAX} orders of the node on requests of its data owner ended unapproved within "
                              f"{LAPSED_SECONDS // 3600} h")
+        unstarted = self.images.unstarted(cids.tree)
+        if unstarted is not None:
+            return NOT_NOW, unstarted
         self.named.add(cids.tree)
         record = self._image_record(cids.tree, block)
         if record is None:

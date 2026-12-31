@@ -371,8 +371,8 @@ def test_a_run_whose_trustedzone_runs_in_its_folder_is_taken_up_with_the_slot_an
     assert agent._runs_taken_up == {"B": (7, a_state(start={"wallet": WALLET, "attestation": "0x01"}))}
     assert agent.get_task_running_on() == "B" and agent.slot_taken_up("B") and utils.collection_held()
     assert [c[:3] for c in start_state.commands] == [["docker", "container", "inspect"]]
-    # The start's removal passes over the project: etny-validator alone by
-    # name, and the order folders' projects but the kept one.
+    # The start's removal passes over the project: etny-validator and the
+    # registry alone by name, and the order folders' projects but the kept one.
     start_state.listed = (f"{'a' * 12}\t{agent.ENCLAVE_COMPOSE_PROJECT}\t{folder}\n"
                           f"{'b' * 12}\t41\t{tmp_path / 'A' / 'orders' / '41'}\n")
     start_state.commands.clear()
@@ -380,7 +380,8 @@ def test_a_run_whose_trustedzone_runs_in_its_folder_is_taken_up_with_the_slot_an
                                              keep=agent.ENCLAVE_COMPOSE_PROJECT)
     removals = [c for c in start_state.commands if c[:2] in (["docker", "rm"], ["docker", "network"])
                 and "ls" not in c]
-    assert removals == [["docker", "rm", "-f", "-v", "etny-validator"], ["docker", "rm", "-f", "-v", "b" * 12]]
+    assert removals == [["docker", "rm", "-f", "-v", "etny-validator", "registry"],
+                        ["docker", "rm", "-f", "-v", "b" * 12]]
     assert not any("label=com.docker.compose.project=etny-enclave" in " ".join(c) for c in start_state.commands)
     # The network's run takes it once, whatever its order; no other run is
     # taken up after it.

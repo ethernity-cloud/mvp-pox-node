@@ -497,7 +497,7 @@ def test_the_fetches_and_the_start_take_the_orders_one_deadline(agent, monkeypat
         if cid == INPUT:
             clock[0] += 3000
 
-    def start(tree, compose, deadline, trustedzones=()):
+    def start(tree, compose, deadline, trustedzones=(), prepare=None):
         started.append(deadline)
         raise EnvironmentStarted
 

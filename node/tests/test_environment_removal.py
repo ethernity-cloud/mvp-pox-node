@@ -158,7 +158,7 @@ def test_a_registry_whose_removal_is_not_read_back_fails_the_start_before_the_co
     node._EtnyPoXNode__pox_is_20 = False
     node._EtnyPoXNode__fetch_image_tree = lambda *args, **kwargs: True
     node._EtnyPoXNode__image_id_read = lambda image: (0, "sha256:" + "1" * 64)
-    node._EtnyPoXNode__drop_enclave_images = lambda dropped: None
+    node._EtnyPoXNode__drop_enclave_images = lambda dropped, deadline: None
     monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "ab" * 32)
     monkeypatch.setattr(agent, "registry_answers", lambda host, port, seconds: True)
     monkeypatch.setattr(agent, "record_enclave_image_tree", lambda *args: [])

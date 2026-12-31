@@ -318,7 +318,7 @@ def bucket_node(agent, monkeypatch, tmp_path, client, enclave=None, wait_over=Fa
 
     monkeypatch.setattr(agent, "CollectionHold", Hold)
 
-    def start(tree, compose, deadline, trustedzones=()):
+    def start(tree, compose, deadline, trustedzones=(), prepare=None):
         events.append(("start", tree))
         client.buckets[BUCKET].update(enclave if enclave is not None else written_by_the_enclave())
 
