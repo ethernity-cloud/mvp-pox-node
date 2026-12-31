@@ -12,14 +12,17 @@ and ends POSTED: on the chain stand-in of test_result_send with a real queue.
 etny-node.py: the agent's write of the file leaves the file before it or the
 file after it (__run_keep, utils.write_beside); the process's start reads the
 run files of every network and looks at the trustedzone once before any
-handle (take_up_runs), takes the task slot for the network whose run it
-takes up (take_up_task_slot), which that network's placement takes over
-(take_over_task_slot), and its removal passes over the run's compose project
+handle (take_up_runs): it takes up the run whose trustedzone runs, else the
+first whose file holds its transaction.call and whose order placement.json
+names, takes the task slot for its network (take_up_task_slot), which that
+network's placement takes over (take_over_task_slot), and its removal passes
+over the compose project of a run whose trustedzone runs
 (terminate_stale_enclave_containers); the run taken up goes on from its file,
-nothing fetched, removed, cleaned or started (__run_order, __go_on); a file
-that names a start sessionOf holds, its trustedzone not standing, closes the
-order at once (__start_stands); no start test runs while the slot the start
-took is held. SIGHUP writes the run's file once its tick in progress is over
+nothing fetched, removed, cleaned or started (__run_order, __go_on; the runs
+that go on with no container are test_run_restart's); a file that names a
+start sessionOf holds and no transaction.call, its bucket holding none,
+closes the order at once (__start_stands, __call_in_bucket); no start test
+runs while the slot the start took is held. SIGHUP writes the run's file once its tick in progress is over
 and the queues' files, removes nothing and ends the process
 (install_sighup_handler, order_run.keep_running, sends.keep_files).
 placement: an order found PROCESSING at the process's start is taken up and
@@ -397,6 +400,50 @@ def test_a_run_whose_trustedzone_does_not_stand_is_not_taken_up_and_the_start_re
     assert agent._runs_taken_up == {} and agent.get_task_running_on() is None and not utils.collection_held()
 
 
+# transaction.call as a run's state keeps it, one output and no result.txt.
+CALL = {"cover": [1, 0, "0x" + "11" * 32, "0x" + "00" * 32], "kind": 0, "digest": "0x" + "00" * 32}
+
+
+def placement_names(tmp_path, network, order_id):
+    """placement.json of `network` naming the order `order_id`."""
+    placement.PlacementFile(tmp_path / network / "placement.json", POX).hold(
+        order={"id": order_id, "request": 3, "created": 1})
+
+
+@pytest.mark.parametrize("look", [None, ("exited", "etny-enclave", "{folder}")], ids=["no container", "exited"])
+def test_a_run_whose_file_holds_its_call_is_taken_up_with_the_slot_and_its_project_is_removed(
+        agent, tmp_path, start_state, look):
+    folder = run_file_of(tmp_path, "B", 7, call=CALL)
+    placement_names(tmp_path, "B", 7)
+    if look is not None:
+        start_state.look = tuple(f.format(folder=folder) for f in look)
+    assert agent.take_up_runs(NETWORKS) is None
+    assert agent._runs_taken_up == {"B": (7, a_state(call=CALL))}
+    assert agent.get_task_running_on() == "B" and agent.slot_taken_up("B") and utils.collection_held()
+
+
+def test_a_run_whose_trustedzone_runs_goes_before_one_whose_file_holds_its_call(agent, tmp_path, start_state):
+    run_file_of(tmp_path, "A", 6, call=CALL)
+    placement_names(tmp_path, "A", 6)
+    folder = run_file_of(tmp_path, "B", 7)
+    start_state.look = ("running", agent.ENCLAVE_COMPOSE_PROJECT, str(folder))
+    assert agent.take_up_runs(NETWORKS) == agent.ENCLAVE_COMPOSE_PROJECT
+    assert agent._runs_taken_up == {"B": (7, a_state())} and agent.get_task_running_on() == "B"
+
+
+@pytest.mark.parametrize("named", [None, 9], ids=["no order", "another order"])
+def test_a_run_whose_order_placement_json_does_not_name_is_not_taken_up_by_its_call(agent, tmp_path, start_state,
+                                                                                     named):
+    """The slot is taken for the network whose placement.json names an order
+    alone, whose placement takes it over."""
+    run_file_of(tmp_path, "A", 7, call=CALL)
+    if named is not None:
+        placement_names(tmp_path, "A", named)
+    assert agent.take_up_runs(NETWORKS) is None
+    assert agent._runs_taken_up == {}
+    assert agent.get_task_running_on() == (None if named is None else "A")
+
+
 def test_no_run_file_reads_no_container_and_an_order_placement_json_holds_takes_the_slot(agent, tmp_path,
                                                                                           start_state):
     (tmp_path / "A" / "orders" / "7").mkdir(parents=True)
@@ -444,8 +491,10 @@ def test_two_networks_the_other_ones_test_due_no_test_runs_before_the_order_take
 
 def taken_up_node(agent, monkeypatch, tmp_path, state=None, status=None):
     """test_order_run's node of order AGENT_ORDER with its run file `state`
-    in its folder; the order CLOSED on the chain where `status` says so."""
+    in its folder, its bucket holding no object; the order CLOSED on the
+    chain where `status` says so."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
+    node.swift_stream_service.object_size = lambda bucket, name: None
     node.storage.cache = SimpleNamespace(contains=lambda cid: False)
     node.storage.pin_file_deferred = lambda path, **kwargs: None
     node._EtnyPoXNode__dial_validators = lambda: None

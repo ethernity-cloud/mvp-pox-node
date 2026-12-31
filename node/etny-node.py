@@ -2661,10 +2661,17 @@ class EtnyPoXNode:
     def __run_order(self, order_id, metadata=None):
         logger = self.logger
         logger.debug(f"Processing order {order_id}")
-        # A run the process's start took up from its run file, its
-        # trustedzone standing (take_up_runs), goes on from it (__go_on).
-        taken = take_up_run(self.__network, order_id)
-        if taken is not None and self.__go_on(order_id, metadata, taken):
+        # A run the process's start took up (take_up_runs) goes on from its
+        # run file's state (__go_on), and so does any other run of the order
+        # whose file, with no end, holds its transaction.call: the call read,
+        # nothing of the run needs a container.
+        state = take_up_run(self.__network, order_id)
+        goes_on = state is not None
+        if state is None:
+            state = order_run.read_run(self.order_path(order_id, order_run.RUN_FILE), order_id,
+                                       self.__network_config.contract_address)
+            goes_on = state is not None and state['end'] is None and state['call'] is not None
+        if goes_on and self.__go_on(order_id, metadata, state):
             return
         # The order's one deadline up to its enclaves' start, its approval
         # plus the start time-out frozen on it (__order_deadline), and the
@@ -2675,9 +2682,14 @@ class EtnyPoXNode:
                         f"{start_timeout} s from its approval")
 
         # A run file of the order that names a start which sessionOf holds,
-        # its trustedzone not standing at the process's start: no enclave is
-        # started for it again, and the node closes the order at once.
-        if self.__start_stands(order_id, fetch_deadline):
+        # its run not gone on above: no enclave is started for it again.
+        # Where its bucket holds its transaction.call the run goes on from
+        # the file's state, its first tick reading the call; where it holds
+        # none the node closes the order at once.
+        if self.__start_stands(order_id, state):
+            if (not goes_on and state['end'] is None and self.__call_in_bucket(order_id, state['bucket'])
+                    and self.__go_on(order_id, metadata, state)):
+                return
             return self.__close_order(order_id, f"Order {order_id}: Task execution failed, its start is recorded and "
                                                 f"its trustedzone does not run: no enclave is started for it again")
 
@@ -2977,14 +2989,15 @@ class EtnyPoXNode:
             time.sleep(max(1, int(self.__network_config.block_time)))
 
     def __go_on(self, order_id, metadata, state):
-        """The run of order `order_id` the process's start took up from its
-        run file's state `state`, its trustedzone standing (take_up_runs):
-        nothing of it is fetched, removed, cleaned or started, and no test
-        runs before it; its run goes on (__run_enclaves) from `state` with
-        the order's reads, each made until it answers (__read_until): the
-        order, its request's strings (`metadata`, read where none are given),
-        its start window (__order_deadline), its request's hours and its
-        placement. Whether it ran: False where the bucket of the order's
+        """The run of order `order_id` from its run file's state `state`: a
+        run the process's start took up (take_up_runs), or one whose file or
+        whose bucket holds its transaction.call (__run_order), which needs no
+        container. Nothing of it is fetched, removed, cleaned or started, and
+        no test runs before it; its run goes on (__run_enclaves) from `state`
+        with the order's reads, each made until it answers (__read_until):
+        the order, its request's strings (`metadata`, read where none are
+        given), its start window (__order_deadline), its request's hours and
+        its placement. Whether it ran: False where the bucket of the order's
         strings is not the file's, whose run then begins as one with no run
         file."""
         logger = self.logger
@@ -3018,38 +3031,36 @@ class EtnyPoXNode:
         self.__compose_limited = False
         self.__enclave_up = True
         start = state['start']
-        logger.info(f"Order {order_id}: taken up from its run file, its trustedzone standing: its run goes on "
+        logger.info(f"Order {order_id}: its run goes on from its run file "
                     f"({'its start object names the task wallet ' + start['wallet'] if start else 'no start object read'}"
-                    f", {len(state['sends'])} send(s) asked, {state['restarts']} restart(s))")
+                    f", {'its' if state['call'] else 'no'} {order_run.CALL_OBJECT} read, "
+                    f"{'its' if state['result'] else 'no'} result taken, {len(state['sends'])} send(s) asked, "
+                    f"{state['restarts']} restart(s))")
         self.__run_enclaves(order_id, bucket_name, deadline, placed_at + int(do_req.duration) * 3600, order.do_req,
                             compose, approved_at, state, self.__run_keep(order_id))
         return True
 
-    def __start_stands(self, order_id, deadline):
-        """Whether order `order_id`'s run file (order_run.read_run, of the
-        network's PoX) names a start that sessionOf holds, read at the newest
-        header until it answers or `deadline` (time.monotonic()) passes: its
-        task wallet that of the file's start and its startedAt not 0. False
-        where the file names none, and at the deadline."""
-        state = order_run.read_run(self.order_path(order_id, order_run.RUN_FILE), order_id,
-                                   self.__network_config.contract_address)
+    def __start_stands(self, order_id, state):
+        """Whether the state `state` of order `order_id`'s run file (None for
+        none) names a start that sessionOf holds, read at the newest header
+        until it answers (__read_until), past the order's start deadline too:
+        its task wallet that of the file's start and its startedAt not 0.
+        False where the file names none."""
         start = None if state is None else state['start']
         if start is None:
             return False
-        step = f"the read of the session of order {order_id}"
-        while True:
-            try:
-                session = read_within(lambda: self.__pox_client.view(
-                    'sessionOf', int(order_id), block=self.__pox_client.header().number), deadline, step)
-                return int(session.startedAt) != 0 and str(session.taskWallet).lower() == start['wallet']
-            except DeadlinePassed:
-                return False
-            except Exception as e:
-                self.logger.warning(f"Order {order_id}: its session was not read ({e}); it is read again")
-                try:
-                    time.sleep(min(int(self.__network_config.block_time), time_left(deadline, step)))
-                except DeadlinePassed:
-                    return False
+        session = self.__read_until(lambda: self.__pox_client.view(
+            'sessionOf', int(order_id), block=self.__pox_client.header().number), f"Order {order_id}: its session")
+        return int(session.startedAt) != 0 and str(session.taskWallet).lower() == start['wallet']
+
+    def __call_in_bucket(self, order_id, bucket):
+        """Whether the bucket `bucket` of order `order_id` holds its
+        transaction.call, one above order_run.CALL_BOUND bytes being one not
+        there: its size, asked until the object store answers
+        (SwiftStreamService.object_size, __read_until)."""
+        size = self.__read_until(lambda: self.swift_stream_service.object_size(bucket, order_run.CALL_OBJECT),
+                                 f"Order {order_id}: its bucket")
+        return size is not None and size <= order_run.CALL_BOUND
 
     def __open_file_window(self, order_id, run, approved_at):
         """The members' window of the files of order `order_id`, whose run
@@ -6169,17 +6180,17 @@ def take_over_task_slot(name):
         return _slot_taken_up.pop(name, None)
 
 
-# The runs the process's start took up from their run files, their
-# trustedzones standing (take_up_runs): {network: (order id, state)}, until
-# that network's first run takes it (take_up_run).
+# The run the process's start took up from its run file (take_up_runs), its
+# trustedzone running or its transaction.call read: {network: (order id,
+# state)}, until that network's first run takes it (take_up_run).
 _runs_taken_up = {}
 _runs_taken_up_lock = threading.Lock()
 
 
 def take_up_run(network, order_id):
     """The state of the run of order `order_id` the process's start took up
-    for `network`, None for none; whatever it answers, the network holds no
-    run taken up after it."""
+    for `network` (take_up_runs), None for none; whatever it answers, the
+    network holds no run taken up after it."""
     with _runs_taken_up_lock:
         taken = _runs_taken_up.pop(network, None)
     return taken[1] if taken is not None and taken[0] == int(order_id) else None
@@ -6217,44 +6228,67 @@ def take_up_runs(network_configs):
     """The process's start, before any handle is built: the run files of
     every network of `network_configs` (order_run.live_runs, of the
     network's PoX, with no end); where any stands, the trustedzone's
-    container looked at once (trustedzone_standing). The run whose order's
-    folder is the working directory of the compose project
-    ENCLAVE_COMPOSE_PROJECT whose ENCLAVE_TRUSTEDZONE is running is taken up
-    for its network (_runs_taken_up, take_up_run), and the task slot is
-    taken for that network (take_up_task_slot); with none taken up, the
-    slot is taken for the first network whose placement.json names an order
-    or a placement in flight. Each run file found is said in one line.
+    container looked at once (trustedzone_standing). One run at most is
+    taken up for its network (_runs_taken_up, take_up_run): the one whose
+    order's folder is the working directory of the compose project
+    ENCLAVE_COMPOSE_PROJECT whose ENCLAVE_TRUSTEDZONE is running, else the
+    first whose file holds its transaction.call and whose order its
+    network's placement.json names, which needs no container. The task slot
+    is taken for that network (take_up_task_slot); with none taken up, for
+    the first network whose placement.json names an order or a placement in
+    flight. Each run file found is said in one line.
     Returns the compose project the start's removal passes over
-    (terminate_stale_enclave_containers), None where no run is taken up."""
+    (terminate_stale_enclave_containers): that of the run taken up where its
+    trustedzone runs, None otherwise."""
     found = []
     for network in network_configs:
         orders = os.path.join(str(CacheConfig(network.name).base_path), ORDERS_DIR)
         found.extend((network, order_id, state, os.path.join(orders, str(order_id)))
                      for order_id, state in order_run.live_runs(orders, network.contract_address))
     look = trustedzone_standing() if found else None
-    taken = None
-    for network, order_id, state, folder in found:
-        stands = (look is not None and look.status == 'running' and look.project == ENCLAVE_COMPOSE_PROJECT
-                  and os.path.normcase(os.path.normpath(look.working_dir))
-                  == os.path.normcase(os.path.normpath(folder)))
-        if stands and taken is None:
-            taken = network
-            with _runs_taken_up_lock:
-                _runs_taken_up[network.name] = (order_id, state)
-            logger.info(f"[{network.name}] Order {order_id}: its run file stands and its trustedzone runs: the run "
-                        f"goes on, its enclaves kept")
+
+    def runs(run):
+        return (look is not None and look.status == 'running' and look.project == ENCLAVE_COMPOSE_PROJECT
+                and os.path.normcase(os.path.normpath(look.working_dir))
+                == os.path.normcase(os.path.normpath(run[3])))
+
+    def ended(run):
+        network, order_id, state, _ = run
+        return state['call'] is not None and order_id == _placement_order(
+            CacheConfig(network.name).placement_filepath, network.contract_address)
+    running = next((run for run in found if runs(run)), None)
+    taken = running if running is not None else next((run for run in found if ended(run)), None)
+    for run in found:
+        network, order_id, state, _ = run
+        stands = f"[{network.name}] Order {order_id}: its run file stands and "
+        if run is running:
+            logger.info(f"{stands}its trustedzone runs: the run goes on, its enclaves kept")
+        elif run is taken:
+            logger.info(f"{stands}holds its {order_run.CALL_OBJECT}: the run goes on, no container needed for it")
+        elif state['call'] is not None:
+            logger.info(f"{stands}holds its {order_run.CALL_OBJECT}: its run goes on once the placement takes its "
+                        f"order up")
         else:
-            logger.info(f"[{network.name}] Order {order_id}: its run file stands and its trustedzone does not run: "
-                        f"its run is not taken up")
-    holder = taken
-    if holder is None:
+            logger.info(f"{stands}its trustedzone does not run: its run is not taken up")
+    if taken is not None:
+        holder, order_id, state, _ = taken
+        with _runs_taken_up_lock:
+            _runs_taken_up[holder.name] = (order_id, state)
+    else:
         holder = next((network for network in network_configs
                        if _placement_holds(CacheConfig(network.name).placement_filepath, network.contract_address)),
                       None)
     if holder is not None:
         take_up_task_slot(holder.name)
         logger.info(f"[{holder.name}] The task slot is taken for its order before any network's handle is built")
-    return ENCLAVE_COMPOSE_PROJECT if taken is not None else None
+    return ENCLAVE_COMPOSE_PROJECT if running is not None else None
+
+
+def _placement_order(path, pox):
+    """The id of the order the placement.json `path` of the PoX `pox` names,
+    None for none."""
+    order = placement.PlacementFile(path, pox).order
+    return None if order is None else int(order['id'])
 
 
 def _placement_holds(path, pox):
@@ -6809,8 +6843,9 @@ def install_sighup_handler():
         return
 
     def on_sighup(signum, frame):
-        logger.info("SIGHUP received: the state of the order's run is written and the agent exits, its enclaves "
-                    "left running for the next start to take up")
+        logger.info(f"SIGHUP received: the state of the order's run is written and the agent exits; its containers and "
+                    f"its bucket stay, and the next start takes the run up while its trustedzone runs or once its "
+                    f"{order_run.CALL_OBJECT} is written")
         order_run.keep_running(SIGHUP_KEEP_SECONDS)
         sends.keep_files()
         os._exit(0)
@@ -6900,10 +6935,11 @@ if __name__ == '__main__':
         sgx = SGXDriver()
 
         # The run files of every network are read before any handle is
-        # built: a run whose trustedzone stands is taken up, and the task
-        # slot taken for its network (take_up_runs). The enclave containers
-        # an earlier process left are removed, before any network thread
-        # starts an order's enclaves, but for the project of the run taken up.
+        # built: a run whose trustedzone runs, or whose file holds its
+        # transaction.call, is taken up, and the task slot taken for its
+        # network (take_up_runs). The enclave containers an earlier process
+        # left are removed, before any network thread starts an order's
+        # enclaves, but for the project of a run whose trustedzone runs.
         terminate_stale_enclave_containers([os.path.join(str(CacheConfig(network.name).base_path), ORDERS_DIR)
                                             for network in network_configs], keep=take_up_runs(network_configs))
 
