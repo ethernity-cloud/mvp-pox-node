@@ -139,7 +139,7 @@ def test_on_a_chain_without_a_base_fee_the_fail_goes_at_the_first_look_past_twic
                         f"credited {TABLE.gFail * 10**9} wei of the token to the node's wallet") == 1
     assert net.run.state["ends"] == {} and FAIL_KEY in net.run.state["sends"]
     to_head(net, net.chain.head + 30)
-    assert len(handed(net, "fail")) == 1 and said(caplog, "another sender closed") == 0
+    assert len(handed(net, "fail")) == 1 and said(caplog, f"the window of order {PREDECESSOR} is closed") == 0
 
 
 def test_a_fail_whose_receipt_names_no_credit_says_the_source_held_none(tmp_path, caplog):
@@ -158,8 +158,26 @@ def test_a_fail_of_another_sender_mined_inside_the_wait_leaves_nothing_asked(tmp
     broker.fail_by(LAST + 8)
     to_head(net, TURN + 40)
     assert net.queue.status(FAIL_KEY) is None and handed(net, "fail") == [] and handed(net, "notice") == []
-    assert said(caplog, f"Order {ORDER}: another sender closed the window of order {PREDECESSOR} first: reservation "
-                        f"{RESERVATION} names order {ORDER} its current order; the node sends nothing of it") == 1
+    assert said(caplog, CLOSED) == 1
+
+
+CLOSED = (f"Order {ORDER}: the window of order {PREDECESSOR} is closed: the broker names order {ORDER} the current order "
+          f"of reservation {RESERVATION}; the node sends nothing more of it")
+
+
+def test_a_window_the_nodes_own_fail_closed_before_a_restart_is_said_closed_and_no_sender_is_named(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    queue_file = str(tmp_path / "sends_31337.json")
+    net, broker = missed(tmp_path, queue_file=queue_file)
+    until(net, lambda: mined(net, "fail"), take=True)
+    for _ in range(3):
+        net.chain.mine(9)
+        net.queue.step()
+    assert net.queue.status(FAIL_KEY) is None
+    net.restart(queue_file)
+    until(net, lambda: net.run.missed.ended, 40)
+    assert said(caplog, CLOSED) == 1 and len(handed(net, "fail")) == 1
+    assert said(caplog, "another sender") == 0
 
 
 def test_with_a_base_fee_the_notice_goes_then_the_fail_refused_notice_required_until_its_time(tmp_path, caplog):

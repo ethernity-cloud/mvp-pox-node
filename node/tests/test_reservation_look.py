@@ -136,6 +136,11 @@ def said(caplog, text):
     return len([r for r in caplog.records if text in r.getMessage()])
 
 
+# The line of a following that ends on the broker's "nothing to place", up to
+# the block it was read at.
+NOTHING = f"The broker answers the node's place on reservation {RESERVATION} 'nothing to place' at block"
+
+
 def notice_key(n, head=DUE):
     return f"keeperNotice:{RESERVATION}:{head}:{n}"
 
@@ -257,7 +262,7 @@ def test_the_assigned_brokers_place_after_the_nodes_notice_ends_the_following(tm
     k.to_head(ORDERED + 10)
     assert len(k.handed()) == 1 and k.look.file.follows == {}
     assert said(caplog, "it recorded the broker's placement notice and placed no order") == 1
-    assert said(caplog, f"Another sender placed the order of reservation {RESERVATION}") == 1
+    assert said(caplog, NOTHING) == 1
 
 
 def test_a_notice_that_stands_no_more_is_recorded_again_up_to_the_bound(tmp_path, caplog):
@@ -388,7 +393,18 @@ def test_placed_by_another_meanwhile_ends_the_following_and_sends_nothing(tmp_pa
     k.broker.place_by(k.net.chain.head + 1, 201)
     k.to_head(DUE + 30)
     assert k.handed() == [] and k.look.file.follows == {}
-    assert said(caplog, f"Another sender placed the order of reservation {RESERVATION}") == 1
+    assert said(caplog, NOTHING) == 1
+
+
+def test_a_reservation_paused_while_followed_ends_the_following_with_the_brokers_answer(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    k = Keeper(tmp_path)
+    k.to_head(DUE + 3)
+    assert RESERVATION in k.look.file.follows
+    k.broker.set_state(k.net.chain.head + 1, 2)
+    k.to_head(DUE + 30)
+    assert k.handed() == [] and k.look.file.follows == {}
+    assert said(caplog, NOTHING) == 1 and said(caplog, "nother sender") == 0
 
 
 def test_the_strings_of_the_version_before_the_current_one_are_tried(tmp_path):

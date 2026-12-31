@@ -322,6 +322,23 @@ def test_a_place_lost_to_another_senders_place_reverts_once_and_is_not_asked_aga
     assert [run[0] for run in a.net.runs] == [a.broker.state(a.net.chain.head)["successor"]]
 
 
+def test_nothing_to_place_after_a_reverted_place_is_said_as_the_brokers_answer_and_names_no_sender(tmp_path, caplog):
+    """The node's place reverts, and the holder pauses the reservation: the
+    broker answers "nothing to place" with no order placed."""
+    caplog.set_level(logging.INFO)
+    a = Acceptor(tmp_path)
+    outcome = a.net.chain.outcome
+    a.net.chain.outcome = lambda t: 0 if t["name"] == "place" else outcome(t)
+    a.to_head(DUE)
+    assert a.tick() == "asked"
+    a.broker.set_state(a.net.chain.head + 1, 2)
+    a.to_head(a.net.chain.head + 6)
+    assert a.file.record["reverts"] == 1 and len(a.handed()) == 1
+    assert said(caplog, f"The broker answers the node's place on reservation {RESERVATION} 'nothing to place' after the "
+                        f"node's place reverted: it is not asked while the broker answers so") == 1
+    assert said(caplog, "nother sender") == 0
+
+
 def test_the_node_holding_an_order_of_its_own_makes_no_call(tmp_path):
     a = Acceptor(tmp_path)
     a.busy = True

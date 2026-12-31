@@ -398,16 +398,17 @@ class MissedWindow:
 
     def _closed(self, window, reservation):
         """The look's end where the reservation names no current order or
-        another than the predecessor: by the node's own fail, or another
-        sender closed the window first, said once."""
+        another than the predecessor: said once with what it names, but
+        where the node's own fail was read mined, which is said by itself
+        (tick)."""
         self._explain(FAIL, landed=True)
         current = f"order {reservation.currentOrder}" if reservation.hasOrder else "no order"
         if self._keys(window)[FAIL] in self.mined:
             self._end(window, None)
             return
-        self._end(window, f"Order {self.run.order_id}: another sender closed the window of order "
-                          f"{window.predecessor} first: reservation {self.reservation} names {current} its current "
-                          f"order; the node sends nothing of it")
+        self._end(window, f"Order {self.run.order_id}: the window of order {window.predecessor} is closed: the broker "
+                          f"names {current} the current order of reservation {self.reservation}; the node sends nothing "
+                          f"more of it")
 
     def _end(self, window, text):
         """The look ends where neither a notice nor a fail applies any more:

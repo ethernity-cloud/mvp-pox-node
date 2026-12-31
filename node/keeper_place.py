@@ -54,8 +54,8 @@ its receipt's logs of the broker: with an OrderPlaced that names the node,
 that order and the credits its KeeperRefunded of the node name; with none,
 that it placed no order, the record standing; with no receipt read, or the
 queue file's, which holds no logs, that its order is not read. One that
-reverted is said by the queue, at ERROR, and once more that another sender
-placed first where the call then answers "nothing to place".
+reverted is said by the queue, at ERROR, and once more where the call then
+answers "nothing to place", with that answer.
 
 The place on a reservation in which the node holds no acceptance
 (ReservationLook), of the broker the PoX names, with the standing's offer
@@ -96,11 +96,12 @@ nothing):
   reservation is followed no more under that version in the process);
 - "broker's grace" and 2^256 - 1: nothing, the next look;
 - "not due": where reservationOf holds a successor placed or another
-  current order than at the first sight, another sender placed it and the
+  current order than at the first sight, the
   following ends; else nothing, the next look (the broker answers it a
   sender other than the holder within replicaAllowanceSeconds after the
   setTemplate of the version the order is posted from);
-- "nothing to place": another sender placed it, the following ends; the
+- "nothing to place" (the order placed, the reservation paused or with no
+  broker, its window closed, its end passed): the following ends; the
   node's offer's reason, "allocation exhausted", "offers invalid" or any
   other text: said once, the following ends.
 A place of the node the queue holds waiting is taken out at the look whose
@@ -363,8 +364,8 @@ class AcceptorPlace:
                                       f"from version {record['version']}")
             return reason
         if reason == NOTHING and record['sends'].get(PLACE) and record['reverts']:
-            self._once('first', f"Another sender placed first on reservation {rid}: the node's place of it is not "
-                                f"asked again")
+            self._once('first', f"The broker answers the node's place on reservation {rid} {shown(str(reason))} after "
+                                f"the node's place reverted: it is not asked while the broker answers so")
         if reason in WAIT or reason == NOTHING:
             return reason
         self._once(f"refused {reason}", f"The broker answers the node's place on reservation {rid} "
@@ -655,8 +656,9 @@ class ReservationLook:
                                          f"sender: the node's place waits")
             return None
         if answer in (NOT_DUE, NOTHING):
-            return self._end(rid, f"Another sender placed the order of reservation {rid}: the node's place of it is "
-                                  f"not sent")
+            return self._end(rid, f"The broker answers the node's place on reservation {rid} {shown(str(answer))} at "
+                                  f"block {head.number}: the node's place of it is not sent, and the node follows it "
+                                  f"no more")
         return self._end(rid, f"The broker answers the node's place on reservation {rid} {shown(str(answer))}: the "
                               f"node follows it no more")
 
