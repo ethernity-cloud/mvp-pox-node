@@ -796,7 +796,10 @@ the agent ticks the node's standing there as below.
   the announced order's); the node's record in force past the projected
   time of `toBlock`; no order held on any network of the process whose
   result deadline is unstated or after the successor's due moment; the
-  bond of one offer; the broker's `place` answering `not due`; and
+  bond of one offer; the broker's `place` answering `not due`, or, below the
+  due block while the PoX holds neither a result nor an outcome of the
+  announced order, 2^256 - 1 (the call books something of the reservation no
+  send has booked yet, a pending order's outcome among them); and
   `remainingHours` covering the successor's hours. The record of the
   acceptance, `node/<network>/acceptance.json`, a file of the PoX, is
   written before the send (`acceptHandover:<order>`, its estimate and a

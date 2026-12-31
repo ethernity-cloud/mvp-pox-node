@@ -398,15 +398,73 @@ def test_a_bond_below_one_offers_is_not_asked(tmp_path, caplog):
     assert h.asked() == [] and said(caplog, "the node's bond is below one offer's") == 1
 
 
-@pytest.mark.parametrize("answer", [Revert("allocation exhausted"), Revert("nothing to place"), 2**256 - 1,
-                                    2**256 - 2],
-                         ids=["allocation exhausted", "nothing to place", "no order", "a placement notice"])
+@pytest.mark.parametrize("answer", [Revert("allocation exhausted"), Revert("nothing to place"), 2**256 - 2, 77],
+                         ids=["allocation exhausted", "nothing to place", "a placement notice", "an order"])
 def test_the_place_answering_other_than_not_due_is_no_acceptance(tmp_path, answer):
-    h = Handover(tmp_path)
+    h = Handover(tmp_path, results=True, outcomes={})
     h.announce()
     h.net.chain.answer(BROKER, "place", answer)
     h.run(14)
     assert h.asked() == []
+
+
+NO_ORDER = 2**256 - 1
+PENDING = 40
+
+
+def a_pending_orders_outcome(h):
+    """An order pending on the reservation whose settlement outcome the PoX
+    holds from the next block on, which no send has booked."""
+    block = h.net.chain.head + 1
+    h.broker.write(block, lambda s: (s["orders"].__setitem__(PENDING, APPOINTEE), s["pendingOrders"].append(PENDING)))
+    h.broker.set_outcome(PENDING, 1, block)
+
+
+def another_transition(h):
+    """A transition with no pending order that the next send's _sync
+    applies."""
+    h.broker.booking(h.net.chain.head + 1)
+
+
+def place_answer(h):
+    return CLIENT.simulate("place", RESERVATION, [h.net.standing.offer.dp_request_id], *STRINGS, sender=NODE,
+                           block=h.net.chain.head, at=BROKER)
+
+
+@pytest.mark.parametrize("unbooked", [a_pending_orders_outcome, another_transition])
+def test_an_answer_of_no_order_below_the_due_block_is_no_failure_while_the_announced_order_has_no_end(tmp_path, caplog,
+                                                                                                    unbooked):
+    """The place read by eth_call answers 2^256 - 1 while the broker has a
+    transition to book: the hand-over is accepted, and an acceptance that
+    stands is not withdrawn inside its claim."""
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path, results=True, outcomes={})
+    unbooked(h)
+    h.announce()
+    h.run(2)
+    assert place_answer(h) == NO_ORDER
+    h.run(12)
+    assert len(h.accepted()) == 1 and place_answer(h) == NO_ORDER
+    h.run(8)
+    assert acceptance.WITHDRAW not in h.file.record["sends"] and h.net.queue.status(WITHDRAW_KEY) is None
+    assert said(caplog, "the place answers no order") == 0
+
+
+@pytest.mark.parametrize("ended", ["its result", "its outcome"])
+def test_an_answer_of_no_order_is_a_failure_once_the_announced_order_has_its_result_or_its_outcome(tmp_path, caplog,
+                                                                                                 ended):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path, results=True, outcomes={})
+    h.announce()
+    if ended == "its result":
+        h.broker.result(ANNOUNCED, h.net.chain.head + 1)
+    else:
+        another_transition(h)
+        h.broker.set_outcome(ANNOUNCED, 2, h.net.chain.head + 1)
+    h.run(2)
+    assert place_answer(h) == NO_ORDER
+    h.run(12)
+    assert h.asked() == [] and said(caplog, "the place answers no order") == 1
 
 
 @pytest.mark.parametrize("left, taken", [(47, False), (48, True)], ids=["an hour below the bound", "at the bound"])

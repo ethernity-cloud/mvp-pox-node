@@ -45,7 +45,10 @@ AVAILABLE offer by one that states that figure (standing.Accepting); the
 node's record in force past the projected time of toBlock; no order of the
 process held (by the placement of any network) with its result deadline
 unstated or after the successor's due moment; the bond of one offer; the
-place read by eth_call from the node answering "not due"; remainingHours
+place read by eth_call from the node answering "not due", or, below the due
+block while the PoX holds neither a result nor an outcome of the announced
+order, 2^256 - 1 (the broker's _sync booked something else in the same
+call); remainingHours
 at least the lesser of the version's orderHours plus 24 and the whole
 hours, rounded up, from the due moment to the reservation's end. The acceptance is asked of
 the queue under acceptHandover:<order>, the record written first, its test
@@ -588,9 +591,12 @@ class Acceptance:
         if int(view('bondOf', node, block=b).amount) < int(view('endTerms', block=b).bondPerOffer):
             return "the node's bond is below one offer's", False, None
         try:
-            answer = self.client.simulate('place', rid, [int(offer.dp_request_id)], *strings, sender=node, block=b,
-                                          at=broker)
-            why = "the place answers no order" if int(answer) == NONE else "the placement is due already"
+            answer = int(self.client.simulate('place', rid, [int(offer.dp_request_id)], *strings, sender=node, block=b,
+                                              at=broker))
+            if answer != NONE:
+                why = "the placement is due already"
+            else:
+                why = None if b < due and self._unended(order, b) else "the place answers no order"
         except Refused as e:
             why = None if e.reason == 'not due' else f"the place answers {shown(str(e.reason))}"
         if why is not None:
@@ -600,6 +606,17 @@ class Acceptance:
             return f"reservation {rid} holds fewer than {hours} hours left", False, None
         return None, False, {'version': version, 'gflops': gflops, 'offer': int(offer.dp_request_id), 'dueBlock': due,
                              'dueAt': due_at}
+
+    def _unended(self, order, block):
+        """Whether the PoX holds neither a result nor a settlement outcome of
+        `order` at `block`. A place read by eth_call below the due block
+        that applies a transition the broker had not booked yet (a pending
+        order's outcome, an order's start) answers 2^256 - 1 in the place of
+        "not due" (ReservationKeepers.sol _placeHop); of the transitions such
+        a call applies, the announced order's own result or outcome alone
+        changes its window."""
+        return (not int(self.client.view('orderResultAt', order, block=block).at)
+                and not int(self.client.view('settlementOutcome', order, block=block)))
 
     def _accept(self, head, a, ready):
         """The record of `a` written, then acceptHandover asked of the queue."""
