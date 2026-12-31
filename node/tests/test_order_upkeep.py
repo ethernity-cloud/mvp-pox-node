@@ -1,14 +1,17 @@
 """The node's upkeep around an order (etny-node.py __bind_placement,
 __maybe_sync_ipfs_peers; utils.CollectionHold; order_run.Run's peers): from
 the task slot's taking for a placement to its release at the order's end,
-Kubo's garbage collection is held off for every network of the process, a
-collection another network's pass asks meanwhile making no call; the
+or to the handle's end (close), Kubo's garbage collection is held off for
+every network of the process, a collection another network's pass asks
+meanwhile making no call; the
 validators' IPFS nodes are looked at every 60 s through the order's run and
 while the placement holds the slot. The chain, Kubo and the slot's holders
 are stand-ins."""
 import logging
 import time
 from types import SimpleNamespace
+
+import pytest
 
 import utils
 from test_order_run import agent
@@ -50,6 +53,42 @@ def test_a_slot_another_network_holds_takes_no_hold(agent, tmp_path, monkeypatch
     monkeypatch.setattr(agent, "task_running_on", "polygon_amoy_pox20")
     bound = placement_node(agent, tmp_path)._EtnyPoXNode__bind_placement()
     assert bound.slot.take() is False and not utils.collection_held()
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["its loop ends", "its loop raises"])
+def test_a_handle_that_ends_while_its_placement_holds_the_slot_leaves_no_hold_and_the_next_ones_is_the_one(
+        agent, tmp_path, monkeypatch, raises):
+    """Two handles of a network one after the other, each ended by the
+    network's thread (process_network, TaskManager.resilient_process) while
+    its placement holds the task slot: the process holds the collection off
+    once at a time, and not at all after them."""
+    name = "bloxberg_testnet_pox20"
+    monkeypatch.setattr(agent, "task_running_on", None)
+    monkeypatch.setattr(agent, "start_esr_replication_for_network", lambda network: None)
+    monkeypatch.setattr(agent.time, "sleep", lambda seconds: None)
+    stop, counts = agent.stop_of(name), []
+    handles = [placement_node(agent, tmp_path) for _ in range(2)]
+
+    def loop_of(node):
+        def loop():
+            assert node._EtnyPoXNode__placement.slot.take()
+            counts.append(utils._collection_holds[0])
+            if len(counts) == len(handles):
+                stop.set()
+            if raises:
+                raise RuntimeError("the loop's end")
+        return loop
+    for node in handles:
+        node._EtnyPoXNode__placement = node._EtnyPoXNode__bind_placement()
+        node.resume_processing = loop_of(node)
+    built = iter(handles)
+    monkeypatch.setattr(agent, "EtnyPoXNode", lambda network: next(built))
+    try:
+        agent.TaskManager().resilient_process(SimpleNamespace(name=name, contract_address="0x" + "b1" * 20))
+    finally:
+        stop.clear()
+        agent.acceptance.free_order(name)
+    assert counts == [1, 1] and not utils.collection_held() and agent.get_task_running_on() is None
 
 
 def test_the_runs_look_at_the_validators_ipfs_nodes_is_every_60_s():

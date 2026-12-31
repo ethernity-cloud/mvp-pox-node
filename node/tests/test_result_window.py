@@ -8,7 +8,9 @@ after, where no parameter set is in force the figure of the network's chain
 (result-fields.json v6.limits.networks, v6.limits.unlisted). Once the result
 is posted the enclaves are removed and the task slot
 is free; Kubo's collection stays held, the pin is tried on and the
-validators' IPFS nodes are looked at every 60 s until the window is over;
+validators' IPFS nodes are looked at every 60 s until the window is over,
+whatever IPFS_PEER_SYNC_SECONDS is and whichever handle of the network's
+runs then (file_windows_of, __bind_file_windows);
 one line from half of it on where no validator is connected. The window of
 100 MB and of nothing; the next order begins inside a window. Driven on
 test_order_bucket's agent."""
@@ -22,6 +24,7 @@ import order_rows
 import order_run
 import utils
 from litvm_spec import spec_json
+from test_ipfs_bounds import collecting_storage
 from test_order_bucket import Client, bucket_node, signed_transaction, taken, written_by_the_enclave
 from test_order_run import ORDER, agent, run
 
@@ -213,6 +216,77 @@ def test_the_validators_nodes_are_looked_at_every_60_s_while_a_window_is_open(ag
     window, asks = window_at(upkept, now - 100, now + 1000)
     upkept._EtnyPoXNode__maybe_sync_ipfs_peers()
     assert len(looks) == 1 and len(asks) == 1
+
+
+@pytest.mark.parametrize("seconds", [0, -1])
+def test_with_no_peer_synced_an_open_window_is_looked_after_every_60_s_and_closed_at_its_end(agent, upkept,
+                                                                                            monkeypatch, seconds):
+    synced = []
+    upkept.storage.reprovide_recent = lambda: synced.append("announced")
+    upkept.storage.sync_chain_peers = synced.append
+    monkeypatch.setattr(agent.config, "ipfs_peer_sync_seconds", seconds)
+    now = time.time()
+    window, asks = window_at(upkept, now - 100, now + 1000)
+    upkept._EtnyPoXNode__last_ipfs_peer_sync_at = now - 61
+    upkept._EtnyPoXNode__maybe_sync_ipfs_peers()
+    upkept._EtnyPoXNode__maybe_sync_ipfs_peers()
+    assert len(asks) == 1 and utils.collection_held()
+    window.end = now - 1
+    upkept._EtnyPoXNode__last_ipfs_peer_sync_at = now - 61
+    upkept._EtnyPoXNode__maybe_sync_ipfs_peers()
+    assert upkept._EtnyPoXNode__file_windows == [] and not utils.collection_held() and synced == []
+
+
+def handle_after(agent, node, replication_only=False):
+    """A handle of `node`'s network built after it, its windows those its
+    construction binds (__bind_file_windows)."""
+    after = object.__new__(agent.EtnyPoXNode)
+    after.logger = logging.getLogger("result-window")
+    after._EtnyPoXNode__network = node._EtnyPoXNode__network
+    after._EtnyPoXNode__network_config = node._EtnyPoXNode__network_config
+    after._EtnyPoXNode__replication_only = replication_only
+    after._EtnyPoXNode__file_windows = after._EtnyPoXNode__bind_file_windows()
+    return after
+
+
+def test_a_window_open_at_its_handles_end_is_the_next_handles_with_its_pin_and_its_hold_given_back_once(
+        agent, monkeypatch, tmp_path):
+    """The handle whose order's result is posted ends with the members'
+    window of the result's file open and its pin not recorded: Kubo's
+    collection stays held off, the network's next handle asks the pin and
+    gives the hold back at the window's end, and the collection asked then
+    makes its call. A replication-only handle takes up no window."""
+    monkeypatch.setattr(agent, "_file_windows", {})
+    monkeypatch.setattr(order_rows, "PIN_WAIT_SECONDS", 0)
+    node, events, results = bucket_node(agent, monkeypatch, tmp_path, Client())
+    monkeypatch.setattr(agent, "CollectionHold", utils.CollectionHold)
+    node.storage.cache = SimpleNamespace(contains=lambda cid: False)
+    node._EtnyPoXNode__file_windows = node._EtnyPoXNode__bind_file_windows()
+    run(node)
+    window, = node._EtnyPoXNode__file_windows
+    try:
+        node.close()
+        assert handle_after(agent, node, replication_only=True)._EtnyPoXNode__file_windows == []
+        after = handle_after(agent, node)
+        assert after._EtnyPoXNode__file_windows == [window]
+        asks = []
+        after.storage, asked, _ = collecting_storage()
+        after.storage.pin_file_deferred = lambda path, name, attempts, delay: asks.append(path)
+        after.storage.pinning = lambda cid: False
+        after.storage.cache = node.storage.cache
+        now = time.time()
+        window.at, window.half, window.end = now - 10, now + 500, now + 1000
+        # The attempts of the ask the run made are over.
+        window.pin.asked_at -= order_rows.PIN_ATTEMPTS * order_rows.PIN_RETRY_SECONDS
+        after._EtnyPoXNode__file_windows_upkeep(None)
+        assert asks == [window.pin.path] == node.storage.pins
+        assert utils.collection_held() and after.storage.collect_garbage() is False and asked == []
+        window.end = now - 1
+        after._EtnyPoXNode__file_windows_upkeep(None)
+        assert after._EtnyPoXNode__file_windows == [] and not utils.collection_held()
+        assert after.storage.collect_garbage() is True and asked[-1][0] == "repo/gc"
+    finally:
+        window.hold.give()
 
 
 def test_the_next_order_begins_inside_the_window(agent, monkeypatch, tmp_path):

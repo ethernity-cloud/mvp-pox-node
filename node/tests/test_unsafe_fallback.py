@@ -469,6 +469,32 @@ def test_a_stopped_handle_idles_until_the_restart_and_comes_back_after_a_cas_pas
     assert resume(agent, monkeypatch, bare(agent, selected["polygon_amoy_pox20"])).waits == 1
 
 
+def test_a_stopped_handle_looks_after_its_networks_open_windows_every_60_s_until_none_is_open(agent, monkeypatch,
+                                                                                              platform):
+    selected = handles(monkeypatch, MIXED)
+    unsafe_only(agent, monkeypatch, platform, selected)
+    alone = bare(agent, selected["polygon_amoy_pox20"])
+    alone._EtnyPoXNode__file_windows = windows = ["the members' window of an order's files"]
+    looks, waits = [], []
+
+    def look():
+        looks.append(len(windows))
+        if len(looks) == 2:
+            windows.clear()
+
+    class Stop(threading.Event):
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            if timeout is None:
+                self.set()
+
+    stop = Stop()
+    alone._EtnyPoXNode__maybe_sync_ipfs_peers = look
+    monkeypatch.setattr(agent, "stop_of", lambda name: stop)
+    alone.resume_processing()
+    assert looks == [1, 1] and waits == [agent.order_run.PEERS_SECONDS, None]
+
+
 def test_a_joined_handle_goes_on_on_an_unsafe_only_platform(agent, monkeypatch, platform):
     selected = handles(monkeypatch, MIXED)
     unsafe_only(agent, monkeypatch, platform, selected)

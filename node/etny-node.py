@@ -570,8 +570,13 @@ class EtnyPoXNode:
     # (__run_start_integration_tests).
     __passes_loaded = False
     # The node's placement on the network's PoX (placement.Placement), None
-    # on a replication-only handle (__bind_placement).
+    # on a replication-only handle (__bind_placement), and the hold of
+    # Kubo's collection it takes with the task slot (utils.CollectionHold).
     __placement = None
+    __placement_hold = None
+    # The open members' windows of the files of the network's orders
+    # (__bind_file_windows), none before the handle is built.
+    __file_windows = ()
     # The reservation broker the PoX names (a web3 contract under the
     # broker's ABI), None for none (__bind_pox).
     __broker = None
@@ -599,7 +604,13 @@ class EtnyPoXNode:
     __own_handover = None
 
     def close(self):
-        """Close the HTTP sessions this handle opened.
+        """The end of the handle (process_network): the hold of Kubo's
+        collection its placement took with the task slot given back, where
+        the placement holds the slot still, whose release is the caller's
+        (TaskManager.resilient_process), so that the next handle's placement
+        holds its own alone; and the HTTP sessions the handle opened closed.
+        The open windows of the network's orders' files keep their holds for
+        the next handle (file_windows_of).
 
         A handle is built on every process_network iteration, each with its
         own HTTPProvider and connection pool; a dropped reference leaves the
@@ -608,6 +619,8 @@ class EtnyPoXNode:
         session_cache and has no close-all, so the cache is drained here.
         Never raises.
         """
+        if self.__placement_hold is not None:
+            self.__placement_hold.give()
         provider = getattr(getattr(self, '_EtnyPoXNode__w3', None), 'provider', None)
         manager = getattr(provider, '_request_session_manager', None)
         cache = getattr(manager, 'session_cache', None)
@@ -807,9 +820,7 @@ class EtnyPoXNode:
             self.__sender.queue.attach(self.__w3, self.__acct, network, self.__record_send_gas)
         # Whether an order's enclave compose is up (__start_enclave_environment).
         self.__enclave_up = False
-        # The members' windows of the files of the orders whose results were
-        # posted, each until it is over (__open_file_window).
-        self.__file_windows = []
+        self.__file_windows = self.__bind_file_windows()
         # The CAS selected for this network's tasks and when (__resolve_cas_for_task).
         self.__cas_selection = None
         self.__order_id = 0
@@ -1950,7 +1961,10 @@ class EtnyPoXNode:
         this network) or the members' window of an order's files is open,
         whose upkeep follows each look (__file_windows_upkeep); at those
         looks each validator's IPFS node not connected is dialled again
-        (__look_at_validators). The validators' multiaddrs come from the
+        (__look_at_validators). At an IPFS_PEER_SYNC_SECONDS of 0 or below
+        no peer is synced and nothing re-announced, and the upkeep of the
+        open windows is made all the same, at most once per
+        order_run.PEERS_SECONDS. The validators' multiaddrs come from the
         ValidatorIpfsEndpoints contract of this network; a network without one
         peers with the configured IPFS_SWARM peers only. A chain read that
         fails leaves the previous peer set in place.
@@ -1960,32 +1974,34 @@ class EtnyPoXNode:
         """
         try:
             interval = int(getattr(config, 'ipfs_peer_sync_seconds', 300))
-            if interval <= 0:
+            synced = interval > 0
+            held = self.__placement
+            windows = self.__file_windows
+            if not synced and not windows:
                 return
-            held = getattr(self, '_EtnyPoXNode__placement', None)
-            windows = getattr(self, '_EtnyPoXNode__file_windows', None)
             if (held is not None and held.slot_taken) or windows:
-                interval = min(interval, order_run.PEERS_SECONDS)
+                interval = min(interval, order_run.PEERS_SECONDS) if synced else order_run.PEERS_SECONDS
             last = getattr(self, '_EtnyPoXNode__last_ipfs_peer_sync_at', 0) or 0
             if (time.time() - last) < interval:
                 return
             self.__last_ipfs_peer_sync_at = time.time()
-            # Re-announcing is scheduled on the announce worker and does not
-            # depend on the chain read below.
-            self.storage.reprovide_recent()
-            net = (self.__network_config.name or "").upper()
-            registry = (config.validator_registry_addresses.get(net) or "").strip()
-            endpoints = (config.ipfs_endpoints_addresses.get(net) or "").strip()
             addrs = None
             try:
-                addrs = []
-                if registry and endpoints:
-                    import cas_resolver
-                    addrs = cas_resolver.validator_ipfs_multiaddrs(
-                        self.__w3, registry, endpoints, self.logger)
-                self.storage.sync_chain_peers(addrs)
-                if addrs and ((held is not None and held.slot_taken) or windows):
-                    self.__look_at_validators(addrs)
+                if synced:
+                    # Re-announcing is scheduled on the announce worker and
+                    # does not depend on the chain read below.
+                    self.storage.reprovide_recent()
+                    net = (self.__network_config.name or "").upper()
+                    registry = (config.validator_registry_addresses.get(net) or "").strip()
+                    endpoints = (config.ipfs_endpoints_addresses.get(net) or "").strip()
+                    addrs = []
+                    if registry and endpoints:
+                        import cas_resolver
+                        addrs = cas_resolver.validator_ipfs_multiaddrs(
+                            self.__w3, registry, endpoints, self.logger)
+                    self.storage.sync_chain_peers(addrs)
+                    if addrs and ((held is not None and held.slot_taken) or windows):
+                        self.__look_at_validators(addrs)
             finally:
                 if windows:
                     self.__file_windows_upkeep(addrs)
@@ -3101,6 +3117,14 @@ class EtnyPoXNode:
         self.__file_windows.append(window)
         self.__file_window_end(window)
         self.__last_ipfs_peer_sync_at = 0
+
+    def __bind_file_windows(self):
+        """The open windows of the files of the network's orders
+        (file_windows_of), those an earlier handle of the process opened
+        among them, which this handle looks after from here on
+        (__file_windows_upkeep); on a replication-only handle, which runs no
+        order, a list of its own that stays empty."""
+        return [] if self.__replication_only else file_windows_of(self.__network)
 
     def __file_window_end(self, window):
         """The end of `window` once the registry's validatorCount() is read
@@ -4691,15 +4715,16 @@ class EtnyPoXNode:
         place orders on the node's offer (standing.Standing.others). From the slot's
         taking for a placement to its release at the order's end, Kubo's
         garbage collection of the process, every network's, is held off
-        (utils.CollectionHold). The slot the process's start took for the
-        network (take_up_task_slot) is the placement's first take, its hold
-        given back once the placement's own is taken."""
+        (utils.CollectionHold), or to the handle's end where it comes first
+        (close). The slot the process's start took for the network
+        (take_up_task_slot) is the placement's first take, its hold given
+        back once the placement's own is taken."""
         network = self.__network_config
         images = placement.images_of(self.__network, self.logger)
         images.attach(self.__placement_fetch_compose, self.__placement_compose, self.__placement_fetch_tree,
                       self.__placement_tree_held)
         name = self.__network
-        hold = CollectionHold()
+        hold = self.__placement_hold = CollectionHold()
 
         def take():
             start_hold = take_over_task_slot(name)
@@ -4974,9 +4999,12 @@ class EtnyPoXNode:
 
             # A network without an -unsafe trustedzone on a platform that runs
             # those alone does nothing until the restart that makes the
-            # decision again sets its stop.
+            # decision again sets its stop, but look after the open windows
+            # of its orders' files (__maybe_sync_ipfs_peers).
             if self.__stopped_on_unsafe_only_platform():
-                stop.wait()
+                if self.__file_windows:
+                    self.__maybe_sync_ipfs_peers()
+                stop.wait(order_run.PEERS_SECONDS if self.__file_windows else None)
                 continue
 
             try:
@@ -6188,6 +6216,21 @@ def take_over_task_slot(name):
         if task_running_on != name:
             return None
         return _slot_taken_up.pop(name, None)
+
+
+# The open members' windows of the files of each network's orders
+# (EtnyPoXNode.__open_file_window), each with its hold of Kubo's collection,
+# its end and its pins until it is over: {network: [window]}.
+_file_windows = {}
+_file_windows_lock = threading.Lock()
+
+
+def file_windows_of(network):
+    """The open windows of `network`, one list in the process, made at its
+    first ask: the handle the daily restart builds after the one that opened
+    a window takes it up with its hold."""
+    with _file_windows_lock:
+        return _file_windows.setdefault(network, [])
 
 
 # The run the process's start took up from its run file (take_up_runs), its
