@@ -414,6 +414,35 @@ def test_the_versions_set_in_the_announcements_block_behind_it_are_not_the_windo
     assert said(caplog, f"is of template version {1 + before} ({road})") == 1
 
 
+def test_the_acceptance_waits_for_the_image_of_the_windows_version_and_is_asked_once_it_is_held(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    asked = []
+    h.image = (placement.WANTED, None)
+    h.acc.image = lambda strings: asked.append(tuple(strings)) or h.image
+    h.announce()
+    h.run(16)
+    assert h.asked() == [] and h.file.record is None and len(asked) > 1 and set(asked) == {STRINGS}
+    assert said(caplog, "its image is not held yet; it is fetched, and the hand-over is accepted once the node holds "
+                        "it") == 1
+    h.image = (placement.HELD, None)
+    h.run(3)
+    assert len(h.accepted()) == 1
+
+
+def test_a_hand_over_whose_image_is_refused_is_dropped(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    h.image = (placement.REFUSED, "its compose is outside the form")
+    h.announce()
+    h.run(14)
+    assert h.acc.found == {} and said(caplog, f"The hand-over of order {ANNOUNCED} (reservation {RESERVATION}) is not "
+                                              f"accepted: its image is refused (its compose is outside the form)") == 1
+    h.image = (placement.HELD, None)
+    h.run(6)
+    assert h.asked() == []
+
+
 def test_a_bond_below_one_offers_is_not_asked(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)

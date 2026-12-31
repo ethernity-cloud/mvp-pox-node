@@ -801,7 +801,10 @@ the agent ticks the node's standing there as below.
   due block while the PoX holds neither a result nor an outcome of the
   announced order, 2^256 - 1 (the call books something of the reservation no
   send has booked yet, a pending order's outcome among them); and
-  `remainingHours` covering the successor's hours. The record of the
+  `remainingHours` covering the successor's hours; and the node holding the
+  image the version's strings name, its compose and its image tree, as for a
+  placement: one it does not hold yet is fetched and the acceptance waits for
+  it inside the claim, a refused one ends the look at that hand-over. The record of the
   acceptance, `node/<network>/acceptance.json`, a file of the PoX, is
   written before the send (`acceptHandover:<order>`, its estimate and a
   quarter, the network's price); one the broker refuses or reverts is not
@@ -812,8 +815,8 @@ the agent ticks the node's standing there as below.
   listing is ended once by `setOfferTip` at its own tip and it is announced
   no more (the heartbeat goes as a beat), no renewal or replacement cancels
   it, and the task slot taken on another network holds it back no more; the
-  image of the window's version is judged and fetched from the acceptance
-  on. While the claim is open (within `farmClaimSeconds` of the
+  image of the window's version is judged again at each look, and fetched
+  again where it is held no longer. While the claim is open (within `farmClaimSeconds` of the
   announcement, before the successor's due block and while no placement
   notice of the placement on the node was read) it is withdrawn once
   (`withdrawAcceptance`) where a reason to take no order arises (the slot on

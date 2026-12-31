@@ -52,7 +52,10 @@ block while the PoX holds neither a result nor an outcome of the announced
 order, 2^256 - 1 (the broker's _sync booked something else in the same
 call); remainingHours
 at least the lesser of the version's orderHours plus 24 and the whole
-hours, rounded up, from the due moment to the reservation's end. The acceptance is asked of
+hours, rounded up, from the due moment to the reservation's end. With them
+passed the image the version's strings name is held (`image`): one not held
+is asked for and the acceptance waits for it, a refused one drops the
+announcement. The acceptance is asked of
 the queue under acceptHandover:<order>, the record written first, its test
 that reservationOf names the node the acceptor; one the broker refuses or
 reverts ends the record and is not asked again. Mined, the acceptance
@@ -485,7 +488,8 @@ class Acceptance:
 
     def _consider(self, head, params, holding, leaving):
         """With no record: the first announcement found whose claim admits
-        the node and whose reads pass is accepted."""
+        the node, whose reads pass and whose image the node holds
+        (_image_held) is accepted."""
         if not self.found:
             return 'none'
         if holding or leaving:
@@ -504,9 +508,29 @@ class Acceptance:
                 if drop:
                     del self.found[key]
                 continue
+            if not self._image_held(key, a, ready, head):
+                continue
             self._accept(head, a, ready)
             return 'asked'
         return 'none'
+
+    def _image_held(self, key, a, ready, head):
+        """Whether the image the strings of the window's template version
+        name is held (`image`), which an acceptance waits for: a refused one
+        drops the announcement `a`, found as `key`; any other is asked for
+        and looked at again at the next look. Each said once."""
+        strings = self.strings.of(self.broker, a['reservation'], ready['version'], head.number)
+        state, why = self.image(strings)
+        if state == placement.HELD:
+            return True
+        what = f"The hand-over of order {a['order']} (reservation {a['reservation']}) is not accepted"
+        if state == placement.REFUSED:
+            del self.found[key]
+            self._once(f"{key} image refused", f"{what}: its image is refused ({why})")
+        else:
+            self._once(f"{key} image", f"{what} at block {head.number}: its image is not held yet; it is fetched, and "
+                                       f"the hand-over is accepted once the node holds it")
+        return False
 
     def _version(self, a, head, broker):
         """The window's template version of the announcement `a`
