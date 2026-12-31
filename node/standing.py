@@ -1008,7 +1008,8 @@ class Standing:
         it is waiting or out, but a requestHandover the queue holds waiting
         at the time of a look, which is taken out and asked anew on the
         look's head; a command's send that ended unmined ends the command,
-        answered); else, at its time, a look: the node's own
+        answered, but a hand-over's send the queue holds no more, which the
+        chain's state decides, _landed); else, at its time, a look: the node's own
         withdrawal standing.json names out that this process did not ask
         (_withdrawal_held), the money command whose request stands (_asked),
         whose send its file names out the look waits for while the queue
@@ -1031,7 +1032,14 @@ class Standing:
                 if not self._asked_anew(status, now):
                     return 'sent'
             else:
-                out, self.out = self.out, None
+                out = self.out
+                if status is None and out.step.kind in HANDOVER_SENDS:
+                    try:
+                        status = self._landed()
+                    except ReadEnd as e:
+                        self._say('read', f"The standing waits: what its send {out.key} carried was not read ({e})")
+                        return 'wait'
+                self.out = None
                 if status is not None and status.state == sends.MINED:
                     self._mined(out, status)
                 else:
@@ -1588,18 +1596,50 @@ class Standing:
     def _out_held(self):
         """Whether the send the command's request file names out, which a
         handle or a process started again has not followed, is waiting or
-        out in the queue; mined, it is counted (_count_out); ended or not
+        out in the queue; mined, or held by the queue no more with the chain
+        holding what a hand-over's send carried (_landed), it is counted
+        (_count_out); ended or not
         held, it is taken out of the file and the state decides again. The
         Asked is read again."""
         status = self.sender.status(self.asked.out['key'])
         if status is not None and status.state in (sends.WAITING, sends.OUT):
             return True
+        if status is None:
+            status = self._landed()
         if status is not None and status.state == sends.MINED:
             self._count_out(int(status.block or 0))
         else:
             write_into(self._path(self.asked.command), out=None)
         self.asked = self._asked()
         return False
+
+    def _landed(self):
+        """The Status MINED, with no receipt and the newest header's block,
+        of the hand-over's send the command's request file names out where
+        the queue holds it no more and the chain holds at that header what
+        it carried: of requestHandover the window of its blocks recorded on
+        the reservation, of its approve the allowance of the data owner. The
+        queue keeps a mined send RPC_REPLICA_LAG_BLOCKS blocks, fewer than
+        pass between two ticks of an order's run on some chains. None where
+        the chain does not hold it, or the file names another send; a read
+        that gives no answer raises its ReadEnd."""
+        record = read_request(self._path(self.asked.command))
+        out = None if record is None else record.get('out')
+        if not isinstance(out, dict) or out.get('send') not in HANDOVER_SENDS:
+            return None
+        window = out.get('window') or {}
+        owner = window.get('owner') or out.get('owner')
+        if owner is None:
+            return None
+        owner = Web3.to_checksum_address(owner)
+        seen = self.sender.last_mined(owner if window else self.token.address)
+        block = (self.client.at_or_past(seen) if seen else self.client.header()).number
+        if window:
+            r = self.client.view('reservationOf', window['reservation'], block=block, at=owner)
+            holds = (int(r.handoverFromBlock), int(r.handoverToBlock)) == (window['fromBlock'], window['toBlock'])
+        else:
+            holds = int(self.client.view('allowance', self.node, owner, block=block)) >= int(out['amount'])
+        return sends.Status(sends.MINED, None, None, int(block), None, None) if holds else None
 
     def _money_key(self, step, r):
         """The key of a money command's send: its kind, a withdrawFor's payee
@@ -1621,11 +1661,13 @@ class Standing:
     def _put_out(self, step, r):
         """Writes the command's send of `step` into its request file as out,
         before it is asked of the queue: a money command's with whom it pays
-        and the amount, a hand-over's approve with the deposit, its
+        and the amount, a hand-over's approve with the deposit and the data
+        owner it approves, its
         requestHandover with the window; the first of a request is said."""
         if step.kind in HANDOVER_SENDS:
             entry = {'key': self._handover_key(step, r), 'send': step.kind}
-            entry.update({'amount': int(step.args[0])} if step.kind == 'handoverApprove' else {'window': step.args[0]})
+            entry.update({'amount': int(step.args[0]), 'owner': str(r.handover.owner).lower()}
+                         if step.kind == 'handoverApprove' else {'window': step.args[0]})
         else:
             to = step.args[0] if step.kind == 'withdrawFor' else None
             entry = {'key': self._money_key(step, r), 'send': step.kind, 'to': to,

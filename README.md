@@ -687,7 +687,10 @@ the agent ticks the node's standing there as below.
   is mined, `requestHandover(order, fromBlock, toBlock, appointee or the
   zero address)` of the window computed at that look's head; one the queue
   still holds waiting at the next look is taken out and asked anew on that
-  look's head. The window is the broker's own centred window
+  look's head. A send of the two that the queue holds no more, mined and gone
+  from it between two ticks or before the agent was started again, is counted
+  mined where the chain holds what it carried at the newest block: the
+  allowance, the window recorded on the reservation. The window is the broker's own centred window
   (`ReservationSlots.centredWindow`) of the first daily slot of the
   template's `handoverTimeOfDay` whose window opens at least
   `handoverNoticeSeconds` ahead of the block that mines the send, as the

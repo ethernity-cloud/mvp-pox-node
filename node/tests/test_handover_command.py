@@ -8,7 +8,9 @@ blocks later is admitted and one block later refused "notice too short",
 which the answer says; the end slot and the reservation's end bound the
 slot; the deposit, its approve and the order of the two sends behind a row
 in flight; a requestHandover held waiting asked anew on the later head; a
-process started again between the two sends; the answers of each case,
+process started again between the two sends; a send mined and gone from the
+queue between two ticks of the order's run, or before the next process
+starts, read by what the chain holds of it; the answers of each case,
 the open hand-over's among them, and what the deposit pays (the result's
 share, the rest, the bound of the successor's placement's credit, where the
 rest returns, a rest below that bound said at WARNING); the window kept in
@@ -28,6 +30,7 @@ import sends
 import standing
 from broker_net import RESERVATION, Broker, table_of
 from chain_stand_in import Chain, Revert
+from constants import RPC_REPLICA_LAG_BLOCKS
 from rows_net import gas_words
 from standing_net import BOND_PER_OFFER, NAMED, NODE, POX, Net
 from test_money_commands import QUIET, ROW_KEY, ROWS, ORDER as ROW_ORDER
@@ -354,6 +357,87 @@ def test_a_process_started_again_between_the_two_sends_sends_each_once(tmp_path)
     assert "announced" in found and net.sent() == ["approve", "requestHandover"]
     assert len(net.handed("approve")) == 1 and len(net.handed("requestHandover")) == 1
     assert [entry["send"] for entry in found["sent"]] == ["handoverApprove", "requestHandover"]
+
+
+def fast_minute(net, run):
+    """order_tick on a chain whose blocks pass faster than an order's run
+    ticks: the send asked is mined and gone from the queue, its block more
+    than RPC_REPLICA_LAG_BLOCKS below the head, before the next tick."""
+    found = net.standing.requests_tick(lambda: (), run=run)
+    for _ in range(3):
+        net.queue.step()
+        net.chain.mine(RPC_REPLICA_LAG_BLOCKS + 1)
+    net.queue.step()
+    net.clock.t += 60
+    return found
+
+
+def test_a_send_mined_and_gone_from_the_queue_between_two_ticks_is_read_on_the_chain_and_the_record_kept(tmp_path):
+    net, broker = handover_net(tmp_path)
+    ask(net)
+    for _ in range(8):
+        fast_minute(net, facts(net))
+        assert net.queue.sends == {}
+        if answer(net) is not None:
+            break
+    found = answer(net)
+    assert net.sent() == ["approve", "requestHandover"] and "announced" in found
+    assert [entry["send"] for entry in found["sent"]] == ["handoverApprove", "requestHandover"]
+    window = broker.state(net.chain.head)["windows"][ORDER]
+    (record,) = own_handover.HandoverFile(net.folder / "own_handover.json", POX).records
+    assert [record[name] for name in ("order", "fromBlock", "toBlock", "deposit")] == [
+        ORDER, window["fromBlock"], window["toBlock"], DEPOSIT]
+    assert (found["announced"]["fromBlock"], found["announced"]["toBlock"]) == (window["fromBlock"], window["toBlock"])
+    mined = next(t["block"] for t in net.chain.mined if t["name"] == "requestHandover")
+    assert mined <= record["announced"] == found["announced"]["block"] <= net.chain.head
+    assert "is announced on bloxberg_testnet_pox20 in block" in text(found)
+
+
+def test_a_read_of_what_a_send_gone_from_the_queue_carried_that_gives_no_answer_is_made_again(tmp_path):
+    net, broker = handover_net(tmp_path, allowance=DEPOSIT)
+    ask(net)
+    fast_minute(net, facts(net))
+    assert net.sent() == ["requestHandover"] and net.queue.sends == {}
+    answers = net.chain.contracts[OWNER.lower()].answers
+    kept = answers["reservationOf"]
+    answers["reservationOf"] = Revert(None)
+    for _ in range(2):
+        assert fast_minute(net, facts(net)) == "wait" and answer(net) is None
+    answers["reservationOf"] = kept
+    fast_minute(net, facts(net))
+    assert "announced" in answer(net) and len(net.handed("requestHandover")) == 1
+
+
+@pytest.mark.parametrize("ended", ["the approve", "the requestHandover"])
+def test_a_process_started_again_past_the_queues_keep_of_a_send_reads_it_on_the_chain(tmp_path, ended):
+    """The process ends with the send asked and handed; it is mined, and the
+    next process starts more than RPC_REPLICA_LAG_BLOCKS past its block."""
+    net, broker = handover_net(tmp_path, allowance=0 if ended == "the approve" else DEPOSIT)
+    ask(net)
+    fast_minute(net, facts(net))
+    assert net.sent() == ["approve" if ended == "the approve" else "requestHandover"] and net.queue.sends == {}
+    net.restart()
+    for _ in range(8):
+        fast_minute(net, facts(net))
+        if answer(net) is not None:
+            break
+    found = answer(net)
+    assert "announced" in found and net.sent()[-1] == "requestHandover"
+    assert len(net.handed("approve")) == (1 if ended == "the approve" else 0) and len(net.handed("requestHandover")) == 1
+    assert [entry["send"] for entry in found["sent"]] == (["handoverApprove", "requestHandover"]
+                                                          if ended == "the approve" else ["requestHandover"])
+    assert len(own_handover.HandoverFile(net.folder / "own_handover.json", POX).records) == 1
+
+
+def test_a_send_gone_from_the_queue_that_the_chain_does_not_hold_ends_the_command_as_before(tmp_path):
+    net, broker = handover_net(tmp_path, allowance=DEPOSIT)
+    ask(net)
+    net.standing.requests_tick(lambda: (), run=facts(net))
+    assert net.queue.drop(f"requestHandover:{ORDER}")
+    net.clock.t += 60
+    net.standing.requests_tick(lambda: (), run=facts(net))
+    assert answer(net)["ended"]["state"] == "unknown" and net.sent() == []
+    assert own_handover.HandoverFile(net.folder / "own_handover.json", POX).records == []
 
 
 @pytest.mark.parametrize("farm, open_", [(None, True), ("0x" + "f3" * 20, False)], ids=["no farm", "a farm"])
