@@ -14,6 +14,9 @@ A send out at its network's price on an EIP-1559 network is signed again at
 its nonce at a pass whose base fee and the network's priority fee stand
 above the max fee of its newest bytes (Sends._follow_base_fee); every fee
 field of bytes signed again so is at least a tenth above the newest bytes'.
+A send with fee fields of its caller's (an order's capped send) is signed
+at them alone, whatever blocks are full and whatever the base fee: the
+queue moves it to another price by its caller's reprice alone.
 The queue alone
 reads the wallet's count, picks the nonce, signs, hands the bytes to the
 RPC, hands them again and settles them (step, which the queue's thread
@@ -68,7 +71,8 @@ DEADLINE_KINDS = ('start', 'row', 'result')
 # The blocks before a send's head whose fullness sets the price a send
 # with a deadline starts at (matching_rules.full_streak), and the
 # full blocks after which a send still out is signed again at the same
-# nonce, its price doubled.
+# nonce, its price doubled: of the sends with no fee fields of their
+# caller's.
 STREAK_BLOCKS = 8
 FULL_BLOCKS_TO_RAISE = 2
 # Bytes signed again at a nonce by Sends._reprice: each fee field at least
@@ -435,8 +439,9 @@ class Sends:
         the newest block's gas limit over OUT_GAS_DIVISOR (a send alone
         takes any); the first that does not fit ends the pass's hands. Each
         is priced (_price; one whose price stands above the ceiling waits; a
-        send with a deadline starts at matching_rules.full_block_price over
-        the full blocks up to `head`) and estimated. A refusal of a send with
+        send with a deadline and no fee fields of its caller's starts at
+        matching_rules.full_block_price over the full blocks up to `head`)
+        and estimated. A refusal of a send with
         a Table is its end, REFUSED, but where the send it follows in its
         order stands in the queue before it (_follows): then it goes at the
         table's figure. A refusal of any other send is its end where no send
@@ -454,7 +459,7 @@ class Sends:
                 return
             try:
                 fields = self._price(send, head)
-                if fields is not None and send.deadline():
+                if fields is not None and send.fees is None and send.deadline():
                     streak = self._streak(head, send.percent)
                     fields = _fields_at(fields, lambda price: matching_rules.full_block_price(
                         price, streak, self._ceiling(send)))
@@ -515,11 +520,11 @@ class Sends:
         first signing or of its last signing by itself or by its caller's
         reprice; a signing of _follow_base_fee does not move that block. A
         send taken up from the file is raised from the calldata the file
-        keeps, but for one with fee fields of its caller's, which waits at
-        them until its caller asks its key. Whether it signed."""
+        keeps. One with fee fields of its caller's is not raised: it moves by
+        its caller's reprice alone. Whether it signed."""
         if not send.percent or not send.signable() or send.signed_head is None or head <= send.signed_head:
             return False
-        if send.call is None and send.fees is not None:
+        if send.fees is not None:
             return False
         try:
             full = sum(1 for n in range(send.signed_head + 1, head + 1)

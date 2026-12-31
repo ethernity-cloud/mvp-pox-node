@@ -15,7 +15,9 @@ beat_gas_limit; any other the estimate and a quarter. The price: the
 network's, an order's fee fields where given, a wait where the base fee
 sets it above the ceiling; a send with a deadline starts at
 full_block_price, and a send still out after two full blocks is signed
-again at its nonce at twice its price, up to the ceiling. On an EIP-1559
+again at its nonce at twice its price, up to the ceiling, but for one with
+fee fields of its caller's, which starts at them and is signed at another
+price by its caller's reprice alone. On an EIP-1559
 network a send out at its network's price is signed again at its nonce at
 the pass whose base fee and priority fee stand above the max fee of its
 newest bytes, each fee field at least a tenth above them, up to the
@@ -974,6 +976,42 @@ def test_an_orders_capped_send_out_with_the_base_fee_above_its_cap_is_not_signed
         block(stand, 40 * GWEI)
         stand.step()
     assert len(signed(stand, "row:4101:0")) == 1 and state(stand, "row:4101:0") == sends.OUT
+
+
+def capped_result(stand):
+    return stand.pox.functions._addResultToOrderV2(ORDER, "v3:0x00", (0, 0, bytes(32), bytes(32)))
+
+
+@pytest.mark.parametrize("key, kind, call", [
+    (f"result:{ORDER}", "result", capped_result),
+    ("notice:7", "notice", lambda stand: bound(stand, "broker", BROKER, "notice", 5, 7, 8)),
+], ids=["an order's result", "a notice"])
+def test_a_send_with_its_callers_fee_fields_is_signed_at_them_whatever_blocks_are_full_and_moves_by_reprice_alone(
+        key, kind, call):
+    """Three full blocks before its first signing and two times two after
+    it: it is signed once, at its caller's fee fields. A heartbeat beside it
+    with none is raised after two full blocks."""
+    stand = rising()
+    for _ in range(3):
+        block(stand, 10 * GWEI, full=True)
+    stand.want(key, call(stand), kind, fees=CAPPED, percent=90)
+    stand.want("beat:41550", stand.beat(), "beat", percent=90)
+    stand.step()
+    for _ in range(2):
+        block(stand, 10 * GWEI, full=True)
+        block(stand, 10 * GWEI, full=True)
+        stand.step()
+    assert signed(stand, key) == [(15 * GWEI, GWEI)] and state(stand, key) == sends.OUT
+    assert [price for price, _ in signed(stand, "beat:41550")] == [13 * GWEI, 26 * GWEI, 52 * GWEI]
+    fees = {"type": 2, "maxFeePerGas": 20 * GWEI, "maxPriorityFeePerGas": 2 * GWEI}
+    assert stand.queue.reprice(key, fees) is True
+    stand.step()
+    assert signed(stand, key) == [(15 * GWEI, GWEI), (20 * GWEI, 2 * GWEI)]
+    assert len({t["nonce"] for t in stand.chain.handed if t["hash"] in [
+        tx_hash for _, tx_hash in stand.queue.sends[key].versions]}) == 1
+    block(stand, 10 * GWEI, full=True, take=True)
+    stand.step()
+    assert state(stand, key) == sends.MINED and len(signed(stand, key)) == 2
 
 
 def test_a_notice_its_caller_priced_anew_is_signed_again_by_the_rule_with_no_look_of_its_caller_between():

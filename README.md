@@ -582,7 +582,9 @@ and never waits for a receipt.
   start at the full-block price; a send still out after two full blocks is
   signed again at its nonce at twice its price, up to `MAX_FEE_PER_GAS`
   (128,000,000 wei on the bloxberg testnet pair, 64 times its price; 0
-  bounds no price and raises nothing). On an EIP-1559 network a send out at the network's price
+  bounds no price and raises nothing). A send with an order's capped fee
+  starts at that fee and is raised by neither: only its caller moves it to
+  another price. On an EIP-1559 network a send out at the network's price
   (none of an order's capped fee) is signed again at its nonce at the first
   pass whose base fee and `MAX_PRIORITY_FEE_PER_GAS` stand above the max fee
   of its newest bytes: at the network's price then, each fee field at least
