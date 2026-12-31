@@ -16,7 +16,12 @@ above the max fee of its newest bytes (Sends._follow_base_fee); every fee
 field of bytes signed again so is at least a tenth above the newest bytes'.
 A send with fee fields of its caller's (an order's capped send) is signed
 at them alone, whatever blocks are full and whatever the base fee: the
-queue moves it to another price by its caller's reprice alone.
+queue moves it to another price by its caller's reprice alone. A caller
+takes a send that is out off its nonce (cancel: a missed window's notice or
+fail that can no longer go): the queue signs a transfer of 0 from the wallet
+to itself at that nonce, a tenth above the send's newest bytes at least,
+and follows it alone until the nonce is taken; whichever is mined decides,
+the send's own bytes its outcome, the transfer's its end CANCELLED.
 The queue alone
 reads the wallet's count, picks the nonce, signs, hands the bytes to the
 RPC, hands them again and settles them (step, which the queue's thread
@@ -45,15 +50,18 @@ from utils import nonce_held, revert_reason, transaction_known, transaction_refu
 # until the head is RPC_REPLICA_LAG_BLOCKS past its block. The ends:
 # REVERTED, its receipt read with status 0; REFUSED, the contract refused it
 # at its estimate and nothing was sent; LOST, another transaction of the
-# wallet took its nonce and what it carries is not on chain.
+# wallet took its nonce and what it carries is not on chain; CANCELLED, the
+# transfer the queue signed at its nonce to take it off it (Sends.cancel) was
+# mined there in its place.
 WAITING = 'waiting'
 OUT = 'out'
 MINED = 'mined'
 REVERTED = 'reverted'
 REFUSED = 'refused'
 LOST = 'lost'
+CANCELLED = 'cancelled'
 HELD = (WAITING, OUT, MINED)
-ENDS = (REVERTED, REFUSED, LOST)
+ENDS = (REVERTED, REFUSED, LOST, CANCELLED)
 # How often the bytes of a send whose nonce the wallet's count has not
 # passed are handed to the RPC again, and how often at most a held send is
 # logged between its first line and its end, in seconds.
@@ -75,10 +83,10 @@ DEADLINE_KINDS = ('start', 'row', 'result')
 # caller's.
 STREAK_BLOCKS = 8
 FULL_BLOCKS_TO_RAISE = 2
-# Bytes signed again at a nonce by Sends._reprice: each fee field at least
-# the newest bytes' field and its REPLACEMENT_DIVISOR-th part, rounded up (a
-# tenth, a figure of the agent's own; geth's and Bor's pools take no bytes at
-# a nonce they hold below that step).
+# Bytes signed again at a nonce by Sends._reprice and Sends._cancel: each
+# fee field at least the newest bytes' field and its REPLACEMENT_DIVISOR-th
+# part, rounded up (a tenth, a figure of the agent's own; geth's and Bor's
+# pools take no bytes at a nonce they hold below that step).
 REPLACEMENT_DIVISOR = 10
 # The most sends out at once, and the share of the newest block's gas limit
 # their gas limits take together at most: half (one alone may take more).
@@ -86,14 +94,16 @@ MAX_OUT = 8
 OUT_GAS_DIVISOR = 2
 # The most sends of one start, one row or one result of an order, each after
 # the first asked because the one before it ended refused or reverted
-# (order_run.Run._want); and the ends refused or reverted of an order's
-# sends in all from which no further row of the order is sent
-# (order_run.Run.rows_stop).
+# (order_run.Run._want), and of one notice or fail of a missed window, each
+# after one reverted or cancelled (missed_window.MissedWindow._ask); and the
+# ends refused or reverted of an order's sends in all from which no further
+# row of the order is sent (order_run.Run.rows_stop).
 SENDS_OF_ONE_MAX = 3
 ORDER_ENDS_MAX = 8
 
 # What a caller is answered: the send's state, its nonce and the hash of
-# its newest bytes once signed, the block it was mined in, its receipt
+# its newest bytes once signed (never a transfer's that cancels it), the
+# block it was mined, reverted or cancelled in, its receipt
 # (None where it was found mined by the wallet's count and its test), and
 # the contract's reason of a refusal.
 Status = namedtuple('Status', 'state nonce tx_hash block receipt reason')
@@ -163,6 +173,19 @@ class _Send:
         # which holds no call, is signed again from. None before, and of a
         # file that holds none.
         self.data = None
+        # The _Cancel that takes it off its nonce (Sends.cancel), None for
+        # none.
+        self.cancel = None
+
+    def newest(self):
+        """(raw, hash) of the bytes the RPC is handed for its nonce: the
+        newest of its transfers where one is signed (Sends._cancel), else of
+        its own."""
+        return (self.cancel.versions if self.cancelling() else self.versions)[-1]
+
+    def cancelling(self):
+        """Whether a transfer that takes it off its nonce is signed."""
+        return self.cancel is not None and bool(self.cancel.versions)
 
     def status(self):
         return Status(self.state, self.nonce, self.versions[-1][1] if self.versions else None, self.block,
@@ -202,6 +225,21 @@ class _Send:
         if callable(self.gas_rule):
             return int(self.gas_rule(int(estimate)))
         return int(estimate) + int(estimate) // 4
+
+
+class _Cancel:
+    """The taking of a send that is out off its nonce (Sends.cancel):
+    `behind` whether it waits for a pass whose base fee and the network's
+    priority fee stand above the max fee of the send's bytes; once a
+    transfer is signed (Sends._cancel) its gas limit `gas`, its fee fields
+    `fields` and its signed bytes `versions`, (raw, hash), the newest
+    last."""
+
+    def __init__(self, behind, gas=None, fields=None, versions=()):
+        self.behind = bool(behind)
+        self.gas = gas
+        self.fields = fields
+        self.versions = list(versions)
 
 
 class Sends:
@@ -260,7 +298,8 @@ class Sends:
         none: a send with a Table whose estimate is refused goes at the
         table's figure behind that send alone (_follows). A send taken up
         from the queue's file takes the call, the test, the fee fields and
-        the rest of its first want that hands a call."""
+        the rest of its first want that hands a call; one being taken off
+        its nonce (cancel) takes nothing."""
         now = self.clock()
         with self.lock:
             self._forget_ended(now)
@@ -268,7 +307,7 @@ class Sends:
             if send is not None and send.state in HELD:
                 if urgent:
                     send.urgent = True
-                if send.call is None and call is not None:
+                if send.call is None and call is not None and send.cancel is None:
                     send.call, send.test, send.network, send.fees = call, test, network, fees
                     send.gas_rule, send.percent, send.after = gas, int(percent or 0), after
                     self.dirty = True
@@ -292,10 +331,11 @@ class Sends:
         next pass where that price is above its own, with no wait for full
         blocks (_reprice). With None it holds no fee fields of its caller's
         from then on, and _follow_base_fee takes it at each pass while it is
-        out. Whether the queue holds it waiting or out."""
+        out. Whether the queue holds it waiting or out and priced it: one
+        being taken off its nonce (cancel) is left as it is."""
         with self.lock:
             send = self.sends.get(key)
-            if send is None or send.state not in (WAITING, OUT):
+            if send is None or send.state not in (WAITING, OUT) or send.cancel is not None:
                 return False
             send.fees = fees
             send.repriced = send.state == OUT
@@ -313,6 +353,33 @@ class Sends:
                     return False
                 del self.sends[key]
                 return True
+
+    def cancel(self, key, behind=False):
+        """The send `key`, where it is out, taken off its nonce: from its
+        next pass on the queue signs a transfer of 0 from the wallet to
+        itself at that nonce (_cancel) and follows it alone, whatever fee
+        fields the send holds, until the nonce is taken. The send ends
+        CANCELLED where the transfer is mined, and its key may be asked
+        again; where its own bytes are, it is settled as any send. With
+        `behind` the transfer waits for a pass whose base fee and the
+        network's priority fee stand above the max fee of the send's bytes,
+        which may be mined until then, and a send with no fee fields of its
+        caller's is left to the queue's price (_follow_base_fee). One being
+        taken off its nonce already is left, but that `behind` false ends
+        such a wait. Whether the send is being taken off its nonce."""
+        with self.lock:
+            send = self.sends.get(key)
+            if send is None or send.state != OUT:
+                return False
+            if send.cancel is None:
+                if behind and send.fees is None:
+                    return False
+                send.cancel = _Cancel(behind)
+                self.dirty = True
+            elif send.cancel.behind and not behind:
+                send.cancel.behind = False
+                self.dirty = True
+            return True
 
     def last_mined(self, to):
         """The last block in which a send of the wallet to the contract at
@@ -335,7 +402,8 @@ class Sends:
     def step(self):
         """One pass: nothing while no send is held or no handle is attached.
         Else the head and the wallet's count at it are read; each send out
-        or mined is settled (_settle); each send still out is signed again
+        or mined is settled (_settle); each send still out is taken off its
+        nonce where its caller cancelled it (_cancel), else signed again
         where its caller priced it anew (_reprice), else where it is due a
         raise (_raise), else where the base fee rose above it
         (_follow_base_fee); and the waiting sends are handed
@@ -361,7 +429,9 @@ class Sends:
                 if send.state in (OUT, MINED):
                     self._settle(send, head, count)
             for send in held:
-                if send.state == OUT and send.repriced:
+                if send.state == OUT and send.cancel is not None:
+                    self._cancel(send, head)
+                elif send.state == OUT and send.repriced:
                     self._reprice(send, head)
                 elif send.state == OUT and not self._raise(send, head):
                     self._follow_base_fee(send, head)
@@ -382,8 +452,11 @@ class Sends:
         answers at `head`: True MINED, False LOST, None kept. A send taken
         up from the file and asked for by no caller has no test: it is LOST
         once the head is RPC_REPLICA_LAG_BLOCKS past the first block at
-        which its nonce was read passed with no receipt of its bytes. A read
-        that raises decides nothing."""
+        which its nonce was read passed with no receipt of its bytes. A send
+        a transfer is signed for (_cancel) is settled by receipts alone, its
+        own bytes' first, then the transfer's, CANCELLED, and with neither
+        LOST the same blocks later: its test tells a transaction of its own
+        from the transfer's no more. A read that raises decides nothing."""
         try:
             if send.state == MINED:
                 if head >= send.block + RPC_REPLICA_LAG_BLOCKS:
@@ -411,13 +484,20 @@ class Sends:
                         send.receipt, send.block = receipt, int(receipt['blockNumber'])
                         self._end(send, REVERTED, f"reverted in block {send.block}, transaction {tx_hash}")
                     return
+            for _, tx_hash in reversed(send.cancel.versions if send.cancel is not None else []):
+                receipt = self._receipt(tx_hash)
+                if receipt is not None:
+                    send.block = int(receipt['blockNumber'])
+                    self._end(send, CANCELLED, f"cancelled in block {send.block}: transaction {tx_hash}, a transfer "
+                                               f"of 0 from the wallet to itself, took its nonce {send.nonce}")
+                    return
             if count is None:
                 return
             if count <= send.nonce:
                 if self.clock() - send.handed_at >= HAND_AGAIN_SECONDS:
                     self._hand(send)
                 return
-            if send.test is None:
+            if send.test is None or send.cancelling():
                 if send.passed_head is None:
                     send.passed_head = head
                 elif head >= send.passed_head + RPC_REPLICA_LAG_BLOCKS:
@@ -615,6 +695,54 @@ class Sends:
                          f"{_price_text(fields)}")
         self._hand(send)
 
+    def _cancel(self, send, head):
+        """Signs, at the nonce of `send`, a transfer of 0 from the wallet to
+        itself, its gas limit its estimate, priced at its network's price at
+        `head` (network_price), each fee field at least the field of the
+        bytes out at that nonce and a tenth (_stepped), and hands it: the
+        first at once, or, where the send waits for it (_Cancel.behind), at
+        a pass whose base fee and the network's priority fee stand above the
+        maxFeePerGas of the send's newest bytes; each further one at such a
+        pass over the transfer's newest. The transfers signed before and the
+        send's own bytes stay in the queue, and whichever is mined ends it
+        (_settle). Nothing where the price so stepped stands above the
+        network's ceiling, or where the header of `head` or the estimate is
+        not read, noted: the next pass tries again."""
+        cancel, network = send.cancel, send.network or self.network
+        out = cancel.fields if send.cancelling() else send.fields
+        try:
+            base_fee = self.header(head)[2] if network.eip1559 else None
+        except Exception as e:
+            send.note = f"the header of block {head} was not read ({e})"
+            return
+        if send.cancelling() or cancel.behind:
+            if not network.eip1559 or 'maxFeePerGas' not in (out or {}) or base_fee is None:
+                return
+            if base_fee + _wei(network.max_priority_fee_per_gas, network.gas_price_measure) <= int(out['maxFeePerGas']):
+                return
+        fields = network_price(network, base_fee)
+        fields = None if fields is None else _stepped(fields, out)
+        ceiling = self._ceiling(send)
+        if fields is None or (ceiling and _fee(fields) > ceiling):
+            send.note = (f"the price at block {head} of the transfer that takes it off its nonce, a tenth above its "
+                         f"bytes out at least, stands above the ceiling; none is signed")
+            return
+        transfer = {'from': self.address, 'to': self.address, 'value': 0, 'data': '0x'}
+        try:
+            if cancel.gas is None:
+                cancel.gas = int(self._ask(lambda: self.w3.eth.estimate_gas(transfer)))
+            raw, tx_hash = self._signed(dict(transfer, nonce=int(send.nonce), chainId=self.chain_id, gas=cancel.gas,
+                                             **fields))
+        except Exception as e:
+            send.note = f"the transfer that takes it off its nonce was not signed ({e})"
+            return
+        cancel.fields = fields
+        cancel.versions.append((raw, tx_hash))
+        self.dirty = True
+        self.logger.info(f"{send.label()}: transaction {tx_hash}, a transfer of 0 from the wallet to itself, takes it "
+                         f"off its nonce {send.nonce}, gas {cancel.gas}, {_price_text(fields)}")
+        self._hand(send)
+
     def _streak(self, head, percent):
         """matching_rules.full_streak of the STREAK_BLOCKS blocks up to
         `head` at `percent`; 0 where `percent` is 0."""
@@ -708,11 +836,15 @@ class Sends:
             send.data = _hex(built['data'])
         else:
             built = dict(transaction, to=send.to, value=0, data=send.data)
-        raw = bytes(self.w3.eth.account.sign_transaction(built, private_key=self.account.key).raw_transaction)
+        return self._signed(built)
+
+    def _signed(self, transaction):
+        """(raw, hash) of `transaction` signed by the wallet."""
+        raw = bytes(self.w3.eth.account.sign_transaction(transaction, private_key=self.account.key).raw_transaction)
         return raw, self.w3.to_hex(self.w3.keccak(raw))
 
     def _hand(self, send):
-        """Hands the newest bytes of `send` to the RPC once the queue's file
+        """Hands the newest bytes of `send` (_Send.newest) to the RPC once the queue's file
         holds them (_keep_file; bytes the file does not hold are not
         handed). A pool that holds them already is no error; any other
         answer is noted and decides nothing (a pool that holds other bytes
@@ -722,7 +854,7 @@ class Sends:
         if not self._keep_file():
             send.note = "the queue's file was not written; its bytes are not handed"
             return
-        raw, tx_hash = send.versions[-1]
+        raw, tx_hash = send.newest()
         try:
             self._ask(lambda: self.w3.eth.send_raw_transaction(raw))
         except Exception as e:
@@ -773,7 +905,9 @@ class Sends:
         then one with no fee fields of its caller's is signed again at its
         nonce from its calldata as any send (_raise, _follow_base_fee,
         _reprice), and one with them keeps its bytes. An entry without
-        calldata keeps its bytes until its key is asked. A file
+        calldata keeps its bytes until its key is asked. One being taken off
+        its nonce (cancel) goes on so, its transfers' bytes apart from its
+        own. A file
         that does not read, or that holds another wallet's sends, is logged
         and none of it is taken up. The bytes of a send out are handed again
         at the first pass."""
@@ -800,7 +934,11 @@ class Sends:
                 send.state, send.nonce, send.gas, send.to = item['state'], int(item['nonce']), item['gas'], item['to']
                 send.data = item.get('data')
                 send.fields, send.signed_head = item['fields'], item['signedHead']
-                send.versions = [(bytes.fromhex(raw[2:]), tx_hash) for raw, tx_hash in item['versions']]
+                send.versions = _bytes_of(item['versions'])
+                cancel = item.get('cancel')
+                if cancel is not None:
+                    send.cancel = _Cancel(cancel['behind'], cancel['gas'], cancel['fields'],
+                                          _bytes_of(cancel['versions']))
                 # Its bytes are handed again at the first pass.
                 send.handed_at = now - HAND_AGAIN_SECONDS
                 if send.state == MINED:
@@ -829,7 +967,10 @@ class Sends:
                            'nonce': s.nonce, 'gas': s.gas, 'fees': s.fees, 'fields': s.fields,
                            'signedHead': s.signed_head, 'percent': s.percent, 'block': s.block,
                            'minedHash': _hex(s.receipt['transactionHash']) if s.receipt is not None else None,
-                           'versions': [['0x' + raw.hex(), tx_hash] for raw, tx_hash in s.versions]}
+                           'versions': _text_of(s.versions),
+                           'cancel': None if s.cancel is None else {
+                               'behind': s.cancel.behind, 'gas': s.cancel.gas, 'fields': s.cancel.fields,
+                               'versions': _text_of(s.cancel.versions)}}
                           for s in held]})
         try:
             write_beside(self.path, text)
@@ -862,6 +1003,8 @@ class Sends:
             send.logged_at = now
             where = (f"out, transaction {send.versions[-1][1]} (nonce {send.nonce})" if send.state == OUT
                      else "waiting")
+            if send.cancelling():
+                where += f", taken off its nonce by transaction {send.newest()[1]}"
             note = f"; {send.note}" if send.note else ""
             self.logger.info(f"{send.label()}: {where}, {int(now - send.wanted_at)} s since it was asked for{note}")
 
@@ -894,6 +1037,10 @@ class Sender:
     def drop(self, key):
         """Sends.drop."""
         return self.queue.drop(key)
+
+    def cancel(self, key, behind=False):
+        """Sends.cancel."""
+        return self.queue.cancel(key, behind)
 
     def last_mined(self, to):
         return self.queue.last_mined(to)
@@ -933,6 +1080,17 @@ def _typed(fields):
 def _hex(value):
     """A hash as 0x hex text, from the text or the bytes web3 answers."""
     return value if isinstance(value, str) else '0x' + bytes(value).hex()
+
+
+def _text_of(versions):
+    """Signed bytes [(raw, hash)] as the queue's file holds them."""
+    return [['0x' + raw.hex(), tx_hash] for raw, tx_hash in versions]
+
+
+def _bytes_of(versions):
+    """Signed bytes [(raw, hash)] of what the queue's file holds
+    (_text_of)."""
+    return [(bytes.fromhex(raw[2:]), tx_hash) for raw, tx_hash in versions]
 
 
 def _fee(fields):

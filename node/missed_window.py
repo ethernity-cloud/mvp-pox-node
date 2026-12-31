@@ -15,7 +15,11 @@ names once a run, reservationOf(id) and params() at each look. The look
 ends where reservationOf(id) names no current order or another than the
 predecessor, at a refusal "not failable", "unknown order" or "not the
 reservation's order", and at the run's end; a notice or a fail the queue
-holds waiting is taken out then (sends.Sender.drop).
+holds waiting is taken out then (sends.Sender.drop), and one that is out is
+taken off its nonce (sends.Sender.cancel): at once, but at the run's end,
+where one at the capped fields may still be mined and credited, at the
+queue's first pass whose base fee and the network's priority fee stand above
+its max fee.
 
 The node sends from the first head whose figure, (head less toBlock) x
 blockMillis / 1000 floored, is above twice brokerGraceSeconds: on a chain
@@ -29,16 +33,17 @@ above 0 on an EIP-1559 network the capped fields of that cap
 (gas_ledger.capped_fee_fields), asked only while the newest block's base
 fee plus the pricing's priority fee is at most the cap
 (gas_ledger.gas_wait_active); on another network only while GAS_PRICE is
-at most the cap; under a cap of 0 the network's price. While that wait
-holds a send of them out is priced again at the network's price at each
-look (sends.Sender.reprice), and one waiting is taken out.
+at most the cap; under a cap of 0 the network's price. No notice and no fail
+is signed above the cap: while that wait holds, a send of them that is out
+is taken off its nonce (sends.Sender.cancel) and one waiting is taken out,
+and each is asked again under the cap once the wait is over.
 
 Each is asked of the wallet's queue under its key (notice:<predecessor>,
 fail:<predecessor>), which the run's file names before the ask, its gas
 limit its estimate and a quarter, with no figure of the gas table and no
 percent, and counted in no ends of the order's own sends; one that ended
-reverted is asked again at most twice (sends.SENDS_OF_ONE_MAX sends in
-all), counted in the process alone. A refusal at its estimate is said once
+reverted or cancelled is asked again at most twice (sends.SENDS_OF_ONE_MAX
+sends in all), counted in the process alone. A refusal at its estimate is said once
 with the broker's text: "not due" and "notice required" are asked again at
 the next look; "order noticed" is a notice that stands; "no notice on this
 chain" leaves the fail alone. The queue's tests: the fail's, that
@@ -96,11 +101,11 @@ class MissedWindow:
         self.ended = False
         # Whether a notice of the predecessor stands, as the node read it.
         self.noticed = False
-        # The keys this process asked of the queue, the reverted ends of each
-        # counted, those whose end is counted, the mined ones said, and the
-        # reverted ones whose reason is not said yet.
+        # The keys this process asked of the queue, the ends of each reverted
+        # or cancelled counted, those whose end is counted, the mined ones
+        # said, and the reverted ones whose reason is not said yet.
         self.wanted = set()
-        self.reverts = {}
+        self.ends = {}
         self.counted = set()
         self.mined = set()
         self.unexplained = set()
@@ -111,7 +116,7 @@ class MissedWindow:
     def tick(self):
         """At each tick of the run: the node's notice and fail, where the run
         named them, looked at in the queue: one mined said once with its
-        credit, one reverted counted once."""
+        credit, one reverted or cancelled counted once."""
         window = None if self.run.windows is None else self.run.windows.succeeded
         if window is None:
             return
@@ -127,17 +132,20 @@ class MissedWindow:
                     self.noticed = True
                 self.run.logger.info(f"Order {self.run.order_id}: its {kind} of order {window.predecessor} is mined "
                                      f"{self._where(status)}; {self._credit(status)}")
-            elif status.state == sends.REVERTED and key not in self.counted:
+            elif status.state in (sends.REVERTED, sends.CANCELLED) and key not in self.counted:
                 self.counted.add(key)
-                self.reverts[key] = self.reverts.get(key, 0) + 1
-                self.unexplained.add(kind)
+                self.ends[key] = self.ends.get(key, 0) + 1
+                if status.state == sends.REVERTED:
+                    self.unexplained.add(kind)
 
     def stop(self):
-        """The run's end: a notice or a fail the queue holds waiting is taken
-        out."""
-        window = None if self.run.windows is None else self.run.windows.succeeded
-        if window is not None:
-            self._drop(window, (NOTICE, FAIL))
+        """The run's end: a notice or a fail its file names that the queue
+        holds waiting is taken out; one that is out at the capped fields is
+        taken off its nonce once the base fee passes them
+        (sends.Sender.cancel, `behind`)."""
+        for key in self.run.state['sends']:
+            if key.startswith((f"{NOTICE}:", f"{FAIL}:")) and not self.run.sender.drop(key):
+                self.run.sender.cancel(key, behind=True)
 
     # ------------------------------------------------------------- the look
 
@@ -239,20 +247,14 @@ class MissedWindow:
         return held, run.chain.fees(cap, int(run.pricing.priorityFeeWei))
 
     def _hold(self, window):
-        """While the cap holds the sends: one out priced again at the
-        network's price, one waiting taken out; said once."""
-        for key in self._keys(window).values():
-            status = self.run.sender.status(key)
-            if status is not None and status.state == sends.OUT:
-                self.run.sender.reprice(key, None)
-        self._drop(window, (NOTICE, FAIL))
-        self._explain(NOTICE, landed=False)
-        self._explain(FAIL, landed=False)
+        """While the cap holds the sends: one waiting taken out, one out
+        taken off its nonce (_take_off); said once."""
+        self._take_off(window)
         if 'cap' not in self.said:
             self.said.add('cap')
             self.run.logger.info(f"Order {self.run.order_id}: the gas price stands above the gas price cap of "
                                  f"{self.cap} wei of order {window.predecessor}: no notice or fail of it is asked "
-                                 f"while it does, and one out takes the network's price")
+                                 f"while it does, and one out is taken off its nonce")
 
     def _notice(self, head, fees):
         """Whether a notice of the predecessor stands: the node's own mined,
@@ -297,7 +299,8 @@ class MissedWindow:
         where it is not held (one a process started again took up is asked
         once all the same, which gives it its call and its test and sends
         nothing again); a refusal at its estimate taken first (_refused); one
-        that reverted SENDS_OF_ONE_MAX times is asked no more."""
+        that ended reverted or cancelled SENDS_OF_ONE_MAX times is asked no
+        more."""
         run, window = self.run, self.run.windows.succeeded
         key = self._keys(window)[kind]
         status = run.sender.status(key)
@@ -307,9 +310,9 @@ class MissedWindow:
         if status is not None and status.state == sends.REFUSED and key in self.wanted:
             if self._refused(kind, status.reason, window):
                 return
-        if not held and self.reverts.get(key, 0) >= sends.SENDS_OF_ONE_MAX:
-            self._once(f"reverted {kind}", f"Order {run.order_id}: its {kind} of order {window.predecessor} reverted "
-                                           f"{sends.SENDS_OF_ONE_MAX} times; it is not sent again")
+        if not held and self.ends.get(key, 0) >= sends.SENDS_OF_ONE_MAX:
+            self._once(f"ended {kind}", f"Order {run.order_id}: its {kind} of order {window.predecessor} ended reverted "
+                                        f"or cancelled {sends.SENDS_OF_ONE_MAX} times; it is not sent again")
             return
         if not run._keep(key):
             return
@@ -374,16 +377,23 @@ class MissedWindow:
         for kind in kinds:
             self.run.sender.drop(self._keys(window)[kind])
 
+    def _take_off(self, window):
+        """A notice or a fail the queue holds waiting taken out, and one that
+        is out taken off its nonce (sends.Sender.cancel)."""
+        for key in self._keys(window).values():
+            if not self.run.sender.drop(key):
+                self.run.sender.cancel(key)
+
     def _explain(self, kind, landed):
         """The reason, once, of a reverted send of `kind`: another sender's
-        send landed first (`landed`), or its price stood above the
-        predecessor's cap."""
+        send landed first (`landed`), or no other sender's stands as the
+        node reads it, and the broker's reason is not read."""
         if kind not in self.unexplained:
             return
         self.unexplained.discard(kind)
         window = self.run.windows.succeeded
         why = ("another sender's send landed first" if landed
-               else f"its price stood above the gas price cap of {self.cap} wei of order {window.predecessor}")
+               else f"no other sender's {kind} stands, and the broker's reason is not read")
         self.run.logger.info(f"Order {self.run.order_id}: its {kind} of order {window.predecessor} reverted: {why}")
 
     def _closed(self, window, reservation):
@@ -400,10 +410,11 @@ class MissedWindow:
                           f"order; the node sends nothing of it")
 
     def _end(self, window, text):
-        """The look ends: a notice or a fail waiting taken out, `text` said
-        (none for None)."""
+        """The look ends where neither a notice nor a fail applies any more:
+        one waiting taken out, one out taken off its nonce (_take_off),
+        `text` said (none for None)."""
         self.ended = True
-        self._drop(window, (NOTICE, FAIL))
+        self._take_off(window)
         if text is not None:
             self.run.logger.info(text)
 

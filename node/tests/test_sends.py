@@ -25,7 +25,11 @@ ceiling, 0 bounding nothing; an order's capped send and a send on a network
 that is not EIP-1559 are not; the queue's file holds every version, the
 calldata of each send and the fee fields its caller gave it, so that a send
 taken up from it is priced as any other of its kind though its caller does
-not ask its key."""
+not ask its key. A send its caller cancels gives its nonce to a transfer of
+0 from the wallet to itself, a tenth above the bytes out at least and within
+the ceiling, followed by the queue alone; it ends cancelled where the
+transfer is mined and mined where its own bytes are, in the process that
+signed them as in the next."""
 import json
 import logging
 from pathlib import Path
@@ -831,6 +835,210 @@ def test_a_send_out_priced_anew_is_signed_again_at_its_nonce_at_the_next_pass_wh
     stand.chain.mine()
     stand.step()
     assert state(stand, f"row:{ORDER}:0") == sends.MINED and stand.queue.reprice(f"row:{ORDER}:0", None) is False
+
+
+# ------------------------------------------------- a send taken off its nonce
+
+def capped_notice(stand, folder=None, monkeypatch=None):
+    """The notice "notice:7" signed at CAPPED under a base fee of 10 gwei and
+    handed, no block having taken it; its test answers True (a notice
+    stands), what the queue hands on_mined is in `stand.told`. With `folder`
+    the queue has its file there."""
+    if folder is not None:
+        restarted(stand, monkeypatch, folder)
+    stand.told = []
+    stand.queue.attach(stand.w3, ACCOUNT, stand.network, lambda kind, receipt: stand.told.append(kind))
+    call = bound(stand, "broker", BROKER, "notice", 5, 7, 8)
+    stand.queue.want("notice:7", call, "notice", lambda block: True, network=stand.network, fees=CAPPED)
+    stand.step()
+    assert signed(stand, "notice:7") == [(15 * GWEI, GWEI)]
+    return call
+
+
+def transfers(stand):
+    """The distinct transfers handed, in their order: each of 0, with no
+    calldata and an estimate of 21,000 gas, from the wallet to itself."""
+    found = {}
+    for t in stand.chain.handed:
+        if t["to"] == WALLET:
+            assert (t["data"], t["gas"], t["from"]) == ("0x", 21_000, WALLET.lower())
+            found.setdefault(t["hash"], t)
+    return list(found.values())
+
+
+def test_a_send_out_that_is_cancelled_gives_its_nonce_to_a_transfer_and_the_sends_behind_it_go():
+    stand = rising()
+    call = capped_notice(stand)
+    for p in range(8):
+        stand.want(f"row:{ORDER}:{p}", stand.row(p), "row")
+    block(stand, 40 * GWEI, take=True)
+    assert stand.queue.cancel("notice:7") is True and state(stand, "notice:7") == sends.OUT
+    stand.step()
+    transfer, = transfers(stand)
+    price = sends.network_price(RISING, 40 * GWEI)
+    assert (transfer["nonce"], transfer["price"], transfer["priority"]) == (0, price["maxFeePerGas"],
+                                                                             price["maxPriorityFeePerGas"])
+    assert signed(stand, "notice:7") == [(15 * GWEI, GWEI)] and len(out_keys(stand)) == sends.MAX_OUT
+    block(stand, 40 * GWEI, take=True)
+    stand.step()
+    ended = stand.queue.status("notice:7")
+    assert (ended.state, ended.block, ended.receipt, ended.nonce) == (sends.CANCELLED, stand.chain.head, None, 0)
+    assert "notice" not in stand.told and stand.queue.last_mined(BROKER) is None
+    assert stand.nonces() == list(range(8)) and state(stand, f"row:{ORDER}:7") == sends.OUT
+    # Its key asked again is a new send at the next nonce.
+    stand.queue.want("notice:7", call, "notice", lambda block: True, network=stand.network, fees=CAPPED)
+    assert state(stand, "notice:7") == sends.WAITING
+    block(stand, 10 * GWEI, take=True)
+    stand.step()
+    block(stand, 10 * GWEI, take=True)
+    stand.step()
+    assert stand.queue.status("notice:7").nonce == 9 and state(stand, "notice:7") == sends.MINED
+    assert "notice" in stand.told and len(transfers(stand)) == 1
+
+
+def test_the_sends_own_bytes_mined_first_end_it_as_mined():
+    stand = rising()
+    capped_notice(stand)
+    own = next(t for t in stand.chain.handed if t["name"] == "notice")
+    stand.queue.cancel("notice:7")
+    stand.step()
+    assert len(transfers(stand)) == 1
+    stand.chain.pool[(own["from"], 0)] = own
+    stand.chain.mine()
+    stand.step()
+    mined = stand.queue.status("notice:7")
+    assert mined.state == sends.MINED and mined.receipt["transactionHash"].hex().endswith(own["hash"][2:])
+    assert stand.told == ["notice"] and stand.queue.last_mined(BROKER) == mined.block
+
+
+def test_a_transfer_is_signed_again_behind_the_base_fee_alone_and_no_caller_moves_the_send():
+    stand = rising()
+    call = capped_notice(stand)
+    stand.queue.cancel("notice:7")
+    stand.step()
+    stand.step()
+    assert [t["price"] for t in transfers(stand)] == [15 * GWEI * 11 // 10]
+    # Cancelled again, priced anew or asked again, it is left as it is.
+    assert stand.queue.cancel("notice:7") is True and stand.queue.cancel("notice:7", behind=True) is True
+    assert stand.queue.reprice("notice:7", None) is False
+    assert stand.queue.want("notice:7", call, "notice", None, network=stand.network).state == sends.OUT
+    stand.step()
+    assert len(transfers(stand)) == 1 and stand.queue.sends["notice:7"].fees == CAPPED
+    for base in (30 * GWEI, 30 * GWEI, 33 * GWEI, 60 * GWEI):
+        block(stand, base)
+        stand.step()
+    fees = [(t["price"], t["priority"]) for t in transfers(stand)]
+    assert len(fees) == 3 and all(stepped_from(after, before) for before, after in zip(fees, fees[1:]))
+    assert fees[1][0] == sends.network_price(RISING, 30 * GWEI)["maxFeePerGas"] and signed(stand, "notice:7") == [
+        (15 * GWEI, GWEI)]
+    assert {t["nonce"] for t in transfers(stand)} == {0}
+
+
+def test_no_transfer_is_signed_above_the_ceiling_and_the_pass_where_it_is_within_signs():
+    stand = rising(network(eip1559=True, gas_price=0, gas_price_measure="gwei", max_fee_per_gas=16,
+                           max_priority_fee_per_gas=2))
+    capped_notice(stand)
+    stand.queue.cancel("notice:7")
+    # A tenth above the 15 gwei out is 16.5 gwei.
+    stand.step()
+    assert transfers(stand) == [] and "stands above the ceiling" in stand.queue.sends["notice:7"].note
+    stand.network.max_fee_per_gas = 17
+    stand.step()
+    assert [t["price"] for t in transfers(stand)] == [16_500_000_000]
+
+
+def test_a_cancel_that_waits_signs_at_the_first_pass_whose_base_fee_passes_the_bytes_and_none_before_it():
+    stand = rising()
+    capped_notice(stand)
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    assert stand.queue.cancel("notice:7", behind=True) is True
+    # A send at its network's price is the queue's to price.
+    assert stand.queue.cancel("pause:3", behind=True) is False
+    for _ in range(3):
+        block(stand, 13 * GWEI)
+        stand.step()
+    assert transfers(stand) == []
+    block(stand, 14 * GWEI)
+    stand.step()
+    assert len(transfers(stand)) == 1
+    block(stand, 14 * GWEI, take=True)
+    stand.step()
+    assert state(stand, "notice:7") == sends.CANCELLED and state(stand, "pause:3") == sends.MINED
+
+
+def test_a_cancel_that_waits_leaves_a_send_mined_meanwhile_as_mined():
+    stand = rising()
+    capped_notice(stand)
+    stand.queue.cancel("notice:7", behind=True)
+    stand.step()
+    block(stand, 13 * GWEI, take=True)
+    stand.step()
+    assert state(stand, "notice:7") == sends.MINED and transfers(stand) == [] and stand.told == ["notice"]
+
+
+def test_on_a_network_that_is_not_eip1559_a_send_is_cancelled_a_tenth_above_its_gas_price():
+    stand = Stand()
+    stand.chain.replace_step = True
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    assert stand.queue.cancel("pause:3") is False and stand.queue.cancel("pause:9") is False
+    stand.step()
+    assert stand.queue.cancel("pause:3") is True
+    for _ in range(3):
+        stand.step()
+    assert [t["price"] for t in transfers(stand)] == [2_200_000]
+    stand.chain.mine()
+    stand.step()
+    assert state(stand, "pause:3") == sends.CANCELLED and stand.queue.cancel("pause:3") is False
+    stand.want("pause:3", stand.matching.functions.pause(), "pause")
+    stand.step()
+    stand.chain.mine()
+    stand.step()
+    assert state(stand, "pause:3") == sends.MINED and stand.queue.cancel("pause:3") is False
+
+
+@pytest.mark.parametrize("when", ["its transfer signed and not mined", "its transfer mined and not read",
+                                  "a cancel that waits, nothing signed"])
+def test_a_process_started_again_goes_on_with_a_cancelled_send_and_reads_it_mined_by_its_own_bytes_alone(
+        monkeypatch, tmp_path, when):
+    stand = rising()
+    capped_notice(stand, tmp_path, monkeypatch)
+    waits = when == "a cancel that waits, nothing signed"
+    stand.queue.cancel("notice:7", behind=waits)
+    stand.step()
+    assert len(transfers(stand)) == (0 if waits else 1)
+    if when == "its transfer mined and not read":
+        block(stand, 10 * GWEI, take=True)
+    restarted(stand, monkeypatch, tmp_path)
+    stand.told = []
+    stand.queue.attach(stand.w3, ACCOUNT, stand.network, lambda kind, receipt: stand.told.append(kind))
+    count = len(stand.chain.handed)
+    if when != "its transfer mined and not read":
+        block(stand, 40 * GWEI)
+        stand.step()
+        handed = stand.chain.handed[count:]
+        assert handed[-1]["to"] == WALLET and handed[-1]["nonce"] == 0
+        assert len(transfers(stand)) == (1 if waits else 2)
+        block(stand, 40 * GWEI, take=True)
+    stand.step()
+    assert state(stand, "notice:7") == sends.CANCELLED
+    assert stand.told == [] and stand.queue.last_mined(BROKER) is None
+    stand.step()
+    assert json.loads((tmp_path / "sends_8995.json").read_text())["sends"] == []
+
+
+def test_a_cancelled_send_whose_nonce_the_count_passed_with_no_receipt_is_lost_whatever_its_test_answers():
+    stand = rising()
+    capped_notice(stand)
+    stand.queue.cancel("notice:7")
+    stand.step()
+    stand.chain.mine()
+    stand.chain.receipts.clear()
+    stand.step()
+    assert state(stand, "notice:7") == sends.OUT
+    stand.chain.mine(RPC_REPLICA_LAG_BLOCKS)
+    stand.step()
+    assert state(stand, "notice:7") == sends.LOST
 
 
 # ------------------------------------------- a send out behind a base fee that rose
