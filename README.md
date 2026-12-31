@@ -787,7 +787,8 @@ the agent ticks the node's standing there as below.
   announced order its current order with its window, no successor and no
   acceptor; no reason to take no order and no leave; the node's commitment
   open and not suspended and its exclusion passed; the window's template
-  version (read at the announcement's block, or from the `TemplateSet` logs
+  version (read at the announcement's block, less those the holder set in
+  that block after the announcement, or from the `TemplateSet` logs
   after it where the RPC answers no read there), its strings of a request's
   form and its trustedzone one the node runs; the reader's `reservedOffer`
   of the node's offer with the version's resources, the announced order's
@@ -841,7 +842,7 @@ the agent ticks the node's standing there as below.
   asked of the queue (`acceptorPlace:<id>:<order>`, three sends at most where
   it reverts) and run as an order another party placed; `broker's grace` and
   `not due` wait; `not the acceptor` ends the acceptance; a refusal of the
-  strings tries the three versions below. An answer of 2^256 - 2 (the
+  strings tries the three versions below, none below the first. An answer of 2^256 - 2 (the
   placement due names the node its acceptor no more once the send's own
   switch and bookings are applied) and one of no order (2^256 - 1: the
   allocation does not cover the order, which the broker records as its

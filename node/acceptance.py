@@ -32,7 +32,9 @@ answer: the reservation ACTIVE with a broker, its current order the
 announced one with its window and no successor or acceptor; no reason to
 take no order and no leave; the node's commitment open and not suspended,
 its exclusion from the reservation passed; the window's template version
-(reservationOf's templateVersion at the announcement's block, or, where the
+(reservationOf's templateVersion at the announcement's block, less one for
+each TemplateSet log of the reservation in that block after the
+announcement's, or, where the
 RPC answers no read at that block, the current version where no
 TemplateSet log of the reservation stands after the announcement's, else
 the one below the lowest set after it), its strings held to the digest and
@@ -512,7 +514,6 @@ class Acceptance:
         rid = a['reservation']
         try:
             version = int(self.client.view('reservationOf', rid, block=a['block'], at=broker).templateVersion)
-            road = f"read at the announcement's block {a['block']}"
         except ReadEnd:
             later = [int(args['version']) for args, block, index in self._set_after(a, head, broker)]
             if later:
@@ -521,6 +522,15 @@ class Acceptance:
                 version = int(self.client.view('reservationOf', rid, block=head.number, at=broker).templateVersion)
                 road = "the current one, no TemplateSet log standing after the announcement"
             road = f"the RPC answers no read at the announcement's block {a['block']}: {road}"
+        else:
+            # The read is of the state after the whole block: each version
+            # set in it behind the announcement raised the figure by one.
+            behind = [index for _, _, index in self.client.templates_set(rid, a['block'], a['block'], broker)
+                      if index > a['index']]
+            version -= len(behind)
+            road = f"read at the announcement's block {a['block']}"
+            if behind:
+                road += f", less the {len(behind)} TemplateSet log(s) of that block after the announcement"
         self._once(f"version {rid} {a['order']}", f"The hand-over of order {a['order']} (reservation {rid}) is of "
                                                    f"template version {version} ({road})")
         return version

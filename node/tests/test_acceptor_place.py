@@ -257,6 +257,31 @@ def test_the_strings_of_the_version_below_are_tried_when_the_broker_refuses_the_
         == STRINGS
 
 
+def test_the_versions_are_tried_down_to_the_first_and_then_from_the_records_again(tmp_path, caplog):
+    """The broker posts the placement from a version above the record's: the
+    record's version 2 and version 1 are refused, and version 2 comes
+    again."""
+    caplog.set_level(logging.INFO)
+    others = {v: (f"v3:a{v}:etny-nodenithy-testnet-pox20:x:y:certificate", f"v3:c{v}", f"v4:i{v}") for v in (1, 2)}
+    a = Acceptor(tmp_path, record={"version": 2}, versions={**others, 3: STRINGS}, version=3)
+    a.to_head(DUE)
+    contract = a.net.chain.contracts[OWNER.lower()]
+    a.net.chain.requests.clear()
+    for _ in range(5):
+        assert a.tick() == keeper_place.STRINGS
+    placed = []
+    for method, params in a.net.chain.requests:
+        entry = contract.functions.get(bytes.fromhex(params[0]["data"][2:10])) if method == "eth_call" and str(
+            params[0].get("to", "")).lower() == OWNER.lower() else None
+        if entry is not None and entry["name"] == "place":
+            placed.append(decode(["uint256", "uint256[]", "string", "string", "string"],
+                                 bytes.fromhex(params[0]["data"][10:]))[2:])
+    assert placed == [others[2], others[1], others[2], others[1], others[2]]
+    assert said(caplog, f"The broker refuses the strings of template versions 2 down to 1 of reservation "
+                        f"{RESERVATION} for the node's place; they are tried again from version 2") == 1
+    assert said(caplog, "a read gave no answer") == 0 and a.handed() == []
+
+
 def test_not_the_acceptor_ends_the_record_and_sends_nothing(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     a = Acceptor(tmp_path, record={"accepted": None}, acceptor=OTHER_NODE)

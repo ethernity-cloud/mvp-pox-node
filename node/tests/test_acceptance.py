@@ -388,6 +388,32 @@ def test_the_windows_version_where_the_rpc_answers_no_read_at_the_announcements_
     assert said(caplog, road) == 1
 
 
+@pytest.mark.parametrize("before, behind", [(0, 1), (0, 4), (1, 0), (1, 2)],
+                         ids=["one version set behind the announcement", "four set behind it", "one set ahead of it",
+                              "one ahead and two behind"])
+def test_the_versions_set_in_the_announcements_block_behind_it_are_not_the_windows(tmp_path, caplog, before, behind):
+    """The holder sets template versions in the block of the announcement:
+    the window is of the version that stood at the announcement."""
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    block = h.net.chain.head + 1
+
+    def set_version(version):
+        h.broker.set_template(block, version, (STRINGS[0].replace("certificate", f"certificate{version}"),) + STRINGS[1:])
+    for version in range(2, 2 + before):
+        set_version(version)
+    h.announce(at=block)
+    for version in range(2 + before, 2 + before + behind):
+        set_version(version)
+    h.run(14)
+    window = h.broker.state(h.net.chain.head)["windows"][ANNOUNCED]
+    assert h.broker.state(block)["version"] == 1 + before + behind and window["version"] == 1 + before
+    assert len(h.accepted()) == 1 and h.file.record["version"] == window["version"]
+    road = f"read at the announcement's block {block}" + (
+        f", less the {behind} TemplateSet log(s) of that block after the announcement" if behind else "")
+    assert said(caplog, f"is of template version {1 + before} ({road})") == 1
+
+
 def test_a_bond_below_one_offers_is_not_asked(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)

@@ -44,7 +44,8 @@ placement applied in the same send:
   due" and "nothing to place": nothing, the next pass;
 - "not the acceptor": the acceptance was taken, the record ends;
 - "strings do not match the template": the version below at the next pass,
-  four versions at most, from the record's version down;
+  four versions at most, from the record's version down to the first
+  (FIRST_VERSION), then from the record's again;
 - any other text (the named offer's reason, "allocation exhausted",
   "offers invalid"): said once with the text, read again at the next pass.
 A place of the node the queue holds waiting is taken out (sends.Sender.drop)
@@ -137,8 +138,11 @@ NOTED = 2**256 - 2
 # HANDOVER_NOT_SERVED of IReservationBroker.FailureReason, the reason of a
 # placement notice's OrderNoticed.
 HANDOVER_NOT_SERVED = 9
-# The template versions a place tries, the record's and the three below it.
+# The template versions a place tries, the record's and the three below it,
+# and the first version of a reservation's template, below which the
+# acceptor's place tries none.
 VERSIONS_TRIED = 4
+FIRST_VERSION = 1
 # The offers rankedOffers is asked for.
 RANKED_ENTRIES = 256
 # The sends of the acceptor's place and of the place on a reservation
@@ -352,7 +356,7 @@ class AcceptorPlace:
             return 'ended'
         if reason == STRINGS:
             self.tried += 1
-            if self.tried >= VERSIONS_TRIED or version - 1 < 0:
+            if self.tried >= VERSIONS_TRIED or version <= FIRST_VERSION:
                 self.tried = 0
                 self._once('strings', f"The broker refuses the strings of template versions {record['version']} down "
                                       f"to {version} of reservation {rid} for the node's place; they are tried again "
