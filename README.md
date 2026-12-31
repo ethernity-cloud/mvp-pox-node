@@ -1021,14 +1021,16 @@ metadata3 naming suite 2 by its prefix (`v4:` or `v4s:`; out for good);
 the offer covering its cores, memory, storage and bandwidth, the GFLOPS it
 asks and its ceiling (`doTerms`' `maxGflops`), the enclave memory its
 memory needs and its minimum EPC (`doStamp`; out while the offer stands);
+its data owner with fewer than two declined orders of the last 24 h (below;
+not now);
 the image registry's record of its image tree (`imageDetails`) holding a
 certificate (not now) and naming metadata1 field 3 as its compose (out for
 good); not reserved (not now), a request that buys rows (a session, or
 `relaysPerHour` above 0 in `doTerms`) taken as any other; its image held
 (below); then the
 placement's `eth_call`, which answers for the price and the escrow. A
-request's `getDORequestImages`, strings, `doTerms` and `doStamp` are read
-once, its stamp at every pass.
+request's `getDORequestImages`, strings, `doTerms`, `doStamp` and data owner
+(`_getDORequest`) are read once, its stamp at every pass.
 
 No request goes past its image before the node holds the image: its
 compose (metadata1 field 3) stored under `node/<network>/`, its bytes
@@ -1055,7 +1057,16 @@ not waited for, and held from the placement to the order's end;
 `_placeOrder` goes through the wallet's queue of sends (section "The
 wallet's sends"), the placement written to `placement.json` before its send
 is asked for; the order's id comes from its receipt's `_orderPlacedEV`, else
-from the node's last order (`ordersOfNode`) read at or past its block. A
+from the node's last order (`ordersOfNode`) read at or past its block.
+While nothing of the placement's send is signed (it waits in the queue, or
+the agent was started again before it was signed) each tick judges the
+request again: a reason to take no order, its age, and an acceptance of a
+hand-over due before its order's result deadline. Where one of them stops
+it the send is taken out of the queue, the placement leaves
+`placement.json`, the slot is free (`DO request <id>: no order is placed on
+it: <why>`) and the next pass judges the request; a send signed is left to
+its end. Where the queue holds no send of the placement the node's last
+order is read first, and one on the same request and offer is held. A
 placement that ends unmined (a lost race among them) decides its request's
 kind by the request's status and the refusal, as above, and frees the slot.
 The OPEN order is looked at each tick, its status read at the newest block:
@@ -1064,7 +1075,14 @@ newest block's time, the node sends `rejectOrder`; whatever that send's end
 (`order must be open` where the approval came first), the order's own status
 decides: PROCESSING runs (`process_order` with the request's strings) and
 frees the slot after the run, CANCELED makes its request out for good and
-frees the slot. A request pinned to this node is approved by its placement.
+frees the slot. `placement.json` keeps by data owner the times of the orders
+that ended declined: an order the node rejected at its start time-out, at the
+time it asked the reject, and one its data owner rejected
+(`settlementOutcome` 4), at the time the node read it CANCELED; an order
+approved before the node's reject was mined runs and is not counted. A
+request whose data owner has two of them within 24 h (`DECLINED_MAX`,
+`LAPSED_SECONDS`, chosen values) is not now, and nothing of it is fetched.
+A request pinned to this node is approved by its placement.
 The order held stands in `placement.json`, and at the process's start an
 OPEN order of the node, named there or the node's last order the chain
 shows, takes the slot by the same clock; a PROCESSING one takes it and runs.

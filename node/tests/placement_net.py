@@ -160,8 +160,10 @@ class Net:
         self.runs = []
         self.receipt_events = True
         # Whether others place orders on the node's offer (a reservation
-        # broker's placements among them).
+        # broker's placements among them), and what holds back an order of a
+        # request's seconds placed at a time (None: nothing).
         self.others = False
+        self.held_back = lambda seconds, now: None
         self.chain.outcome = self._outcome
         self.chain.included = self._included
         self._answers()
@@ -178,7 +180,8 @@ class Net:
                                    placement.PlacementFile(self.folder / "placement.json", POX), LOG, DAY, 9000,
                                    lambda: self.offer, lambda t: self.params,
                                    lambda metadata1: self.trustedzone(metadata1), REGISTRY_CONTRACT, self.held,
-                                   self.slot.of("this network"), self.run, others=lambda: self.others)
+                                   self.slot.of("this network"), self.run, others=lambda: self.others,
+                                   held_back=lambda seconds, now: self.held_back(seconds, now))
 
     def run(self, order_id, strings):
         """The run of an approved order: recorded, and the order CLOSED in
@@ -449,6 +452,9 @@ class Net:
             "instances": 1, "reserved": r["reserved"], "recorded": True}))
         chain.answer(POX, "doStamp", known(lambda r, s, a, b: {"basePriceWei": self.base_price, "escrowGflops": 0,
                                                                "epcUnits": r["epc"]}))
+        chain.answer(POX, "_getDORequest", known(lambda r, s, a, b: {
+            "downer": r["owner"], "cpuRequest": r["cpu"], "memoryRequest": r["mem"], "storageRequest": r["storage"],
+            "bandwidthRequest": r["bandwidth"], "duration": r["hours"], "maxPrice": 0, "status": r["status"]}))
         chain.answer(POX, "offerOf", at(lambda s, a, b: {
             "node": NODE, "resources": WORD, "tipPerCuHourWei": self.tip, "acceptsReservedOrders": False,
             "status": s["offer"]["status"], "templates": 8}))
@@ -477,6 +483,10 @@ class Net:
             "liveOrders": sum(1 for i in own(s) if s["orders"][i]["status"] in (placement.ORDER_OPEN,
                                                                                 placement.ORDER_PROCESSING)),
             "found": bool(own(s)), "lastOrderId": own(s)[-1] if own(s) else 0}))
+        # An order CANCELED here was rejected (EthernityState20.sol
+        # OUTCOME_REJECTED).
+        chain.answer(POX, "settlementOutcome", at(lambda s, a, b: 4 if s["orders"][a[0]]["status"]
+                                                  == placement.ORDER_CANCELED else 0))
         chain.answer(POX, "orderPlacedAt", at(lambda s, a, b: s["orders"][a[0]]["placed"]))
         chain.answer(POX, "orderDeclared", at(lambda s, a, b: {"commits": 0, "newKeys": 0,
                                                               "startTimeoutSeconds": s["orders"][a[0]]["timeout"]}))
