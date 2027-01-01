@@ -501,7 +501,13 @@ agent admits the record (`record admitted` in the log) at cuv 4
 (`CU_VERSION_MIN`) and above with `gflops` at most `CU_MAX_GFLOPS` (6,400),
 and keeps it in `node/<network>/capability.json` for seven days, re-measuring
 72 hours before; a stored record below cuv 4 or without `gflops` is dropped when
-the store loads, and its integration test runs again. The node sends no
+the store loads, and its integration test runs again. A test that passes and
+admits no record where one is expected of it (a trustedzone that requires
+dcap, on a network with a validator set: the read of its validator's seat gave
+no answer, its line names no validator, or one of the two objects was not read
+whole) keeps the record that stands, and runs again 10 minutes later, then
+after a wait that doubles to 6 hours at most, until one is admitted. The node
+sends no
 row, commit or result of an order on this line.
 
 Settings of a network for the broker (every one optional, read as the

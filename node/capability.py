@@ -383,7 +383,8 @@ class RecordStore:
     """node/<network>/capability.json: {image name: {image_hash, passed_at,
     record, probe_first_pending}} for the passed integration tests of the
     network, `record` the dict of capability_record_from or None; an entry
-    whose record load() dropped also carries retest_pending true until the
+    whose record load() dropped, or whose last pass admitted none where one
+    is expected (put_pass), also carries retest_pending true until the
     next put. Every change is written as a whole snapshot through a
     temporary file."""
 
@@ -434,6 +435,22 @@ class RecordStore:
             }
             self._write()
 
+    def put_pass(self, image, image_hash, passed_at):
+        """Records a passed test that admitted no record where one is
+        expected of it: the record that stands and its probe-first flag stay
+        under the image the test passed on, and the test is marked to run
+        again (retest_pending, held in the file) until the next put."""
+        with self._lock:
+            entry = self.entries.get(image) or {}
+            self.entries[image] = {
+                'image_hash': image_hash,
+                'passed_at': int(passed_at),
+                'record': entry.get('record'),
+                'probe_first_pending': bool(entry.get('probe_first_pending')),
+                'retest_pending': True,
+            }
+            self._write()
+
     def drop(self, image):
         """Forgets the test and its record."""
         with self._lock:
@@ -464,7 +481,8 @@ class RecordStore:
         return bool(entry and entry.get('probe_first_pending'))
 
     def retest_pending(self, image):
-        """Whether load() dropped `image`'s record and no put has followed:
+        """Whether `image`'s last pass admitted no record (put_pass) or its
+        record was dropped (load, drop_for_retest), and no put has followed:
         its integration test runs again, the pass standing."""
         entry = self.entries.get(image)
         return bool(entry and entry.get('retest_pending'))

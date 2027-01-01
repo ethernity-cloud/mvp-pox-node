@@ -5895,7 +5895,11 @@ class EtnyPoXNode:
         ran on, replacing the standing pass and record, or the next attempt
         after a backoff that doubles from INTEGRATION_TEST_RETRY_MIN_SECONDS
         up to INTEGRATION_TEST_RETRY_MAX_SECONDS, a standing pass left as it
-        is. A test is not started while docker
+        is. A test that passes and admits no capability record where one is
+        expected of it (__record_expected) moves the pass to its image,
+        keeps the record that stands (capability.RecordStore.put_pass) and
+        runs again after that backoff, until one admits a record. A test is
+        not started while docker
         holds no registry image (held_registry_image): it waits
         REGISTRY_TEST_WAIT_SECONDS, its failure count left as it is, and the
         line logged says so with the last line the registry image's pull
@@ -5972,15 +5976,24 @@ class EtnyPoXNode:
                 if tested:
                     image_hash, capability_etny, capability_time_etny = tested
                     record = self.__admit_capability_record(image, capability_etny, capability_time_etny, deadline)
-                    self.__record_store.put(image, image_hash, time.time(), record)
                     integration_test_passed[image] = image_hash
-                    integration_test_remeasure.discard(image)
-                    integration_test_retry.pop(image, None)
-                    return True
+                    if record is not None or not self.__record_expected(image):
+                        self.__record_store.put(image, image_hash, time.time(), record)
+                        integration_test_remeasure.discard(image)
+                        integration_test_retry.pop(image, None)
+                        return True
+                    self.__record_store.put_pass(image, image_hash, time.time())
+                    integration_test_remeasure.add(image)
                 failures += 1
                 backoff = min(INTEGRATION_TEST_RETRY_MIN_SECONDS * 2 ** (failures - 1),
                               INTEGRATION_TEST_RETRY_MAX_SECONDS)
                 integration_test_retry[image] = (failures, time.monotonic() + backoff)
+                if tested:
+                    stands = self.__record_store.get(image)['record'] is not None
+                    logger.warning(f"Integration test of {image} passed and admitted no capability record; "
+                                   f"{'the record that stands is kept' if stands else 'the node holds none of it'}, "
+                                   f"and it runs again in {backoff // 60} min")
+                    return True
                 logger.warning(f"Integration test of {image} failed {failures} time(s); "
                                f"next attempt in {backoff // 60} min")
                 return True
@@ -5991,6 +6004,13 @@ class EtnyPoXNode:
         """This network's ValidatorRegistry (config.validator_registry_addresses),
         '' for none."""
         return (config.validator_registry_addresses.get((self.__network_config.name or "").upper()) or "").strip()
+
+    def __record_expected(self, image):
+        """Whether a passed integration test of `image` admits a capability
+        record on this network: the image requires dcap and the network has a
+        validator set (capability.capability_record_from)."""
+        return (self.__trustedzones[image] == capability.ADMITTED_REQUIREMENT
+                and bool(self.__validator_registry_address()))
 
     def __is_seated(self, address):
         """Whether `address` is a validator of this network's registry
@@ -6040,8 +6060,9 @@ class EtnyPoXNode:
         store into integration_test_passed, one due for its re-measure
         (capability.remeasure_due) or without its tested LAS kept
         (__tested_las_kept) or whose record the store dropped at a load
-        (RecordStore.retest_pending: below CU_VERSION_MIN or without gflops,
-        held in the file until the next pass) into integration_test_remeasure
+        (below CU_VERSION_MIN or without gflops) or whose last pass admitted
+        none (RecordStore.retest_pending, held in the file until a record is
+        admitted) into integration_test_remeasure
         as well (it runs again at once, the pass standing), and drops the records
         that reached CU_TTL_SECONDS; then marks the loaded tests the image
         registry's latest made stale."""
@@ -6058,8 +6079,9 @@ class EtnyPoXNode:
                 self.logger.info(f"Integration test of {image} passed at {entry['passed_at']} on {entry['image_hash']}"
                                  f"{' with a capability record' if entry.get('record') else ''}; loaded")
                 if self.__record_store.retest_pending(image) and image not in integration_test_remeasure:
-                    self.logger.info(f"Integration test of {image}: its stored capability record is dropped (below "
-                                     f"CU_VERSION_MIN {CU_VERSION_MIN} or without gflops); it runs again")
+                    self.logger.info(f"Integration test of {image}: its last pass admitted no capability record, or "
+                                     f"the stored one is dropped (below CU_VERSION_MIN {CU_VERSION_MIN} or without "
+                                     f"gflops); it runs again")
                     integration_test_remeasure.add(image)
                     integration_test_retry[image] = (0, 0.0)
                 elif capability.remeasure_due(entry['passed_at'], now) and image not in integration_test_remeasure:
