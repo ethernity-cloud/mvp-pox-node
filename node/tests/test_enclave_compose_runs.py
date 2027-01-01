@@ -23,7 +23,7 @@ import pytest
 
 import compose_form
 import store_access
-from store_standin import ORDER_STORE, TEST_STORE, without_users
+from store_standin import ORDER_STORE, TEST_STORE, AdminStore, without_users
 from utils import ENCLAVE_COMPOSE_ENVIRONMENT
 
 # The variables the object store's compose takes.
@@ -116,6 +116,7 @@ def recorded_node(agent, monkeypatch, tmp_path):
     monkeypatch.setattr(agent, "run_subprocess_status", run_subprocess_status)
     monkeypatch.setattr(agent, "run_subprocess_bounded", run_subprocess_bounded)
     monkeypatch.setattr(agent, "object_store_up", object_store_up)
+    AdminStore(monkeypatch)
     monkeypatch.setattr(agent, "registry_answers", lambda host, port, seconds: True)
     # Docker holds the registry image (held_registry_image).
     monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "a" * 64)

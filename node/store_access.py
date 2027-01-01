@@ -481,6 +481,24 @@ def try_users(logger, bucket, deadline):
     _step("the removal of the user made", sweep, logger, deadline)
 
 
+def mounted_services(path):
+    """The services of an order's compose file `path` whose container is
+    given its service's directory: those whose item of KIND_MOUNTS stands in
+    it as compose_form.compose_file_text writes it. None of them where the
+    file is not read."""
+    try:
+        with open(path, encoding='utf-8') as file:
+            lines = set(file.read().splitlines())
+    except (OSError, ValueError):
+        return []
+    return [service for service, item in KIND_MOUNTS[ORDER_RUN].items() if f'      - "{item}"' in lines]
+
+
+def file_stands(service):
+    """Whether the file of `service`'s user stands."""
+    return os.path.isfile(os.path.join(RUN_DIRECTORY, service, STORE_FILE))
+
+
 def _own_base(uid, make=True):
     """Whether RUN_DIRECTORY stands as the directory of `uid`, the agent's
     own, made where it does not stand and `make`, and brought to BASE_MODE.

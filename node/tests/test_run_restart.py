@@ -18,8 +18,12 @@ those its file was written from, where the node holds both composes they
 are of. result.txt is on disk before the run file names the stored result,
 and one missing or short at the next process's start is read again from the
 bucket before its pin is asked; where the bucket holds none the result is
-posted without it. On rows_net's chain, bucket and rows, with a real queue
-and its file, docker answering no container (test_run_file's start_state)."""
+posted without it. An order whose compose gives its enclaves no file of a
+store user goes on by the agent's own reads where its run file or its bucket
+holds transaction.call (test_run_file holds its end where neither does).
+Every user of the store is removed with the enclaves at a run's end. On
+rows_net's chain, bucket and rows, with a real queue and its file, docker
+answering no container (test_run_file's start_state)."""
 import contextlib
 import json
 import os
@@ -37,10 +41,11 @@ import sends
 import utils
 from litvm_spec import spec_json
 from rows_net import ACCOUNT, LOG, ORDER, POX, REQUESTER, Net
+from store_standin import AdminStore
 from test_order_run import (BUILD, CAS_BUILD_TEXT, COMPOSE, COMPOSE_TEXT, METADATA, TREE, TRUSTEDZONE, RunLogger, agent,
                             service_lines)
 from test_order_run_tick import vector
-from test_run_file import start_state
+from test_run_file import order_compose, start_state
 
 NETWORK = "A"
 BUCKET = utils.order_bucket_name(TRUSTEDZONE, "v3")
@@ -57,7 +62,9 @@ class Processes:
     after it, its reads, its queue and its bucket the net's, whose every
     sleep is a pass of the queue, a block of the chain and 5 s of its clock,
     the pins asked before it recorded then. Both read result.txt into
-    `result_path` and ask its pin of the net's node."""
+    `result_path` and ask its pin of the net's node. The order's compose
+    gives its enclaves the files of their store users, of which none stands;
+    the store's admin calls are `admin`'s."""
 
     def __init__(self, agent, monkeypatch, tmp_path, started=True):
         self.agent = agent
@@ -66,6 +73,8 @@ class Processes:
         self.net = Net(self.base / "orders" / str(ORDER))
         self.result_path = self.base / "orders" / str(ORDER) / f"etny-order-{ORDER}" / order_run.RESULT_OBJECT
         self.result_path.parent.mkdir(parents=True)
+        order_compose(self.result_path.parent.parent)
+        self.admin = AdminStore(monkeypatch)
         self.net.pins, self.net.result_path = self.net.node, str(self.result_path)
         self.net.run = self.net.run_of(order_run.run_state(ORDER, BUCKET, POX))
         self.queue_file = str(tmp_path / "sends_31337.json")
@@ -234,6 +243,27 @@ def test_a_run_file_that_holds_its_call_goes_on_where_the_start_took_no_run_up(a
     the_result_taken_and_its_send_waiting(p)
     p.again(named=False)
     assert p.taken == {}
+    posted_once(p, start_state, ["_addResultToOrderV2"])
+
+
+def test_every_user_of_the_store_is_removed_with_the_enclaves_at_the_runs_end(agent, monkeypatch, tmp_path,
+                                                                              start_state):
+    p = Processes(agent, monkeypatch, tmp_path)
+    the_result_taken_and_its_send_waiting(p)
+    p.admin.users.update({"ecldtz" + "0" * 14: ["a secret", None], "another": ["a secret", None]})
+    p.again()
+    posted_once(p, start_state, ["_addResultToOrderV2"])
+    assert p.admin.users == {} and "user_add" not in [call for call, _ in p.admin.calls]
+
+
+@pytest.mark.parametrize("ended", [ended for ended, _ in ENDED], ids=[e.__name__.replace("_", " ") for e, _ in ENDED])
+def test_an_order_whose_compose_gives_no_store_user_goes_on_from_its_stored_call_and_ends_posted(
+        agent, monkeypatch, tmp_path, start_state, ended):
+    p = Processes(agent, monkeypatch, tmp_path)
+    ended(p)
+    order_compose(p.result_path.parent.parent, {})
+    p.again()
+    assert p.kept is None and p.taken == {}
     posted_once(p, start_state, ["_addResultToOrderV2"])
 
 

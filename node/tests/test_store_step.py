@@ -67,6 +67,19 @@ class Steps(Order):
         trustedzone_starts = self.docker.at_start[TZ]
         self.docker.at_start[TZ] = lambda docker: (self.looked(TZ), trustedzone_starts(docker))
         self.docker.at_start[SL] = lambda docker: self.looked(SL)
+        # The calls of the store's root of each making of the users, and
+        # whether one stands: every other call is a removal's alone.
+        self.makings, self.making = [], False
+        make = store_access.make_users
+
+        def make_users(*args, **rest):
+            self.makings.append([])
+            self.making = True
+            try:
+                return make(*args, **rest)
+            finally:
+                self.making = False
+        monkeypatch.setattr(store_access, "make_users", make_users)
 
     def looked(self, service):
         with open(os.path.join(store_access.RUN_DIRECTORY, service, "store.json"), encoding="utf-8") as file:
@@ -79,19 +92,17 @@ class Steps(Order):
         return [name for call, name in (entry[:2] for entry in self.all) if call == "user_add"]
 
     def fail(self, call, nth, times=1, error=None):
-        """The `nth` call of the store's root named `call`, from 0, fails,
-        and the same one of each further making for `times` in all."""
-        called, seen, error = self.admin.called, [], error or admin_answer(500)
-        makings = []
+        """The `nth` call of the store's root named `call`, from 0, of a
+        making of the users fails, and the same one of each further making
+        for `times` in all."""
+        called, error = self.admin.called, error or admin_answer(500)
 
         def failing(name, *args):
-            if name == "user_list":
-                seen.clear()
-                makings.append(1)
-            seen.append(name)
-            if name == call and seen.count(call) == nth + 1 and len(makings) <= times:
-                called(name, *args)
-                raise error
+            if self.making:
+                self.makings[-1].append(name)
+                if name == call and self.makings[-1].count(call) == nth + 1 and len(self.makings) <= times:
+                    called(name, *args)
+                    raise error
             return called(name, *args)
         self.admin.called = failing
 
@@ -503,15 +514,20 @@ def calls_of(path, names):
     return found
 
 
-def test_the_users_are_reached_by_a_starts_step_and_the_holds_try_alone_under_the_slot():
-    """The start's step stands in the first services' start, which an order,
-    a test and a probe make under the task slot, and the try takes the slot
-    itself (test_the_first_try_that_passes_ends_the_hold)."""
+def test_the_users_are_reached_by_a_start_its_removal_and_the_holds_try_alone_under_the_slot():
+    """The start's step stands in the first services' start, and the removal
+    at the end of what was started, which an order, a test and a probe make
+    under the task slot; the try takes the slot itself
+    (test_the_first_try_that_passes_ends_the_hold)."""
     found = calls_of(NODE / "etny-node.py", ["make_users", "try_users", "create_users", "sweep", "__make_store_users",
-                                             "__retry_store_users", "__start_first_services"])
+                                             "__retry_store_users", "__start_first_services",
+                                             "__enclave_environment_down"])
     assert found == {"make_users": {"__make_store_users"}, "try_users": {"__retry_store_users"}, "create_users": set(),
-                     "sweep": set(), "__make_store_users": {"__start_first_services"},
+                     "sweep": {"__enclave_environment_down"}, "__make_store_users": {"__start_first_services"},
                      "__retry_store_users": {"__users_hold_back"},
-                     "__start_first_services": {"__start_environment_steps"}}
+                     "__start_first_services": {"__start_environment_steps"},
+                     "__enclave_environment_down": {
+                         "__start_enclave_environment", "__prepare_again", "__run_enclaves", "__placement_run",
+                         "__placement_ended", "__clean_up_integration_test"}}
     assert calls_of(NODE / "swift_stream_service.py", ["make_users", "try_users", "create_users", "sweep"]) == {
         "make_users": set(), "try_users": set(), "create_users": set(), "sweep": {"object_store_start"}}

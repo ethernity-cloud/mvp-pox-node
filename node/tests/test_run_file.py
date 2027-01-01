@@ -17,7 +17,10 @@ first whose file holds its transaction.call and whose order placement.json
 names, takes the task slot for its network (take_up_task_slot), which that
 network's placement takes over (take_over_task_slot), and its removal passes
 over the compose project of a run whose trustedzone runs
-(terminate_stale_enclave_containers); the run taken up goes on from its file,
+(terminate_stale_enclave_containers); neither where the run's enclaves have no
+file of their user of the object store (run_without_store): a compose that
+mounts none, or a mounted one that does not stand where the run file holds
+neither the call nor the result; the run taken up goes on from its file,
 nothing fetched, removed, cleaned or started (__run_order, __go_on; the runs
 that go on with no container are test_run_restart's); a file that names a
 start sessionOf holds and no transaction.call, its bucket holding none,
@@ -28,6 +31,7 @@ and the queues' files, removes nothing and ends the process
 placement: an order found PROCESSING at the process's start is taken up and
 run (Placement._take_up)."""
 import json
+import logging
 import os
 import threading
 from types import SimpleNamespace
@@ -35,12 +39,14 @@ from types import SimpleNamespace
 import pytest
 from web3 import Web3
 
+import compose_form
 import order_run
 import placement
 import sends
+import store_access
 import utils
-from test_order_run import (CHALLENGE_TEXT, DO_REQUEST, ORDER as AGENT_ORDER, TRUSTEDZONE, Chain as AgentChain,
-                            EnvironmentStarted, agent, order_node)  # noqa: F401
+from test_order_run import (CHALLENGE_TEXT, COMPOSE_TEXT, DEVICES, DO_REQUEST, MOUNTS, ORDER as AGENT_ORDER,
+                            TRUSTEDZONE, Chain as AgentChain, EnvironmentStarted, agent, order_node)  # noqa: F401
 from test_order_run_tick import finished, ticks, vector, run_on
 from test_network_restart import bare
 from test_placement_orders import placed
@@ -340,6 +346,7 @@ def start_state(agent, monkeypatch, tmp_path):
     and the trustedzone's look answered by `look` (None: no container)."""
     monkeypatch.setattr(agent, "_runs_taken_up", {})
     monkeypatch.setattr(agent, "_slot_taken_up", {})
+    monkeypatch.setattr(agent, "_run_containers_kept", False)
     monkeypatch.setattr(agent, "_enclave_cleanup_done", False)
     monkeypatch.setattr(agent, "integration_tests_settled", {})
     monkeypatch.setattr(agent, "CacheConfig", lambda name: SimpleNamespace(
@@ -366,16 +373,36 @@ def start_state(agent, monkeypatch, tmp_path):
 NETWORKS = [SimpleNamespace(name="A", contract_address=POX), SimpleNamespace(name="B", contract_address=POX)]
 
 
+def order_compose(folder, mounts=MOUNTS):
+    """docker-compose.yml of an order's folder as the agent writes it, its
+    enclaves given the mounts `mounts`."""
+    values, _ = compose_form.compose_values(COMPOSE_TEXT.encode())
+    (folder / "docker-compose.yml").write_text(compose_form.compose_file_text(values, 16, DEVICES, mounts=mounts))
+
+
+def users_files(*services):
+    """The files of the store users of `services`, standing."""
+    for service in services:
+        folder = os.path.join(store_access.RUN_DIRECTORY, service)
+        os.makedirs(folder)
+        with open(os.path.join(folder, "store.json"), "w", encoding="utf-8") as file:
+            file.write("{}")
+
+
 def run_file_of(tmp_path, network, order_id, **members):
+    """An order's folder with its run file and its compose, whose enclaves
+    are given the files of their store users."""
     folder = tmp_path / network / "orders" / str(order_id)
     folder.mkdir(parents=True)
     (folder / order_run.RUN_FILE).write_text(order_run.run_text(a_state(order_id, **members)))
+    order_compose(folder)
     return folder
 
 
 def test_a_run_whose_trustedzone_runs_in_its_folder_is_taken_up_with_the_slot_and_its_project_kept(
         agent, tmp_path, start_state):
     folder = run_file_of(tmp_path, "B", 7, start={"wallet": WALLET, "attestation": "0x01"})
+    users_files(*MOUNTS)
     start_state.look = ("running", agent.ENCLAVE_COMPOSE_PROJECT, str(folder))
     assert agent.take_up_runs(NETWORKS) == agent.ENCLAVE_COMPOSE_PROJECT
     assert agent._runs_taken_up == {"B": (7, a_state(start={"wallet": WALLET, "attestation": "0x01"}))}
@@ -403,12 +430,16 @@ def test_a_run_whose_trustedzone_runs_in_its_folder_is_taken_up_with_the_slot_an
                                   ("running", "etny-enclave", "{other}")],
                          ids=["no container", "not running", "another project", "another order's folder"])
 def test_a_run_whose_trustedzone_does_not_stand_is_not_taken_up_and_the_start_removes_as_before(
-        agent, tmp_path, start_state, look):
+        agent, tmp_path, start_state, caplog, look):
     folder = run_file_of(tmp_path, "A", 7)
+    users_files(*MOUNTS)
     if look is not None:
         start_state.look = tuple(f.format(folder=folder, other=tmp_path / "A" / "orders" / "8") for f in look)
-    assert agent.take_up_runs(NETWORKS) is None
+    with caplog.at_level(logging.INFO):
+        assert agent.take_up_runs(NETWORKS) is None
     assert agent._runs_taken_up == {} and agent.get_task_running_on() is None and not utils.collection_held()
+    assert caplog.messages == ["[A] Order 7: its run file stands and its trustedzone does not run: its run is not "
+                               "taken up"]
 
 
 def test_an_acceptance_a_networks_file_holds_stands_from_the_process_start_on(agent, tmp_path, start_state):
@@ -451,9 +482,78 @@ def test_a_run_whose_trustedzone_runs_goes_before_one_whose_file_holds_its_call(
     run_file_of(tmp_path, "A", 6, call=CALL)
     placement_names(tmp_path, "A", 6)
     folder = run_file_of(tmp_path, "B", 7)
+    users_files(*MOUNTS)
     start_state.look = ("running", agent.ENCLAVE_COMPOSE_PROJECT, str(folder))
     assert agent.take_up_runs(NETWORKS) == agent.ENCLAVE_COMPOSE_PROJECT
     assert agent._runs_taken_up == {"B": (7, a_state())} and agent.get_task_running_on() == "B"
+
+
+TZ, SL = MOUNTS
+# The stored result taken, as a run's state keeps it.
+TAKEN = {"stored": "v3:0x01", "cid": None, "code": 0}
+NOT_TAKEN = "its run is not taken up and its enclaves are removed"
+FROM_THE_CALL = "; it goes on from its transaction.call once the placement takes its order up"
+
+
+def running_run(agent, tmp_path, start_state, **members):
+    """Order 7 of network B, named by its placement.json, its trustedzone
+    running in its folder, which is returned."""
+    folder = run_file_of(tmp_path, "B", 7, **members)
+    placement_names(tmp_path, "B", 7)
+    start_state.look = ("running", agent.ENCLAVE_COMPOSE_PROJECT, str(folder))
+    return folder
+
+
+def no_run_taken_up(agent, start_state, caplog, why):
+    """The start takes no run up, keeps no container, says `why` and takes
+    the slot for the order placement.json names."""
+    with caplog.at_level(logging.WARNING):
+        assert agent.take_up_runs(NETWORKS) is None
+    assert agent._runs_taken_up == {} and agent._run_containers_kept is False and agent.store_may_start() is True
+    assert agent.get_task_running_on() == "B" and agent.slot_taken_up("B")
+    assert caplog.messages == [f"[B] Order 7: its run file stands and {why}"]
+
+
+@pytest.mark.parametrize("standing, missing", [([], f"{TZ} and {SL}"), ([TZ], SL), ([SL], TZ)],
+                         ids=["no file", "the trustedzone's alone", "the securelock's alone"])
+def test_a_run_whose_trustedzone_runs_is_not_taken_up_where_a_file_of_its_store_users_does_not_stand(
+        agent, tmp_path, start_state, caplog, standing, missing):
+    running_run(agent, tmp_path, start_state, start={"wallet": WALLET, "attestation": "0x01"})
+    users_files(*standing)
+    no_run_taken_up(agent, start_state, caplog,
+                    f"the object store's file of {missing} does not stand: {NOT_TAKEN}")
+
+
+def test_a_run_whose_compose_mounts_one_services_file_needs_that_one_alone(agent, tmp_path, start_state):
+    folder = running_run(agent, tmp_path, start_state)
+    order_compose(folder, {TZ: MOUNTS[TZ]})
+    users_files(TZ)
+    assert agent.take_up_runs(NETWORKS) == agent.ENCLAVE_COMPOSE_PROJECT and "B" in agent._runs_taken_up
+
+
+@pytest.mark.parametrize("members", [{"call": CALL}, {"result": TAKEN}, {"call": CALL, "result": TAKEN}],
+                         ids=["its call", "its result", "both"])
+def test_a_run_whose_file_holds_its_call_or_its_result_is_taken_up_without_the_files_of_its_store_users(
+        agent, tmp_path, start_state, members):
+    running_run(agent, tmp_path, start_state, **members)
+    assert agent.take_up_runs(NETWORKS) == agent.ENCLAVE_COMPOSE_PROJECT
+    assert agent._runs_taken_up == {"B": (7, a_state(**members))} and agent._run_containers_kept is True
+
+
+@pytest.mark.parametrize("compose", ["no mount", "another mount", "no compose file", "no text"])
+@pytest.mark.parametrize("members, goes_on", [({}, ""), ({"call": CALL}, FROM_THE_CALL), ({"result": TAKEN}, "")],
+                         ids=["no call", "its call", "its result"])
+def test_a_run_whose_compose_mounts_no_store_users_file_is_not_taken_up_whatever_its_run_file_holds(
+        agent, tmp_path, start_state, caplog, members, goes_on, compose):
+    folder = running_run(agent, tmp_path, start_state, **members)
+    users_files(*MOUNTS)
+    order_compose(folder, {} if compose == "no mount" else {TZ: "/run/other:/run/ecld:ro"})
+    if compose == "no compose file":
+        (folder / "docker-compose.yml").unlink()
+    elif compose == "no text":
+        (folder / "docker-compose.yml").write_bytes(b"\xff")
+    no_run_taken_up(agent, start_state, caplog,
+                    f"its compose file gives no enclave a file of the object store: {NOT_TAKEN}{goes_on}")
 
 
 @pytest.mark.parametrize("named", [None, 9], ids=["no order", "another order"])

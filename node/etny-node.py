@@ -4206,7 +4206,12 @@ class EtnyPoXNode:
         stands, or the listing that did not answer, is logged and the
         environment stays marked up, so the next end removes it again, and
         the next order's start removes it before that order's bucket is
-        prepared."""
+        prepared.
+        Whatever the read-back says, every user of the object store and
+        every file of one are removed after it (store_access.sweep); a
+        removal that fails is logged in one line and raises nothing, since
+        the next start makes it again before it makes a user
+        (store_access.make_users)."""
         if not self.__enclave_up:
             return
         self.logger.debug('Cleaning up SecureLock and TrustedZone containers.')
@@ -4215,6 +4220,11 @@ class EtnyPoXNode:
             self.__enclave_up = False
         else:
             self.logger.warning(f"The enclave environment was not removed: {standing}")
+        try:
+            store_access.sweep(self.logger)
+        except (Exception, DeadlinePassed) as error:
+            self.logger.warning(f"The object store's users were not removed with the enclave environment "
+                                f"({store_access.shown(error)}); the next start removes them before it makes any")
 
     def __order_start_deadline(self, begun):
         """The time.monotonic() value by which an environment's start counted
@@ -8291,6 +8301,25 @@ def trustedzone_standing():
     return TrustedzoneStanding(*fields) if len(fields) == 3 else None
 
 
+def run_without_store(state, folder):
+    """Why the enclaves of the run whose run file holds `state`, its order's
+    folder `folder`, have no access to the object store, in words; None
+    where they have it or need none. The folder's docker-compose.yml gives
+    each enclave the file of its store user by a mount
+    (store_access.mounted_services): one that gives none was written for
+    enclaves that hold no user of the store, whatever the run file holds.
+    Where it gives them, each of the files stands (store_access.file_stands),
+    or the run file holds the run's transaction.call or its result, whose
+    enclaves ended; no file outlives a reboot of the host."""
+    services = store_access.mounted_services(os.path.join(folder, 'docker-compose.yml'))
+    if not services:
+        return "its compose file gives no enclave a file of the object store"
+    if state['call'] is not None or state['result'] is not None:
+        return None
+    missing = [service for service in services if not store_access.file_stands(service)]
+    return f"the object store's file of {' and '.join(missing)} does not stand" if missing else None
+
+
 def take_up_runs(network_configs):
     """The process's start, before any handle is built: the run files of
     every network of `network_configs` (order_run.live_runs, of the
@@ -8300,11 +8329,12 @@ def take_up_runs(network_configs):
     order's folder is the working directory of the compose project
     ENCLAVE_COMPOSE_PROJECT whose ENCLAVE_TRUSTEDZONE is running, else the
     first whose file holds its transaction.call and whose order its
-    network's placement.json names, which needs no container. The task slot
-    is taken for that network (take_up_task_slot); with none taken up, for
-    the first network whose placement.json names an order or a placement in
-    flight. Each run file found is said in one line. The members' windows of
-    the files of the orders whose run ended are taken up first
+    network's placement.json names, which needs no container; neither where
+    the run has no access to the object store (run_without_store). The task
+    slot is taken for that network (take_up_task_slot); with none taken up,
+    for the first network whose placement.json names an order or a placement
+    in flight. Each run file found is said in one line. The members' windows
+    of the files of the orders whose run ended are taken up first
     (take_up_file_windows), and each network's acceptance of a hand-over
     stands from here on (acceptance.take_up), before the tests of a handle's
     start.
@@ -8318,35 +8348,41 @@ def take_up_runs(network_configs):
         take_up_file_windows(network)
         acceptance.take_up(network.name, CacheConfig(network.name).acceptance_filepath, network.contract_address)
         orders = os.path.join(str(CacheConfig(network.name).base_path), ORDERS_DIR)
-        found.extend((network, order_id, state, os.path.join(orders, str(order_id)))
-                     for order_id, state in order_run.live_runs(orders, network.contract_address))
+        for order_id, state in order_run.live_runs(orders, network.contract_address):
+            folder = os.path.join(orders, str(order_id))
+            found.append((network, order_id, state, folder, run_without_store(state, folder)))
     look = trustedzone_standing() if found else None
 
     def runs(run):
-        return (look is not None and look.status == 'running' and look.project == ENCLAVE_COMPOSE_PROJECT
+        return (run[4] is None and look is not None and look.status == 'running'
+                and look.project == ENCLAVE_COMPOSE_PROJECT
                 and os.path.normcase(os.path.normpath(look.working_dir))
                 == os.path.normcase(os.path.normpath(run[3])))
 
     def ended(run):
-        network, order_id, state, _ = run
-        return state['call'] is not None and order_id == _placement_order(
+        network, order_id, state, _, without_store = run
+        return without_store is None and state['call'] is not None and order_id == _placement_order(
             CacheConfig(network.name).placement_filepath, network.contract_address)
     running = next((run for run in found if runs(run)), None)
     taken = running if running is not None else next((run for run in found if ended(run)), None)
     for run in found:
-        network, order_id, state, _ = run
+        network, order_id, state, _, without_store = run
         stands = f"[{network.name}] Order {order_id}: its run file stands and "
         if run is running:
             logger.info(f"{stands}its trustedzone runs: the run goes on, its enclaves kept")
         elif run is taken:
             logger.info(f"{stands}holds its {order_run.CALL_OBJECT}: the run goes on, no container needed for it")
+        elif without_store is not None:
+            goes_on = "" if state['call'] is None else \
+                f"; it goes on from its {order_run.CALL_OBJECT} once the placement takes its order up"
+            logger.warning(f"{stands}{without_store}: its run is not taken up and its enclaves are removed{goes_on}")
         elif state['call'] is not None:
             logger.info(f"{stands}holds its {order_run.CALL_OBJECT}: its run goes on once the placement takes its "
                         f"order up")
         else:
             logger.info(f"{stands}its trustedzone does not run: its run is not taken up")
     if taken is not None:
-        holder, order_id, state, _ = taken
+        holder, order_id, state = taken[:3]
         with _runs_taken_up_lock:
             _runs_taken_up[holder.name] = (order_id, state)
     else:

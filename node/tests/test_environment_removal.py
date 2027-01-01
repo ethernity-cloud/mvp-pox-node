@@ -10,20 +10,26 @@ an order that removal is made, and read back, before the order's bucket is
 cleaned and made; where anything stands, or a listing does not answer, the
 order closes as one whose environment did not start. The end of an
 environment keeps it marked up until a removal's read-back answers that
-nothing stands. The start reads the registry container's removal back
+nothing stands, and removes every user of the object store and every file of
+one after it, whatever it answers. The start reads the registry container's removal back
 before any container of the compose starts. An integration test that raises
 removes its environment. Driven on stand-ins for docker's commands (no
 program runs); the same on Windows and on POSIX."""
+import errno
 import logging
+import os
 import time
 from types import SimpleNamespace
 
 import pytest
 
+import store_access
 import utils
+from store_standin import AdminStore, admin_answer, no_connection
 from test_order_bucket import failed
 from test_order_run import ORDER, CHALLENGE_TEXT, agent, order_node, run
 
+LOG = logging.getLogger("environment")
 LABEL = "label=com.docker.compose.project=etny-enclave"
 
 
@@ -177,6 +183,59 @@ def test_the_end_of_an_environment_keeps_it_marked_up_until_a_read_back_answers(
     docker.unanswered.clear()
     node._EtnyPoXNode__enclave_environment_down()
     assert node._EtnyPoXNode__enclave_up is False and docker.containers == {}
+
+
+@pytest.mark.parametrize("answered", [True, False], ids=["nothing stands", "a listing not answered"])
+def test_every_store_user_and_its_file_go_once_the_removal_of_the_containers_is_read_back(agent, monkeypatch, caplog,
+                                                                                          answered):
+    docker = Docker({"etny-enclave-x-1": "b" * 12}, labelled={"etny-enclave-x-1"},
+                    unanswered=() if answered else {"label"})
+    on(monkeypatch, agent, docker)
+    admin = AdminStore(monkeypatch)
+    store_access.make_users(LOG, store_access.ORDER_RUN, "etny-pynithy-testnet-v3")
+    assert len(admin.users) == 2 and all(store_access.file_stands(service) for service in store_access.SERVICES)
+    admin.users["another"] = ["a secret", None]
+    admin.calls = docker.commands
+    node = environment_node(agent)
+    caplog.set_level(logging.INFO)
+    node._EtnyPoXNode__enclave_environment_down()
+    assert admin.users == {} and admin.policies == {}
+    assert not any(store_access.file_stands(service) for service in store_access.SERVICES)
+    first = docker.commands.index(("user_list", None))
+    assert first == len(docker.commands) - 7 and docker.commands[first - 1][0][0] == "docker"
+    assert node._EtnyPoXNode__enclave_up is not answered
+    assert caplog.messages[-1] == "The object store's users are removed: 3 users, 2 policies"
+    # A later end of an environment marked down removes nothing.
+    docker.commands.clear()
+    if answered:
+        node._EtnyPoXNode__enclave_environment_down()
+        assert docker.commands == []
+
+
+@pytest.mark.parametrize("failing, said", [
+    ("the store", "NewConnectionError"), ("a removal", "MinioAdminException, status 500"),
+    ("a file", "what the directory {}etny-trustedzone holds was not removed (PermissionError, Permission denied)")])
+def test_a_removal_of_the_store_users_that_fails_is_said_in_one_line_and_raises_nothing(agent, monkeypatch, caplog,
+                                                                                        failing, said):
+    docker = Docker()
+    on(monkeypatch, agent, docker)
+    admin = AdminStore(monkeypatch)
+    store_access.make_users(LOG, store_access.ORDER_RUN, "etny-pynithy-testnet-v3")
+    names = [value for name, (secret, _) in admin.users.items() for value in (name, secret)]
+    if failing == "the store":
+        admin.down = no_connection()
+    elif failing == "a removal":
+        admin.failing = {("user_remove", None): admin_answer(500)}
+    else:
+        store_access.os.failing = {("unlink", "store.json"): errno.EACCES}
+    node = environment_node(agent)
+    with caplog.at_level(logging.WARNING):
+        node._EtnyPoXNode__enclave_environment_down()
+    assert node._EtnyPoXNode__enclave_up is False
+    said = said.format(os.path.join(store_access.RUN_DIRECTORY, ""))
+    assert caplog.messages == [f"The object store's users were not removed with the enclave environment ({said}); the "
+                               f"next start removes them before it makes any"]
+    assert not [value for value in names if value in caplog.text]
 
 
 @pytest.mark.parametrize("code, listed", [(0, "f" * 12 + "\n"), (1, "")], ids=["still listed", "not answered"])

@@ -33,7 +33,7 @@ import pytest
 
 import compose_form
 import utils
-from store_standin import ORDER_STORE, TEST_STORE, without_users
+from store_standin import ORDER_STORE, TEST_STORE, AdminStore, without_users
 
 NODE = Path(__file__).resolve().parents[1]
 REGISTRY = "localhost:5000/"
@@ -551,6 +551,7 @@ def node_on(agent, monkeypatch, tmp_path, docker, keep=5, start=True, base=None)
     base = base or tmp_path
     base.mkdir(parents=True, exist_ok=True)
     on_docker(agent, monkeypatch, docker)
+    AdminStore(monkeypatch)
     monkeypatch.setattr(agent, "ENCLAVE_PULL_RETRY_SECONDS", 0.05)
     monkeypatch.setattr(agent, "registry_image", {"id": None, "held": None, "pull_after": 0.0, "said": ""})
     monkeypatch.setattr(agent, "REGISTRY_ID_FILE", str(tmp_path / "registry-image.id"))

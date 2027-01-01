@@ -375,16 +375,18 @@ def test_the_store_may_start_while_no_runs_enclaves_stand(process):
     assert process.store_may_start() is False
 
 
-@pytest.mark.parametrize("look, kept", [("running", True), ("exited", False)])
-def test_a_run_taken_up_with_its_containers_holds_the_store_back_until_they_are_removed(process, monkeypatch, tmp_path,
-                                                                                       look, kept):
-    from test_run_file import CALL, NETWORKS, placement_names, run_file_of
+def order_found(process, monkeypatch, tmp_path, look, **members):
+    """Order 7 of network B as the process's start finds it: its run file of
+    `members`, its compose, its placement.json, and its trustedzone's
+    container at the status `look`. Its folder, and the list of what docker
+    holds of its containers."""
+    from test_run_file import placement_names, run_file_of
     monkeypatch.setattr(process, "_runs_taken_up", {})
     monkeypatch.setattr(process, "CacheConfig", lambda name: SimpleNamespace(
         base_path=tmp_path / name, placement_filepath=tmp_path / name / "placement.json",
         acceptance_filepath=tmp_path / name / "acceptance.json"))
     monkeypatch.setattr(process.acceptance, "_accepted", {})
-    folder = run_file_of(tmp_path, "B", 7, call=CALL)
+    folder = run_file_of(tmp_path, "B", 7, **members)
     placement_names(tmp_path, "B", 7)
     standing = ["a" * 12]
 
@@ -394,6 +396,43 @@ def test_a_run_taken_up_with_its_containers_holds_the_store_back_until_they_are_
         return 0, standing[0] + "\n" if standing and args[:2] == ["docker", "ps"] else ""
     monkeypatch.setattr(process, "run_subprocess_bounded", bounded)
     monkeypatch.setattr(process, "run_subprocess_status", lambda args, timeout, logger, env=None: (0, ""))
+    return folder, standing
+
+
+@pytest.mark.parametrize("stored_call", [True, False], ids=["its call stored", "no call"])
+def test_a_run_whose_compose_gives_no_store_user_leaves_the_store_to_be_brought_to_its_form_by_the_start(
+        process, monkeypatch, tmp_path, stored_call):
+    from test_run_file import CALL, NETWORKS, order_compose
+    folder, _ = order_found(process, monkeypatch, tmp_path, "running", **{"call": CALL} if stored_call else {})
+    order_compose(folder, {})
+    assert process.take_up_runs(NETWORKS) is None
+    assert process.slot_taken_up("B") and process._runs_taken_up == {}
+    docker, admin = StoreDocker(monkeypatch, {STORE: ["", True]}), AdminStore(monkeypatch)
+    users_of(admin, "another")
+    swift_stream_service.object_store_start(LOG, process.store_may_start)
+    assert docker.commands == [LIST, STOP, REMOVE, UP, LIST] and docker.containers == {STORE: [own_form(), True]}
+    assert admin.users == {}
+
+
+def test_a_run_taken_up_with_its_containers_keeps_the_stores_users_and_their_files_at_the_process_start(
+        process, monkeypatch, tmp_path):
+    from test_run_file import NETWORKS, users_files
+    from test_order_run import MOUNTS
+    order_found(process, monkeypatch, tmp_path, "running")
+    users_files(*MOUNTS)
+    assert process.take_up_runs(NETWORKS) == process.ENCLAVE_COMPOSE_PROJECT
+    docker, admin = StoreDocker(monkeypatch, {STORE: ["", True]}), AdminStore(monkeypatch)
+    users_of(admin, "one")
+    swift_stream_service.object_store_start(LOG, process.store_may_start)
+    assert docker.runs == [] and admin.calls == [] and list(admin.users) == ["one"]
+    assert all(store_access.file_stands(service) for service in MOUNTS)
+
+
+@pytest.mark.parametrize("look, kept", [("running", True), ("exited", False)])
+def test_a_run_taken_up_with_its_containers_holds_the_store_back_until_they_are_removed(process, monkeypatch, tmp_path,
+                                                                                       look, kept):
+    from test_run_file import CALL, NETWORKS
+    _, standing = order_found(process, monkeypatch, tmp_path, look, call=CALL)
     process.take_up_runs(NETWORKS)
     assert process.slot_taken_up("B") and process._run_containers_kept is kept
     # A run taken up by its stored call alone holds the store back at no
