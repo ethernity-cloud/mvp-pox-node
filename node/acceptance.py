@@ -8,7 +8,10 @@ The look is made where <NETWORK>_FARM_ACCEPT is true, and only where
 <NETWORK>_ACCEPT_RESERVED is true and the PoX names a broker (else said
 once, nothing read but for a record that stands, which is looked after to
 its end whatever they are): at each pass of the idle loop and with the minute's
-tick of an order's run, at most once in LOOK_SECONDS, at one head. It reads
+tick of an order's run, at most once in LOOK_SECONDS, at one head at or past
+the last send of the node to the broker mined in the process and the block
+the record's acceptance stands from (Acceptance.head; a head below them is a
+look that waits, the record as it stood). It reads
 the HandoverRequested logs of the broker the PoX names over the blocks
 after the last one read up to RPC_REPLICA_LAG_BLOCKS below the head, in
 ranges of logs_chunk_blocks (a process's first look back from the head, a
@@ -26,8 +29,11 @@ another appointee is named, none past farmClaimSeconds. A
 ERROR, without its value, at the process's first look; one that names
 nodes beside FARM_ACCEPT false is said once and nothing is read. One at a
 time: while a record stands no other
-is asked, and an announcement whose reservation names an acceptor, or one
-the broker refused the node, is not asked for. Before acceptHandover(order)
+is asked, and an announcement whose reservation names another acceptor, or
+one the broker refused the node, is not asked for; one inside its claim whose
+reservation names the node the acceptor while no record stands is recorded
+as the node's acceptance, mined at the look's head
+(Acceptance._taken_up). Before acceptHandover(order)
 every read at one head, and no acceptance where one fails or gives no
 answer: the reservation ACTIVE with a broker, its current order the
 announced one with its window and no successor or acceptor; no reason to
@@ -69,10 +75,14 @@ its claim is over, its reads fail or its acceptance stands. The acceptance is
 asked of
 the queue under acceptHandover:<order>, the record written first, its test
 that reservationOf names the node the acceptor; one the broker refuses or
-reverts ends the record and is not asked again, and one the queue lost, or
+reverts ends the record and is not asked again. One the queue lost, or
 holds no more, unmined, is asked again inside its claim once the same reads
-pass at a later head, and ends the record where one fails or the claim is
-over. Mined, the acceptance
+pass at a later head (_ask_again): it waits while the image or the challenge
+is not held, the node's offer is not read since its start or the
+trustedzone's integration test is due or runs and has not failed, and the
+record ends where the claim is over, the node leaves the network, a reason
+to take no order stands (the slot on another network aside), the image or
+the challenge is refused or one of those reads fails. Mined, the acceptance
 stands as one fact of the process: no network places an order of its own
 whose result deadline is after the due moment (placement_held), on another
 network where others place on the node's offer it is a reason to take no
@@ -108,7 +118,8 @@ template version, the block of its announcement and that block's time, the
 successor's due block (fromBlock less the blocks of the broker's
 handoverPrepSeconds, 0 where fromBlock is not above them) and its projected
 time, the announced order's GFLOPS, the node's offer, the block of the
-acceptance mined (None while it is not), the keys of its sends by their
+acceptance mined, or of the head the chain was first read to name the node
+the acceptor at (None while it is not mined), the keys of its sends by their
 kind, written before each is asked, the count of its places that
 reverted, and the block of the newest placement notice of the placement on
 the node read (`noticed`; a record without it names none). A process
@@ -411,6 +422,10 @@ class Acceptance:
         self.look_at = None
         self.read_to = None
         self.found = {}
+        # Those of them an acceptance of this process was recorded for, until
+        # their claim is over: one whose record ended and that the chain
+        # names the node the acceptor of is recorded again (_taken_up).
+        self.recorded = {}
         # The image tree of each of them whose reads before the send passed,
         # the offer's GFLOPS aside, at the last look that made them, and of
         # the one of `bound`, {(reservation, order): tree}.
@@ -489,8 +504,9 @@ class Acceptance:
         whether it leaves the network. Where a setting or the PoX keeps the
         node from accepting, no announcement is read, and a record that
         stands is looked after to its end all the same. Returns what it
-        did: None for no look, 'asked', 'withdrawn', 'held', 'ended', 'wait'
-        (a read gave no answer, said) or 'none'."""
+        did: None for no look, 'asked', 'taken up', 'withdrawn', 'held',
+        'ended', 'wait' (a read gave no answer, or the head is below a send
+        of the node's, said) or 'none'."""
         if self.appoint is None and 'appoint form' not in self.said:
             self.said.add('appoint form')
             self.logger.error(f"{self._appoint_setting()} is not a list of addresses (0x and 40 hex digits, separated "
@@ -511,7 +527,7 @@ class Acceptance:
         self.look_at = now + LOOK_SECONDS
         self.tick()
         try:
-            head = self.client.header()
+            head = self.head()
             if accepts:
                 params = self.client.view('params', block=head.number, at=self.broker)
                 self._announcements(head, params)
@@ -521,6 +537,19 @@ class Acceptance:
         except ReadEnd as e:
             self._once('read', f"The acceptance's look waits: a read gave no answer ({e})")
             return 'wait'
+
+    def head(self):
+        """The newest pox_client.Header, at or past the last block a send of
+        the node to the broker (the record's, else the one the PoX names) was
+        mined in in this process and the block the record's acceptance
+        stands from, which its file carries into another process:
+        reservationOf at a block below either does not name the node the
+        acceptor the chain holds it to be. pox_client.NotYet where the head
+        is below them."""
+        record = self.record
+        mined = self.sender.last_mined(self.broker if record is None else record['broker'])
+        floor = max(mined or 0, (0 if record is None else record['accepted']) or 0)
+        return self.client.at_or_past(floor) if floor else self.client.header()
 
     def _appoint_setting(self):
         return f"{str(self.network).upper()}_APPOINT_ACCEPT"
@@ -562,7 +591,7 @@ class Acceptance:
                                                f"{dproc} appoints the node, and {setting} does not name {dproc}: it is "
                                                f"not accepted; the node accepts that node's appointments once its "
                                                f"address stands in {setting} and the agent is started again")
-            if not mine or key in self.found or key in refused or dproc == self.node:
+            if not mine or key in self.found or key in self.recorded or key in refused or dproc == self.node:
                 continue
             self.found[key] = {'reservation': key[0], 'order': key[1], 'fromBlock': int(args['fromBlock']),
                                'toBlock': int(args['toBlock']), 'farm': of, 'appointed': appointed, 'block': block,
@@ -575,12 +604,17 @@ class Acceptance:
             if self.awaited.pop(key, None) is not None and key not in refused:
                 self.logger.info(f"The hand-over of order {key[1]} (reservation {key[0]}) is not accepted: its claim "
                                  f"ended at {standing.utc(until)}")
+        for key, a in list(self.recorded.items()):
+            if int(head.timestamp) > a['time'] + int(params.farmClaimSeconds) or key in refused:
+                del self.recorded[key]
         if self.bound is not None and self.bound[:2] not in self.found:
             self.bound, self.narrowed = None, True
             await_offer(self.network, None)
 
     def _consider(self, head, params, holding, leaving):
-        """With no record: the first announcement found whose claim admits
+        """With no record: an announcement whose acceptor the chain names the
+        node is recorded first, whatever reason to take no order stands
+        (_taken_up). Else the first announcement found whose claim admits
         the node, whose reads pass and whose image and challenge the node
         holds (_content_held) is accepted. The reads are made and the two
         asked for while another appointee's time runs too, and while the
@@ -590,6 +624,8 @@ class Acceptance:
         each announcement whose reads pass, the offer's GFLOPS aside, is kept
         (`awaited`) until its claim is over or its reads fail, of the one the
         offer is replaced for until its claim is over."""
+        if self._taken_up(head, params):
+            return 'taken up'
         if not self.found:
             return 'none'
         if holding or leaving:
@@ -802,23 +838,62 @@ class Acceptance:
 
     def _accept(self, head, a, ready):
         """The record of `a` written, then acceptHandover asked of the queue."""
-        key = f"{ACCEPT}:{a['order']}"
-        record = {'broker': self.broker, 'reservation': a['reservation'], 'order': a['order'],
-                  'fromBlock': a['fromBlock'], 'toBlock': a['toBlock'], 'version': ready['version'],
-                  'announced': a['block'], 'announcedAt': a['time'], 'dueBlock': ready['dueBlock'],
-                  'dueAt': ready['dueAt'], 'gflops': ready['gflops'], 'offer': ready['offer'], 'accepted': None,
-                  'sends': {ACCEPT: key}, 'reverts': 0}
-        self.file.put(record)
-        self.bound, self.narrowed = None, False
-        await_offer(self.network, None)
-        del self.found[(a['reservation'], a['order'])]
-        self.awaited.pop((a['reservation'], a['order']), None)
-        stand(self.network, record)
+        record = self._recorded(a, ready, None)
         self._want(record, ACCEPT)
         self.logger.info(f"The node accepts the hand-over of order {a['order']} (reservation {a['reservation']}, "
                          f"blocks {a['fromBlock']} to {a['toBlock']}, announced in block {a['block']}): "
-                         f"acceptHandover is asked of the queue as {key}; the successor falls due at block "
-                         f"{ready['dueBlock']}")
+                         f"acceptHandover is asked of the queue as {record['sends'][ACCEPT]}; the successor falls due "
+                         f"at block {ready['dueBlock']}")
+
+    def _taken_up(self, head, params):
+        """Whether an announcement inside its claim (`found`, or `recorded`
+        before in this process) whose acceptor the chain names the node at
+        `head`, a block of its window or before it with no successor placed,
+        was recorded as the acceptance that stands from that head, no
+        record standing: its file lost, its send mined after its record
+        ended, or the block of the acceptance replaced. Its version, GFLOPS
+        and due moment are read as an acceptance has them; the next look
+        judges it as any that stands."""
+        for a in sorted((*self.found.values(), *self.recorded.values()), key=lambda a: (a['block'], a['index'])):
+            if head.number > a['toBlock']:
+                continue
+            r = self.client.view('reservationOf', a['reservation'], block=head.number, at=self.broker)
+            if (str(r.handoverAcceptedBy).lower() != self.node or r.successorPlaced or not r.hasOrder
+                    or int(r.currentOrder) != a['order']):
+                continue
+            offer, due = self.offer(), due_block(a['fromBlock'], params)
+            terms = {'version': self._version(a, head, self.broker),
+                     'gflops': int(self.client.view('orderTerms', a['order'], block=head.number).gflops),
+                     'offer': None if offer is None else int(offer.dp_request_id), 'dueBlock': due,
+                     'dueAt': standing.project_time(due, head.number, int(head.timestamp),
+                                                    max(1, int(params.blockMillis)))}
+            self._recorded(a, terms, int(head.number))
+            self.logger.info(f"The chain names the node the acceptor of the hand-over of order {a['order']} "
+                             f"(reservation {a['reservation']}, blocks {a['fromBlock']} to {a['toBlock']}) at block "
+                             f"{head.number} and no record named it: it is recorded as the node's acceptance, the "
+                             f"successor due at block {due}")
+            return True
+        return False
+
+    def _recorded(self, a, terms, accepted):
+        """The record of the node's acceptance of `a` under `terms` (_checks'
+        `ready`), written: `accepted` the block it stands from, None while
+        its send is not mined. It is the one the node holds; no announcement
+        waits for the offer any more."""
+        of = (a['reservation'], a['order'])
+        record = {'broker': self.broker, 'reservation': a['reservation'], 'order': a['order'],
+                  'fromBlock': a['fromBlock'], 'toBlock': a['toBlock'], 'version': terms['version'],
+                  'announced': a['block'], 'announcedAt': a['time'], 'dueBlock': terms['dueBlock'],
+                  'dueAt': terms['dueAt'], 'gflops': terms['gflops'], 'offer': terms['offer'], 'accepted': accepted,
+                  'sends': {ACCEPT: f"{ACCEPT}:{a['order']}"}, 'reverts': 0}
+        self.file.put(record)
+        self.bound, self.narrowed = None, False
+        await_offer(self.network, None)
+        self.found.pop(of, None)
+        self.awaited.pop(of, None)
+        self.recorded[of] = a
+        stand(self.network, record)
+        return record
 
     def _want(self, record, kind):
         """The record's send of `kind` (ACCEPT, WITHDRAW) asked of the queue

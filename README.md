@@ -825,7 +825,15 @@ the agent ticks the node's standing there as below.
   appointee is taken at once, one of the node's farm from
   `appointeeClaimSeconds` after the announcement where it names another
   appointee, none past `farmClaimSeconds`, one at a time and none whose
-  reservation names an acceptor or the broker refused the node. Before `acceptHandover(order)`,
+  reservation names another acceptor or the broker refused the node; one
+  inside its claim whose reservation names the node the acceptor while the
+  agent holds no record of an acceptance (its file lost, its send mined after
+  its record ended) is recorded as the node's acceptance and stands as one it
+  asked for (`The chain names the node the acceptor of the hand-over of order
+  <o> ... and no record named it: it is recorded as the node's acceptance,
+  ...`). Each look is made at a head at or past the node's last send to the
+  broker and the block its acceptance stands from, and waits for the next one
+  where the RPC is behind them. Before `acceptHandover(order)`,
   every read at one head: the reservation ACTIVE with a broker and the
   announced order its current order with its window, no successor and no
   acceptor; no reason to take no order and no leave; the node's commitment
@@ -865,7 +873,12 @@ the agent ticks the node's standing there as below.
   written before the send (`acceptHandover:<order>`, its estimate and a
   quarter, the network's price); one the broker refuses or reverts is not
   asked again, and one that left the queue unmined is asked again inside the
-  claim where the same reads pass then, and ends where one fails (`The
+  claim where the same reads pass then: it waits while the image or the
+  challenge is not held, the node's offer was not read since the agent's
+  start or the trustedzone's integration test is due or runs, and its record
+  ends where the claim is over, a leave is asked, a reason to take no order
+  stands (the slot on another network aside), the image or the challenge is
+  refused or one of those reads fails (`The
   node's acceptance of ... was not mined and is not asked again: <why>; the
   node holds nothing for it`). While it stands no network of the process places an order of
   its own whose result deadline is after the successor's due moment, none

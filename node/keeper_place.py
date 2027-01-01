@@ -300,7 +300,7 @@ class AcceptorPlace:
         if self.busy():
             return None
         try:
-            head = self._head(record)
+            head = self.acceptance.head()
             if head.number < record['dueBlock'] and record.get('noticed') is None:
                 return None
             end = self.acceptance.ended(head)
@@ -353,10 +353,6 @@ class AcceptorPlace:
         if self.of != mark:
             self._forget()
             self.of = mark
-
-    def _head(self, record):
-        seen = self.sender.last_mined(record['broker'])
-        return self.client.at_or_past(seen) if seen else self.client.header()
 
     def _key(self, record):
         return record['sends'].get(PLACE) or f"{PLACE}:{record['reservation']}:{record['order']}"

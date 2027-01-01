@@ -1005,6 +1005,117 @@ def test_an_acceptance_mined_under_another_transaction_of_the_wallet_stands_what
     assert look(h) == "withdrawn"
 
 
+# --------------------------------- the head a look is made at, and a record
+# that is missing
+
+def mined_acceptance(tmp_path):
+    """The node's acceptance mined in the chain's newest block, which the
+    queue has seen."""
+    h = Handover(tmp_path)
+    h.announce()
+    for _ in range(12):
+        if look(h) == "asked":
+            break
+        h.net.chain.mine()
+    h.net.queue.step()
+    h.net.chain.mine()
+    h.net.queue.step()
+    assert [t["block"] for t in h.accepted()] == [h.net.chain.head]
+    return h
+
+
+def started_again(h):
+    """The next process, 20 blocks on: its queue has let the sends mined
+    before it go, its standing has read the node's offer."""
+    h.net.chain.mine(20)
+    h.net.queue.step()
+    h.restart()
+    h.net.matching.read_sets()
+    h.net.standing.tick((), idle=True)
+    assert h.net.sender.last_mined(BROKER) is None and h.net.standing.offer is not None
+
+
+@pytest.mark.parametrize("process", ["the process that asked it", "the next process"])
+def test_a_look_at_a_head_below_the_acceptances_block_waits_and_the_record_stands(tmp_path, caplog, process):
+    caplog.set_level(logging.INFO)
+    h = mined_acceptance(tmp_path)
+    block = h.net.chain.head
+    if process == "the next process":
+        assert look(h) == "held"
+        started_again(h)
+    h.net.chain.lag = h.net.chain.head - block + 1
+    for _ in range(2):
+        assert look(h) == "wait" and h.file.record["accepted"] == block
+    assert acceptance.accepted_on("this network")
+    assert said(caplog, f"The acceptance's look waits: a read gave no answer (the head {block - 1} is below block "
+                        f"{block})") == 1
+    h.net.chain.lag = 0
+    assert look(h) == "held" and h.file.record["accepted"] == block
+
+
+def test_a_look_at_a_head_below_the_withdrawals_block_records_no_acceptance(tmp_path):
+    h = mined_acceptance(tmp_path)
+    assert look(h) == "held"
+    h.holding = REASON
+    assert look(h) == "withdrawn"
+    h.net.queue.step()
+    h.net.chain.mine()
+    h.net.queue.step()
+    assert [t["block"] for t in h.net.chain.mined if t["name"] == "withdrawAcceptance"] == [h.net.chain.head]
+    h.holding = ()
+    h.net.chain.lag = 1
+    assert look(h) == "wait" and h.file.record is None and h.file.refused == [[RESERVATION, ANNOUNCED]]
+    h.net.chain.lag = 0
+    assert look(h) == "none" and h.file.record is None and len(h.accepted()) == 1
+
+
+def test_the_acceptance_of_a_lost_file_is_recorded_from_the_chain_and_stands_as_the_one_asked_for(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = accepted_net(tmp_path)
+    record = h.file.record
+    (tmp_path / "acceptance.json").unlink()
+    acceptance._accepted.clear()
+    started_again(h)
+    h.holding = REASON
+    assert h.file.record is None and look(h) == "taken up"
+    head = h.net.chain.head
+    assert h.file.record == dict(record, accepted=head) == acceptance.AcceptanceFile(tmp_path / "acceptance.json",
+                                                                                     POX).record
+    assert acceptance.accepted_on("this network") and acceptance.earliest_due() == record["dueAt"]
+    assert said(caplog, f"The chain names the node the acceptor of the hand-over of order {ANNOUNCED} (reservation "
+                        f"{RESERVATION}, blocks {record['fromBlock']} to {record['toBlock']}) at block {head} and no "
+                        f"record named it: it is recorded as the node's acceptance, the successor due at block "
+                        f"{record['dueBlock']}") == 1
+    # The reasons that withdraw an acceptance withdraw this one.
+    assert look(h) == "withdrawn"
+    h.run(4)
+    assert len(withdrawals(h)) == 1 and h.file.record is None and len(h.accepted()) == 1
+
+
+def test_an_acceptance_mined_after_its_record_ended_is_recorded(tmp_path):
+    h = unmined(tmp_path, "lost")
+    h.leaving = True
+    assert look(h) == "ended" and h.file.record is None
+    h.leaving = False
+    h.broker.write(h.net.chain.head + 1, lambda s: s["windows"][ANNOUNCED].__setitem__("acceptedBy", NODE.lower()))
+    h.net.chain.mine()
+    assert look(h) == "taken up" and h.file.record["accepted"] == h.net.chain.head
+    assert look(h) == "held" and not h.acc.found
+
+
+@pytest.mark.parametrize("case", ["the broker refused it", "its claim is over"])
+def test_the_chain_naming_the_node_is_no_acceptance_of_one_refused_or_past_its_claim(tmp_path, case):
+    h = accepted_net(tmp_path)
+    h.net.chain.mine(acceptance.RPC_REPLICA_LAG_BLOCKS)
+    h.acc.end("the record is taken out")
+    if case == "the broker refused it":
+        h.file.refuse(RESERVATION, ANNOUNCED)
+    else:
+        h.net.jump(PARAMS["farmClaimSeconds"] + 100)
+        h.net.chain.mine()
+    assert look(h) == "none" and h.file.record is None
+
+
 def test_a_refusal_of_the_broker_ends_the_record_and_is_not_asked_again(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)
