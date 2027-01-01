@@ -265,6 +265,10 @@ OWN_RUN_SECONDS = REGISTRY_PULL_SECONDS + ORDER_FETCH_SECONDS + ORDER_START_SECO
 # wrote, and the removal of the integration bucket after one, take at most
 # (__test_object, __clean_up_integration_test), in seconds: a chosen value.
 TEST_STORE_SECONDS = 120
+# How long the object store's reads of one look at an open window of an
+# order's files take at most, those for its result.txt (__window_result) and
+# those for its rows' files (__rows_counted) each, in seconds: a chosen value.
+WINDOW_STORE_SECONDS = 30
 # The registry image the agent holds, shared by the network threads, one
 # docker serving them all (held_registry_image, under registry_image_lock,
 # reentrant: the tick a docker command under it asks reads `held`):
@@ -3569,8 +3573,10 @@ class EtnyPoXNode:
         else once sessionOf, read at the newest header, holds the session
         running no more and each of its rows is in the count
         (order_rows.RowsCount.take), the count kept in the window's state. A
-        read that gives no answer is said once and made again at the next
-        look."""
+        read of the chain that gives no answer is said once and made again at
+        the next look; the store's reads end within WINDOW_STORE_SECONDS
+        together (SwiftStreamService.within), one that ends so giving the
+        count no answer."""
         if window.counted:
             return True
         state = window.state
@@ -3581,9 +3587,10 @@ class EtnyPoXNode:
         try:
             head = self.__pox_client.header()
             session = self.__pox_client.view('sessionOf', window.order, block=head.number)
-            window.counted = int(session.status) not in order_rows.RUNNING_STATUSES and window.count.take(
-                session, head, self.__pox_client, self.__order_rows(window.order, state['bucket'], 0),
-                lambda name, bound: self.swift_stream_service.read_object(state['bucket'], name, bound))
+            with self.swift_stream_service.within(time.monotonic() + WINDOW_STORE_SECONDS):
+                window.counted = int(session.status) not in order_rows.RUNNING_STATUSES and window.count.take(
+                    session, head, self.__pox_client, self.__order_rows(window.order, state['bucket'], 0),
+                    lambda name, bound: self.swift_stream_service.read_object(state['bucket'], name, bound))
         except pox_client.ReadEnd as e:
             if not window.unread:
                 window.unread = True
@@ -3649,19 +3656,22 @@ class EtnyPoXNode:
     def __window_result(self, window):
         """result.txt of the order of `window` in the order's folder, or read
         again from the order's bucket within its fileMaxBytes
-        (order_run.result_file_again, __file_max_bytes), its line said once; a
-        file of another size than the window counts is counted anew, and the
-        window's end with it (__file_window_end). A chain or a store that
-        gives no answer is asked again at the next look, said once."""
+        (order_run.result_file_again, __file_max_bytes) and within
+        WINDOW_STORE_SECONDS, its line said once; a file of another size than
+        the window counts is counted anew, and the window's end with it
+        (__file_window_end). A chain or a store that gives no answer, one
+        that gives none in those seconds among them, is asked again at the
+        next look, said once."""
         path, bucket = window.pin.path, window.state['bucket']
         try:
             bound = self.__file_max_bytes(int(self.__pox_client.view('orderApprovedAt', int(window.order),
                                                                      block=self.__pox_client.header().number)))
-            said = order_run.result_file_again(
-                window.order, lambda name, most, to: self.swift_stream_service.read_object(bucket, name, most, to),
-                path, window.cid, bound)
+            with self.swift_stream_service.within(time.monotonic() + WINDOW_STORE_SECONDS):
+                said = order_run.result_file_again(
+                    window.order, lambda name, most, to: self.swift_stream_service.read_object(bucket, name, most, to),
+                    path, window.cid, bound)
             size = os.path.getsize(path) if os.path.isfile(path) else window.size
-        except Exception as e:
+        except (Exception, DeadlinePassed) as e:
             if not window.no_answer:
                 window.no_answer = True
                 self.logger.warning(f"Order {window.order}: its {order_run.RESULT_OBJECT} was not read again ({e}); "
@@ -4761,9 +4771,9 @@ class EtnyPoXNode:
         to that file and (True, its count of bytes) answered. (False, why)
         otherwise, `why` a text with no ':' that quotes nothing of the
         object: read_object's (not in the bucket, a size or a body past the
-        bound, a body short of its size, an S3 error past the store's
-        restarts) or "was not read" where the client raises, the exception
-        logged at debug. utils.DeadlinePassed is raised on."""
+        bound, a body short of its size) or "was not read" where the client
+        raises, an S3 error past the store's restarts among them, the
+        exception logged at debug. utils.DeadlinePassed is raised on."""
         try:
             return self.swift_stream_service.read_object(bucket_name, name, max_bytes, path)
         except Exception as e:

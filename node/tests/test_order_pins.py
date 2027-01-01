@@ -29,6 +29,7 @@ from litvm_spec import spec_json
 from rows_net import ORDER, POX, Net
 from test_bucket_object_bounds import spool_storage
 from test_ipfs_bounds import collecting_storage
+from test_order_bucket import BUCKET, Client, store_over
 from test_order_run import agent
 from test_order_run_tick import TIME0
 from test_session_whole import record, stage_records
@@ -276,6 +277,27 @@ def test_a_frame_not_read_after_a_restart_keeps_back_its_rows_stored_object_alon
     net.tick()
     assert sorted(pin.cid for pin in net.run.rows.unpinned) == sorted(
         [CID, record(0)["cid"], utils.unixfs_cid(SPOOLED)]) and net.run.rows.earlier_taken
+
+
+def test_an_error_of_the_store_that_outlasts_its_restarts_is_no_answer_of_a_landed_rows_frame(tmp_path, monkeypatch,
+                                                                                              caplog):
+    p = Pinning(tmp_path, monkeypatch)
+    net = p.net
+    three_rows_landed(p, tmp_path)
+    started_again(p, tmp_path)
+    client = Client({BUCKET: net.store.objects})
+    client.failing[("stat_object", order_rows.OUTPUT_FRAME.format(position=0))] = "InternalError"
+    store = store_over(client)
+    net.run.store = lambda name, bound, path=None: store.read_object(BUCKET, name, bound, path)
+    for _ in range(2):
+        net.tick()
+    others = [record(0)["cid"], utils.unixfs_cid(SPOOLED)]
+    assert sorted(pin.cid for pin in net.run.rows.unpinned) == sorted(others) and not net.run.rows.earlier_taken
+    said, = [m for m in caplog.messages if "the frames of" in m]
+    assert "InternalError" in said and "the pins of their stored objects wait for them" in said
+    client.failing.clear()
+    net.tick()
+    assert sorted(pin.cid for pin in net.run.rows.unpinned) == sorted([CID] + others) and net.run.rows.earlier_taken
 
 
 def test_a_run_that_ends_while_the_store_gives_no_answer_leaves_its_window_the_state_objects_and_the_spools_files(

@@ -380,9 +380,10 @@ class SwiftStreamService:
         of bytes) answered, the file removed where the read does not end
         whole. (False, why) otherwise, `why` a text with no ':' that follows
         the object's name: an object or bucket not there, a size or a body
-        past the bound, a body shorter than its size, any S3 error past the
-        restarts' cap (restart_etny_swift_stream_and_reconnect). Any other
-        exception of the client is raised."""
+        past the bound, a body shorter than its size. Any other S3 error
+        past the restarts' cap (restart_etny_swift_stream_and_reconnect),
+        which says nothing of the object, and any other exception of the
+        client is raised."""
         self._left("read of an object")
         response = None
         try:
@@ -404,7 +405,7 @@ class SwiftStreamService:
             if count > bound or count != size:
                 if path is not None:
                     os.remove(path)
-                return False, (f"holds more than {max_bytes} bytes" if count > max_bytes
+                return False, (f"holds more than {max_bytes} bytes" if count > bound
                                else f"holds {count} bytes, not the {size} its size states")
             return True, (b''.join(pieces) if path is None else count)
         except S3Error as err:
@@ -414,7 +415,7 @@ class SwiftStreamService:
                 return False, "is not in the bucket"
             if self.restart_etny_swift_stream_and_reconnect():
                 return self.read_object(bucket_name, file_name, max_bytes, path)
-            return False, f"was not read ({err.code})"
+            raise
         except Exception:
             if path is not None and os.path.exists(path):
                 os.remove(path)

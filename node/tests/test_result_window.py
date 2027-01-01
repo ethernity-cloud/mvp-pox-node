@@ -28,8 +28,10 @@ import order_run
 import utils
 from litvm_spec import spec_json
 from test_ipfs_bounds import collecting_storage
-from test_order_bucket import BUCKET, Client, bucket_node, signed_transaction, taken, written_by_the_enclave
+from test_order_bucket import (BUCKET, Client, bucket_node, signed_transaction, store_at, taken,
+                               written_by_the_enclave)
 from test_order_run import ORDER, agent, run
+from test_registry_answers import Listener, loopback
 
 VALIDATOR = "/ip4/192.0.2.1/tcp/4001/p2p/12D3KooW" + "A" * 44
 
@@ -148,12 +150,13 @@ class Looking:
     """A node whose order's result is posted and its pin not recorded, and
     the members' window of its file as the next process takes it up: counted
     as `size` bytes, its result.txt not looked for, the order's folder
-    without it. `reads` the objects asked of the store, `down` whether the
-    store gives no answer; `lines` what the log says of result.txt."""
+    without it. `client` the store's client (Client), `reads` the objects
+    asked of the store, `down` whether the store gives no answer; `lines`
+    what the log says of result.txt."""
 
     def __init__(self, agent, monkeypatch, tmp_path, caplog, size):
         monkeypatch.setattr(order_rows, "PIN_WAIT_SECONDS", 0)
-        client = Client()
+        self.client = client = Client()
         self.node, _, _ = bucket_node(agent, monkeypatch, tmp_path, client)
         self.reads, self.down, self.caplog = [], False, caplog
         self.node.storage.cache = SimpleNamespace(contains=lambda cid: False)
@@ -230,6 +233,42 @@ def test_a_store_that_gives_no_answer_inside_the_window_is_asked_again_at_the_ne
     p.down = False
     p.look()
     assert len(p.lines) == 2 and p.node.storage.pins == [p.path] and p.window.size == len(p.bytes)
+
+
+def test_an_error_of_the_store_that_outlasts_its_restarts_is_no_answer_of_the_result_txt_inside_the_window(
+        agent, monkeypatch, tmp_path, caplog):
+    p = Looking(agent, monkeypatch, tmp_path, caplog, 0)
+    p.client.failing[("stat_object", "result.txt")] = "InternalError"
+    p.look()
+    p.look()
+    (level, line), = p.lines
+    assert level == "WARNING" and line.startswith(f"Order {ORDER}: its result.txt was not read again (")
+    assert "InternalError" in line and line.endswith("); next look")
+    assert len(p.reads) == 2 and p.node.storage.pins == [] and not p.window.result_read
+    p.client.failing.clear()
+    p.look()
+    assert p.window.result_read and p.node.storage.pins == [p.path] and p.window.size == len(p.bytes)
+
+
+def test_a_store_that_takes_connections_and_answers_nothing_holds_a_look_at_the_window_its_bound_and_is_asked_again(
+        agent, monkeypatch, tmp_path, caplog, loopback):
+    p = Looking(agent, monkeypatch, tmp_path, caplog, 0)
+    monkeypatch.setattr(agent, "WINDOW_STORE_SECONDS", 0.3)
+    store, silent = p.node.swift_stream_service, Listener(loopback, "hold")
+    try:
+        p.node.swift_stream_service = store_at(silent.port)
+        for looks in (1, 2):
+            begun = time.monotonic()
+            p.look()
+            assert 0.3 <= time.monotonic() - begun < 5 and silent.taken >= looks
+    finally:
+        silent.close()
+    (level, line), = p.lines
+    assert level == "WARNING" and line.startswith(f"Order {ORDER}: its result.txt was not read again (")
+    assert p.node.storage.pins == [] and not p.window.result_read
+    p.node.swift_stream_service = store
+    p.look()
+    assert p.window.result_read and p.node.storage.pins == [p.path] and p.window.size == len(p.bytes)
 
 
 def test_a_result_txt_that_stands_whole_or_whose_pin_is_recorded_is_not_asked_of_the_bucket(

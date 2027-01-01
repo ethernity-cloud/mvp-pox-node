@@ -77,8 +77,8 @@ from eth_utils import keccak, to_checksum_address
 import sends
 from constants import ORDER_DATA_MAX_BYTES, RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd
-from utils import (BLOCK_SIZE, CID_TEXT_MAX_LENGTH, BoundReached, canonical_cid, cid_raw, cidv0_text, shown,
-                   unixfs_file_cid, write_beside)
+from utils import (BLOCK_SIZE, CID_TEXT_MAX_LENGTH, BoundReached, DeadlinePassed, canonical_cid, cid_raw, cidv0_text,
+                   shown, unixfs_file_cid, write_beside)
 
 # The codecs of a pointer's kinds (session-rows.json pointerKinds: 2 a CIDv1
 # of codec raw, 3 a CIDv1 of codec dag-pb, each of a sha2-256 digest).
@@ -1647,9 +1647,10 @@ class RowsCount:
         `cid`: its file `path` in the order's folder where its bytes give the
         CID, else the bucket's object while the bucket holds the row's frame
         of this order, else what its root states (`node.stat`, Kubo's).
-        Where none gives it, None while the store gives no answer, else
-        ORDER_DATA_MAX_BYTES, with which the count ends no sooner than the
-        members'."""
+        Where none gives it, None while the store gives no answer (one that
+        gives none by the thread's deadline among them: utils.DeadlinePassed),
+        else ORDER_DATA_MAX_BYTES, with which the count ends no sooner than
+        the members'."""
         try:
             if unixfs_file_cid(path) == cid:
                 return os.path.getsize(path)
@@ -1662,7 +1663,7 @@ class RowsCount:
                 size = node.has(name)
                 if size is not None:
                     return int(size)
-        except Exception:
+        except (Exception, DeadlinePassed):
             answered = False
         try:
             return int(node.stat(cid))

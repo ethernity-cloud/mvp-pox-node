@@ -18,6 +18,7 @@ and one missing or short at the next process's start is read again from the
 bucket before its pin is asked; where the bucket holds none the result is
 posted without it. On rows_net's chain, bucket and rows, with a real queue
 and its file, docker answering no container (test_run_file's start_state)."""
+import contextlib
 import json
 import os
 import time
@@ -141,6 +142,7 @@ class Processes:
             assert bucket == BUCKET
             return call(*args)
         node.swift_stream_service = SimpleNamespace(
+            within=lambda deadline: contextlib.nullcontext(),
             read_object=lambda bucket, name, bound, path=None: of(bucket, net.store, name, bound, path),
             object_size=lambda bucket, name: of(bucket, net.node.has, name),
             object_names=lambda bucket, prefix, limit: of(bucket, net.node.names, prefix, limit),

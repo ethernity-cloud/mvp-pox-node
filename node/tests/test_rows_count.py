@@ -10,6 +10,7 @@ with no end, its pins asked and Kubo's collection held, until a look whose
 reads answer; one that counts no file is over then. On rows_net's chain and
 test_ended_order_run's processes."""
 import json
+import time
 
 import pytest
 
@@ -18,7 +19,9 @@ import order_run
 import utils
 from rows_net import LOG, ORDER, POX, TASK_WALLET, Net, pointer_of
 from test_ended_order_run import started
+from test_order_bucket import store_at
 from test_order_run import agent
+from test_registry_answers import Listener, loopback
 from test_run_file import start_state
 from test_session_whole import record, stage_records
 
@@ -158,6 +161,32 @@ def test_a_run_that_ends_before_its_rows_are_read_has_its_pins_asked_and_its_win
     assert state["window"]["end"] == window.end
     assert state["rows"] == {"next": 3, "done": done, "validators": VALIDATORS, "counted": 3}
     assert len([r for r in caplog.records if "were not read for the end of the members' window" in r.getMessage()]) == 1
+
+
+def test_a_store_that_takes_connections_and_answers_nothing_holds_the_count_its_bound_and_is_read_at_the_next_look(
+        started, loopback):
+    p = started
+    one_row_counted_and_two_out(p)
+    ended_unread(p)
+    window, = p.windows
+    p.net.chain.log_lag = 0
+    for file in (p.net.run_file.parent / order_rows.ROWS_FOLDER).iterdir():
+        file.unlink()
+    p.monkeypatch.setattr(p.agent.time, "monotonic", time.monotonic)
+    p.monkeypatch.setattr(p.agent, "WINDOW_STORE_SECONDS", 0.3)
+    store, silent = p.node.swift_stream_service, Listener(loopback, "hold")
+    try:
+        p.node.swift_stream_service = store_at(silent.port)
+        for looks in (1, 2):
+            begun = time.monotonic()
+            p.upkeep()
+            assert 0.3 <= time.monotonic() - begun < 5 and silent.taken >= looks
+            assert window.end is None and not window.counted and window.hold.held
+    finally:
+        silent.close()
+    p.node.swift_stream_service = store
+    p.upkeep()
+    assert window.counted and window.end == counted(p.net, SIZES) + LIMIT
 
 
 def test_a_window_whose_rows_name_no_file_is_closed_at_the_look_that_reads_it_and_holds_nothing(started):

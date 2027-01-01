@@ -207,6 +207,15 @@ def store_over(client):
     return store
 
 
+def store_at(port):
+    """store_over the service's own client (_connect_client) of the store at
+    `port` of 127.0.0.1."""
+    store = store_over(None)
+    store.endpoint, store.access_key, store.secret_key = f"127.0.0.1:{port}", "user", "password"
+    store._connect_client()
+    return store
+
+
 def signed_transaction(order_id, to=POX, function="_addResultToOrder", args=None, chain_id=8995):
     """The hex text, with 0x, of a legacy transaction calling `function` on
     `to` (by default _addResultToOrder(order_id, a v4 result), its selector
