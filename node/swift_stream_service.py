@@ -3,11 +3,13 @@ from minio.error import S3Error
 import urllib3
 from urllib3.exceptions import ConnectTimeoutError, NewConnectionError, ProtocolError
 from urllib3.util import Retry, Timeout
-from utils import DeadlinePassed, run_subprocess_status, time_left, waited, waits_ask
+from utils import DeadlinePassed, run_subprocess_bounded, run_subprocess_status, taken_within, time_left, waited, \
+    waits_ask
 import contextlib
 import functools
 import math
 import os
+import re
 import threading
 import time
 
@@ -25,26 +27,191 @@ SWIFT_STREAM_COMPOSE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 
 # object store's image where docker does not hold it; an order's run of it
 # is bounded by its start deadline too.
 OBJECT_STORE_UP_SECONDS = 600
-# How long `docker start etny-swift-stream` runs before its group is ended:
-# the bound of the agent's docker commands that change a container (a chosen
-# value; measured on docker 29.9.2, a removal by label took 0.65 s, `down`
-# of three containers that take no SIGTERM 10.6 s).
+# How long each docker command on the store's container (its start, its stop,
+# its removal) runs before its group is ended: the bound of the agent's
+# docker commands that change a container (a chosen value; measured on docker
+# 29.9.2, a removal by label took 0.65 s, `down` of three containers that
+# take no SIGTERM 10.6 s).
 OBJECT_STORE_START_SECONDS = 120
 
 
+# How long the listing of the store's containers runs (_store_containers), a
+# chosen value, as the agent's other listings of docker.
+OBJECT_STORE_LOOK_SECONDS = 15
+# The most the wait for the root's answer takes at the end of a call of
+# object_store_up, a chosen value.
+OBJECT_STORE_ANSWER_SECONDS = 60
+# The name of the store's container, and the form of the name a docker-compose
+# of the first generation leaves it under where its `up` ended after the
+# container was renamed and before one was made in its place (docker-compose
+# 1.29.2 on docker 29.9.2, `up -d` over a container of another environment:
+# exit 255).
+STORE_CONTAINER = 'etny-swift-stream'
+STORE_LEFTOVER = re.compile(r'[0-9a-f]{12}_' + re.escape(STORE_CONTAINER))
+# The label of the store's container that holds its form
+# (store_access.store_form), the agent's own mark, which the compose writes
+# from store_access.FORM_VARIABLE and _store_containers reads.
+STORE_FORM_LABEL = 'cloud.ethernity.store.form'
+
+# One call at a time in the process brings the store up: the handles of its
+# networks are built beside each other and beside an order, a test or a
+# probe.
+_up_lock = threading.Lock()
+# The forms for which a call of this process removed a container of another
+# form and found again one of another form after its `up`: no later call
+# removes the store's container for one of them.
+_forms_not_taken = set()
+# Whether the store's first start of this process has passed
+# (object_store_start).
+_store_started = False
+
+
 def object_store_up(logger, timeout=OBJECT_STORE_UP_SECONDS):
-    """`docker-compose -f SWIFT_STREAM_COMPOSE up -d swift-stream`, in the
-    environment of the store's compose (store_access.compose_environment),
-    ended after `timeout` seconds (utils.run_subprocess_status); an exit code
-    other than 0, and an end at `timeout`, are logged and decide nothing."""
-    root = store_access.store_root(logger)
-    code, _ = run_subprocess_status(['docker-compose', '-f', SWIFT_STREAM_COMPOSE, 'up', '-d', 'swift-stream'],
-                                    timeout, logger, env=store_access.compose_environment(
-                                        root, store_access.store_form(SWIFT_STREAM_COMPOSE, root)))
-    if code is None:
-        logger.warning(f"The object store's compose up was not started or was ended after {timeout} s")
-    elif code != 0:
-        logger.warning(f"The object store's compose up exited {code}")
+    """Brings the store's container to this agent's form and up, and waits
+    until the store answers its root; whether it did. The caller holds the
+    task slot and no enclave of a run stands, as at object_store_start: this
+    is the one place of the agent that stops or removes the store's
+    container.
+
+    One call at a time in the process (_up_lock); `timeout` seconds from its
+    entry, which the wait for the others is part of, bound all of it. In
+    order:
+    - one listing of the store's containers (_store_containers); where docker
+      does not answer it, no command follows and the wait below decides;
+    - each container of STORE_LEFTOVER's form is removed (`docker rm -f`);
+    - where STORE_CONTAINER stands under another form than
+      store_access.store_form's, or under none, it is stopped (`docker
+      stop`) and removed (`docker rm -f`), its data directory, a directory of
+      the host, left as it is;
+    - `docker-compose -f SWIFT_STREAM_COMPOSE up -d swift-stream` in the
+      environment of the store's compose
+      (store_access.compose_environment), which makes the container where
+      none stands, starts one that stopped and leaves one that runs alone;
+    - where the call removed a container, the listing once more: a container
+      that stands under another form again is left from there on
+      (_forms_not_taken);
+    - the store's answer to its root waited for, OBJECT_STORE_ANSWER_SECONDS
+      at most (store_access.await_root); where none came, one line says what
+      the last try met.
+    A command that exits with another code than 0 or passes its bound is
+    logged and decides nothing, and none is made twice."""
+    until = time.monotonic() + timeout
+    with _alone(logger, timeout) as alone:
+        return alone and _bring_up(logger, until)
+
+
+def object_store_start(logger, allowed):
+    """The start of the store where no run's enclaves stand, at the process's
+    start and at the construction of each network's handle: object_store_up's
+    steps where `allowed()` answers True, asked before the other starts of
+    the store are waited for and again after it, and nothing otherwise. Until
+    one has passed in the process, each also makes the sweep of the store's
+    users (store_access.sweep) once the store answers its root, `allowed()`
+    asked once more before it: one whose store does not answer, or whose
+    sweep fails, which one line says, leaves the first start to the next.
+    OBJECT_STORE_UP_SECONDS from its entry bound all of it."""
+    global _store_started
+    until = time.monotonic() + OBJECT_STORE_UP_SECONDS
+    if not allowed():
+        return
+    with _alone(logger, OBJECT_STORE_UP_SECONDS) as alone:
+        if not alone or not allowed() or not _bring_up(logger, until) or _store_started or not allowed():
+            return
+        try:
+            store_access.sweep(logger, until)
+        except (Exception, DeadlinePassed) as error:
+            logger.warning(f"The object store's users were not removed at its first start "
+                           f"({store_access.shown(error)}); the next start of the store removes them")
+        else:
+            _store_started = True
+
+
+@contextlib.contextmanager
+def _alone(logger, seconds):
+    """Whether the block runs as the one start of the store of the process
+    (_up_lock), which it waits for at most `seconds`; one line says where it
+    does not."""
+    alone = taken_within(_up_lock, seconds)
+    if not alone:
+        logger.warning(f"The object store was not started within {round(seconds)} s: another start of it runs")
+    try:
+        yield alone
+    finally:
+        if alone:
+            _up_lock.release()
+
+
+def _bring_up(logger, until):
+    """object_store_up's steps, ended by `until` (time.monotonic())."""
+    try:
+        root = store_access.store_root(logger)
+        form = store_access.store_form(SWIFT_STREAM_COMPOSE, root)
+    except OSError as error:
+        logger.warning(f"The object store was not started: a file of it was not read or written ({error})")
+        return False
+
+    def run(what, args, seconds, env=None):
+        code, _ = run_subprocess_status(args, min(seconds, until - time.monotonic()), logger, env=env)
+        if code != 0:
+            logger.warning(f"The object store's {what} " + (
+                "was not started or was ended at its bound" if code is None else f"exited {code}"))
+
+    standing = _store_containers(until)
+    if standing is None:
+        logger.warning("Docker did not answer the listing of the object store's containers: none of them is started "
+                       "or removed")
+    else:
+        removed = False
+        for name in standing:
+            if STORE_LEFTOVER.fullmatch(name):
+                logger.warning(f"The object store's container {name}, which an ended docker-compose up left under that "
+                               f"name, is removed")
+                run(f"docker rm -f {name}", ['docker', 'rm', '-f', name], OBJECT_STORE_START_SECONDS)
+                removed = True
+        if standing.get(STORE_CONTAINER, form) != form and form not in _forms_not_taken:
+            logger.warning(f"The object store's container {STORE_CONTAINER} stands in another form than this agent's: "
+                           f"it is stopped and removed, and made anew on its data")
+            run("docker stop", ['docker', 'stop', STORE_CONTAINER], OBJECT_STORE_START_SECONDS)
+            run("docker rm -f", ['docker', 'rm', '-f', STORE_CONTAINER], OBJECT_STORE_START_SECONDS)
+            removed = True
+        run("compose up", ['docker-compose', '-f', SWIFT_STREAM_COMPOSE, 'up', '-d', 'swift-stream'],
+            OBJECT_STORE_UP_SECONDS, store_access.compose_environment(root, form))
+        if removed and form not in _forms_not_taken \
+                and (_store_containers(until) or {}).get(STORE_CONTAINER, form) != form:
+            _forms_not_taken.add(form)
+            logger.warning(f"The object store's container {STORE_CONTAINER} stands in another form again after its "
+                           f"compose up: {SWIFT_STREAM_COMPOSE} gives it none or another, and this agent removes it no "
+                           f"more until it is started again")
+    left = min(OBJECT_STORE_ANSWER_SECONDS, until - time.monotonic())
+    if left <= 0:
+        return False
+    met = store_access.await_root(logger, left)
+    if met is not None:
+        logger.warning(f"The object store did not answer its root within {round(left)} s; the last try met {met}")
+    return met is None
+
+
+def _store_containers(until):
+    """{name: the value of STORE_FORM_LABEL, '' for none} of STORE_CONTAINER
+    and of every container of STORE_LEFTOVER's form that docker holds,
+    running or not, by one listing that prints each container's names and
+    that label alone, within OBJECT_STORE_LOOK_SECONDS and by `until`
+    (time.monotonic()). Empty where it answers that none stands; None where
+    docker does not answer it (an exit other than 0, or none at its
+    bound)."""
+    code, output = run_subprocess_bounded(
+        ['docker', 'ps', '-a', '--filter', f'name={STORE_CONTAINER}', '--format',
+         '{{.Names}}\t{{.Label "' + STORE_FORM_LABEL + '"}}'],
+        min(OBJECT_STORE_LOOK_SECONDS, until - time.monotonic()))
+    if code != 0:
+        return None
+    standing = {}
+    for line in output.splitlines():
+        names, _, form = line.partition('\t')
+        for name in names.split(','):
+            if name == STORE_CONTAINER or STORE_LEFTOVER.fullmatch(name):
+                standing[name] = form.strip()
+    return standing
 
 
 # The time-out of a connection and of a read, and the retries, of each
@@ -52,6 +219,10 @@ def object_store_up(logger, timeout=OBJECT_STORE_UP_SECONDS):
 # pool they make where none is given (Minio.__init__).
 STORE_REQUEST_SECONDS = 300
 STORE_RETRIES = Retry(total=5, backoff_factor=0.2, status_forcelist=[500, 502, 503, 504])
+# How long the construction of a SwiftStreamService waits for the store's
+# first answer, its restarts of the store's container included: a chosen
+# value.
+STORE_CONNECT_SECONDS = 300
 # The most bytes of an object's body read_object asks the client for at once.
 OBJECT_READ_BYTES = 1024 * 1024
 # The most restarts of the store one call of SwiftStreamService makes
@@ -69,6 +240,10 @@ STORE_UNTAKEN_STATUSES = (500, 502, 503, 504)
 # put_object sends the parts of an object above one part from a pool of its
 # own threads where this is above 1).
 STORE_PARALLEL_UPLOADS = 1
+
+
+class StoreUnanswered(Exception):
+    """The store did not answer a request."""
 
 
 class StoreDeadlinePassed(Exception):
@@ -128,9 +303,10 @@ class _StorePool(urllib3.PoolManager):
     waits for its connection and for each read at most what is left of it;
     a request the store did not take (a connection refused or reset before
     an answer, a status of STORE_UNTAKEN_STATUSES with no body) is sent again
-    STORE_RETRY_WAIT_SECONDS later for as long as the deadline lets it,
-    every other answer is the request's; none is sent once the deadline has
-    passed. The end there is raised as StoreNotReached where the store did
+    STORE_RETRY_WAIT_SECONDS later for as long as the deadline lets it, or
+    raised as StoreUnanswered where the thread asks once
+    (SwiftStreamService.try_connect_minio), every other answer is the
+    request's; none is sent once the deadline has passed. The end there is raised as StoreNotReached where the store did
     not take the request, StoreDeadlinePassed otherwise: Exceptions, never
     a BaseException inside the client's code."""
 
@@ -162,6 +338,8 @@ class _StorePool(urllib3.PoolManager):
                 untaken = f"status {response.status} with no body"
                 response.drain_conn()
                 response.release_conn()
+            if self.service.asks_once:
+                raise StoreUnanswered(f"the object store did not take a request ({untaken})")
             time.sleep(max(0.0, min(STORE_RETRY_WAIT_SECONDS, deadline - time.monotonic())))
 
 
@@ -180,11 +358,16 @@ class SwiftStreamService:
         self.root = store_access.store_root(logger)
         self.logger = logger
 
-        object_store_up(self.logger)
-
-        if not self.try_connect_minio():
-            if not self.restart_etny_swift_stream_and_reconnect():
-                raise RuntimeError("Failed to connect to MinIO after restarting etny-swift-stream.")
+        # The root's first call, and the store's container started
+        # (restart_etny_swift_stream_and_reconnect) where that call gives no
+        # answer: both within STORE_CONNECT_SECONDS from here.
+        try:
+            with self.within(time.monotonic() + STORE_CONNECT_SECONDS):
+                connected = self.try_connect_minio() or self.restart_etny_swift_stream_and_reconnect()
+        except DeadlinePassed as passed:
+            raise RuntimeError(f"Failed to connect to MinIO within {STORE_CONNECT_SECONDS} s.") from passed
+        if not connected:
+            raise RuntimeError("Failed to connect to MinIO after restarting etny-swift-stream.")
 
     @contextlib.contextmanager
     def within(self, deadline):
@@ -229,21 +412,34 @@ class SwiftStreamService:
         )
 
     def try_connect_minio(self):
+        """Whether the store answers its root's list of buckets to a client
+        made anew. While the thread holds a deadline (within) the list is
+        asked for once: a store that does not take the request is the
+        answer."""
+        calls = self._calls()
+        calls.once = True
         try:
             self._connect_client()
             self.client.list_buckets()
             return True
-        except S3Error as e:
+        except Exception:
             return False
-        except Exception as e:
-            return False
+        finally:
+            calls.once = False
 
     def _calls(self):
         """The state of the calls of the service in this thread
         (threading.local): `depth`, how many calls of the service stand,
-        `restarts`, the restarts the outermost of them made, and `deadline`,
-        the thread's (within)."""
+        `restarts`, the restarts the outermost of them made, `deadline`, the
+        thread's (within), and `once`, whether a request the store does not
+        take is sent once (try_connect_minio)."""
         return self.__dict__.setdefault('_call_state', threading.local())
+
+    @property
+    def asks_once(self):
+        """Whether a request of this thread that the store does not take is
+        sent once under a deadline (try_connect_minio)."""
+        return getattr(self._calls(), 'once', False)
 
     def restart_etny_swift_stream_and_reconnect(self):
         """Restarts the store's container and connects again; True once a
@@ -261,7 +457,7 @@ class SwiftStreamService:
         sleep_seconds = 5
 
         for attempt in range(1, max_attempts + 1):
-            code, _ = run_subprocess_status(["docker", "start", "etny-swift-stream"],
+            code, _ = run_subprocess_status(["docker", "start", STORE_CONTAINER],
                                             min(OBJECT_STORE_START_SECONDS, self._left("restart")), self.logger)
             if code != 0:
                 time.sleep(min(sleep_seconds, self._left("restart")))

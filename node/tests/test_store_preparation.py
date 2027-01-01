@@ -69,6 +69,8 @@ def agent():
 def no_bucket_held(agent, monkeypatch):
     monkeypatch.setattr(agent, "_buckets_unprepared", {})
     monkeypatch.setattr(agent, "_environment_standing", None)
+    # The store a hold's try brings up first (test_store_start.py).
+    monkeypatch.setattr(agent, "object_store_up", lambda logger, timeout: True)
 
 
 def held_lines(caplog):

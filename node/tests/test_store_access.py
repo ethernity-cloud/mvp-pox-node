@@ -21,6 +21,7 @@ import pytest
 import config
 import store_access
 import swift_stream_service
+from store_standin import AdminStore, StoreDocker
 
 LOG = logging.getLogger("store-access")
 COMPOSE = Path(swift_stream_service.SWIFT_STREAM_COMPOSE)
@@ -172,12 +173,10 @@ def test_the_run_of_the_stores_compose_is_handed_the_listed_names_and_the_three_
     monkeypatch.setenv("HOME", "a home")
     monkeypatch.setenv("COMPOSE_API_VERSION", "auto")
     before = dict(os.environ)
-    ran = []
-    monkeypatch.setattr(swift_stream_service, "run_subprocess_status",
-                        lambda args, timeout, logger, env=None: ran.append((args, env)) or (0, ""))
+    docker, _ = StoreDocker(monkeypatch), AdminStore(monkeypatch)
     swift_stream_service.object_store_up(LOG, 30)
     root = store_access.store_root(LOG)
-    (env,) = [env for args, env in ran if args[0] == "docker-compose"]
+    (env,) = [env for words, _, env in docker.runs if words[0] == "docker-compose"]
     listed = {name: before[name] for name in (*store_access_names(), "COMPOSE_API_VERSION") if name in before}
     assert sorted(env) == sorted([*listed, *VARIABLES]) and all(env[name] == listed[name] for name in listed)
     assert (env[VARIABLES[0]], env[VARIABLES[1]]) == root

@@ -16,6 +16,7 @@ import pytest
 
 import config
 import swift_stream_service
+from store_standin import AdminStore, StoreDocker
 
 NODE = Path(__file__).resolve().parents[1]
 
@@ -57,12 +58,10 @@ def test_the_object_stores_compose_is_named_by_its_absolute_path_beside_the_agen
     assert os.path.isabs(swift_stream_service.SWIFT_STREAM_COMPOSE)
     assert Path(swift_stream_service.SWIFT_STREAM_COMPOSE) == NODE / "docker" / "docker-compose-swift-stream.yml"
     assert Path(swift_stream_service.SWIFT_STREAM_COMPOSE).is_file()
-    ran = []
-    monkeypatch.setattr(swift_stream_service, "run_subprocess_status",
-                        lambda args, timeout, logger, env: ran.append((list(args), timeout)) or (0, ""))
-    swift_stream_service.object_store_up(logging.getLogger("roads"), 30)
-    assert ran == [(["docker-compose", "-f", swift_stream_service.SWIFT_STREAM_COMPOSE, "up", "-d", "swift-stream"],
-                    30)]
+    # StoreDocker takes an `up` of that path alone.
+    docker, _ = StoreDocker(monkeypatch), AdminStore(monkeypatch)
+    assert swift_stream_service.object_store_up(logging.getLogger("roads"), 30) is True
+    assert docker.commands == ["docker ps", "docker-compose up -d swift-stream"]
 
 
 def test_the_sgx_provisioning_script_is_named_by_its_absolute_path_in_the_checkout(agent, monkeypatch, tmp_path):

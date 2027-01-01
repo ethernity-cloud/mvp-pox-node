@@ -458,6 +458,37 @@ docker-compose refuses a run of the file by hand before it makes anything. The
 store ends an upload in parts that was begun and never ended once it is two
 hours old, at a turn it makes every hour, the first six hours after its start.
 
+The agent brings the container up at its start and at the construction of each
+network's handle while no run's enclaves stand, in the start of an order, of an
+integration test and of a probe before their enclaves, and at the start of each
+try of a hold of the store; one start of the store at a time runs in the
+process, and no enclave of a run stands under it (`node/swift_stream_service.py`,
+`object_store_up`). Each looks at the containers of the store first. One that
+carries another form than the agent's in its label `cloud.ethernity.store.form`,
+or none, is stopped, removed and made anew on its data (`The object store's
+container etny-swift-stream stands in another form than this agent's: it is
+stopped and removed, and made anew on its data`): the form is a keyed hash of
+the compose file and the root's login, so a changed file or another root gives
+another. A container `<12 hex digits>_etny-swift-stream`, which docker-compose
+of the first generation leaves of an `up` that failed, is removed. Then
+`docker-compose up -d` runs, and the root's list of users is asked for each
+second for at most 60 s; where no answer came, one line says what the last try
+met (`The object store did not answer its root within 60 s; the last try met
+...`: no connection, no answer, a refusal of the root, or another status), and
+what follows decides: an order's preparation goes on to its start's deadline,
+and a handle whose root call the store does not answer within 300 s, the
+container started again meanwhile, is built again. The data directory,
+`node/docker/etny-swift-stream-data`, is never removed. The first start of a
+process also removes every user of the store.
+
+A node is moved from the 3.8 line to this one, and back, while no order runs on
+it. Nothing is done by hand on the way here: the first start makes the
+container anew, under the new root and on the same data. On the way back,
+`docker rm -f etny-swift-stream` is run first where `docker-compose version
+--short` begins with 1, since that docker-compose does not make a container
+anew on a current docker; the data directory stays, and the users made for the
+enclaves stay in it until the node runs this line again.
+
 ## Fetches from IPFS
 
 Each fetch says whether it expects a file or a directory: the image tree is a directory; the compose, the challenge, the code, the input and a predecessor's input are files. Kubo is asked first (for the challenge, the code and the input the gateway beside it from the 10th second on, above), with its plain `get` (a tar with no compression; measured on Kubo 0.43.1 for directories, a pinned tree of 1.1 GB in about 5 s), and with no other call of `get`; the gateway is asked for the tar archive (`?format=tar`) of a file as of a directory, with no content coding (`Accept-Encoding: identity`), its raw bytes written, and no page of it is read; an answer of the media type `inode/symlink` (a Kubo gateway's answer to the plain URL of a UnixFS symbolic link) is content the node refuses before any byte of its body is read, and the `?format=tar` answer the agent asks for such a link (`application/x-tar` with one symbolic link member, measured on Kubo 0.43.1) is refused by the unpacking. A cached CID is fetched again where its entry is not the file or the directory asked; the CIDv0 of a file longer than 262,144 bytes is fetched again at each order.

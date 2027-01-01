@@ -60,7 +60,9 @@ import own_handover
 from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, SESSION_MESSAGE_MAX_BYTES,INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN, RPC_REPLICA_LAG_BLOCKS
 from models import *
 from error_messages import errorMessages
-from swift_stream_service import SwiftStreamService, object_store_up, OBJECT_STORE_UP_SECONDS, StoreNotReached
+import store_access
+from swift_stream_service import SwiftStreamService, object_store_start, object_store_up, OBJECT_STORE_UP_SECONDS, \
+    StoreNotReached
 from cache_config import CacheConfig, ORDERS_DIR, POX_FILE
 
 logger = config.logger 
@@ -1103,6 +1105,7 @@ class EtnyPoXNode:
             self.swift_stream_service = None
         else:
             logger.info(f"Initializing swift-stream service")
+            object_store_start(logger, store_may_start)
             self.swift_stream_service = SwiftStreamService(logger, self.__endpoint)
 
         # The network's pin cache, one object for every handle of the
@@ -7821,10 +7824,14 @@ class EtnyPoXNode:
         clean-up alone (STEP_CLEAN_UP); the clean-up, the creation and the
         clean-up (STEP_CREATION); the clean-up, the creation, the upload of
         an empty object STORE_PROBE_OBJECT and the clean-up (STEP_UPLOAD).
-        Each call answers Ok, or the next is not made; all of them end within
-        STORE_PREPARATION_TRY_SECONDS (SwiftStreamService.within). None where
-        each answered Ok, otherwise the text of the first that did not."""
+        The object store is brought up first (object_store_up), whatever that
+        answers. Each call answers Ok, or the next is not made; the bringing
+        up and all of them end within STORE_PREPARATION_TRY_SECONDS
+        (SwiftStreamService.within). None where each answered Ok, otherwise
+        the text of the first that did not."""
         store = self.swift_stream_service
+        until = time.monotonic() + STORE_PREPARATION_TRY_SECONDS
+        object_store_up(self.logger, STORE_PREPARATION_TRY_SECONDS)
         calls = [("the clean-up", lambda: store.delete_bucket(bucket))]
         if kind in (STEP_CREATION, STEP_UPLOAD):
             calls.append(("the creation", lambda: store.create_bucket(bucket)))
@@ -7835,7 +7842,7 @@ class EtnyPoXNode:
             calls.append(("the clean-up", lambda: store.delete_bucket(bucket)))
         what = calls[0][0]
         try:
-            with store.within(time.monotonic() + STORE_PREPARATION_TRY_SECONDS):
+            with store.within(until):
                 for what, call in calls:
                     ok, answer = call()
                     if not ok:
@@ -8043,6 +8050,23 @@ def take_over_task_slot(name):
         return _slot_taken_up.pop(name, None)
 
 
+# Whether the process's start kept the containers of a run it took up
+# (take_up_runs) and no removal of an enclave environment read back since
+# that nothing stands (remove_enclave_environment).
+_run_containers_kept = False
+
+
+def store_may_start():
+    """Whether no run's enclaves stand, so that a handle's construction, or
+    the process's start, may start the object store, which can make its
+    container anew (swift_stream_service.object_store_start): the process's
+    start kept no run's containers, or that run's environment is removed,
+    and the task slot is free or is held since the process's start for an
+    order whose run has not taken it over (take_up_task_slot)."""
+    with task_lock:
+        return not _run_containers_kept and (task_running_on is None or task_running_on in _slot_taken_up)
+
+
 # The open members' windows of the files of each network's orders
 # (EtnyPoXNode.__open_file_window, take_up_file_windows), each with its hold
 # of Kubo's collection, its end and its pins until it is over (file_window):
@@ -8171,7 +8195,9 @@ def take_up_runs(network_configs):
     start.
     Returns the compose project the start's removal passes over
     (terminate_stale_enclave_containers): that of the run taken up where its
-    trustedzone runs, None otherwise."""
+    trustedzone runs (_run_containers_kept from there on), None
+    otherwise."""
+    global _run_containers_kept
     found = []
     for network in network_configs:
         take_up_file_windows(network)
@@ -8215,6 +8241,7 @@ def take_up_runs(network_configs):
     if holder is not None:
         take_up_task_slot(holder.name)
         logger.info(f"[{holder.name}] The task slot is taken for its order before any network's handle is built")
+    _run_containers_kept = running is not None
     return ENCLAVE_COMPOSE_PROJECT if running is not None else None
 
 
@@ -8391,6 +8418,8 @@ def remove_enclave_environment(logger, names=(), deadline=None):
     labels each container of a project with it, and the filter lists those
     containers (the containers and the network an ended `up` left carry it,
     and their removal by it leaves nothing)."""
+    global _run_containers_kept
+
     def bound(seconds):
         return min(seconds, time_left(deadline, "the removal of an enclave environment"))
 
@@ -8405,6 +8434,8 @@ def remove_enclave_environment(logger, names=(), deadline=None):
             run_subprocess_status([*removal, *found], bound(DOCKER_CHANGE_SECONDS), logger)
     standing = enclave_environment_left(names, bound)
     record_environment_removal(logger, standing)
+    if standing is None:
+        _run_containers_kept = False
     return standing
 
 
@@ -8923,6 +8954,13 @@ if __name__ == '__main__':
 
         # The options of every enclave compose's `up` on this node.
         read_compose_up(config.logger)
+
+        # The object store's first start, with the removal of every user an
+        # earlier process left in it: made here unless the containers of a
+        # run stand (store_may_start); one that does not pass is made again
+        # at the construction of a handle (EtnyPoXNode.__init__).
+        store_access.use_endpoint(args.endpoint)
+        object_store_start(config.logger, store_may_start)
 
         # The filesystem the images docker pulls are written to.
         read_docker_data_dir(config.logger)
