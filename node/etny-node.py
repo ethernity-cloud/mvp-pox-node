@@ -248,6 +248,13 @@ REGISTRY_ASK_INTERVAL_SECONDS = 0.1
 # How long after a `docker pull` of an image tree's image that exited other
 # than 0 the pull is run a second time, in seconds: a chosen value.
 ENCLAVE_PULL_RETRY_SECONDS = 2
+# How long after a try that gave an order's compose no tested LAS
+# (__tag_tested_las) the second is made, in seconds, and at most how often
+# docker is asked whether it holds the tested LASes of the trustedzones the
+# node runs for the reasons to take no order (__without_tested_las), in
+# seconds: chosen values.
+TESTED_LAS_AGAIN_SECONDS = 2
+TESTED_LAS_ASK_SECONDS = 300
 # How long the pull of a request's images before its placement
 # (__placement_pull) takes in all, in seconds: a chosen value. Its commands
 # end PLACEMENT_PULL_CLOSING_SECONDS before that, which are left for those
@@ -1005,6 +1012,12 @@ class EtnyPoXNode:
             self.__sender.queue.attach(self.__w3, self.__acct, network, self.__record_send_gas)
         # Whether an order's enclave compose is up (__start_enclave_environment).
         self.__enclave_up = False
+        # Docker's last answer on the tested LASes of the trustedzones this
+        # node runs (__without_tested_las): (the names asked, the first
+        # without one, None for none), and the time.monotonic() from which
+        # docker is asked again.
+        self.__tested_las_answer = (None, None)
+        self.__tested_las_ask_at = 0.0
         self.__file_windows = self.__bind_file_windows()
         # The CAS selected for this network's tasks and when (__resolve_cas_for_task).
         self.__cas_selection = None
@@ -4188,7 +4201,7 @@ class EtnyPoXNode:
             raise EnclaveFailed(START_DEADLINE_PASSED, DEADLINE_FAILURE)
         return min(limit, left)
 
-    def __start_enclave_environment(self, enclave_image_hash, compose, deadline, trustedzones=(), prepare=None):
+    def __start_enclave_environment(self, enclave_image_hash, compose, deadline, trustedzones=None, prepare=None):
         """Starts the enclave environment of the order whose compose the
         agent wrote as self.order_docker_compose_file from the values
         `compose` (compose_form.ComposeValues; of an order
@@ -4223,8 +4236,10 @@ class EtnyPoXNode:
         it happens on the reuse path too. The order's run made the same
         removal before its bucket was prepared (__run_order).
 
-        The compose's images are those of its services
-        (compose_form.IMAGE_REFERENCES), each under localhost:5000. They run
+        The images taken from the tree are those of the compose's services
+        (compose_form.IMAGE_REFERENCES), each under localhost:5000, of an
+        order those of its enclaves alone: no `las` of a request's tree is
+        pulled, recorded or started. They run
         on the images docker holds for the image tree `enclave_image_hash`
         when the tree's entry of the record (utils.enclave_image_ids) gives
         an image ID for every reference, docker holds each of them, asked by
@@ -4257,15 +4272,17 @@ class EtnyPoXNode:
         the local registry, under 1 s once held, so a node that alternates
         between a few trees pulls each once.
 
-        An order runs the LAS of the first trustedzone of `trustedzones`
+        An order whose compose has a las runs the LAS of the first
+        trustedzone of `trustedzones`
         (names, the order's own first, then those with its platform
         requirement; utils.candidate_las_names) whose tested LAS ID docker
         holds, asked by ID (__tested_las; the ID kept with its tree by
-        __run_integration_test and __tested_las_kept; a candidate whose ID
-        docker does not hold is logged and its test made due): the compose's
-        LAS reference is tagged from that ID. The tree's own LAS runs
-        otherwise, the failed tag logged, and for the integration test, which
-        passes no names. Every las service starts as the agent's template
+        __run_integration_test and __tested_las_kept): the compose's
+        LAS reference is tagged from that ID before the first `up`, and the
+        start fails where that ends without one at its second try
+        (__tag_tested_las). An integration test and a memory probe, whose
+        `trustedzones` is None, run the LAS of the tree they start, a tree of
+        the image registry's trustedzone table. Every las service starts as the agent's template
         starts it (compose_form.LAS_ENTRYPOINT and LAS_COMMAND, the LAS bound
         to IPv4). The LAS is in no enclave's measurement.
 
@@ -4374,7 +4391,7 @@ class EtnyPoXNode:
 
     def __start_first_services(self, enclave_image_hash, compose, deadline, trustedzones, apart=False):
         """The steps of an environment's start up to the first `up`: the
-        removal of an earlier environment, the images, the tested LAS, and
+        removal of an earlier environment, the images, an order's tested LAS, and
         `up` of the compose's services, the securelock left out where it is
         started apart, after them: where
         config.enclave_start_stagger_seconds is above 0 or `apart`, and the
@@ -4390,8 +4407,8 @@ class EtnyPoXNode:
         if standing is not None:
             raise EnclaveFailed(f"the containers of an earlier environment were not removed ({standing})")
         os.chdir(base_path)
-        images = [compose_form.IMAGE_REFERENCES[name] for name in compose.services]
-        las = compose_form.IMAGE_REFERENCES[compose_form.LAS] if compose_form.LAS in compose.services else None
+        images = (self.__tree_references(compose.services) if trustedzones is None
+                  else self.__order_references(compose.services))
         pulled = {}
         if self.__enclave_images_reused(images, enclave_image_ids(base_path, enclave_image_hash), deadline):
             logger.info(f'Enclave images of {enclave_image_hash} are loaded; the compose runs on them')
@@ -4400,17 +4417,11 @@ class EtnyPoXNode:
         self.__drop_enclave_images(
             record_enclave_image_tree(base_path, enclave_image_hash, config.enclave_image_trees_kept, pulled))
         self.__give_way()
-        if las is not None:
-            tested = self.__tested_las(trustedzones)
-            if tested is not None:
-                code, _ = run_subprocess_status(['docker', 'tag', '--', tested[1], las],
-                                                self.__within(deadline, DOCKER_CHANGE_SECONDS), logger)
-                if code != 0:
-                    logger.info(f"The tested LAS of {tested[0]} ({tested[1]}) was not tagged {las}; this order "
-                                f"runs its tree's own LAS")
-                    tested = None
-            if tested is not None:
-                logger.info(f"The LAS of {tested[0]}'s tested tree runs this order's enclaves ({tested[1]})")
+        # Docker is asked again for the tested LASes at the next read of the
+        # reasons to take no order (__without_tested_las).
+        self.__tested_las_ask_at = 0.0
+        if trustedzones is not None and compose_form.LAS in compose.services:
+            self.__tag_tested_las(trustedzones, deadline)
         self.__enclave_up = True
         services = list(compose.services)
         apart = ((apart or config.enclave_start_stagger_seconds > 0)
@@ -4418,6 +4429,49 @@ class EtnyPoXNode:
         first = [service for service in services if service != ENCLAVE_SECURELOCK] if apart else services
         self.__enclave_up_run(first, deadline, 'the enclave containers did not start')
         return apart
+
+    @staticmethod
+    def __tree_references(services):
+        """The references (compose_form.IMAGE_REFERENCES) an integration
+        test and a memory probe take from the image tree they start: of
+        each of `services`, the las among them."""
+        return [compose_form.IMAGE_REFERENCES[name] for name in services]
+
+    @staticmethod
+    def __order_references(services):
+        """The references (compose_form.IMAGE_REFERENCES) an order takes from
+        its request's image tree: of its enclaves among `services` alone.
+        Its las runs on a tested LAS (__tag_tested_las)."""
+        return [compose_form.IMAGE_REFERENCES[name] for name in services if name != compose_form.LAS]
+
+    def __tag_tested_las(self, trustedzones, deadline):
+        """Tags the LAS reference of an order's compose from the tested LAS
+        docker holds of the first of `trustedzones` (__tested_las), tried a
+        second time TESTED_LAS_AGAIN_SECONDS later, within `deadline`, where
+        docker holds none, gives no answer or refuses the tag. Nothing of the
+        order is started by then. Raises EnclaveFailed with the reason at the
+        second failure."""
+        las = compose_form.IMAGE_REFERENCES[compose_form.LAS]
+        for last in (False, True):
+            try:
+                tested = self.__tested_las(trustedzones)
+            except OSError as e:
+                why = str(e)
+            else:
+                if tested is None:
+                    why = f"docker holds no tested LAS of {', '.join(trustedzones)}"
+                else:
+                    code, _ = run_subprocess_status(['docker', 'tag', '--', tested[1], las],
+                                                    self.__within(deadline, DOCKER_CHANGE_SECONDS), self.logger)
+                    if code == 0:
+                        self.logger.info(f"The LAS of {tested[0]}'s tested tree runs this order's enclaves "
+                                         f"({tested[1]})")
+                        return
+                    why = f"the tested LAS of {tested[0]} ({tested[1]}) was not tagged {las}"
+            if last:
+                raise EnclaveFailed(f"the order runs on no tested LAS - {why}".replace(':', ' '))
+            self.logger.warning(f"The order's LAS: {why}; it is tried once more in {TESTED_LAS_AGAIN_SECONDS} s")
+            time.sleep(self.__within(deadline, TESTED_LAS_AGAIN_SECONDS))
 
     def __enclave_up_run(self, services, deadline, step, recreate=False):
         """`docker-compose up -d` of the services `services` (names of the
@@ -4705,22 +4759,84 @@ class EtnyPoXNode:
     def __tested_las(self, trustedzones):
         """(name, image ID) of the first trustedzone of `trustedzones` whose
         tested LAS ID (__tested_las_file, whatever tree it names) docker
-        holds, asked by ID (__ids_held); None when there is none. A candidate
-        whose kept ID docker does not hold is logged and its integration test
-        made due, as __load_passed_integration_tests makes due a pass whose
-        tested LAS is not kept. No name is read."""
+        holds, asked by ID (__ids_held); None when there is none. The
+        integration test of a candidate whose kept ID docker does not hold is
+        made due (__test_las_again), as __load_passed_integration_tests makes
+        due a pass whose tested LAS is not kept; where docker holds no
+        candidate's and that made no test of this network due (a pass whose
+        LAS ID was not read keeps none), the passed test of the first
+        candidate that has one is. Raises OSError where docker held none of
+        the candidates' and gave no answer for one. No name is read."""
+        unanswered, due = None, False
         for name in trustedzones:
             tested = self.__tested_las_file(name)
             if tested is None:
                 continue
-            if self.__ids_held([tested[1]]):
+            held = self.__ids_held([tested[1]])
+            if held:
                 return name, tested[1]
-            self.logger.info(f"The tested LAS of {name} ({tested[1]}) is not held by docker; its integration "
-                             f"test runs again")
-            if name not in integration_test_remeasure:
-                integration_test_remeasure.add(name)
-                integration_test_retry[name] = (0, 0.0)
+            if held is None:
+                unanswered = unanswered or name
+                continue
+            self.__test_las_again(name, f"The tested LAS of {name} ({tested[1]}) is not held by docker")
+            due = due or name in self.__integration_images
+        if unanswered is not None:
+            raise OSError(f"docker gave no answer for the tested LAS of {unanswered}")
+        tests = [name for name in trustedzones
+                 if name in self.__integration_images and name in integration_test_passed]
+        if tests and not due:
+            self.__test_las_again(tests[0], f"No tested LAS of {tests[0]} is kept")
         return None
+
+    def __test_las_again(self, name, why):
+        """Makes the passed integration test of trustedzone `name` due again,
+        the pass and its record standing (integration_test_remeasure), and
+        logs `why`. Nothing where it is due already."""
+        if name not in integration_test_remeasure:
+            self.logger.info(f"{why}; its integration test runs again")
+            integration_test_remeasure.add(name)
+            integration_test_retry[name] = (0, 0.0)
+
+    def __without_tested_las(self):
+        """The first trustedzone name the node runs (__runnable_trustedzones)
+        for which docker holds no tested LAS (__tested_las_held), None for
+        none: no order of it that has a las can be started
+        (__tag_tested_las). An `-unsafe` name asks docker nothing: its
+        certified builds run no LAS. The answer is kept and docker asked
+        again once the names changed, once an environment was started
+        (__start_first_services) or a tested LAS was kept
+        (__keep_tested_las), and TESTED_LAS_ASK_SECONDS after it was last
+        asked. Where docker gives no answer the one that stood stands."""
+        names = sorted(name for name in self.__runnable_trustedzones()
+                       if not name.endswith(UNSAFE_TRUSTEDZONE_SUFFIX))
+        asked, lacking = self.__tested_las_answer
+        now = time.monotonic()
+        if names != asked or now >= self.__tested_las_ask_at:
+            self.__tested_las_ask_at = now + TESTED_LAS_ASK_SECONDS
+            try:
+                lacking = next((name for name in names if not self.__tested_las_held(name)), None)
+            except OSError as e:
+                self.logger.debug(f"The tested LASes were not looked up ({e})")
+            self.__tested_las_answer = (names, lacking)
+        return lacking
+
+    def __tested_las_held(self, name):
+        """Whether an order of trustedzone `name` finds its LAS: docker holds
+        the tested LAS of one of its candidates (utils.candidate_las_names,
+        __tested_las), or the first of them whose LAS file
+        (cache_config.tested_las_filepath) is read was tested with a tree
+        that runs none (utils.las_of_tested_tree). Raises OSError where
+        docker gave no answer."""
+        names = candidate_las_names(name, self.__trustedzones, dict(integration_test_passed))
+        for candidate in names:
+            try:
+                runs = las_of_tested_tree(self.cache_config.tested_las_filepath(candidate)) is not None
+            except OSError:
+                continue
+            if not runs:
+                return True
+            break
+        return self.__tested_las(names) is not None
 
     def __tested_las_file(self, trustedzone):
         """(tested tree, image ID) of trustedzone `trustedzone`'s tested LAS,
@@ -4749,6 +4865,7 @@ class EtnyPoXNode:
         utils.passed_las_tag by its ID. Raises
         OSError when the file is not written, the earlier one left whole."""
         write_beside(self.cache_config.tested_las_id_filepath(trustedzone), json.dumps({'tree': tree, 'id': las_id}))
+        self.__tested_las_ask_at = 0.0
         run_subprocess_status(['docker', 'tag', '--', las_id, passed_las_tag(las, trustedzone)], DOCKER_CHANGE_SECONDS,
                               self.logger)
 
@@ -4791,7 +4908,8 @@ class EtnyPoXNode:
         """Whether docker holds an image under every image ID of `ids`
         (utils.IMAGE_ID), asked with `docker image inspect <ID>...` within
         DOCKER_INSPECT_SECONDS. False for no IDs, and when the command exits
-        non-zero or does not answer in time. Measured on docker 29.9.2:
+        non-zero; None when it does not end in time or cannot be run.
+        Measured on docker 29.9.2:
         docker refuses `sha256` as a repository name, so an argument of the
         form sha256:<64 hex> names no image name and is looked up as an image
         ID alone; for an ID docker does not hold the inspect exits 1 and
@@ -4800,7 +4918,7 @@ class EtnyPoXNode:
         if not ids:
             return False
         code, _ = run_subprocess_bounded(['docker', 'image', 'inspect', *ids], DOCKER_INSPECT_SECONDS)
-        return code == 0
+        return None if code is None else code == 0
 
     def __network_folders(self):
         """This network's folder, its base path, then the folder of every
@@ -5574,7 +5692,8 @@ class EtnyPoXNode:
         """(reasons, wallet short): the reasons the node takes no order on
         this network, one list (MatchingNode.hold_reasons): the task slot
         taken on another network, docker holding no registry image
-        (held_registry_image's last answer), the object store's bucket of a
+        (held_registry_image's last answer) or no tested LAS of a runnable
+        trustedzone (__without_tested_las), the object store's bucket of a
         runnable trustedzone or the integration bucket not prepared
         (_buckets_unprepared), the enclave environment not prepared
         (_environment_standing), the wallet under MINIMUM_GAS_AT_START, the
@@ -5602,6 +5721,7 @@ class EtnyPoXNode:
                                                self.__network_config.fee_ceiling_pause_percent, wallet_short,
                                                no_registry_image=no_image, store_unprepared=store,
                                                environment_unprepared=environment,
+                                               no_tested_las=self.__without_tested_las() is not None,
                                                leaving=self.__standing is not None and self.__standing.leaving)
         if acceptance.accepted_elsewhere(self.__network) and self.__standing is not None and self.__standing.others:
             reasons.append(acceptance.ELSEWHERE)
@@ -5906,9 +6026,10 @@ class EtnyPoXNode:
         return read
 
     def __placement_pull(self, tree, compose):
-        """Has docker hold an image for every reference of the services of
-        `compose` (compose_form.ComposeValues), the compose of a request
-        whose image tree `tree` is held, before the node places on it
+        """Has docker hold an image for every reference an order of a request
+        takes from its image tree `tree` (__order_references: its enclaves',
+        of the services of `compose`, compose_form.ComposeValues), the tree
+        held, before the node places on it
         (placement.Images.pull), under the task slot the placement holds:
         (placement.HELD, whether anything was pulled), where the record
         gives an ID for every reference and docker holds each, asked by ID
@@ -5934,7 +6055,7 @@ class EtnyPoXNode:
         seconds = PLACEMENT_PULL_SECONDS - PLACEMENT_PULL_CLOSING_SECONDS
         deadline = time.monotonic() + seconds
         base_path = str(self.cache_config.base_path)
-        images = [compose_form.IMAGE_REFERENCES[name] for name in compose.services]
+        images = self.__order_references(compose.services)
         ids = enclave_image_ids(base_path, tree)
         if all(image in ids for image in images) and self.__ids_held([ids[image] for image in images]):
             return placement.HELD, False

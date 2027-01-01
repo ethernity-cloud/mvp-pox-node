@@ -1,8 +1,9 @@
 """The pull of a request's images before its placement (etny-node.py
 __placement_pull, placement.Images.pull, Placement._ask_placement): docker
-holds an image for every reference of the request's compose, its ID read and
-recorded, before the placement's send is asked, and the order's start then
-finds them by their IDs and pulls nothing. A reference docker refuses twice
+holds an image for every reference of the enclaves of the request's compose,
+its ID read and recorded, before the placement's send is asked, and the
+order's start then finds them by their IDs and pulls nothing; its las runs on
+a tested one and is not pulled. A reference docker refuses twice
 while the registry answers and the free disk is not short refuses the image
 at the second pull that ends so, 300 s after the first, its requests out for
 good; every other end leaves the image to be asked for
@@ -22,8 +23,9 @@ import placement
 import sends
 import utils
 from placement_net import COMPOSE, POX, TREE, Net
-from test_enclave_images_by_id import (LAS, SECURELOCK, STOCK_REGISTRY, TREE_A, TREE_B, TREE_C, TRUSTEDZONE, Docker,
-                                       agent, compose, node_on, on_docker, pulls, ran, run_order, tree_images)
+from test_enclave_images_by_id import (LAS, NAME, SECURELOCK, STOCK_REGISTRY, TREE_A, TREE_B, TREE_C, TRUSTEDZONE,
+                                       Docker, agent, compose, image, kept_las, las_files, node_on, on_docker, pulls,
+                                       ran, run_order, tree_images)
 from test_placement import kind_of
 from test_placement_images import IMAGE, Clock, Store, images_on, settled
 from test_placement_orders import handed, placed
@@ -54,24 +56,33 @@ def pull(node, tree=TREE_A, text=None):
     return node._EtnyPoXNode__placement_pull(tree, values_of(text))
 
 
+def enclaves(tree):
+    """{reference: ID} the registry of `tree` serves of an order's enclaves."""
+    return tree_images(tree, SECURELOCK, TRUSTEDZONE)
+
+
+@pytest.mark.parametrize("served", [tree_images(TREE_A), enclaves(TREE_A)],
+                         ids=["a tree with a las", "a tree without one"])
 def test_the_images_are_pulled_recorded_with_their_ids_and_the_orders_start_pulls_nothing(agent, monkeypatch, tmp_path,
-                                                                                         disk):
-    docker = Docker({TREE_A: tree_images(TREE_A)})
+                                                                                         disk, served):
+    docker = Docker({TREE_A: served})
     node = node_on(agent, monkeypatch, tmp_path, docker)
+    docker.held.add(image("tested las"))
+    las_files(tmp_path)[1].write_text(kept_las(TREE_C, image("tested las")))
     before = os.getcwd()
     monkeypatch.chdir(tmp_path.parent)
     assert pull(node) == (placement.HELD, True)
     assert os.getcwd() == str(tmp_path.parent) != before
-    assert pulls(docker.commands) == [LAS, SECURELOCK, TRUSTEDZONE] and docker.registry() is None
-    assert utils.enclave_image_ids(str(tmp_path), TREE_A) == tree_images(TREE_A) and docker.ups == []
+    assert pulls(docker.commands) == [SECURELOCK, TRUSTEDZONE] and docker.registry() is None
+    assert utils.enclave_image_ids(str(tmp_path), TREE_A) == enclaves(TREE_A) and docker.ups == []
     assert all(docker.names[utils.tree_image_tag(reference, TREE_A)] == held
-               for reference, held in tree_images(TREE_A).items())
+               for reference, held in enclaves(TREE_A).items())
     del docker.commands[:]
     # Held: nothing is pulled and nothing tagged for a second ask.
     assert pull(node) == (placement.HELD, False)
     assert [command[:3] for command in docker.commands] == [["docker", "image", "inspect"]]
-    run_order(node, tmp_path, 1, TREE_A, compose())
-    assert pulls(docker.commands) == [] and ran(docker, 1) == tree_images(TREE_A)
+    run_order(node, tmp_path, 1, TREE_A, compose(), trustedzones=(NAME,))
+    assert pulls(docker.commands) == [] and ran(docker, 1) == {**enclaves(TREE_A), LAS: image("tested las")}
 
 
 def test_a_tree_that_leaves_the_record_for_the_pulled_one_leaves_docker_with_its_images(agent, monkeypatch, tmp_path,
@@ -82,21 +93,21 @@ def test_a_tree_that_leaves_the_record_for_the_pulled_one_leaves_docker_with_its
         assert pull(node, tree) == (placement.HELD, True)
     assert [tree for tree, _ in utils.enclave_image_record(str(tmp_path))] == [TREE_C, TREE_B]
     assert not set(tree_images(TREE_A).values()) & docker.held
-    assert set(tree_images(TREE_B).values()) | set(tree_images(TREE_C).values()) <= docker.held
+    assert set(enclaves(TREE_B).values()) | set(enclaves(TREE_C).values()) <= docker.held
 
 
 def test_a_reference_docker_refuses_twice_while_the_registry_answers_refuses_the_image(agent, monkeypatch, tmp_path,
                                                                                        disk):
     docker = Docker({TREE_A: tree_images(TREE_A)})
-    docker.failing_pulls = {SECURELOCK}
+    docker.failing_pulls = {TRUSTEDZONE}
     node = node_on(agent, monkeypatch, tmp_path, docker)
     state, why = pull(node)
     assert state == placement.REFUSED and docker.registry() is None
     assert why == (f"the enclave images were not pulled - Error response from daemon  manifest for "
-                   f"{SECURELOCK.replace(':', ' ')} not found (pull 2)")
-    assert pulls(docker.commands) == [LAS, SECURELOCK, SECURELOCK]
+                   f"{TRUSTEDZONE.replace(':', ' ')} not found (pull 2)")
+    assert pulls(docker.commands) == [SECURELOCK, TRUSTEDZONE, TRUSTEDZONE]
     # What was pulled before it stands in the record, as at a start.
-    assert utils.enclave_image_ids(str(tmp_path), TREE_A) == {LAS: tree_images(TREE_A)[LAS]}
+    assert utils.enclave_image_ids(str(tmp_path), TREE_A) == {SECURELOCK: tree_images(TREE_A)[SECURELOCK]}
 
 
 @pytest.mark.parametrize("answers, free, state", [
@@ -121,7 +132,7 @@ def test_dockers_data_directory_not_read_at_the_start_is_asked_for_before_a_refu
     assert len(asked) == 2 and agent._docker_data_dir == docker.data_dir
     del docker.commands[:]
     assert pull(node)[0] == (placement.PUT_OFF if state == placement.AGAIN else state)
-    assert pulls(docker.commands) == ([] if state == placement.AGAIN else [LAS, SECURELOCK, SECURELOCK])
+    assert pulls(docker.commands) == ([] if state == placement.AGAIN else [SECURELOCK, SECURELOCK])
     assert (["docker", "info", "--format", "{{.DockerRootDir}}"] in docker.commands) is not answers
 
 
@@ -217,7 +228,7 @@ def test_a_registry_container_left_behind_is_removed_before_the_pull(agent, monk
     node = node_on(agent, monkeypatch, tmp_path, docker)
     docker.create("registry", STOCK_REGISTRY, tree=TREE_B)
     assert pull(node) == (placement.HELD, True)
-    assert utils.enclave_image_ids(str(tmp_path), TREE_A) == tree_images(TREE_A)
+    assert utils.enclave_image_ids(str(tmp_path), TREE_A) == enclaves(TREE_A)
 
 
 def test_the_agents_start_removes_a_registry_container_left_behind(agent, monkeypatch):
@@ -257,13 +268,13 @@ def test_the_pull_ends_within_its_bound_and_no_command_runs_past_it(agent, monke
         clock[0] = begun + left
     docker.during_pull = during
     assert pull(node) == (placement.BOUND, "its enclave images were not pulled within 315 s")
-    assert pulls(docker.commands) == [LAS] and docker.registry() is None
+    assert pulls(docker.commands) == [SECURELOCK] and docker.registry() is None
     assert all(limit <= left for command, limit in docker.limits if command[:3] != ["docker", "rm", "-f"])
-    after = docker.commands[docker.commands.index(["docker", "pull", "--", LAS]) + 1:]
+    after = docker.commands[docker.commands.index(["docker", "pull", "--", SECURELOCK]) + 1:]
     assert [command[:3] for command in after] == [["docker", "image", "inspect"], ["docker", "rm", "-f"]]
     # The tree that left the record waits for the next drop.
     assert dict(utils.enclave_image_record(str(tmp_path), utils.ENCLAVE_IMAGES_LEAVING)) == {
-        TREE_B: tree_images(TREE_B)}
+        TREE_B: enclaves(TREE_B)}
 
 
 # ------------------------------------------------------- the placement's side

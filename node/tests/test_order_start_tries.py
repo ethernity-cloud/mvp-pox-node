@@ -8,8 +8,9 @@ that fails is run again for its container alone, the first services left
 standing. A second failure of the registry or of the first services closes
 the order; one of the securelock does not: the order runs without it, its
 start is sent and what the trustedzone signs is posted, and the placement
-takes no further request of its image tree in the process. An integration
-test's start has one try. test_order_bucket's order, its object store and
+takes no further request of its image tree in the process. An order whose
+compose has a las and for which docker holds no tested one is closed before
+anything of it starts. An integration test's start has one try. test_order_bucket's order, its object store and
 its queue, on test_enclave_images_by_id's model of docker, whose trustedzone
 writes its start object into the bucket as its container starts and signs
 its result once its start is sent."""
@@ -25,10 +26,11 @@ import placement
 import utils
 from placement_net import Net
 from placement_net import TREE as REQUEST_TREE
-from test_enclave_images_by_id import (SECURELOCK, STOCK_REGISTRY, TRUSTEDZONE, Docker, on_docker, split_options,
-                                       tree_images)
+from test_enclave_images_by_id import (LAS, SECURELOCK, STOCK_REGISTRY, TRUSTEDZONE, Docker, image, kept_las,
+                                       on_docker, split_options, tree_images)
 from test_order_bucket import BUCKET, Client, Mined, bucket_node, written_by_the_enclave
-from test_order_run import COMPOSE_TEXT, ORDER, TREE, agent, run
+from test_order_run import BUILD, BUILD_TEXT, COMPOSE_TEXT, ORDER, TREE, agent, run
+from test_order_run import TRUSTEDZONE as NAME
 from test_placement import kind_of
 from test_placement_images import HELD_IMAGE, IMAGE, Store, images_on
 from test_placement_orders import placed
@@ -253,6 +255,36 @@ def test_a_second_failed_pull_closes_the_order_at_the_first_try_only_where_the_r
     assert why.startswith(f"Order {ORDER}: Task execution failed, the enclave images were not pulled - ")
     assert order.sent() == [f"close:{ORDER}"] and order.prepared() == prepared and order.docker.tries == []
     assert order.left() == [] and len(order.docker.registry_runs) == prepared
+
+
+def built_with_a_las(order):
+    """The compose of the certified build the order's tree holds has a las."""
+    text = BUILD_TEXT.replace("services:\n", "services:\n  las:\n    image: localhost:5000/etny-las\n", 1).encode()
+    compose, base = utils.unixfs_cid(text), order.node.cache_config.base_path
+    (base / compose).write_bytes(text)
+    order.node._EtnyPoXNode__certified_builds.found[TREE] = {NAME: [BUILD.tree, compose, "sha256:" + "ab" * 32]}
+    return base
+
+
+def test_an_order_without_a_tested_las_is_closed_with_nothing_started_and_its_bucket_prepared_once(
+        agent, monkeypatch, tmp_path):
+    order = Order(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent, "TESTED_LAS_AGAIN_SECONDS", 0.05)
+    built_with_a_las(order)
+    order.run()
+    assert order.results == [(ORDER, f"Order {ORDER}: Task execution failed, the order runs on no tested LAS - docker "
+                                     f"holds no tested LAS of {NAME}")]
+    assert order.sent() == [f"close:{ORDER}"] and order.docker.tries == [] and order.prepared() == 1
+    assert order.left() == [] and order.images().unstarted(TREE) is None
+
+
+def test_an_order_whose_tree_has_no_las_runs_on_the_tested_one_of_its_trustedzone(agent, monkeypatch, tmp_path):
+    order = Order(agent, monkeypatch, tmp_path)
+    (built_with_a_las(order) / f"las-{NAME}.id").write_text(kept_las("QmTested", image("tested las")))
+    order.docker.held.add(image("tested las"))
+    order.run()
+    assert order.posted() and order.prepared() == 1 and order.docker.tries == [["las", TZ], [SL]]
+    assert [images for _, images, _ in order.docker.ups][0][LAS] == image("tested las")
 
 
 def test_the_start_object_of_the_first_trys_trustedzone_is_not_in_the_bucket_when_the_second_starts(

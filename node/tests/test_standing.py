@@ -480,6 +480,7 @@ def hold_node(agent):
     node._EtnyPoXNode__matching = matching_node.MatchingNode(chain, NODE, matching_node.Settings(False, 0),
                                                              logging.getLogger("test"))
     node._EtnyPoXNode__runnable_trustedzones = lambda: {"etny-nodenithy-testnet-pox20"}
+    node._EtnyPoXNode__without_tested_las = lambda: None
     assert node._EtnyPoXNode__matching_hold_reasons() == ["the wallet holds less than MINIMUM_GAS_AT_START"]
     balance["wei"] = 10**17
     assert node._EtnyPoXNode__matching_hold_reasons() == []
@@ -488,14 +489,15 @@ def hold_node(agent):
 
 # ------------------------------------------------------------- the holds
 
-def test_the_hold_list_names_the_registry_image_the_store_and_the_environment(agent, monkeypatch):
+def test_the_hold_list_names_the_registry_image_the_tested_las_the_store_and_the_environment(agent, monkeypatch):
     node = hold_node(agent)
     monkeypatch.setitem(agent.registry_image, "held", False)
+    node._EtnyPoXNode__without_tested_las = lambda: "etny-nodenithy-testnet-pox20"
     monkeypatch.setitem(agent._buckets_unprepared, "etny-nodenithy-testnet-pox20-v3", (None, 0.0, "clean-up"))
     monkeypatch.setattr(agent, "_environment_standing", ("etny-trustedzone", 0.0))
     assert node._EtnyPoXNode__matching_hold_reasons() == [
-        "docker holds no registry image", "the object store's bucket is not prepared",
-        "the enclave environment is not prepared"]
+        "docker holds no registry image", "docker holds no tested LAS of a trustedzone it runs",
+        "the object store's bucket is not prepared", "the enclave environment is not prepared"]
 
 
 HOLD = ("the task slot is taken on another network",)
@@ -554,7 +556,7 @@ def test_the_score_is_a_reason_under_claims_alone_and_an_accepted_handover_is_no
 
 def standing_rules_reasons():
     import matching_rules
-    return matching_rules.hold_reasons(True, True, True, True, True, True, True, True)
+    return matching_rules.hold_reasons(True, True, True, True, True, True, True, True, True)
 
 
 # ----------------------------------------------------------- the renewal

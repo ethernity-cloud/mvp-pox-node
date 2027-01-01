@@ -65,8 +65,8 @@ taken up before a newer one whose image is not.
 The node places one order at a time (Placement.tick): no placement while a
 reason to take no order stands; the task slot tried, not waited for, and
 held until the order's end; under it, before the send is asked, docker made
-to hold an image for every reference of the request's compose
-(_ask_placement, Images.pull), so that the order's start pulls nothing:
+to hold an image for every reference of the enclaves of the request's
+compose (_ask_placement, Images.pull), so that the order's start pulls nothing:
 where it refuses one the image's requests are out for good, where the pull
 fails otherwise they are not now, and no placement is sent of them;
 _placeOrder sent through the wallet's queue
@@ -393,7 +393,8 @@ class Images:
         placement and no order of, the oldest first, raising where a read of
         the others gives no answer; `remove_tree(cid)` removes one;
         `pull_images(tree, values)` has docker hold an image for every
-        reference of the compose values `values`: (HELD, whether anything was
+        reference of the enclaves of the compose values `values`, the las
+        aside, which runs on a tested one: (HELD, whether anything was
         pulled), (REFUSED, why) where docker refuses one, (BOUND, why),
         (PUT_OFF, why) or, for any other end, (AGAIN, why); `builds` the
         certified builds of the network's trustedzones
@@ -532,7 +533,7 @@ class Images:
         request of it whose trustedzone is `trustedzone`
         (Placement._ask_placement), on the caller's thread and
         under the task slot it holds: (HELD, whether anything was pulled)
-        where docker holds an image for every reference of its compose
+        where docker holds an image for every reference of its enclaves
         (pull_images), else (REFUSED, why), the image refused from here on,
         or (AGAIN, why), the image asked for again later (_not_pulled);
         (AGAIN, why) too for an image that is not held."""
@@ -1106,7 +1107,7 @@ class Placement:
         """The placement's send asked of the queue, which holds none of its
         key, once the request's challenge is held (Challenges.state) and
         docker holds an image for every reference of the request's
-        compose (Images.pull), pulled here under the task slot where it does
+        enclaves (Images.pull), pulled here under the task slot where it does
         not; the strings of the request read at `block` where they are not
         kept. Where anything was pulled the send is asked at the next tick,
         which judges the request again first (_look_placing); where the

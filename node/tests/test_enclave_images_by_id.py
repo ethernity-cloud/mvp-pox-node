@@ -199,7 +199,9 @@ class Docker:
     1 alone, one in `ended_pulls` its pull answer as a command ended at its
     time limit (exit code None); `pull_times` gets (reference,
     time.monotonic()) of each pull. `inspect_answers` ({name: (exit code, stdout)}) replaces the
-    answer of `docker image inspect --format {{.Id}} -- <name>`; `at_start`
+    answer of `docker image inspect --format {{.Id}} -- <name>`; where
+    `unanswered` is set a `docker image inspect` without a format answers as a command
+    ended at its time limit; `at_start`
     ({service: function(docker)}) runs as a service's container starts;
     `docker info` answers `data_dir`, exit 1 for None; `during_pull` (function(docker, reference)) runs as each `docker pull`
     begins."""
@@ -231,6 +233,7 @@ class Docker:
         self.unremovable = set()
         self.failing_listings = set()
         self.inspect_answers = {}
+        self.unanswered = False
         self.at_start = {}
         self.data_dir = None
         self.during_pull = None
@@ -360,6 +363,8 @@ class Docker:
                 return (1, "") if found is None else (0, f"{sum('@' not in name for name in names)} "
                                                          f"{sum('@' in name for name in names)}\n")
             formatted = options.get("--format") == ["{{.Id}}"]
+            if self.unanswered and not formatted:
+                return None, ""
             if formatted and len(refs) == 1 and refs[0] in self.inspect_answers:
                 return self.inspect_answers[refs[0]]
             found = [self.resolve(ref) for ref in refs]
@@ -553,8 +558,10 @@ def node_on(agent, monkeypatch, tmp_path, docker, keep=5, start=True, base=None)
     monkeypatch.setattr(agent, "await_enclave_runtime", lambda name, timeout: (True, 0.0))
     monkeypatch.setattr(agent.config, "enclave_start_stagger_seconds", 90.0)
     monkeypatch.setattr(agent.config, "enclave_image_trees_kept", keep)
+    monkeypatch.setattr(agent, "integration_test_passed", {})
     monkeypatch.setattr(agent, "integration_test_remeasure", set())
     monkeypatch.setattr(agent, "integration_test_retry", {})
+    monkeypatch.setattr(agent, "TESTED_LAS_AGAIN_SECONDS", 0.05)
     monkeypatch.chdir(base)
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
@@ -566,6 +573,8 @@ def node_on(agent, monkeypatch, tmp_path, docker, keep=5, start=True, base=None)
     node._EtnyPoXNode__number_of_cpus = 8
     node._EtnyPoXNode__pox_is_20 = True
     node._EtnyPoXNode__enclave_up = False
+    node._EtnyPoXNode__tested_las_answer = (None, None)
+    node._EtnyPoXNode__tested_las_ask_at = 0.0
     node._EtnyPoXNode__trustedzones = {NAME: "dcap", OTHER_NAME: "dcap"}
     node._EtnyPoXNode__integration_images = [NAME, OTHER_NAME]
     docker.files = {}
@@ -605,10 +614,11 @@ def deadline_from_now(seconds=None):
     return time.monotonic() + (seconds if seconds is not None else 900)
 
 
-def run_order(node, tmp_path, order_id, tree, text, trustedzones=(), deadline=None):
+def run_order(node, tmp_path, order_id, tree, text, trustedzones=None, deadline=None):
     """Runs order `order_id` of the image tree `tree` with the compose `text`
     (which the form takes), the order's trustedzone names `trustedzones`,
-    by `deadline` (900 s from now by default), and removes its containers.
+    None for an environment that runs its tree's own LAS, as an integration
+    test and a memory probe start one, by `deadline` (900 s from now by default), and removes its containers.
     The agent writes its own compose from the form's values."""
     values, refusal = compose_form.compose_values(text.encode())
     assert refusal is None, refusal
@@ -1299,6 +1309,34 @@ def test_an_order_runs_the_first_candidates_tested_las_docker_holds_by_id(agent,
     assert '    entrypoint: "/las_entrypoint.sh"\n    command: "/usr/local/bin/las -a 0.0.0.0"\n' in text
 
 
+@pytest.mark.parametrize("references", [(LAS, SECURELOCK, TRUSTEDZONE), (SECURELOCK, TRUSTEDZONE)],
+                         ids=["a tree with a las", "a tree without one"])
+def test_an_order_pulls_and_records_no_las_of_its_requests_tree(agent, monkeypatch, tmp_path, references):
+    docker = Docker({TREE_C: tree_images(TREE_C), TREE_D: tree_images(TREE_D, *references)})
+    node = node_on(agent, monkeypatch, tmp_path, docker)
+    pass_integration_test(node, tmp_path, NAME, TREE_C)
+    del docker.commands[:]
+    run_order(node, tmp_path, 1, TREE_D, compose(), trustedzones=(NAME,))
+    assert pulls(docker.commands) == [SECURELOCK, TRUSTEDZONE]
+    assert dict(utils.enclave_image_record(str(tmp_path)))[TREE_D] == tree_images(TREE_D, SECURELOCK, TRUSTEDZONE)
+    assert ran(docker, 1) == {**tree_images(TREE_D, SECURELOCK, TRUSTEDZONE), LAS: tree_images(TREE_C)[LAS]}
+    # The tree's next order finds its enclaves' images by their IDs and pulls
+    # nothing.
+    del docker.commands[:]
+    run_order(node, tmp_path, 2, TREE_D, compose(), trustedzones=(NAME,))
+    assert pulls(docker.commands) == [] and ran(docker, 2) == ran(docker, 1)
+
+
+def no_tested_las(agent, node, tmp_path, docker, order_id, why, tree=TREE_D):
+    """Runs order `order_id` of `tree`, whose compose has a las, and asserts
+    that its start ends with `why` before any `up`, no kind named."""
+    before = len(docker.ups)
+    with pytest.raises(agent.EnclaveFailed) as failed:
+        run_order(node, tmp_path, order_id, tree, compose(), trustedzones=(NAME,))
+    assert str(failed.value) == f"the order runs on no tested LAS - {why}" and failed.value.kind is None
+    assert len(docker.ups) == before and ran(docker, order_id) == {}
+
+
 @pytest.mark.parametrize("kept", [
     json.dumps({"id": image("held las")}), json.dumps({"tree": "", "id": image("held las")}),
     json.dumps({"tree": 7, "id": image("held las")}), json.dumps([TREE_C, image("held las")])],
@@ -1309,22 +1347,136 @@ def test_an_id_file_that_names_no_tree_is_not_taken_by_an_order(agent, monkeypat
     node = node_on(agent, monkeypatch, tmp_path, docker)
     las_files(tmp_path)[0].write_text(f"{LAS}\n")
     las_files(tmp_path)[1].write_text(kept)
-    run_order(node, tmp_path, 1, TREE_D, compose(), trustedzones=(NAME,))
-    assert ran(docker, 1) == tree_images(TREE_D)
+    no_tested_las(agent, node, tmp_path, docker, 1, f"docker holds no tested LAS of {NAME}")
 
 
-def test_a_tested_las_that_is_not_tagged_leaves_the_order_on_its_trees_own_las(agent, monkeypatch, tmp_path, caplog):
+def test_a_tested_las_whose_tag_fails_once_is_tagged_at_the_second_try(agent, monkeypatch, tmp_path, caplog):
     docker = Docker({TREE_C: tree_images(TREE_C), TREE_D: tree_images(TREE_D)})
     node = node_on(agent, monkeypatch, tmp_path, docker)
     pass_integration_test(node, tmp_path, NAME, TREE_C)
     docker.failing_tags = {LAS}
+    waits = []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        docker.failing_tags = set()
+    monkeypatch.setattr(agent.time, "sleep", sleep)
     with caplog.at_level(logging.INFO, logger="test"):
         run_order(node, tmp_path, 1, TREE_D, compose(), trustedzones=(NAME,))
-    assert ran(docker, 1) == tree_images(TREE_D)
+    assert waits == [agent.TESTED_LAS_AGAIN_SECONDS]
+    assert ran(docker, 1) == {**tree_images(TREE_D), LAS: tree_images(TREE_C)[LAS]}
+    assert len(tags_of(docker.commands, [LAS])) == 2
     messages = [record.getMessage() for record in caplog.records if record.name == "test"]
-    assert (f"The tested LAS of {NAME} ({tree_images(TREE_C)[LAS]}) was not tagged {LAS}; this order runs its "
-            f"tree's own LAS") in messages
-    assert not any("tested tree runs this order's enclaves" in message for message in messages)
+    assert (f"The order's LAS: the tested LAS of {NAME} ({tree_images(TREE_C)[LAS]}) was not tagged {LAS}; it is "
+            f"tried once more in {agent.TESTED_LAS_AGAIN_SECONDS} s") in messages
+    assert f"The LAS of {NAME}'s tested tree runs this order's enclaves ({tree_images(TREE_C)[LAS]})" in messages
+
+
+@pytest.mark.parametrize("fails, why", [
+    (lambda docker: docker.failing_tags.add(LAS),
+     f"the tested LAS of {NAME} ({tree_images(TREE_C)[LAS]}) was not tagged {LAS}".replace(":", " ")),
+    (lambda docker: setattr(docker, "unanswered", True), f"docker gave no answer for the tested LAS of {NAME}")],
+    ids=["a tag that fails", "docker gives no answer"])
+def test_a_tested_las_not_had_at_two_tries_ends_the_start_before_any_up(agent, monkeypatch, tmp_path, fails, why):
+    docker = Docker({TREE_C: tree_images(TREE_C), TREE_D: tree_images(TREE_D)})
+    node = node_on(agent, monkeypatch, tmp_path, docker)
+    pass_integration_test(node, tmp_path, NAME, TREE_C)
+    fails(docker)
+    no_tested_las(agent, node, tmp_path, docker, 1, why)
+    assert agent.integration_test_remeasure == set()
+    docker.failing_tags, docker.unanswered = set(), False
+    run_order(node, tmp_path, 2, TREE_D, compose(), trustedzones=(NAME,))
+    assert ran(docker, 2)[LAS] == tree_images(TREE_C)[LAS]
+
+
+def test_an_order_whose_compose_has_no_las_asks_for_no_tested_one(agent, monkeypatch, tmp_path):
+    docker = Docker({TREE_D: tree_images(TREE_D)})
+    node = node_on(agent, monkeypatch, tmp_path, docker)
+    run_order(node, tmp_path, 1, TREE_D, compose("etny-securelock", "etny-trustedzone"), trustedzones=(NAME,))
+    assert ran(docker, 1) == tree_images(TREE_D, SECURELOCK, TRUSTEDZONE)
+
+
+# ------------------------------------------ the reason to take no order
+
+def holding_node(agent, monkeypatch, tmp_path, docker, passed=(NAME,)):
+    """node_on's handle as its tick asks for the tested LASes it runs orders
+    with (__without_tested_las): NAME and OTHER_NAME require dcap, NAME
+    alone has a test, the trustedzones of `passed` a passed one."""
+    node = node_on(agent, monkeypatch, tmp_path, docker)
+    monkeypatch.setattr(agent.config, "skip_integration_test", False)
+    monkeypatch.setattr(agent, "integration_test_passed", {name: TREE_C for name in passed})
+    node._EtnyPoXNode__replication_only = False
+    node._EtnyPoXNode__integration_images = [NAME]
+    return node
+
+
+def asks(docker):
+    """The `docker image inspect` commands of docker.commands."""
+    return [command for command in docker.commands if command[:3] == ["docker", "image", "inspect"]]
+
+
+def test_a_node_without_a_tested_las_has_a_reason_to_take_no_order_and_its_test_is_due(
+        agent, monkeypatch, tmp_path, caplog):
+    docker = Docker({TREE_C: tree_images(TREE_C)})
+    node = holding_node(agent, monkeypatch, tmp_path, docker)
+    with caplog.at_level(logging.INFO, logger="test"):
+        assert node._EtnyPoXNode__without_tested_las() == OTHER_NAME
+    assert agent.integration_test_remeasure == {NAME} and agent.integration_test_retry == {NAME: (0, 0.0)}
+    assert [record.getMessage() for record in caplog.records if record.name == "test"] == [
+        f"No tested LAS of {NAME} is kept; its integration test runs again"]
+    # The test's pass keeps the LAS, and docker is asked again at once.
+    pass_integration_test(node, tmp_path, NAME, TREE_C)
+    assert node._EtnyPoXNode__without_tested_las() is None
+
+
+def test_the_tested_lases_are_asked_of_docker_again_by_time_by_name_and_after_a_start(agent, monkeypatch, tmp_path):
+    docker = Docker({TREE_C: tree_images(TREE_C), TREE_D: tree_images(TREE_D)})
+    node = holding_node(agent, monkeypatch, tmp_path, docker)
+    pass_integration_test(node, tmp_path, NAME, TREE_C)
+    now = [1000.0]
+    monkeypatch.setattr(agent.time, "monotonic", lambda: now[0])
+    without = node._EtnyPoXNode__without_tested_las
+    del docker.commands[:]
+    assert without() is None and len(asks(docker)) == 2
+    now[0] += agent.TESTED_LAS_ASK_SECONDS - 1
+    assert without() is None and len(asks(docker)) == 2
+    docker.forget(tree_images(TREE_C)[LAS])
+    now[0] += 1
+    assert without() == OTHER_NAME and agent.integration_test_remeasure == {NAME}
+    # No answer of docker leaves the one that stood.
+    docker.unanswered = True
+    now[0] += agent.TESTED_LAS_ASK_SECONDS
+    assert without() == OTHER_NAME
+    docker.unanswered = False
+    docker.held.add(tree_images(TREE_C)[LAS])
+    assert without() == OTHER_NAME
+    now[0] += agent.TESTED_LAS_ASK_SECONDS
+    assert without() is None
+    docker.unanswered = True
+    now[0] += agent.TESTED_LAS_ASK_SECONDS
+    assert without() is None
+    docker.unanswered = False
+    del docker.commands[:]
+    node._EtnyPoXNode__trustedzones = {NAME: "dcap"}
+    assert without() is None and len(asks(docker)) == 1
+    run_order(node, tmp_path, 1, TREE_D, compose(), trustedzones=(NAME,), deadline=now[0] + 900)
+    docker.forget(tree_images(TREE_C)[LAS])
+    assert without() == NAME
+
+
+def test_an_unsafe_trustedzone_and_one_tested_without_a_las_are_no_reason(agent, monkeypatch, tmp_path):
+    docker = Docker({TREE_D: tree_images(TREE_D, SECURELOCK, TRUSTEDZONE)})
+    unsafe = NAME + utils.UNSAFE_TRUSTEDZONE_SUFFIX
+    node = holding_node(agent, monkeypatch, tmp_path, docker, passed=(unsafe,))
+    node._EtnyPoXNode__trustedzones = {unsafe: "sgx", NAME: "dcap"}
+    node._EtnyPoXNode__integration_images = [unsafe, NAME]
+    del docker.commands[:]
+    assert node._EtnyPoXNode__without_tested_las() is None and docker.commands == []
+    pass_integration_test(node, tmp_path, NAME, TREE_D, compose("etny-securelock", "etny-trustedzone"))
+    agent.integration_test_passed[NAME] = TREE_D
+    del docker.commands[:]
+    assert node._EtnyPoXNode__without_tested_las() is None and docker.commands == []
+    assert agent.integration_test_remeasure == set()
 
 
 @pytest.mark.parametrize("las_file", ["", "\n"], ids=["empty", "white space"])
@@ -1440,8 +1592,7 @@ def test_a_pass_on_a_tree_without_a_las_removes_an_earlier_id_file(agent, monkey
     pass_integration_test(node, tmp_path, NAME, TREE_D, compose("etny-securelock", "etny-trustedzone"))
     assert las_files(tmp_path)[0].read_text() == "" and not las_files(tmp_path)[1].exists()
     assert node._EtnyPoXNode__tested_las_kept(NAME, TREE_D) is True
-    run_order(node, tmp_path, 1, TREE_A, compose(), trustedzones=(NAME,))
-    assert ran(docker, 1) == tree_images(TREE_A)
+    no_tested_las(agent, node, tmp_path, docker, 1, f"docker holds no tested LAS of {NAME}", tree=TREE_A)
 
 
 def test_a_pass_whose_las_id_was_not_read_removes_both_files(agent, monkeypatch, tmp_path, caplog):
@@ -1458,8 +1609,9 @@ def test_a_pass_whose_las_id_was_not_read_removes_both_files(agent, monkeypatch,
                           f"the tested LAS is not kept") == 1
     assert node._EtnyPoXNode__tested_las_kept(NAME, TREE_D) is False
     docker.inspect_answers = {}
-    run_order(node, tmp_path, 1, TREE_A, compose(), trustedzones=(NAME,))
-    assert ran(docker, 1) == tree_images(TREE_A)
+    agent.integration_test_passed[NAME] = TREE_D
+    no_tested_las(agent, node, tmp_path, docker, 1, f"docker holds no tested LAS of {NAME}", tree=TREE_A)
+    assert agent.integration_test_remeasure == {NAME}
 
 
 def test_an_order_whose_tested_las_docker_does_not_hold_says_so_and_makes_the_test_due(
@@ -1470,14 +1622,13 @@ def test_an_order_whose_tested_las_docker_does_not_hold_says_so_and_makes_the_te
     assert NAME not in agent.integration_test_remeasure
     docker.forget(tree_images(TREE_C)[LAS])
     with caplog.at_level(logging.INFO, logger="test"):
-        run_order(node, tmp_path, 1, TREE_D, compose(), trustedzones=(NAME,))
+        no_tested_las(agent, node, tmp_path, docker, 1, f"docker holds no tested LAS of {NAME}")
     messages = [record.getMessage() for record in caplog.records if record.name == "test"]
     assert messages.count(f"The tested LAS of {NAME} ({tree_images(TREE_C)[LAS]}) is not held by docker; its "
                           f"integration test runs again") == 1
     assert NAME in agent.integration_test_remeasure and agent.integration_test_retry[NAME] == (0, 0.0)
-    assert ran(docker, 1) == tree_images(TREE_D)
     agent.integration_test_retry[NAME] = (1, 1e12)
-    run_order(node, tmp_path, 2, TREE_D, compose(), trustedzones=(NAME,))
+    no_tested_las(agent, node, tmp_path, docker, 2, f"docker holds no tested LAS of {NAME}")
     assert agent.integration_test_retry[NAME] == (1, 1e12)
 
 
