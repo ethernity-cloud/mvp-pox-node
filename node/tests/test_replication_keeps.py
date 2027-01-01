@@ -1165,7 +1165,8 @@ def test_a_root_whose_size_is_not_read_is_a_failed_try_of_the_mirrors_and_ten_in
     assert restarts == [4 + 3 * 3]
 
 
-def test_the_registered_images_of_an_earlier_run_are_released_once_on_a_node(agent, world, tmp_path):
+def test_the_registered_images_of_an_earlier_run_are_released_once_on_a_node(agent, world, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
     w = world()
     unpinning(w)
     shared = utils.ListCacheWithTimestamp.shared(100, tmp_path / CACHES / "other.txt", LOGGER)
@@ -1181,8 +1182,11 @@ def test_the_registered_images_of_an_earlier_run_are_released_once_on_a_node(age
     w.node.storage.unpin = fails
     round_of(w)
     # The image another network's pin cache names, and the one whose entry
-    # says no pin of this road, stay as they are.
+    # says no pin of this road, stay as they are and are named.
     assert asked(w, "pin/rm") == CIDS[:2] and w.node.esr_progress.get("registered_images") is None
+    assert (f"The 3 registered image(s) an earlier run of the agent recorded are the mirror's to keep: 2 CID(s) of "
+            f"them are unpinned; {CIDS[2]} stay pinned for another record of the node; the record names no pin of "
+            f"{CIDS[3]}, and what was pinned of them stays") in caplog.messages
     assert agent._registered_image_gc["due"] is True
     round_of(w)
     assert asked(w, "pin/rm") == CIDS[:2]

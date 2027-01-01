@@ -134,7 +134,8 @@ MONEY_COMMANDS = (WITHDRAW, UNBOND)
 MONEY_SENDS = ('unbond', 'withdrawBond', 'withdrawFor')
 # The PoX's log of what each of them moved (pox_client.PoxClient.money_moved):
 # the first two of the node, which the node's own send alone emits, the third
-# of the payee, which a withdrawFor of any wallet emits.
+# of the payee, which a withdrawFor of any wallet and the payee's own withdraw
+# emit.
 MONEY_LOGS = {'unbond': 'BondUnbonding', 'withdrawBond': 'BondWithdrawn', 'withdrawFor': 'Withdrawn'}
 ASKED_COMMANDS = MONEY_COMMANDS + (HANDOVER,)
 HANDOVER_SENDS = ('handoverApprove', 'requestHandover')
@@ -1677,7 +1678,8 @@ class Standing:
         from the block after the head it was asked on (`head`) to the newest
         header. Where one stands the amount the logs name becomes the send's
         in the request file, whatever was asked (another wallet's withdrawFor
-        pays the payee as well), and the Status holds the last one's block.
+        and the payee's own withdraw pay the payee as well), and the Status
+        holds the last one's block.
         None where none stands, or the file names no head."""
         if type(out.get('head')) is not int:
             return None
@@ -1938,14 +1940,15 @@ def mined_text(entry):
 
 
 def sent_text(entry):
-    """What a money command's send mined (Asked's sent entry) did."""
+    """What a money command's send mined (Asked's sent entry) did; of one
+    read by its log alone, what the log states (Standing._money_landed)."""
     amount, block = entry['amount'], f"{'by ' if entry.get('by') else ''}block {entry['block']}"
     if entry['send'] == 'unbond':
         return f"unbond moved {amount} of the bonded amount to the amount being unbonded ({block})"
     if entry['send'] == 'withdrawBond':
         return f"withdrawBond credited the {amount} unbonded to the node's ledger balance ({block})"
     whom = "the node's wallet" if entry['to'] == 'node' else "the payout address"
-    return f"withdrawFor paid {amount} to {whom} {entry['payee']} ({block})"
+    return f"the PoX paid {amount} to {whom} {entry['payee']} from its ledger balance ({block})"
 
 
 def open_text(reservation, suspension):

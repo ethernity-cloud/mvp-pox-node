@@ -2291,22 +2291,34 @@ class EtnyPoXNode:
         agent wrote says it pinned is unpinned once, each CID another record
         of the process holds left (utils.pin_reasons), the publishers'
         peerings it left removed, a collection asked and the table taken
-        out. An unpin that fails leaves the table for the next round."""
+        out. The line counts what was unpinned and names what stays: those
+        CIDs, and the images whose entries name no pin. An unpin that fails
+        leaves the table for the next round."""
         images = self.esr_progress.get('registered_images')
         if images is None:
             return
+        unpinned, held = 0, []
         try:
             self.__remove_leftover_peerings()
             for cid in dict.fromkeys(cid for entry in images.values() for cid in entry.get('pinned_cids') or []):
-                if not pin_reasons(cid, (self.esr_progress, None)):
-                    self.storage.unpin(cid)
-                    _registered_image_gc['due'] = True
+                if pin_reasons(cid, (self.esr_progress, None)):
+                    held.append(cid)
+                    continue
+                self.storage.unpin(cid)
+                unpinned += 1
+                _registered_image_gc['due'] = True
         except Exception as e:
             self.logger.info(f"The registered images an earlier run pinned were not all released ({e}); next round")
             return
         self.esr_progress.rem('registered_images')
-        self.logger.info(f"Released the {len(images)} registered image(s) an earlier run of the agent recorded: the "
-                         f"mirror keeps them")
+        text = (f"The {len(images)} registered image(s) an earlier run of the agent recorded are the mirror's to keep: "
+                f"{unpinned} CID(s) of them are unpinned")
+        if held:
+            text += f"; {', '.join(held)} stay pinned for another record of the node"
+        unnamed = [tree for tree, entry in images.items() if not entry.get('pinned_cids')]
+        if unnamed:
+            text += f"; the record names no pin of {', '.join(unnamed)}, and what was pinned of them stays"
+        self.logger.info(text)
 
     def __maybe_clear_ipfs_cache(self):
         """Run the pin cleanup at most once per IPFS_CLEANUP_INTERVAL_MINUTES.
@@ -4435,8 +4447,9 @@ class EtnyPoXNode:
         runs (__waiting): the GaveWay it raises ends what runs and is raised
         from here, the registry container removed and the references pulled
         before it recorded as at a failure. The registry image's pull, which
-        every order needs, makes the tick alone meanwhile
-        (__tick_meanwhile)."""
+        every order needs whose images docker does not hold by their IDs
+        (__enclave_images_reused), makes the tick alone meanwhile
+        (__tick_meanwhile): nothing gives way in it."""
         logger = self.logger
         last = deadline if bounded else math.inf
         asks = self.__give_way if asks is None else asks
@@ -8131,11 +8144,13 @@ def intake_names(name):
 
 
 def start_esr_replication_for_network(network):
-    """Start the ESR + protocol-result replication thread for one network.
+    """Start the replication thread of one network.
 
-    Paired with the network's resilient_process thread: it mirrors THIS
-    network's on-chain results and ESR state hashes into the node's IPFS, using
-    that network's own contracts/RPC. Started exactly once per network per
+    Paired with the network's resilient_process thread: it pins what this
+    network's contracts name into the node's IPFS, over the network's own
+    RPC (__replication_round): on a node the current states of the Enclave
+    State Registry and the latest bodies of the CAS sessions, on a mirror the
+    orders' results and the registered images too. Started exactly once per network per
     process (guarded); the worker owns a dedicated EtnyPoXNode built for
     replication so it never contends with the order-processing instance.
     """
@@ -8203,10 +8218,10 @@ class TaskManager:
         self.futures = []
 
     def resilient_process(self, network):
-        # Pair an ESR + protocol-result replication thread with THIS network's
-        # processing thread: it mirrors the results and ESR state hashes for
-        # this network only (its own contracts, RPC and IPFS), keeping them
-        # pinned in the node's IPFS. Started once here, alongside the network
+        # Pair a replication thread with THIS network's processing thread: it
+        # pins what this network's contracts name into the node's IPFS, on a
+        # node the current states and the latest session bodies, on a mirror
+        # the results and the registered images too. Started once here, alongside the network
         # loop, rather than from EtnyPoXNode.__init__ (which is re-created every
         # cycle and blocks on the gas-wait / integration test before it could
         # launch anything). Daemon so it never blocks shutdown.

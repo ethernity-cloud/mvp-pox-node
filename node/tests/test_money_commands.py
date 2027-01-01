@@ -524,14 +524,14 @@ def test_the_answers_texts():
             {"send": "withdrawFor", "to": "payout", "payee": PAYOUT, "amount": 7, "block": 1014}]
     assert standing.answer_text(standing.WITHDRAW, NETWORK, {"sent": sent, "unbonding": 0, "withdrawableAt": 0}) == (
         "withdrawn on bloxberg_testnet_pox20: withdrawBond credited the 5 unbonded to the node's ledger balance "
-        f"(block 1010); withdrawFor paid 8 to the node's wallet {NODE} (block 1012); withdrawFor paid 7 to the "
-        f"payout address {PAYOUT} (block 1014)")
+        f"(block 1010); the PoX paid 8 to the node's wallet {NODE} from its ledger balance (block 1012); the PoX paid "
+        f"7 to the payout address {PAYOUT} from its ledger balance (block 1014)")
     assert standing.sent_text(dict(sent[0], by=True)) == (
         "withdrawBond credited the 5 unbonded to the node's ledger balance (by block 1010)")
     assert standing.answer_text(standing.WITHDRAW, NETWORK, {"sent": sent[1:2], "unbonding": 3,
                                                              "withdrawableAt": 1_800_000_000}) == (
-        f"withdrawn on bloxberg_testnet_pox20: withdrawFor paid 8 to the node's wallet {NODE} (block 1012); 3 of the "
-        "bond is being unbonded: --withdraw takes it from 2027-01-15 08:00:00 UTC")
+        f"withdrawn on bloxberg_testnet_pox20: the PoX paid 8 to the node's wallet {NODE} from its ledger balance "
+        "(block 1012); 3 of the bond is being unbonded: --withdraw takes it from 2027-01-15 08:00:00 UTC")
     assert standing.answer_text(standing.UNBOND, NETWORK, {"sent": [], "unbonding": 0, "withdrawableAt": 0}) == (
         "nothing to unbond on bloxberg_testnet_pox20: the bond holds 0")
     assert standing.answer_text(standing.UNBOND, NETWORK, {
