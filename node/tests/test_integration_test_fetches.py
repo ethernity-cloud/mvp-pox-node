@@ -189,12 +189,16 @@ def failing_node(agent, monkeypatch, tmp_path, failure):
     elif failure == "an enclave that failed":
         node._EtnyPoXNode__start_enclave_environment = lambda *args: None
         node.wait_for_enclave_v2 = raises(agent.EnclaveFailed("the enclave container etny-trustedzone exited"))
+    elif failure == "the store without an answer at the wait's end":
+        node._EtnyPoXNode__start_enclave_environment = lambda *args: None
+        node.wait_for_enclave_v2 = lambda *args: None
     return node
 
 
 @pytest.mark.parametrize("failure, judged", [
     ("the registry not read", False), ("a fetch at its deadline", False), ("the bucket not prepared", False),
-    ("the environment not started", False), ("a tree past its bound", True), ("a tree that is refused", True),
+    ("the environment not started", False), ("the store without an answer at the wait's end", False),
+    ("a tree past its bound", True), ("a tree that is refused", True),
     ("a compose outside the form", True), ("an enclave that failed", True)])
 def test_a_failed_test_judged_its_image_where_its_enclaves_started_or_the_node_refuses_it(
         agent, monkeypatch, tmp_path, failure, judged):
@@ -209,6 +213,32 @@ def test_a_failed_test_judged_its_image_where_its_enclaves_started_or_the_node_r
     now = agent.time.monotonic()
     monkeypatch.setattr(agent.time, "monotonic", lambda: now + agent.INTEGRATION_TEST_RETRY_MIN_SECONDS + 5)
     assert untested(METADATA1) == (None if judged else (True, 0.0))
+
+
+def test_a_test_whose_wait_ended_with_no_answer_of_the_store_says_so_and_nothing_of_the_platform(
+        agent, monkeypatch, tmp_path, caplog):
+    node = failing_node(agent, monkeypatch, tmp_path, "the store without an answer at the wait's end")
+    with caplog.at_level(logging.WARNING):
+        assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE) is True
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages[0] == (f"Integration test of {IMAGE} produced no result: the object store gave no answer whether "
+                           f"its enclave wrote context_test.etny at the end of its wait.")
+    assert not any("this platform does not run it" in message for message in messages)
+    assert messages[1].startswith(f"Integration test of {IMAGE} failed 1 time(s); next attempt in ") and len(
+        messages) == 2
+
+
+def test_a_try_that_runs_after_a_failure_that_judged_nothing_is_told_from_one_that_is_due(agent, monkeypatch, tmp_path):
+    node = failing_node(agent, monkeypatch, tmp_path, "the store without an answer at the wait's end")
+    run, untested = node._EtnyPoXNode__run_integration_test_if_due, node._EtnyPoXNode__trustedzone_untested
+    seen = []
+    node.wait_for_enclave_v2 = lambda *args: seen.append(untested(METADATA1))
+    assert run(IMAGE) is True
+    agent.integration_test_retry[IMAGE] = (1, 0.0)
+    assert untested(METADATA1) == (True, 0.0)
+    assert run(IMAGE) is True
+    assert seen == [(False, 0.0), (True, None)]
+    assert untested(METADATA1) == (True, 2 * agent.INTEGRATION_TEST_RETRY_MIN_SECONDS)
 
 
 @pytest.mark.parametrize("ends", ["another image, its fetch without an answer", "a pass", "a failure that judged nothing",

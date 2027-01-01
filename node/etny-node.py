@@ -96,12 +96,14 @@ task_lock = threading.Lock()
 #                             it may run again)} for the images that failed.
 #   integration_test_judged   {image name: (image hash, compose hash)} of the
 #                             registry's image of that name whose failed test
-#                             judged it: its enclaves were started, or the
+#                             judged it: its enclaves were started and the
+#                             object store answered at the wait's end, or the
 #                             node refuses its content or its compose. The
 #                             failures counted beside none judged nothing: the
 #                             registry was not read, a file not fetched, the
-#                             environment not prepared or not started. Out with
-#                             a pass and with another image of the name.
+#                             environment not prepared or not started, or the
+#                             store gave that look no answer. Out with a pass
+#                             and with another image of the name.
 #   integration_test_remeasure {image name} whose passed test runs again for a
 #                             new capability record (capability.remeasure_due);
 #                             the pass and its record stand until the new test
@@ -767,6 +769,9 @@ class EtnyPoXNode:
     # The image and the compose the integration test that runs, or ran last,
     # judged (integration_test_judged), None where it ended before.
     __test_judged = None
+    # The name of the trustedzone image whose integration test runs, None
+    # while none of this network does (__trustedzone_untested).
+    __image_tested = None
     # The time.monotonic() of matching's last tick (__matching_tick).
     __ticked_at = -math.inf
     # The last order whose .env forces its probe plan, None before one
@@ -6452,10 +6457,11 @@ class EtnyPoXNode:
         test alone, waits for: (failed, seconds), the soonest of its own test
         or of those whose image needs what it needs: (False, 0.0) of one that
         is due or runs and has no failure counted (integration_test_retry),
-        (True, the seconds until its next try) of one whose failures judged
-        nothing (integration_test_judged). None where the node runs it, where
-        it is no trustedzone of this network and where each of those tests
-        failed on the image it judged."""
+        (True, None) of one that runs and (True, the seconds until its next
+        try) of one that does not, whose failures judged nothing
+        (integration_test_judged). None where the node runs it, where it is
+        no trustedzone of this network and where each of those tests failed
+        on the image it judged."""
         name = requested_trustedzone(image_metadata)
         if name not in self.__trustedzones or name in self.__runnable_trustedzones():
             return None
@@ -6467,8 +6473,8 @@ class EtnyPoXNode:
             if not failures:
                 waits.append((False, 0.0))
             elif image not in integration_test_judged:
-                waits.append((True, max(0.0, due_at - time.monotonic())))
-        return min(waits, default=None)
+                waits.append((True, None if image == self.__image_tested else max(0.0, due_at - time.monotonic())))
+        return min(waits, key=lambda wait: (wait[0], -1.0 if wait[1] is None else wait[1]), default=None)
 
     def __placement_tick(self):
         """The placement's tick (placement.Placement.tick) with the reasons
@@ -6928,6 +6934,7 @@ class EtnyPoXNode:
         self.__own_slot_run = False
         self.__own_run_until = None
         self.__test_tree = None
+        self.__image_tested = None
 
     def __clean_up_integration_test(self):
         """Removes the environment of the integration test or memory probe
@@ -6957,6 +6964,8 @@ class EtnyPoXNode:
         (__take_slot_for_run, GaveWay where it gives way). A test whose
         enclaves were started and gave no context_test.etny
         read whole is logged as one "this platform does not run"; one whose
+        wait ended with no answer of the object store
+        (wait_for_enclave_v2) is logged with that and judged nothing; one whose
         environment did not start (EnclaveFailed of the start) is logged with
         the start's reason alone.
 
@@ -7093,7 +7102,14 @@ class EtnyPoXNode:
         # context_test.etny is read up to CONTEXT_TEST_OBJECT_MAX_BYTES; one
         # not read whole is a test that produced no result, as one not
         # written is; "this platform does not run it" is said of a test
-        # whose enclaves were started.
+        # whose enclaves were started. One whose wait ended with no answer of
+        # the object store judged nothing.
+        if status_enclave is None:
+            logger.warning(f'Integration test of {image} produced no result: the object store gave no answer whether '
+                           f'its enclave wrote {integration_test_file} at the end of its wait.')
+            self.__test_judged = None
+            self.__clean_up_integration_test()
+            return None
         if status_enclave == True:
             status, _ = self.__test_object(integration_test_file, CONTEXT_TEST_OBJECT_MAX_BYTES, deadline)
         else:
@@ -7205,6 +7221,7 @@ class EtnyPoXNode:
             self.__own_slot_run = bool(own_slot)
             self.__own_run_until = time.time() + OWN_RUN_SECONDS
             self.__test_judged = None
+            self.__image_tested = image
             try:
                 try:
                     pull_seconds = min(REGISTRY_PULL_SECONDS,

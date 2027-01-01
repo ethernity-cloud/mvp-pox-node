@@ -1124,14 +1124,81 @@ def test_a_refusal_of_the_broker_ends_the_record_and_is_not_asked_again(tmp_path
     h.announce()
     estimates = h.net.chain.contracts[BROKER.lower()].estimates
     kept = estimates["acceptHandover"]
-    estimates["acceptHandover"] = Revert("already accepted")
+    estimates["acceptHandover"] = Revert("below farm minimum")
     h.run(16)
     assert h.file.record is None and h.file.refused == [[RESERVATION, ANNOUNCED]]
-    assert said(caplog, "('already accepted'); it is not asked again") == 1
+    assert said(caplog, "('below farm minimum'); it is not asked again") == 1
     estimates["acceptHandover"] = kept
     h.restart()
     h.run(16)
     assert h.accepted() == []
+
+
+ALREADY = (f"The broker refused the node's acceptance of the hand-over of order {ANNOUNCED} (reservation {RESERVATION}) "
+           f"('already accepted'); it is not asked again, and is recorded as the node's at the first look inside its "
+           f"claim that reads the node the acceptor")
+
+
+def test_the_acceptance_of_a_lost_file_asked_again_at_a_head_below_its_block_is_recorded_at_the_first_look_past_it(
+        tmp_path, caplog):
+    """The file is lost after the acceptance was mined and the next process's
+    first looks are answered by a replica below its block: the send is
+    refused at its estimate by a broker that holds the node the acceptor."""
+    caplog.set_level(logging.INFO)
+    h = mined_acceptance(tmp_path)
+    block = h.net.chain.head
+    (tmp_path / "acceptance.json").unlink()
+    acceptance._accepted.clear()
+    started_again(h)
+    handed = len(h.asked())
+    h.net.chain.lag = h.net.chain.head - block + 1
+    assert look(h) == "asked" and h.file.record["accepted"] is None
+    h.net.chain.lag = 0
+    h.net.queue.step()
+    assert h.net.queue.status(f"acceptHandover:{ANNOUNCED}").state == sends.REFUSED
+    h.net.chain.lag = h.net.chain.head - block + 1
+    for _ in range(3):
+        assert look(h) == "none" and h.file.record is None and h.file.refused == []
+    assert said(caplog, ALREADY) == 1 and not h.acc.found
+    h.net.chain.lag = 0
+    assert look(h) == "taken up" and h.file.record["accepted"] == h.net.chain.head
+    assert acceptance.accepted_on("this network") and look(h) == "held"
+    h.run(4)
+    assert len(h.asked()) == handed and len(h.accepted()) == 1 and h.file.record is not None
+
+
+@pytest.mark.parametrize("acceptor", [NODE, APPOINTEE], ids=["the node", "another node"])
+def test_a_hand_over_refused_for_an_acceptor_that_stands_is_asked_for_no_more_and_recorded_where_it_is_the_nodes(
+        tmp_path, caplog, acceptor):
+    """The record is another process's: this one reads the announcement at
+    its first look beside the record."""
+    caplog.set_level(logging.INFO)
+    h = unmined(tmp_path, "no more in the queue")
+    key = (RESERVATION, ANNOUNCED)
+    estimates = h.net.chain.contracts[BROKER.lower()].estimates
+    kept, estimates["acceptHandover"] = estimates["acceptHandover"], Revert("already accepted")
+    h.net.chain.mine(acceptance.RPC_REPLICA_LAG_BLOCKS)
+    assert look(h) == "held"
+    # The offer's listing is ended first, in a block of its own.
+    h.net.queue.step()
+    h.net.chain.mine()
+    h.net.queue.step()
+    assert h.net.queue.status(f"acceptHandover:{ANNOUNCED}").state == sends.REFUSED
+    handed = len(h.asked())
+    assert look(h) == "none" and h.file.record is None and h.file.refused == [] and said(caplog, ALREADY) == 1
+    assert not h.acc.found and set(h.acc.recorded) == {key}
+    estimates["acceptHandover"] = kept
+    h.run(3)
+    assert len(h.asked()) == handed and h.file.record is None
+    h.broker.write(h.net.chain.head + 1, lambda s: s["windows"][ANNOUNCED].__setitem__("acceptedBy", acceptor.lower()))
+    h.net.chain.mine()
+    if acceptor == NODE:
+        assert look(h) == "taken up" and h.file.record["accepted"] == h.net.chain.head
+        return
+    assert look(h) == "none" and h.file.record is None
+    h.net.jump(PARAMS["farmClaimSeconds"] + 100)
+    h.net.chain.mine()
+    assert look(h) == "none" and not h.acc.recorded and not h.acc.unasked and len(h.asked()) == handed
 
 
 # ----------------------------------------------------- while it stands
@@ -1704,6 +1771,35 @@ def test_an_acceptance_is_withdrawn_inside_the_claim_where_the_next_try_of_such_
     assert h.file.record is None and said(caplog, "inside the claim: the node does not run its trustedzone (") == 1
 
 
+@pytest.mark.parametrize("ends", ["the try ends inside the wait", "the try runs on"])
+def test_an_acceptance_waits_for_such_a_try_that_runs_until_the_blocks_of_a_withdrawal_before_the_claims_end(
+        agent, monkeypatch, tmp_path, caplog, ends):
+    """The looks are those of the ticks beside the try."""
+    caplog.set_level(logging.INFO)
+    h, tested = due_net(agent, monkeypatch, tmp_path)
+    tested.fail_test(1, judges=False, again=0)
+    due, running = acceptance.TEST_BEFORE_CLAIM_END_SECONDS, acceptance.RUNNING_TEST_BEFORE_CLAIM_END_SECONDS
+    assert (due, running) == (600, 240)
+
+    def run(name, deadline):
+        for left in (due - 20, running + 60):
+            h.net.jump(claim_left(h) - left)
+            h.run(2)
+            assert claim_left(h) < due and withdrawals(h) == [] and h.file.record is not None
+        if ends == "the try runs on":
+            h.net.jump(claim_left(h) - running + 5)
+            h.run(4)
+            assert len(withdrawals(h)) == 1 and h.file.record is None
+    tested.node._EtnyPoXNode__run_integration_test = run
+    assert tested.node._EtnyPoXNode__run_integration_test_if_due(TRUSTEDZONE) is True
+    if ends == "the try ends inside the wait":
+        assert agent.integration_test_retry[TRUSTEDZONE][0] == 2
+        # Its next try begins after the claim's end.
+        h.run(4)
+    assert len(withdrawals(h)) == 1 and h.file.record is None
+    assert said(caplog, "inside the claim: the node does not run its trustedzone (") == 1
+
+
 @pytest.mark.parametrize("stands, said_as", [
     ("its challenge refused", "its challenge is refused (larger than the bound)"),
     ("its trustedzone's test failed", "the node does not run its trustedzone ("),
@@ -1921,6 +2017,36 @@ def test_between_the_offers_cancel_and_its_add_the_hand_over_waits_for_the_offer
         elif between:
             break
     assert between > 0 and added_gflops(h) == [250, 200]
+
+
+@pytest.mark.parametrize("due", [False, True], ids=["nothing else against it", "its trustedzone's test due"])
+def test_a_reason_that_passes_between_the_offers_cancel_and_its_add_leaves_the_hand_over_waiting_for_the_offer(
+        tmp_path, monkeypatch, due):
+    clock = SimpleNamespace(now=5000.0)
+    monkeypatch.setattr(acceptance, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    h = awaited_net(tmp_path)
+    for _ in range(60):
+        h.tick()
+        if h.net.standing.offer is None:
+            break
+    assert h.net.standing.offer is None
+    h.holding = REASON
+    look(h)
+    assert acceptance.offer_awaited() is None and h.acc.bound[:2] == (RESERVATION, ANNOUNCED)
+    h.holding = ()
+    if due:
+        h.trustedzone, h.acc.untested = "its integration test is due", lambda metadata1: (False, 0.0)
+    look(h)
+    assert h.net.standing.offer is None
+    assert acceptance.offer_awaited() == (None if due else ("this network", ANNOUNCED))
+    if not due:
+        # No longer than what is left of the claim.
+        left = (h.acc.found[(RESERVATION, ANNOUNCED)]["time"] + PARAMS["farmClaimSeconds"]
+                - h.net.chain.time_of(h.net.chain.head))
+        clock.now += left - 1
+        assert acceptance.offer_awaited() == ("this network", ANNOUNCED)
+        clock.now += 1
+        assert acceptance.offer_awaited() is None
 
 
 @pytest.mark.parametrize("stands", ["a reason to take no order", "a leave", "an exclusion"])

@@ -79,7 +79,10 @@ its claim is over, its reads fail or its acceptance stands. The acceptance is
 asked of
 the queue under acceptHandover:<order>, the record written first, its test
 that reservationOf names the node the acceptor; one the broker refuses or
-reverts ends the record and is not asked again. One the queue lost, or
+reverts ends the record and is not asked again: one refused for an acceptor
+that stands (ALREADY_ACCEPTED), which may be the node itself, is no hand-over
+refused to the node, and is recorded as its acceptance at the first look
+inside the claim whose head names the node the acceptor. One the queue lost, or
 holds no more, unmined, is asked again inside its claim once the same reads
 pass at a later head (_ask_again): it waits while the image or the challenge
 is not held, the node's offer is not read since its start or the
@@ -102,8 +105,10 @@ slot on another network aside), a leave is asked, the reads before the
 send no longer pass (the node the acceptor aside, and a trustedzone of the
 node's whose integration test is due or runs and has not failed since its
 last pass, or has failed without judging the platform or the image, none of
-its enclaves started and nothing of the image refused, and is tried again
-TEST_BEFORE_CLAIM_END_SECONDS or more before the claim's end; and the reads
+its enclaves started, or the object store giving no answer at the end of its
+wait, and nothing of the image refused, and is tried again
+TEST_BEFORE_CLAIM_END_SECONDS or more before the claim's end, or runs again
+up to RUNNING_TEST_BEFORE_CLAIM_END_SECONDS before it; and the reads
 of the node's offer once the standing has read it
 in the process), or the image or the challenge of the
 version's metadata1 is refused (one that is not held withdraws none) or one
@@ -211,6 +216,13 @@ NO_OFFER = 'the node keeps no offer'
 # fetch of a tree the node holds in part, the test and the block of a
 # withdrawal.
 TEST_BEFORE_CLAIM_END_SECONDS = 600
+# How long before its claim's end an acceptance that stands waits for such a
+# try that runs, in seconds; a figure of the agent's own, for one look and the
+# blocks of a withdrawal.
+RUNNING_TEST_BEFORE_CLAIM_END_SECONDS = 240
+# The broker's refusal of an acceptance while another stands above it, the
+# node's own among them (ReservationNodes.sol acceptHandover).
+ALREADY_ACCEPTED = 'already accepted'
 # The reason to take no order, on another network where others place on the
 # node's offer, of an acceptance that stands.
 ELSEWHERE = 'the node holds an acceptance of a hand-over on another network'
@@ -403,8 +415,8 @@ class Acceptance:
     runs it, `untested(metadata1)` what that trustedzone waits for where
     it is an integration test alone that has judged nothing: (False, 0.0) of
     one that is due or runs and has not failed, (True, the seconds until its
-    next try) of one that failed before it judged the platform or the image,
-    None where the node runs it or for anything else, and
+    next try, None while one runs) of one that failed before it judged the
+    platform or the image, None where the node runs it or for anything else, and
     `content(strings)` the state of the image and the stored challenge a
     template's strings name: (placement.HELD, None) where the node holds
     both, (placement.REFUSED, which is refused and why) or
@@ -447,10 +459,15 @@ class Acceptance:
         self.look_at = None
         self.read_to = None
         self.found = {}
-        # Those of them an acceptance of this process was recorded for, until
-        # their claim is over: one whose record ended and that the chain
-        # names the node the acceptor of is recorded again (_taken_up).
+        # Those of them an acceptance of this process was recorded for, and
+        # those of `unasked`, until their claim is over: one whose record
+        # ended and that the chain names the node the acceptor of is recorded
+        # again (_taken_up).
         self.recorded = {}
+        # The (reservation, order) the broker refused the node for an
+        # acceptor that stands (ALREADY_ACCEPTED): each is kept in
+        # `recorded`, in `found` no more.
+        self.unasked = set()
         # The image tree of each of them whose reads before the send passed,
         # the offer's GFLOPS and a test that is due aside, at the last look
         # that made them, and of the one of `bound`, {(reservation, order):
@@ -491,9 +508,10 @@ class Acceptance:
         """At each pass: the record's acceptance and withdrawal looked at in
         the queue (statuses alone): the acceptance mined recorded with its
         block, refused at its estimate or reverted ending the record (not
-        asked again); the withdrawal mined ending the record, one refused or
-        reverted written into it (WITHDRAW_REFUSED), said then and not asked
-        again."""
+        asked again; one refused for an acceptor that stands is looked for on
+        the chain to its claim's end, _taken_up); the withdrawal mined ending
+        the record, one refused or reverted written into it
+        (WITHDRAW_REFUSED), said then and not asked again."""
         record = self.record
         if record is None:
             return
@@ -507,9 +525,18 @@ class Acceptance:
                              f"for the successor, due at block {record['dueBlock']}, and no order of the node's own "
                              f"ending after {standing.utc(record['dueAt'])} is placed meanwhile")
         elif status is not None and status.state in (REFUSED, REVERTED):
-            self.file.refuse(record['reservation'], record['order'])
-            self.end(f"The broker refused the node's acceptance of {what} ({shown(str(status.reason or status.state))}"
-                     f"); it is not asked again")
+            text = (f"The broker refused the node's acceptance of {what} "
+                    f"({shown(str(status.reason or status.state))}); it is not asked again")
+            if status.reason == ALREADY_ACCEPTED:
+                of = (record['reservation'], record['order'])
+                self.unasked.add(of)
+                if of in self.found:
+                    self.recorded[of] = self.found.pop(of)
+                text += (", and is recorded as the node's at the first look inside its claim that reads the node the "
+                         "acceptor")
+            else:
+                self.file.refuse(record['reservation'], record['order'])
+            self.end(text)
             return
         key = record['sends'].get(WITHDRAW)
         status = None if key is None else self.sender.status(key)
@@ -588,8 +615,9 @@ class Acceptance:
         {reservation, order, fromBlock, toBlock, farm, appointed, block,
         index, time}; an appointment of the node by another announcing node
         said once; those past farmClaimSeconds, refused or of the node's own
-        order dropped, one whose reads passed and whose claim is over said
-        (`awaited`)."""
+        order dropped, one refused for an acceptor that stands (`unasked`)
+        kept in `recorded`, one whose reads passed and whose claim is over
+        said (`awaited`)."""
         last = head.number - RPC_REPLICA_LAG_BLOCKS
         farm = str(self.client.view('farmOf', self.node, block=head.number, at=self.broker)).lower()
         logs = []
@@ -619,9 +647,10 @@ class Acceptance:
                                                f"address stands in {setting} and the agent is started again")
             if not mine or key in self.found or key in self.recorded or key in refused or dproc == self.node:
                 continue
-            self.found[key] = {'reservation': key[0], 'order': key[1], 'fromBlock': int(args['fromBlock']),
-                               'toBlock': int(args['toBlock']), 'farm': of, 'appointed': appointed, 'block': block,
-                               'index': index, 'time': int(self.client.header(block).timestamp)}
+            kept = self.recorded if key in self.unasked else self.found
+            kept[key] = {'reservation': key[0], 'order': key[1], 'fromBlock': int(args['fromBlock']),
+                         'toBlock': int(args['toBlock']), 'farm': of, 'appointed': appointed, 'block': block,
+                         'index': index, 'time': int(self.client.header(block).timestamp)}
         for key, a in list(self.found.items()):
             until = a['time'] + int(params.farmClaimSeconds)
             if int(head.timestamp) <= until and key not in refused:
@@ -633,6 +662,7 @@ class Acceptance:
         for key, a in list(self.recorded.items()):
             if int(head.timestamp) > a['time'] + int(params.farmClaimSeconds) or key in refused:
                 del self.recorded[key]
+                self.unasked.discard(key)
         if self.bound is not None and self.bound[:2] not in self.found:
             self.bound, self.narrowed = None, True
             await_offer(self.network, None)
@@ -649,10 +679,11 @@ class Acceptance:
         replaced for it (`bound`) once that time is over and its GFLOPS alone
         stand against the acceptance. Each look decides whether that one
         waits for the offer (await_offer), for which no test or probe of the
-        process runs: it does where its GFLOPS alone stand against it, as
-        before where the standing keeps no offer (the add after the cancel
-        not read yet), and not where anything else does, a reason to take no
-        order or a leave among it. The image tree of
+        process runs: it does where its GFLOPS alone stand against it, and
+        where the standing keeps no offer and no test of its trustedzone is
+        due (between the offer's cancel and the add that replaces it), and not
+        where anything else does, a reason to take no order or a leave among
+        it. The image tree of
         each announcement whose reads pass, the offer's GFLOPS and a test
         that is due aside, is kept (`awaited`) until its claim is over or its
         reads fail, of the one the offer is replaced for until its claim is
@@ -675,16 +706,18 @@ class Acceptance:
             what = (f"The hand-over of order {a['order']} (reservation {a['reservation']}) is not accepted at block "
                     f"{head.number}")
             bound = self.bound is not None and self.bound[:2] == key
+            until = a['time'] + int(params.farmClaimSeconds)
             if ready is None:
                 if not bound:
                     self.awaited.pop(key, None)
-                elif why != NO_OFFER:
+                elif why == NO_OFFER:
+                    await_offer(self.network, key[1], until - t)
+                else:
                     await_offer(self.network, None)
                 self._once(f"{key} {why}", f"{what}: {why}")
                 if drop:
                     del self.found[key]
                 continue
-            until = a['time'] + int(params.farmClaimSeconds)
             held = self._content_held(key, a, ready, head, until)
             replaces = ready.get('replaces', False) and key in self.found
             if bound and not replaces:
@@ -867,12 +900,15 @@ class Acceptance:
         its integration test is due or runs and has not failed, or, where the
         node is the acceptor (`accepted`), failed without judging anything
         and is tried again TEST_BEFORE_CLAIM_END_SECONDS or more before the
-        claim's end (`untested`)."""
+        claim's end, or runs again and the claim has
+        RUNNING_TEST_BEFORE_CLAIM_END_SECONDS or more left (`untested`)."""
         waits = self.untested(metadata1)
         if waits is None:
             return False
         failed, seconds = waits
-        return not failed or (accepted and t + seconds <= until - TEST_BEFORE_CLAIM_END_SECONDS)
+        needed = (RUNNING_TEST_BEFORE_CLAIM_END_SECONDS if seconds is None
+                  else TEST_BEFORE_CLAIM_END_SECONDS + seconds)
+        return not failed or (accepted and t + needed <= until)
 
     def _unended(self, order, block):
         """Whether the PoX holds neither a result nor a settlement outcome of

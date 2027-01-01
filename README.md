@@ -971,7 +971,8 @@ the agent ticks the node's standing there as below.
   of the node's offer with the version's resources, the announced order's
   GFLOPS as the most and the keys of the version's metadata1 (an AVAILABLE
   offer that fits but for its GFLOPS is replaced first by one that states
-  the announced order's: while that alone stands against the acceptance, and
+  the announced order's: while that alone stands against the acceptance,
+  between that offer's cancel and its add too, and
   to the claim's end at the most, an integration test or a memory probe that
   runs gives way and none starts); the node's record in force
   past the projected
@@ -1001,7 +1002,9 @@ the agent ticks the node's standing there as below.
   acceptance, `node/<network>/acceptance.json`, a file of the PoX, is
   written before the send (`acceptHandover:<order>`, its estimate and a
   quarter, the network's price); one the broker refuses or reverts is not
-  asked again, and one that left the queue unmined is asked again inside the
+  asked again (refused as `already accepted`, which the broker answers the
+  acceptor itself too, its hand-over is recorded as the node's at the first
+  look inside the claim that reads the node the acceptor), and one that left the queue unmined is asked again inside the
   claim where the same reads pass then: it waits while the image or the
   challenge is not held, the node's offer was not read since the agent's
   start or the trustedzone's integration test is waited for as below, and its record
@@ -1027,10 +1030,12 @@ the agent ticks the node's standing there as below.
   another network aside), a leave is asked, the reads before the send no
   longer pass (a trustedzone of the node's whose integration test is due or
   runs is waited for, and is a reason once that test has failed on an image
-  whose enclaves started or that the node refuses; where it failed before
-  that, the registry not read, a file not fetched or the environment not
-  prepared or not started, it is waited for while its next try falls due
-  600 s or more before the claim's end and is a reason else; the node's
+  whose enclaves started or that the node refuses; where it failed with
+  neither, the registry not read, a file not fetched or the environment not
+  prepared or not started, or its enclaves started and the object store gave
+  no answer at the end of its wait, it is waited for while its next try falls due
+  600 s or more before the claim's end, and while that try runs until 240 s
+  before it, and is a reason else; the node's
   offer is judged once it was read since the agent's start) or its
   image or its challenge is refused (one that is not held withdraws none; an
   image tree the placement keeps the node off, as of a request, is refused to
