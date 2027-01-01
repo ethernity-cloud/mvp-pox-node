@@ -6591,6 +6591,50 @@ def _pin_caches_of_the_process():
         return list(_shared_pin_caches.values())
 
 
+# The records of pins beside the networks' caches (hold_pins), by the name
+# each was given: the payload intake's ledger.
+_pin_holders = {}
+
+
+def hold_pins(name, holder):
+    """`holder(cid, but)` answers, from now on, for what the record `name` of
+    the process holds the pin of `cid` (pin_reasons): [text], its own entry
+    `but` left out."""
+    with _shared_caches_lock:
+        _pin_holders[name] = holder
+
+
+def pin_reasons(cid, but=None):
+    """What the process holds the pin of `cid` for, beside the record `but` of
+    the one that asks: [text], empty where nothing does. Kubo, one for every
+    network of the process, keeps one pin of a CID however many roads asked
+    it, so a road unpins only what no other record names. Read of each
+    network: its pin cache (ListCacheWithTimestamp.shared; `but` that cache);
+    its table of current states (the `current_states` of its esr_progress,
+    Cache.shared); its registered images that are not refused (the
+    `registered_images` of the same file), of each its tree, its compose and
+    the CIDs its entry pinned (`but` the pair of that Cache and the image's
+    hash, or of it and None for the whole table); and what each holder of
+    hold_pins answers. What a read raises is raised: the one that asks then
+    unpins nothing and keeps its record."""
+    reasons = [f"the pin cache {cache.filepath}" for cache in _pin_caches_of_the_process()
+               if cache is not but and cache.contains(cid)]
+    with _shared_caches_lock:
+        progress, holders = list(_shared_caches.values()), list(_pin_holders.values())
+    for cache in progress:
+        reasons += [f"the current state {name}" for name, state in list((cache.get('current_states') or {}).items())
+                    if state['cid'] == cid]
+        if but == (cache, None):
+            continue
+        reasons += [f"the registered image {image}"
+                    for image, entry in list((cache.get('registered_images') or {}).items())
+                    if but != (cache, image) and not entry.get('refused_under')
+                    and cid in (image, entry.get('compose'), *(entry.get('pinned_cids') or []))]
+    for holder in holders:
+        reasons += holder(cid, but)
+    return reasons
+
+
 def _entry_time(value):
     """The time the entry `value` of a pin cache file records: its
     'timestamp' where `value` is an object and the timestamp a finite number

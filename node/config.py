@@ -114,15 +114,17 @@ ipfs_timeout_default = int(os.environ.get('IPFS_TIMEOUT', 600))
 ipfs_gateway_url_default=os.environ.get('IPFS_GATEWAY_URL', 'https://ipfs.ethernity.cloud')
 # How long a locally pinned IPFS object is kept before the periodic cleanup
 # unpins and removes it. Objects the node still needs are exempt regardless of
-# age: the trustedzone images, and any CID that is still the CURRENT ESR state
-# for some enclave/key (only superseded state versions expire). An entry under
+# age: the trustedzone images, any CID that is still the CURRENT ESR state
+# for some enclave/key (only superseded state versions expire), and one another
+# record of the process holds (utils.pin_reasons). A mirror's pins leave by it
+# too, its registered images aside. An entry under
 # node/<network>/ named by a CID the pin cache does not name is removed once
 # its own modification time is older than this, unpinning nothing.
 # 0 disables age-based cleanup entirely.
 ipfs_pin_retention_days_default = float(os.environ.get('IPFS_PIN_RETENTION_DAYS', 7))
 # Minimum minutes between cleanup runs. The cleanup is triggered from the
-# network's idle loop (resume_processing), so this throttles it to at most
-# once per interval.
+# network's idle loop (resume_processing), and on a mirror after a round of its
+# replication, so this throttles it to at most once per interval.
 ipfs_cleanup_interval_minutes_default = float(os.environ.get('IPFS_CLEANUP_INTERVAL_MINUTES', 60))
 # How long an enclave image tree extracted under node/<network>/<cid>/, or
 # left by an earlier agent under node/<cid>/, (a securelock or trustedzone
@@ -783,22 +785,26 @@ cas_resolver_probe_timeout = int(os.environ.get('CAS_RESOLVER_PROBE_TIMEOUT', 10
 members_private_addresses = bool(strtobool(os.environ.get('MEMBERS_PRIVATE_ADDRESSES', "False")))
 
 # How far back to scan for StateCommitted events on the first pass, in blocks.
-# After that the node continues from the last block it processed.
+# After that the node continues from the last block it processed. A state whose
+# last commit lies before that reach is not in the table of the current states:
+# a mirror is started with a value that reaches the registry's first block.
 esr_scan_lookback_blocks = int(os.environ.get('ESR_SCAN_LOOKBACK_BLOCKS', 50_000))
 # Keep pinning replicated state, and fetching the image trees of requests the
 # node has not placed on, only while at least this much free disk (in GB)
 # remains, so neither can fill the disk the node needs to run tasks.
 esr_min_free_storage_gb = float(os.environ.get('ESR_MIN_FREE_STORAGE_GB', 10))
-# How often (seconds) the replication thread pins current ESR state and
-# recent protocol-contract result CIDs into the node's IPFS.
+# How often (seconds) the replication thread makes a round: on a node the
+# current states and the latest CAS session bodies, between its orders; on a
+# mirror the recent orders' results and the registered images too.
 esr_replication_interval_seconds = int(os.environ.get('ESR_REPLICATION_INTERVAL_SECONDS', 300))
 # How many of the most recent protocol orders the replication thread scans for
 # result CIDs each round.
 esr_result_scan_orders = int(os.environ.get('ESR_RESULT_SCAN_ORDERS', 200))
 # An ESR state CID that is not fetchable yet is tried up to
 # ESR_PIN_ATTEMPTS_PER_CYCLE times per replication cycle; the attempt count
-# persists across cycles, and after ESR_PIN_MAX_ATTEMPTS in all the CID is
-# marked failed and not tried again.
+# persists across cycles, and after ESR_PIN_MAX_ATTEMPTS in all, a result's and
+# a session body's alike, the CID is given up for a time: it is tried once more
+# 600 s later, then after twice as long each time, 21,600 s at the most.
 esr_pin_attempts_per_cycle = int(os.environ.get('ESR_PIN_ATTEMPTS_PER_CYCLE', 2))
 esr_pin_max_attempts = int(os.environ.get('ESR_PIN_MAX_ATTEMPTS', 10))
 # Per-attempt timeout (seconds) of a replication pin_add. Pinning a CID no

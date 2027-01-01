@@ -464,12 +464,23 @@ def test_a_tree_whose_unpin_is_not_answered_stays_in_the_pin_cache_for_the_clean
     assert not (tmp_path / TREES[1]).exists() and node.ipfs_cache.contains(TREES[1])
 
 
-def test_a_tree_the_registered_images_replication_keeps_stays_pinned(agent, monkeypatch, tmp_path):
+def test_a_tree_another_record_of_the_process_holds_stays_pinned_and_leaves_this_networks_pin_cache(
+        agent, monkeypatch, tmp_path):
     node = tree_node(agent, monkeypatch, tmp_path)
-    node.esr_progress = {"registered_images": {TREES[1]: {"verified_under": "bounds"}}}
-    node._EtnyPoXNode__remove_unplaced_tree(TREES[1])
-    assert node.storage.unpinned == [] and node.ipfs_cache.contains(TREES[1])
-    assert not (tmp_path / TREES[1]).exists()
+    (tmp_path / "another").mkdir()
+    other = utils.ListCacheWithTimestamp.shared(100, tmp_path / "another" / "ipfs_cache.txt", LOG)
+    other.add(TREES[1])
+    progress = utils.Cache.shared(100, str(tmp_path / "another" / "esr_progress.json"))
+    progress.add("registered_images", {TREES[2]: {"compose": "", "pinned_cids": [TREES[2]]}})
+    for tree in TREES[1:3]:
+        node._EtnyPoXNode__remove_unplaced_tree(tree)
+        assert not node.ipfs_cache.contains(tree) and not (tmp_path / tree).exists()
+    assert node.storage.unpinned == [] and agent._registered_image_gc["due"] is False
+    other.rem(TREES[1])
+    other.add(TREES[3])
+    monkeypatch.setattr(other, "contains", lambda cid: 1 / 0)
+    node._EtnyPoXNode__remove_unplaced_tree(TREES[3])
+    assert node.storage.unpinned == [] and node.ipfs_cache.contains(TREES[3])
 
 
 def disks(agent, monkeypatch, folder, root):

@@ -258,7 +258,8 @@ def node_on(agent, monkeypatch, network, chain, sleep=None):
 
 def replication_round(agent, monkeypatch, directory, network, orders=ITEMS):
     """The events of the first round of run_esr_replication_loop on
-    `network`, ended by the sleep of its interval, the last event: a handle
+    `network` of a mirror (a replication-only process), ended by the sleep of
+    its interval, the last event: a handle
     of a legacy PoX (no broker) of `orders` orders
     without an Enclave State Registry or a CAS session registry, whose
     registered-image scan continues from SCANNED_TO, its progress in
@@ -274,6 +275,8 @@ def replication_round(agent, monkeypatch, directory, network, orders=ITEMS):
 
     node = node_on(agent, monkeypatch, network, chain, sleep)
     monkeypatch.setattr(agent.HardwareInfoProvider, "get_free_storage", staticmethod(lambda: 100))
+    monkeypatch.setattr(config, "replication_only", True)
+    monkeypatch.setattr(agent, "_registered_image_gc", {"at": 0, "due": False})
     node._EtnyPoXNode__esr = None
     node._EtnyPoXNode__cas_session_registry = None
     node._EtnyPoXNode__broker = None

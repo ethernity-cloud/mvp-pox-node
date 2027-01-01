@@ -83,17 +83,49 @@ def snapshot(root):
     return found
 
 
+class Streamed:
+    """Kubo's streamed answer of a pin: its progress, then the pin, or the
+    error `failed`."""
+
+    def __init__(self, cid, failed=None):
+        self.lines = [b'{"Progress": 1}', json.dumps(
+            {"Pins": [cid]} if failed is None else {"Type": "error", "Message": failed}).encode()]
+
+    def iter_lines(self):
+        return iter(self.lines)
+
+    def close(self):
+        pass
+
+
 class Kubo:
     """A stand-in for Kubo's API (Storage._api_call): each call is recorded
-    as (command, arg); an argument it does not pin answers an error."""
+    as (command, arg), the list of the recursive pins with no arg; an
+    argument it does not pin answers an error. `stated` is the size a root
+    states where it is not 1,000 bytes, and the CIDs of `unserved` are those
+    nobody serves, whose root and whose pin fail."""
 
     def __init__(self, pinned=()):
         self.calls = []
         self.pinned = set(pinned)
+        self.stated = {}
+        self.unserved = set()
 
-    def __call__(self, command, params=None, **kwargs):
+    def __call__(self, command, params=None, stream=False, **kwargs):
         arg = (params or {}).get("arg")
         self.calls.append((command, arg))
+        if command == "pin/ls" and arg is None:
+            return {"Keys": {cid: {"Type": "recursive"} for cid in self.pinned}}
+        if command == "files/stat":
+            cid = arg[len("/ipfs/"):]
+            if cid in self.unserved:
+                raise Exception(f"IPFS API error: files/stat 500 - {cid}: context deadline exceeded")
+            return {"Type": "file", "Size": self.stated.get(cid, 1000)}
+        if command == "pin/add" and arg in self.unserved:
+            raise Exception(f"IPFS API error: pin/add 500 - {arg}: context deadline exceeded")
+        if command == "pin/add" and stream:
+            self.pinned.add(arg)
+            return Streamed(arg)
         if command == "pin/ls":
             if arg in self.pinned:
                 return {"Keys": {arg: {"Type": "recursive"}}}
@@ -117,11 +149,21 @@ class Kubo:
 class Chain:
     """One order on the PoX, whose result names `token`, as the PoX's caller
     counts it and the handle's client (pox_client.PoxClient) reads its
-    result; the orders whose result was read in `read`."""
+    result, its approval and the parameter set in force then (`params`, None
+    for none); the orders whose result was read in `read`."""
 
     def __init__(self, token):
         self.token = token
         self.read = []
+        self.params = None
+
+    def view(self, name, *args, block):
+        assert name == "orderApprovedAt" and block == 100
+        return 1_700_000_000 + args[0]
+
+    def parameters_in_force(self, t, block):
+        assert block == 100
+        return self.params(t) if callable(self.params) else self.params
 
     def caller(self, **kwargs):
         return self
@@ -184,11 +226,13 @@ def storage_on(base, cache, kubo, connected):
     return s
 
 
-def node_on(agent, monkeypatch, tmp_path, base, chain, connected=True, kubo=None):
+def node_on(agent, monkeypatch, tmp_path, base, chain, connected=True, kubo=None, mirror=False):
     """(node, kubo): an EtnyPoXNode of network bloxberg_testnet on the base
     path `base` and the PoX `chain`, its Storage on the stand-in `kubo`, its
     pin cache and esr_progress under tmp_path/CACHES; no trustedzone to keep,
-    no ESR or SessionRegistry unless a road sets one; the disk free."""
+    no ESR or SessionRegistry unless a road sets one; the disk free; the
+    process a mirror's where `mirror`, whose image registry has no
+    registration."""
     kubo = kubo or Kubo()
     cache = ListCacheWithTimestamp(10_000, tmp_path / CACHES / "ipfs_cache.txt", LOGGER)
     node = object.__new__(agent.EtnyPoXNode)
@@ -214,7 +258,10 @@ def node_on(agent, monkeypatch, tmp_path, base, chain, connected=True, kubo=None
         setattr(owner, name, recorded)
     monkeypatch.setattr(agent.HardwareInfoProvider, "get_free_storage", staticmethod(lambda: 1000))
     monkeypatch.setattr(agent, "collect_garbage", lambda storage, logger: None)
-    for name, value in (("esr_min_free_storage_gb", 10), ("ipfs_pin_retention_days_default", 7),
+    monkeypatch.setattr(agent, "_registered_image_gc", {"at": 0, "due": False})
+    node._EtnyPoXNode__replicate_registered_images = lambda: None
+    for name, value in (("replication_only", mirror), ("esr_min_free_storage_gb", 10),
+                        ("ipfs_pin_retention_days_default", 7),
                         ("image_tree_retention_days_default", 2),
                         ("esr_result_scan_orders", 200), ("esr_pin_max_attempts", 10),
                         ("esr_pin_attempts_per_cycle", 2)):
@@ -292,17 +339,18 @@ def test_the_mirror_pins_the_result_of_each_order_that_holds_one_and_reads_each_
             raise results[order_id]
         return results[order_id]
     chain._getOrdersCount, chain.order_result = lambda: 4, order_result
-    assert node._EtnyPoXNode__replicate_protocol_results() == {CID}
+    # Not every result was read: what the road names is not known whole.
+    assert node._EtnyPoXNode__replicate_protocol_results() is None
     assert chain.read == [3, 2, 1, 0] and ("pin/add", CID) in kubo.calls
     chain.read.clear()
-    results[1] = f"v3:0xbeef:{OLD_CID}"
+    results.update({1: f"v3:0xbeef:{OLD_CID}", 3: "v3:Order 3: Task execution failed"})
     assert node._EtnyPoXNode__replicate_protocol_results() == {CID, OLD_CID}
-    assert chain.read == [3, 1]
+    assert chain.read == [3, 1] and {CID, OLD_CID} <= set(node.ipfs_cache.get_values)
     # The newest two orders alone: the results of the older ones are kept no
     # more.
     monkeypatch.setattr(agent.config, "esr_result_scan_orders", 2)
     assert node._EtnyPoXNode__replicate_protocol_results() == set()
-    assert set(node._EtnyPoXNode__result_cids) == {2}
+    assert node._EtnyPoXNode__result_cids == {2: None, 3: None}
 
 
 def test_a_handle_that_reads_no_order_replicates_no_result_and_asks_the_chain_nothing(agent, monkeypatch, tmp_path):
@@ -409,23 +457,23 @@ def one_round(agent, monkeypatch, node):
 
 def test_a_replication_round_writes_its_records_to_the_pin_caches_file_once(agent, monkeypatch, tmp_path):
     base = layout(tmp_path)
-    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID))
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), mirror=True)
     writes = cache_writes(monkeypatch, tmp_path)
     one_round(agent, monkeypatch, node)
-    assert node.asked.count(CID) >= 3 and ("pin/add", CID) in kubo.calls
+    assert node.asked.count(CID) >= 2 and ("pin/add", CID) in kubo.calls
     assert [list(content) for content in writes] == [[CID]]
 
 
 class EndingKubo(Kubo):
     """Kubo's stand-in that runs `on_ask` once, at the first pin/ls or
-    pin/add it is asked, before it answers."""
+    pin/add of a CID it is asked, before it answers."""
 
     def __init__(self, pinned=(), on_ask=None):
         super().__init__(pinned)
         self.on_ask = on_ask
 
     def __call__(self, command, params=None, **kwargs):
-        if self.on_ask is not None and command in ("pin/ls", "pin/add"):
+        if self.on_ask is not None and command in ("pin/ls", "pin/add") and (params or {}).get("arg") is not None:
             on_ask, self.on_ask = self.on_ask, None
             on_ask()
         return super().__call__(command, params, **kwargs)
@@ -435,8 +483,10 @@ class EndingKubo(Kubo):
 def test_a_fetch_that_ends_while_a_road_holds_its_cid_leaves_the_pin_the_road_records(
         agent, monkeypatch, tmp_path, road):
     """A fetch of the CID pinned it (its `made`) and ends without the content
-    while the road asks Kubo about it: the release, left to the road's hold,
-    finds the CID the road recorded and removes no pin."""
+    while the road asks Kubo about it, or, for the states, whose road reads
+    the list of Kubo's pins and asks nothing of a CID among them, after it:
+    the release, left to the road's hold, finds the CID the road recorded and
+    removes no pin."""
     base = layout(tmp_path)
     fetch = contextlib.ExitStack()
     node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID),
@@ -444,7 +494,8 @@ def test_a_fetch_that_ends_while_a_road_holds_its_cid_leaves_the_pin_the_road_re
     fetch.enter_context(node.storage.fetch_of(CID)).add(CID)
     replicate(node, road, CID)
     fetch.close()
-    assert kubo.on_ask is None and ("pin/rm", CID) not in kubo.calls and CID in kubo.pinned
+    assert (kubo.on_ask is None) == (road != "ESR state")
+    assert ("pin/rm", CID) not in kubo.calls and CID in kubo.pinned
     assert node.ipfs_cache.contains(CID)
 
 
@@ -469,7 +520,7 @@ def test_a_cas_session_body_that_is_no_longer_the_latest_ages_out_and_the_latest
 def test_a_round_whose_storage_is_not_connected_connects_again_once_without_a_restart(
         agent, monkeypatch, tmp_path):
     base = layout(tmp_path)
-    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), connected=False)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), connected=False, mirror=True)
     asked = []
     node.storage.connect = lambda attempts=3, restart=True: asked.append((attempts, restart)) or True
     one_round(agent, monkeypatch, node)
@@ -480,7 +531,7 @@ def test_a_round_whose_storage_is_not_connected_connects_again_once_without_a_re
 def test_a_round_that_stays_without_a_connection_asks_kubo_nothing_and_says_so_once(
         agent, monkeypatch, tmp_path, caplog):
     base = layout(tmp_path)
-    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), connected=False)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID), connected=False, mirror=True)
     caplog.set_level(logging.INFO, logger=LOGGER.name)
     one_round(agent, monkeypatch, node)
     assert kubo.calls == [] and node.asked == [] and not node.ipfs_cache.contains(CID)

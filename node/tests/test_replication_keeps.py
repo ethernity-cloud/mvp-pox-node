@@ -1,0 +1,783 @@
+"""What the replication keeps and what the clean-up takes (etny-node.py
+__replication_round, __scan_current_states, __repl_pin, __mirror_pass,
+__judge_pin_cache, __release_registered_images; utils.pin_reasons;
+ipfs_intake.PayloadIntake._release_expired).
+
+No unpin takes a pin another record of the process holds: a network's pin
+cache, its table of current states, a registered image, an upload within its
+time. The current states are a table of esr_progress each scan brings up to
+the registry and the clean-up reads with no call to the chain. The mirror
+makes the clean-up after its round, and the collection one asks. A pin given
+up is tried again after 600 s, doubling to 21,600 s. A node's round pins the
+current states and the latest session bodies alone, between orders, beside
+the storage its record states; the mirror's pins a result's file within
+fileMaxBytes of the set in force at its order's approval. On
+test_replication_roads' node and Kubo."""
+import json
+import logging
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import node_record
+import order_rows
+import utils
+from ipfs_intake import PayloadIntake
+from test_replication_roads import (CACHES, CID, DAY, LOGGER, OLD_CID, Chain, RoundEnded, agent,
+                                    cas_session_registry_of, clean_up, layout, node_on)
+
+ENCLAVE = "0x" + "33" * 20
+KEYS = [bytes([n]) * 32 for n in range(1, 5)]
+CIDS = [utils.unixfs_cid(b"a state object, %d" % n) for n in range(8)]
+GIB, MIB = 1024 ** 3, 1024 ** 2
+NET, OTHER_NET = "bloxberg_testnet", "another_network"
+
+
+class Registry:
+    """An Enclave State Registry on a chain at block `head`: its commits in
+    their order, each (block, key, CID, version), one of version 0 a record of
+    none; getState of a key of `unread` raises, and so does a scan where
+    `away`. The ranges scanned stand in `scans`, the keys read in `read`."""
+
+    def __init__(self):
+        self.head = 100_000
+        self.commits = []
+        self.unread = set()
+        self.away = False
+        self.scans, self.read = [], []
+        self.functions = SimpleNamespace(getState=lambda enclave, key: SimpleNamespace(call=lambda: self.state(key)))
+        self.events = SimpleNamespace(StateCommitted=lambda: SimpleNamespace(get_logs=self.logs))
+        registry = self
+
+        class Eth:
+            @property
+            def block_number(self):
+                if registry.away:
+                    raise ConnectionError("no answer")
+                return registry.head
+        self.w3 = SimpleNamespace(eth=Eth())
+
+    def commit(self, key, cid, version, block=None):
+        self.head += 10
+        self.commits.append((self.head if block is None else block, key, cid, version))
+
+    def state(self, key):
+        self.read.append(key)
+        if key in self.unread:
+            raise ConnectionError("no answer")
+        _, _, cid, version = [commit for commit in self.commits if commit[1] == key][-1]
+        kind, digest = order_rows.cid_pointer(cid)
+        return SimpleNamespace(kind=kind, digest=digest, version=version, committedBlock=0)
+
+    def logs(self, from_block, to_block):
+        self.scans.append((from_block, to_block))
+        return [{"args": {"enclave": ENCLAVE, "key": key}} for block, key, _, _ in self.commits
+                if from_block <= block <= to_block]
+
+
+def record_of(storage_gib, admitted=True, expires_at=10 ** 12):
+    """recordOf's answer of a node whose word states `storage_gib`."""
+    word = node_record.word_of({"cpu": 8, "memGB": 32, "storageGB": storage_gib, "bandwidthMbps": 255, "enclaveGiB": 16,
+                                "epcUnits": 16, "gflops": 250})
+    return SimpleNamespace(word=word, admitted=admitted, expiresAt=expires_at)
+
+
+class PoxReads(Chain):
+    """test_replication_roads.Chain with the node's record (an exception
+    raised), and the orders' count and results of `results` ({order: text or
+    None})."""
+
+    def __init__(self, token=CID):
+        super().__init__(token)
+        self.record = record_of(0)
+        self.results = {0: f"v3:0xdead:{token}"}
+
+    def header(self):
+        return SimpleNamespace(number=100, timestamp=1_800_000_000)
+
+    def view(self, name, *args, block):
+        if name != "recordOf":
+            return super().view(name, *args, block=block)
+        if isinstance(self.record, Exception):
+            raise self.record
+        return self.record
+
+    def _getOrdersCount(self):
+        return max(self.results) + 1
+
+    def order_result(self, order_id, at):
+        self.read.append(order_id)
+        return self.results.get(order_id)
+
+
+@pytest.fixture
+def world(agent, monkeypatch, tmp_path):
+    """A node (mirror False) or a mirror of NET made by `world(mirror)`, its
+    caches the process's shared ones, its registry a Registry, the free disk
+    `free` bytes of each filesystem, every block of `held` ({CID: bytes}) what
+    Kubo holds of a tree; the clock `clock` seconds on from the real one."""
+    def made(mirror=False, chain=None, **values):
+        base = layout(tmp_path) if not (tmp_path / CACHES).exists() else tmp_path / "repo" / "node" / NET
+        chain = chain or PoxReads()
+        node, kubo = node_on(agent, monkeypatch, tmp_path, base, chain, mirror=mirror, **values)
+        node._EtnyPoXNode__address = "0x" + "11" * 20
+        node.ipfs_cache = node.storage.cache = utils.ListCacheWithTimestamp.shared(
+            10_000, tmp_path / CACHES / "ipfs_cache.txt", LOGGER)
+        node.esr_progress = utils.Cache.shared(10_000, str(tmp_path / CACHES / "esr_progress.json"))
+        found = SimpleNamespace(node=node, kubo=kubo, chain=chain, registry=Registry(), free=[1000 * GIB], held={},
+                                clock=[0.0])
+        node._EtnyPoXNode__esr = found.registry
+        node._EtnyPoXNode__w3 = found.registry.w3
+        node._EtnyPoXNode__esr_last_block = int(node.esr_progress.get("esr_last_block") or 0)
+        node._EtnyPoXNode__remove_leftover_peerings = lambda: None
+        node.storage.local_size = lambda cid, ends, most, known=None: found.held.get(cid, 0)
+        monkeypatch.setattr(agent.HardwareInfoProvider, "get_storage_bytes",
+                            staticmethod(lambda path: (2000 * GIB, found.free[0])))
+        monkeypatch.setattr(agent, "time", SimpleNamespace(time=lambda: time.time() + found.clock[0],
+                                                           sleep=lambda seconds: None, monotonic=time.monotonic))
+        monkeypatch.setattr(agent.config, "esr_scan_lookback_blocks", 50_000)
+        monkeypatch.setattr(agent.config, "ipfs_cleanup_interval_minutes_default", 60)
+        return found
+    yield made
+    assert agent.get_task_running_on() is None
+
+
+def round_of(w):
+    w.node._EtnyPoXNode__replication_round()
+
+
+def table(w):
+    return w.node.esr_progress.get("current_states")
+
+
+def cids_of(w):
+    return {state["cid"] for state in table(w).values()}
+
+
+def old(w, *cids, days=8):
+    """The entries of `cids` in the node's pin cache, `days` days old."""
+    for cid in cids:
+        w.node.ipfs_cache.add(cid)
+        w.node.ipfs_cache.mem[cid]["timestamp"] -= days * DAY
+
+
+def asked(w, command):
+    return [cid for name, cid in w.kubo.calls if name == command and cid is not None]
+
+
+# -------------------------------------------- a pin another record holds
+
+def intake_of(tmp_path, storage, **values):
+    """A payload intake whose ledger the process's other roads read, over the
+    Kubo of `storage`; the releases that unpinned in `collected`."""
+    collected = []
+    intake = PayloadIntake(str(tmp_path / "ledger.json"), "127.0.0.1:0", LOGGER, unpinned=lambda: collected.append(1),
+                           **values)
+    intake.register_network(NET, None, storage, LOGGER)
+    utils.hold_pins("the payload intake", intake._holds)
+    return intake, collected
+
+
+def aged(intake, seconds, *keys):
+    for key in keys:
+        intake.ledger._entries[key]["accepted"] -= seconds
+
+
+def test_two_requests_lodge_one_cid_a_day_apart_and_the_second_release_alone_unpins_it(world, tmp_path):
+    w = world(mirror=True)
+    w.kubo.pinned.add(CID)
+    intake, collected = intake_of(tmp_path, w.node.storage)
+    for request in (1, 2):
+        intake.ledger.add(NET, request, CID)
+    first, second = (intake.ledger.key(NET, request, CID) for request in (1, 2))
+    aged(intake, 26 * 3600, first)
+    aged(intake, 2 * 3600, second)
+    intake._release_expired()
+    assert asked(w, "pin/rm") == [] and [key for key, _ in intake.ledger.items()] == [second] and collected == []
+    aged(intake, 24 * 3600, second)
+    intake._release_expired()
+    assert asked(w, "pin/rm") == [CID] and intake.ledger.items() == [] and collected == [1]
+
+
+@pytest.mark.parametrize("holder", ["a current state", "a registered image", "another network's pin cache"])
+def test_an_upload_past_its_time_that_another_record_names_leaves_the_ledger_and_stays_pinned(world, tmp_path,
+                                                                                              holder):
+    w = world(mirror=True)
+    w.kubo.pinned.add(CID)
+    if holder == "a current state":
+        w.node.esr_progress.add("current_states", {"e/k": {"cid": CID, "version": 1}})
+    elif holder == "a registered image":
+        w.node.esr_progress.add("registered_images", {OLD_CID: {"compose": CID, "pinned_cids": []}})
+    else:
+        utils.ListCacheWithTimestamp.shared(100, tmp_path / CACHES / "other.txt", LOGGER).add(CID)
+    intake, collected = intake_of(tmp_path, w.node.storage)
+    intake.ledger.add(NET, 1, CID)
+    aged(intake, 26 * 3600, intake.ledger.key(NET, 1, CID))
+    intake._release_expired()
+    assert asked(w, "pin/rm") == [] and intake.ledger.items() == [] and collected == []
+
+
+def test_two_networks_pin_caches_name_one_cid_and_the_later_pass_alone_unpins_it(agent, monkeypatch, tmp_path, world):
+    w = world()
+    w.node._EtnyPoXNode__esr = None
+    w.kubo.pinned.add(CID)
+    other = utils.ListCacheWithTimestamp.shared(100, tmp_path / CACHES / "other.txt", LOGGER)
+    other.add(CID)
+    old(w, CID)
+    clean_up(agent, monkeypatch, w.node)
+    assert asked(w, "pin/rm") == [] and not w.node.ipfs_cache.contains(CID) and other.contains(CID)
+    # The other network's pass, at its own entry's age.
+    w.node.ipfs_cache = w.node.storage.cache = other
+    clean_up(agent, monkeypatch, w.node, days=6)
+    assert asked(w, "pin/rm") == []
+    clean_up(agent, monkeypatch, w.node, days=8)
+    assert asked(w, "pin/rm") == [CID] and not other.contains(CID)
+
+
+def refusing(w, tree, compose):
+    """The refusal of the registered image `tree` of the compose `compose`,
+    both pinned for it."""
+    w.node._EtnyPoXNode__registered_image_limits = lambda: "bounds"
+    w.kubo.pinned.update((tree, compose))
+    entry = {"name": "an image", "version": "1", "compose": compose, "peer": "", "pinned": True,
+             "pinned_cids": [tree, compose]}
+    w.node.esr_progress.add("registered_images", {tree: entry})
+    return w.node._EtnyPoXNode__refuse_registered_image(tree, entry, "no enclave")
+
+
+def unpinning(w):
+    """Storage.unpin as Kubo's stand-in answers it."""
+    def unpin(cid):
+        assert w.node.storage.pin_rm(cid)
+    w.node.storage.unpin = unpin
+
+
+def test_a_refused_image_whose_compose_an_upload_holds_leaves_the_compose_pinned(world, tmp_path):
+    w = world(mirror=True)
+    unpinning(w)
+    intake, _ = intake_of(tmp_path, w.node.storage)
+    intake.ledger.add(NET, 1, CIDS[1])
+    assert refusing(w, CIDS[0], CIDS[1]) is True
+    assert asked(w, "pin/rm") == [CIDS[0]] and CIDS[1] in w.kubo.pinned
+    # Refused under these bounds, it holds neither any more.
+    assert utils.pin_reasons(CIDS[0]) == [] and utils.pin_reasons(CIDS[1]) == [f"the upload {NET}:1:{CIDS[1]}"]
+
+
+def test_where_what_else_holds_a_pin_is_not_read_nothing_is_unpinned_and_the_record_stays(agent, monkeypatch, tmp_path,
+                                                                                          world):
+    w = world(mirror=True)
+    unpinning(w)
+    intake, collected = intake_of(tmp_path, w.node.storage)
+    intake.ledger.add(NET, 1, CID)
+    aged(intake, 26 * 3600, intake.ledger.key(NET, 1, CID))
+    w.kubo.pinned.update((CID, OLD_CID))
+
+    def unread(cid, but):
+        raise OSError("not read")
+    utils.hold_pins("another holder", unread)
+    intake._release_expired()
+    old(w, OLD_CID)
+    w.node.esr_progress.add("current_states", {})
+    clean_up(agent, monkeypatch, w.node)
+    with pytest.raises(OSError):
+        refusing(w, CIDS[0], CIDS[1])
+    assert asked(w, "pin/rm") == [] and collected == []
+    assert len(intake.ledger.items()) == 1 and w.node.ipfs_cache.contains(OLD_CID)
+    assert w.node.esr_progress.get("registered_images")[CIDS[0]]["pinned"] is True
+    utils._pin_holders.pop("another holder")
+    intake._release_expired()
+    clean_up(agent, monkeypatch, w.node)
+    assert asked(w, "pin/rm") == [CID, OLD_CID]
+
+
+# ------------------------------------------------------ the current states
+
+def test_a_state_committed_before_the_last_scan_is_kept_and_refreshed_by_the_pass_with_no_read_of_the_chain(
+        agent, monkeypatch, world):
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    round_of(w)
+    w.registry.head += 1000
+    round_of(w)
+    assert cids_of(w) == {CIDS[0]} and w.node.ipfs_cache.contains(CIDS[0])
+    old(w, CIDS[0], days=30)
+    scans, read = len(w.registry.scans), len(w.registry.read)
+    clean_up(agent, monkeypatch, w.node)
+    assert asked(w, "pin/rm") == [] and time.time() - w.node.ipfs_cache.get_timestamp(CIDS[0]) < DAY
+    assert (len(w.registry.scans), len(w.registry.read)) == (scans, read)
+    assert asked(w, "pin/add") == [CIDS[0]]
+
+
+def test_a_pair_committed_anew_keeps_the_new_object_and_the_old_one_ages_out(agent, monkeypatch, world):
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    w.registry.commit(KEYS[1], CIDS[1], 1)
+    w.registry.head += 5
+    round_of(w)
+    w.registry.commit(KEYS[0], CIDS[2], 2)
+    round_of(w)
+    assert table(w) == {f"{ENCLAVE}/{KEYS[0].hex()}": {"cid": CIDS[2], "version": 2},
+                        f"{ENCLAVE}/{KEYS[1].hex()}": {"cid": CIDS[1], "version": 1}}
+    # The second scan begins where the first ended and reads the one pair.
+    assert w.registry.scans[-1] == (w.registry.head - 10, w.registry.head) and w.registry.read[2:] == [KEYS[0]]
+    old(w, *CIDS[:3])
+    clean_up(agent, monkeypatch, w.node)
+    assert asked(w, "pin/rm") == [CIDS[0]] and sorted(w.node.ipfs_cache.get_values) == sorted(CIDS[1:3])
+
+
+def test_a_pair_whose_record_is_of_no_version_leaves_the_table(world):
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    round_of(w)
+    w.registry.commit(KEYS[0], CIDS[0], 0)
+    round_of(w)
+    assert table(w) == {}
+
+
+def test_a_scan_that_fails_leaves_the_table_and_its_block_and_a_pair_not_read_is_read_again(agent, monkeypatch,
+                                                                                            world):
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    round_of(w)
+    held, block = table(w), w.node.esr_progress.get("esr_last_block")
+    w.registry.commit(KEYS[1], CIDS[1], 1)
+    w.registry.away = True
+    round_of(w)
+    assert table(w) == held and w.node.esr_progress.get("esr_last_block") == block
+    w.registry.away = False
+    w.registry.unread = {KEYS[1]}
+    w.registry.commit(KEYS[2], CIDS[2], 1)
+    round_of(w)
+    assert cids_of(w) == {CIDS[0], CIDS[2]} and w.node.esr_progress.get("esr_last_block") == block
+    w.registry.unread = set()
+    round_of(w)
+    assert cids_of(w) == {CIDS[0], CIDS[1], CIDS[2]} and w.node.esr_progress.get("esr_last_block") == w.registry.head
+    old(w, CIDS[0])
+    w.registry.away = True
+    clean_up(agent, monkeypatch, w.node)
+    assert asked(w, "pin/rm") == []
+
+
+def test_a_process_started_again_reads_the_table_from_its_file(agent, monkeypatch, tmp_path, world):
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    round_of(w)
+    block = w.registry.head
+    for name in ("_shared_caches", "_shared_pin_caches"):
+        monkeypatch.setattr(utils, name, {})
+    again = world(kubo=w.kubo)
+    assert table(again) == {f"{ENCLAVE}/{KEYS[0].hex()}": {"cid": CIDS[0], "version": 1}}
+    old(again, CIDS[0])
+    clean_up(agent, monkeypatch, again.node)
+    assert again.node.ipfs_cache.contains(CIDS[0]) and asked(again, "pin/rm") == []
+    again.registry.head = block + 5
+    round_of(again)
+    assert again.registry.scans == [(block, block + 5)]
+
+
+def test_an_esr_progress_without_the_table_is_scanned_from_the_lookback_anew_and_unpins_nothing_before(
+        agent, monkeypatch, world):
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    w.node.esr_progress.add("esr_last_block", w.registry.head + 500)
+    w.node._EtnyPoXNode__esr_last_block = w.registry.head + 500
+    w.registry.head += 1000
+    w.kubo.pinned.add(CIDS[0])
+    old(w, CIDS[0], OLD_CID)
+    clean_up(agent, monkeypatch, w.node)
+    assert asked(w, "pin/rm") == [] and w.node.ipfs_cache.contains(OLD_CID)
+    round_of(w)
+    assert w.registry.scans[0][0] == w.registry.head - 50_000 and cids_of(w) == {CIDS[0]}
+    old(w, CIDS[0])
+    w.node._EtnyPoXNode__last_ipfs_cleanup_at = 0
+    clean_up(agent, monkeypatch, w.node)
+    assert asked(w, "pin/rm") == [OLD_CID] and w.node.ipfs_cache.contains(CIDS[0])
+
+
+# ------------------------------------------------------ the mirror's pass
+
+def a_round_of_the_loop(agent, monkeypatch, w):
+    """One round of run_esr_replication_loop with what the loop makes after
+    it, at the clock of `w`."""
+    def sleep(seconds):
+        if seconds == float(agent.config.esr_replication_interval_seconds):
+            raise RoundEnded
+    monkeypatch.setattr(agent, "time", SimpleNamespace(time=lambda: time.time() + w.clock[0], sleep=sleep,
+                                                       monotonic=time.monotonic))
+    with pytest.raises(RoundEnded):
+        w.node.run_esr_replication_loop()
+
+
+def test_the_mirrors_pass_takes_what_is_current_no_more_and_keeps_a_current_state_and_a_registered_image(
+        agent, monkeypatch, world):
+    w = world(mirror=True)
+    result, body, image, latest = CIDS[4], CIDS[5], CIDS[6], CIDS[7]
+    w.chain.results = {300: f"v3:0xdead:{CID}"}
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    w.registry.commit(KEYS[1], CIDS[1], 1)
+    a_round_of_the_loop(agent, monkeypatch, w)
+    w.registry.commit(KEYS[1], CIDS[2], 2)
+    w.node.esr_progress.add("registered_images", {image: {"compose": "", "pinned_cids": [image]}})
+    w.kubo.pinned.update((result, body, image, latest))
+    # A superseded state, the result of an order past the scan, a body that
+    # is the latest no more, and entries of a registered image and of a
+    # current state older than any retention.
+    old(w, CIDS[1], result, body, image, CIDS[0])
+    w.clock[0] = 3601
+    a_round_of_the_loop(agent, monkeypatch, w)
+    assert sorted(asked(w, "pin/rm")) == sorted((CIDS[1], result, body))
+    assert set(w.node.ipfs_cache.get_values) == {CIDS[0], CIDS[2], CID}
+    assert {CIDS[0], CIDS[2], CID, image} <= w.kubo.pinned
+    assert w.node.storage.removed == [] and agent._registered_image_gc["due"] is True
+
+
+def test_the_mirrors_pass_is_made_once_an_interval_and_none_by_a_nodes_replication(agent, monkeypatch, world):
+    w = world(mirror=True)
+    passes = []
+    judge = w.node._EtnyPoXNode__judge_pin_cache
+    w.node._EtnyPoXNode__judge_pin_cache = lambda *args, **kwargs: passes.append(w.clock[0]) or judge(*args, **kwargs)
+    for seconds in (0, 1800, 3599, 3601, 7000, 7300):
+        w.clock[0] = seconds
+        a_round_of_the_loop(agent, monkeypatch, w)
+    assert passes == [0, 3601, 7300]
+    monkeypatch.setattr(agent.config, "replication_only", False)
+    w.clock[0] = 20_000
+    a_round_of_the_loop(agent, monkeypatch, w)
+    assert passes == [0, 3601, 7300]
+
+
+def test_the_mirrors_collection_runs_once_in_the_hour_after_a_block_was_unpinned_and_not_beside_an_attempt(
+        agent, monkeypatch, world):
+    w = world(mirror=True)
+    collected = []
+    w.node.storage.collect_garbage = lambda: collected.append(w.clock[0]) or True
+    a_round_of_the_loop(agent, monkeypatch, w)
+    assert collected == []
+    w.kubo.pinned.add(OLD_CID)
+    old(w, OLD_CID)
+    w.clock[0] = 3700
+    assert agent._registered_image_lock.acquire(blocking=False)
+    try:
+        a_round_of_the_loop(agent, monkeypatch, w)
+    finally:
+        agent._registered_image_lock.release()
+    assert asked(w, "pin/rm") == [OLD_CID] and collected == []
+    w.clock[0] = 3760
+    a_round_of_the_loop(agent, monkeypatch, w)
+    agent._registered_image_gc["due"] = True
+    w.clock[0] = 3800
+    a_round_of_the_loop(agent, monkeypatch, w)
+    w.clock[0] = 3760 + 3601
+    a_round_of_the_loop(agent, monkeypatch, w)
+    assert collected == [3760, 3760 + 3601]
+
+
+# ------------------------------------------------------ a pin given up
+
+def pins_asked(w, cid):
+    return asked(w, "files/stat").count(f"/ipfs/{cid}")
+
+
+def test_a_result_given_up_is_tried_again_after_600_s_doubling_to_21600_s(world, caplog):
+    caplog.set_level(logging.INFO)
+    w = world(mirror=True)
+    w.kubo.unserved.add(CID)
+    for _ in range(12):
+        round_of(w)
+    assert pins_asked(w, CID) == 10
+    assert w.node.esr_progress.get("repl_pin_attempts") == {}
+    assert w.node.esr_progress.get("repl_pin_failed")[CID][0] == 1
+    assert f"protocol result: {CID} not fetchable after 10 attempts across rounds; it is tried again in 600 s" in \
+        caplog.messages
+    tries = pins_asked(w, CID)
+    for delay in (600, 1200, 2400, 4800, 9600, 19_200, 21_600, 21_600):
+        w.clock[0] += delay - 5
+        round_of(w)
+        assert pins_asked(w, CID) == tries, delay
+        w.clock[0] += 10
+        for _ in range(3):
+            round_of(w)
+        tries += 1
+        assert pins_asked(w, CID) == tries, delay
+    w.kubo.unserved.clear()
+    w.clock[0] += 21_600
+    round_of(w)
+    assert CID in w.kubo.pinned and w.node.ipfs_cache.contains(CID)
+    assert w.node.esr_progress.get("repl_pin_failed") == {}
+
+
+def test_a_given_up_body_kubo_holds_is_recorded_and_its_entry_gone(world):
+    w = world(mirror=True)
+    w.chain.results = {0: None}
+    registry, w3 = cas_session_registry_of(CIDS[5])
+    w.node._EtnyPoXNode__cas_session_registry = registry
+    w.node._EtnyPoXNode__esr = None
+    w.node._EtnyPoXNode__w3 = w3
+    w.node.esr_progress.add("repl_pin_failed", {CIDS[5]: [3, time.time() + 10_000]})
+    round_of(w)
+    assert asked(w, "pin/add") == [] and w.node.esr_progress.get("repl_pin_failed") != {}
+    w.kubo.pinned.add(CIDS[5])
+    w.node._EtnyPoXNode__cas_sessreg_last_block = 0
+    round_of(w)
+    assert w.node.ipfs_cache.contains(CIDS[5]) and w.node.esr_progress.get("repl_pin_failed") == {}
+
+
+def test_what_the_roads_name_no_more_leaves_the_tries(world):
+    w = world(mirror=True)
+    w.kubo.unserved.update((CID, CIDS[0], CIDS[1]))
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    round_of(w)
+    assert w.node.esr_progress.get("repl_pin_attempts") == {CID: 1}
+    assert w.node.esr_progress.get("pin_attempts") == {CIDS[0]: 2}
+    w.node.esr_progress.add("repl_pin_failed", {CID: [1, time.time() + 600], OLD_CID: [1, 0]})
+    # An order whose result is not read leaves every try as it stands.
+    w.chain.results = {250: f"v3:0xdead:{OLD_CID}", 249: None}
+    order_result = w.chain.order_result
+    w.chain.order_result = lambda order_id, at: 1 / 0 if order_id == 249 else order_result(order_id, at)
+    w.kubo.unserved.add(OLD_CID)
+    round_of(w)
+    assert set(w.node.esr_progress.get("repl_pin_failed")) == {CID, OLD_CID}
+    # Order 0 is past the scan of the newest 200, and the pair names another
+    # object.
+    w.chain.order_result = order_result
+    w.registry.commit(KEYS[0], CIDS[1], 2)
+    round_of(w)
+    assert set(w.node.esr_progress.get("repl_pin_failed")) == {OLD_CID}
+    assert w.node.esr_progress.get("repl_pin_attempts") == {} and w.node.esr_progress.get("pin_attempts") == {CIDS[1]: 2}
+
+
+def test_the_lists_an_earlier_run_left_are_tried_at_the_first_round(world):
+    w = world(mirror=True)
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    w.kubo.unserved.add(CID)
+    w.node.esr_progress.add("repl_pin_failed", [CID, OLD_CID])
+    w.node.esr_progress.add("pin_failed", [CIDS[0]])
+    round_of(w)
+    assert pins_asked(w, CID) == 1 and CIDS[0] in w.kubo.pinned
+    failed = w.node.esr_progress.get("repl_pin_failed")
+    assert set(failed) == {CID} and failed[CID][0] == 1 and failed[CID][1] - time.time() == pytest.approx(600, abs=30)
+    assert w.node.esr_progress.get("pin_failed") == {}
+
+
+# ------------------------------------------------------ a node's round
+
+def watched(w):
+    """Storage.pin_add_watched that asks its watch once before the pin
+    lands."""
+    def pin_add_watched(cid, timeout, watch, **values):
+        w.kubo.calls.append(("watched", cid))
+        why = watch()
+        if why is not None:
+            raise utils.PinAborted(why)
+        w.kubo.pinned.add(cid)
+    w.node.storage.pin_add_watched = pin_add_watched
+
+
+def test_a_nodes_round_pins_the_states_and_the_latest_bodies_and_asks_no_result_and_no_image(world):
+    w = world()
+    registry, w3 = cas_session_registry_of(CIDS[5])
+    w.node._EtnyPoXNode__cas_session_registry = registry
+    w3.eth.block_number = w.registry.head
+    w.registry.commit(KEYS[0], CIDS[0], 1, block=w.registry.head)
+    w.node._EtnyPoXNode__w3 = w3
+    w.node._EtnyPoXNode__replicate_registered_images = lambda: 1 / 0
+    round_of(w)
+    assert w.kubo.pinned == {CIDS[0], CIDS[5]} and w.chain.read == []
+    assert set(w.node.ipfs_cache.get_values) == {CIDS[0], CIDS[5]}
+
+
+def test_no_round_of_a_node_begins_while_the_slot_is_held_and_the_next_scans_from_the_block_left(agent, world):
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    round_of(w)
+    block, calls, scans = w.registry.head, len(w.kubo.calls), len(w.registry.scans)
+    w.registry.commit(KEYS[1], CIDS[1], 1)
+    assert agent.try_acquire_task_slot(OTHER_NET)
+    try:
+        round_of(w)
+        assert len(w.registry.scans) == scans and len(w.kubo.calls) == calls and cids_of(w) == {CIDS[0]}
+    finally:
+        agent.release_task_slot(OTHER_NET)
+    round_of(w)
+    assert w.registry.scans[scans:] == [(block, block + 10)] and CIDS[1] in w.kubo.pinned
+
+
+def test_a_nodes_round_pins_nothing_more_once_the_slot_is_taken(agent, world):
+    w = world()
+    for key, cid in zip(KEYS, CIDS):
+        w.registry.commit(key, cid, 1)
+    watched(w)
+    pin = w.node.storage.pin_add_watched
+
+    def taking(cid, timeout, watch, **values):
+        pin(cid, timeout, watch)
+        assert agent.try_acquire_task_slot(OTHER_NET)
+    w.node.storage.pin_add_watched = taking
+    try:
+        round_of(w)
+    finally:
+        agent.release_task_slot(OTHER_NET)
+    assert asked(w, "watched") == sorted(CIDS[:4])[:1] and w.node.esr_progress.get("pin_attempts") is None
+
+
+def test_a_state_that_does_not_fit_beside_the_storage_the_record_states_is_not_pinned(world, caplog):
+    caplog.set_level(logging.INFO)
+    w = world()
+    w.chain.record = record_of(100)
+    w.free[0] = 100 * GIB + 50 * MIB
+    for key, cid, size in zip(KEYS, CIDS, (60 * MIB, 40 * MIB)):
+        w.registry.commit(key, cid, 1)
+        w.kubo.stated[cid] = size
+    for _ in range(3):
+        round_of(w)
+    assert w.kubo.pinned == {CIDS[1]} and w.node.esr_progress.get("pin_attempts") is None
+    assert [m for m in caplog.messages if CIDS[0] in m] == [
+        f"ESR state: {CIDS[0]} is not pinned: its root states {60 * MIB} bytes, which do not fit beside the "
+        f"{100 * GIB} free bytes the node leaves"]
+    w.free[0] += 20 * MIB
+    round_of(w)
+    assert w.kubo.pinned == {CIDS[0], CIDS[1]}
+
+
+def test_a_nodes_pin_is_ended_where_the_free_bytes_fall_under_what_it_leaves(world, caplog):
+    caplog.set_level(logging.INFO)
+    w = world()
+    w.chain.record = record_of(100)
+    w.free[0] = 100 * GIB + 50 * MIB
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    watched(w)
+    falls = w.node.storage.pin_add_watched
+
+    def falling(cid, timeout, watch, **values):
+        w.free[0] = 100 * GIB - 1
+        falls(cid, timeout, watch)
+    w.node.storage.pin_add_watched = falling
+    round_of(w)
+    assert w.kubo.pinned == set() and not w.node.ipfs_cache.contains(CIDS[0])
+    assert w.node.esr_progress.get("pin_attempts") == {CIDS[0]: 1}
+    assert any(f"the disk holds {100 * GIB - 1} bytes free, fewer than the {100 * GIB} the node leaves" in m
+               for m in caplog.messages)
+
+
+@pytest.mark.parametrize("record", [record_of(200, admitted=False), record_of(200, expires_at=1_799_999_999)],
+                         ids=["not admitted", "expired"])
+def test_with_no_record_in_force_the_floor_alone_stands(world, record):
+    w = world()
+    w.chain.record = record
+    w.free[0] = 10 * GIB + 2 * MIB
+    for key, cid, size in zip(KEYS, CIDS, (3 * MIB, MIB)):
+        w.registry.commit(key, cid, 1)
+        w.kubo.stated[cid] = size
+    round_of(w)
+    assert w.kubo.pinned == {CIDS[1]}
+
+
+def test_a_record_that_is_not_read_pins_nothing_that_round_said_once(world, caplog):
+    caplog.set_level(logging.INFO)
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    w.chain.record = ConnectionError("no answer")
+    for _ in range(3):
+        round_of(w)
+    assert w.kubo.pinned == set() and asked(w, "files/stat") == [] and cids_of(w) == {CIDS[0]}
+    assert [m for m in caplog.messages if "record was not read" in m] == [
+        "The node's record was not read (no answer): no state and no session body is pinned until it is"]
+    w.chain.record = record_of(37)
+    round_of(w)
+    assert w.kubo.pinned == {CIDS[0]}
+
+
+def test_the_mirror_pins_a_state_above_the_floor_whatever_a_record_says(agent, monkeypatch, world):
+    w = world(mirror=True)
+    w.chain.record = record_of(255)
+    w.free[0] = 20 * GIB
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    w.kubo.stated[CIDS[0]] = 15 * GIB
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_free_storage", staticmethod(lambda: 9))
+    round_of(w)
+    assert CIDS[0] not in w.kubo.pinned
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_free_storage", staticmethod(lambda: 20))
+    round_of(w)
+    assert CIDS[0] in w.kubo.pinned
+
+
+def test_the_registered_images_of_an_earlier_run_are_released_once_on_a_node(agent, world, tmp_path):
+    w = world()
+    unpinning(w)
+    shared = utils.ListCacheWithTimestamp.shared(100, tmp_path / CACHES / "other.txt", LOGGER)
+    shared.add(CIDS[2])
+    w.kubo.pinned.update(CIDS[:4])
+    images = {CIDS[0]: {"compose": CIDS[1], "pinned_cids": [CIDS[0], CIDS[1]], "verified_under": "bounds"},
+              CIDS[2]: {"compose": CIDS[1], "pinned_cids": [CIDS[2]]}, CIDS[3]: {"compose": "", "pinned": True}}
+    w.node.esr_progress.add("registered_images", images)
+    fails = w.node.storage.unpin
+    w.node.storage.unpin = lambda cid: 1 / 0
+    round_of(w)
+    assert set(w.node.esr_progress.get("registered_images")) == set(images)
+    w.node.storage.unpin = fails
+    round_of(w)
+    # The image another network's pin cache names, and the one whose entry
+    # says no pin of this road, stay as they are.
+    assert asked(w, "pin/rm") == CIDS[:2] and w.node.esr_progress.get("registered_images") is None
+    assert agent._registered_image_gc["due"] is True
+    round_of(w)
+    assert asked(w, "pin/rm") == CIDS[:2]
+
+
+# ------------------------------------------- the files of the results
+
+def test_a_results_file_is_pinned_up_to_file_max_bytes_of_the_set_in_force_at_its_orders_approval(world, caplog):
+    caplog.set_level(logging.INFO)
+    w = world(mirror=True)
+    w.chain.results = {n: f"v3:0xdead:{CIDS[n]}" for n in range(4)}
+    sizes = (104_857_600, 104_857_601, 62_914_560, 62_914_561)
+    w.kubo.stated = dict(zip(CIDS, sizes))
+    # Orders 2 and 3 were approved under a set, the two before them under none.
+    w.chain.params = lambda t: SimpleNamespace(fileMaxBytes=62_914_560) if t >= 1_700_000_002 else None
+    for _ in range(3):
+        round_of(w)
+    assert w.kubo.pinned == {CIDS[0], CIDS[2]} and w.node.esr_progress.get("repl_pin_attempts") is None
+    assert [m for m in caplog.messages if "is not pinned" in m] == [
+        f"protocol result: {CIDS[3]} is not pinned: its root states 62914561 bytes, more than the 62914560 of "
+        f"fileMaxBytes",
+        f"protocol result: {CIDS[1]} is not pinned: its root states 104857601 bytes, more than the 104857600 of "
+        f"fileMaxBytes"]
+
+
+def test_a_result_whose_size_is_not_read_pins_nothing_that_round_and_is_asked_again(world, caplog):
+    caplog.set_level(logging.INFO)
+    w = world(mirror=True)
+    w.kubo.unserved.add(CID)
+    round_of(w)
+    assert asked(w, "pin/add") == [] and pins_asked(w, CID) == 1
+    assert len([m for m in caplog.messages if CID in m]) == 1
+    w.kubo.unserved.clear()
+    round_of(w)
+    assert asked(w, "pin/add") == [CID] and w.node.ipfs_cache.contains(CID)
+
+
+def test_a_results_tree_that_holds_more_than_its_root_states_ends_at_the_watch(world, caplog):
+    caplog.set_level(logging.INFO)
+    w = world(mirror=True)
+    watched(w)
+    w.kubo.stated[CID] = 640
+    allowance = 640 + 10 + MIB
+    w.held[CID] = allowance + 1
+    round_of(w)
+    assert asked(w, "watched") == [CID] and w.kubo.pinned == set() and not w.node.ipfs_cache.contains(CID)
+    assert any(f"Kubo holds {allowance + 1} bytes of it, more than the {allowance} a root that states 640 bytes takes"
+               in m for m in caplog.messages)
+    w.held[CID] = allowance
+    round_of(w)
+    assert w.kubo.pinned == {CID}
+
+
+def test_the_forms_of_the_tries_stay_json(world):
+    w = world(mirror=True)
+    w.kubo.unserved.add(CID)
+    for _ in range(11):
+        round_of(w)
+    with open(w.node.esr_progress.filepath, encoding="utf-8") as f:
+        held = json.load(f)
+    assert list(held["repl_pin_failed"]) == [CID] and held["current_states"] == {}

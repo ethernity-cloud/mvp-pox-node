@@ -115,8 +115,9 @@ def test_an_esr_record_the_log_scan_reads_whose_pointer_is_of_no_kind_is_set_asi
     aside with one line, the other kept."""
     node, kubo = node_on(agent, monkeypatch, tmp_path)
     registry_of(node, tmp_path, {KEYS[0]: (kind, b"\x07" * 32, 1), KEYS[1]: (*order_rows.cid_pointer(GOOD), 1)})
-    records = node._EtnyPoXNode__esr_records_via_log_scan()
-    assert [(record["key"], record["cid"]) for record in records] == [(KEYS[1].hex(), GOOD)]
+    node._EtnyPoXNode__scan_current_states()
+    assert node.esr_progress.get("current_states") == {
+        f"{Web3.to_checksum_address(ENCLAVE)}/{KEYS[1].hex()}": {"cid": GOOD, "version": 1}}
     assert [record.getMessage() for record in caplog.records if "set aside" in record.getMessage()] == [
         f"ESR record {Web3.to_checksum_address(ENCLAVE)}/{KEYS[0].hex()[:10]} names 'a pointer of kind {kind}', not a "
         f"CID in canonical text; set aside"]
@@ -130,6 +131,7 @@ def test_a_state_is_read_by_its_names_and_its_cid_is_its_pointers_of_each_kind(a
     states = {bytes([n + 1]) * 32: (*order_rows.cid_pointer(cid), n + 1) for n, cid in enumerate(cids)}
     states[b"\x99" * 32] = (2, b"\x07" * 32, 0)
     registry_of(node, tmp_path, states)
-    records = node._EtnyPoXNode__esr_records_via_log_scan()
-    assert {(record["cid"], record["version"]) for record in records} == {(cid, n + 1) for n, cid in enumerate(cids)}
-    assert node._EtnyPoXNode__esr_last_block == 100
+    node._EtnyPoXNode__scan_current_states()
+    table = node.esr_progress.get("current_states")
+    assert {(state["cid"], state["version"]) for state in table.values()} == {(cid, n + 1) for n, cid in enumerate(cids)}
+    assert node._EtnyPoXNode__esr_last_block == node.esr_progress.get("esr_last_block") == 100

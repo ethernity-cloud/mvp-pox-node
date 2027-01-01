@@ -447,7 +447,7 @@ Everything a fetch writes, the answer and what is made of it, stands in one stag
 
 A predecessor's input row is checked against its digest in blocks on one copy of the file the fetch wrote, made with one open of it, and that copy is renamed to the row's spool file (`node/<network>/orders/<order id>/replay/<seq>`), which holds checked copies alone. The lock of the spools is held over the steps that touch the spool's directory alone, not over the fetch.
 
-The pin cache, `node/<network>/ipfs_cache.txt`, names the CIDs the agent pinned or fetched, each in canonical text: one object for every thread of a network, whose lock no thread holds while the file is written. The file is written whole, beside itself and moved over it: a change outside a batch asks for a write at once, and the changes of one cleanup pass, or of one replication round, ask for one at its end, an earlier write another thread asks for carrying them sooner; a change inside a batch asks for no write, and adds none to the writing of another thread. It is synced at most once every 60 s (`PIN_CACHE_SYNC_SECONDS`, a chosen value), whatever the number of writes; a write moved without a sync rests on ext4's rule for a rename over a file under its default `data=ordered` and `auto_da_alloc` (the earlier whole write or the new one after a loss of power), and a stop of the process leaves the file as its last write. A load drops every key that is no CID in canonical text and reads a timestamp that is no finite number, 0 or less, or later than the load as the load's time; a file that does not parse (no JSON, no UTF-8, arrays and objects nested deeper than 32 levels) is kept as `ipfs_cache.txt.<nanoseconds>.unreadable` and the cache starts empty, and where it cannot be renamed, or its read raises an error of the disk, nothing is written over it. An image tree's manifests, an integration test's capability time statements, the pin cache's file, a CAS's REST answer and ipinfo.io's answer are read through `node/json_bound.py`, which refuses a text whose arrays and objects nest deeper than 32 levels, found by a scan of the text before it is parsed, with the refusal each reader gives a text that is no JSON. The scan reads one character of the text a step and holds a fixed amount of memory whatever the text. Each of those texts but the pin cache's file reaches the reader bounded in bytes: a manifest at most 1 MiB, the time statements 1,024 bytes, a CAS's answer 65,536 bytes read within the resolver's probe time-out (`CAS_RESOLVER_PROBE_TIMEOUT`, 10 s) and ipinfo.io's 16,384 bytes within 10 s, each answer read in pieces and ended once it passes its bytes or its time, and handed to the reader as the bytes that came, by no charset a header names. The replication of protocol results, ESR state and the latest CAS session bodies pins and records a CID only in canonical text, so a body that is not the latest ages out after the retention; an ESR record whose CID is none is set aside with one log line. A pin asked with no IPFS connection is not recorded as made; a replication round whose IPFS connection is missing connects again first, asking no restart, and one that stays without a connection asks Kubo nothing and says so in one line. A pin of the spool of pending pins (`node/<network>/pending_pins/`, drained at a restart of the daemon) is recorded once Kubo stored and pinned it, and its spool is removed only once a write of the file that holds the record has ended; an add that answers another CID than the bytes give has that CID's pin removed, unless a pin cache or a holder of the process names it. The replication and these pins hold their CID among the agent's fetches while they pin and record it, so a fetch of the same CID that ends without the content leaves them the pin; a holder that begins while a release of its CID runs waits for the release's end. A cleanup pass connects a Storage marked not connected once, asking no restart, and a hash to keep whose pin raises is logged and the pass goes on. The cleanup (at most once per `IPFS_CLEANUP_INTERVAL_MINUTES`) unpins an entry older than `IPFS_PIN_RETENTION_DAYS` and, once Kubo answered the unpin, removes the entry and the file or directory its CID names directly under `node/<network>/` and directly under `node/`, whatever its name begins with, an image tree excepted, which its own pass removes; an entry whose unpin was not asked stays for the next pass. The cleanup also removes, unpinning nothing, a file or directory directly under `node/<network>/` named by a CID that the cache does not name, that is no image tree and not kept, once its own modification time is older than `IPFS_PIN_RETENTION_DAYS`. The image tree pass and the leftover pass read `node/` as they read `node/<network>/` and remove there exactly the same names: an image tree is a directory named by a CID in canonical text that holds a docker registry's layout (one of another name is left, and said once, but for the leftover pass's own `<cid>.<random>.removing` and `.unpacking`), the keep set under `node/` is the network's own, and the leftover pass also removes `ipfs_cache.txt.<nanoseconds>.unreadable` once it is more than 30 days old and a newer one exists, counting only a name whose 19 digits are a time not later than the pass.
+The pin cache, `node/<network>/ipfs_cache.txt`, names the CIDs the agent pinned or fetched, each in canonical text: one object for every thread of a network, whose lock no thread holds while the file is written. The file is written whole, beside itself and moved over it: a change outside a batch asks for a write at once, and the changes of one cleanup pass, or of one replication round, ask for one at its end, an earlier write another thread asks for carrying them sooner; a change inside a batch asks for no write, and adds none to the writing of another thread. It is synced at most once every 60 s (`PIN_CACHE_SYNC_SECONDS`, a chosen value), whatever the number of writes; a write moved without a sync rests on ext4's rule for a rename over a file under its default `data=ordered` and `auto_da_alloc` (the earlier whole write or the new one after a loss of power), and a stop of the process leaves the file as its last write. A load drops every key that is no CID in canonical text and reads a timestamp that is no finite number, 0 or less, or later than the load as the load's time; a file that does not parse (no JSON, no UTF-8, arrays and objects nested deeper than 32 levels) is kept as `ipfs_cache.txt.<nanoseconds>.unreadable` and the cache starts empty, and where it cannot be renamed, or its read raises an error of the disk, nothing is written over it. An image tree's manifests, an integration test's capability time statements, the pin cache's file, a CAS's REST answer and ipinfo.io's answer are read through `node/json_bound.py`, which refuses a text whose arrays and objects nest deeper than 32 levels, found by a scan of the text before it is parsed, with the refusal each reader gives a text that is no JSON. The scan reads one character of the text a step and holds a fixed amount of memory whatever the text. Each of those texts but the pin cache's file reaches the reader bounded in bytes: a manifest at most 1 MiB, the time statements 1,024 bytes, a CAS's answer 65,536 bytes read within the resolver's probe time-out (`CAS_RESOLVER_PROBE_TIMEOUT`, 10 s) and ipinfo.io's 16,384 bytes within 10 s, each answer read in pieces and ended once it passes its bytes or its time, and handed to the reader as the bytes that came, by no charset a header names. The replication (section "Mirror mode") pins and records a CID only in canonical text; an ESR record whose CID is none is set aside with one log line. The current states of the network's Enclave State Registry are a table of `node/<network>/esr_progress.json` (`current_states`: of each enclave and key the CID and the version of its latest commit), which each scan of the replication writes from the registry's `StateCommitted` logs before it moves the block it has read to, and which the cleanup reads: a state the registry names is kept whatever its entry's age, and a superseded one, or a session body that is the latest no more, ages out after the retention. Until that table stands, on a network with a registry, the cleanup unpins nothing. Kubo keeps one pin of a CID for every network of the process and every road that asked it: no road takes a pin another record holds (another network's pin cache, a current state, a registered image, an upload of the intake within its time), its own entry alone leaves, and where one of those records is not read nothing is unpinned and the entry stays for the next pass. A pin asked with no IPFS connection is not recorded as made; a replication round whose IPFS connection is missing connects again first, asking no restart, and one that stays without a connection asks Kubo nothing and says so in one line. A pin of the spool of pending pins (`node/<network>/pending_pins/`, drained at a restart of the daemon) is recorded once Kubo stored and pinned it, and its spool is removed only once a write of the file that holds the record has ended; an add that answers another CID than the bytes give has that CID's pin removed, unless a pin cache or a holder of the process names it. The replication and these pins hold their CID among the agent's fetches while they pin and record it, so a fetch of the same CID that ends without the content leaves them the pin; a holder that begins while a release of its CID runs waits for the release's end. A cleanup pass connects a Storage marked not connected once, asking no restart, and a hash to keep whose pin raises is logged and the pass goes on. The cleanup (at most once per `IPFS_CLEANUP_INTERVAL_MINUTES`) unpins an entry older than `IPFS_PIN_RETENTION_DAYS` and, once Kubo answered the unpin, removes the entry and the file or directory its CID names directly under `node/<network>/` and directly under `node/`, whatever its name begins with, an image tree excepted, which its own pass removes; an entry whose unpin was not asked stays for the next pass. The cleanup also removes, unpinning nothing, a file or directory directly under `node/<network>/` named by a CID that the cache does not name, that is no image tree and not kept, once its own modification time is older than `IPFS_PIN_RETENTION_DAYS`. The image tree pass and the leftover pass read `node/` as they read `node/<network>/` and remove there exactly the same names: an image tree is a directory named by a CID in canonical text that holds a docker registry's layout (one of another name is left, and said once, but for the leftover pass's own `<cid>.<random>.removing` and `.unpacking`), the keep set under `node/` is the network's own, and the leftover pass also removes `ipfs_cache.txt.<nanoseconds>.unreadable` once it is more than 30 days old and a newer one exists, counting only a name whose 19 digits are a time not later than the pass.
 
 ## DO request age
 
@@ -1242,9 +1242,10 @@ it changed: `DO request <id>: <kind>: <why>`.
 ## Mirror mode (REPLICATION_ONLY)
 
 `REPLICATION_ONLY=True` runs the agent as a mirror: no SGX, no DP requests, no
-task execution. For every configured network it pins recent results, ESR
-state and CAS session bodies from chain into the Kubo at `IPFS_CONNECT_URL`,
-keeps that Kubo peered with the validators' IPFS nodes published on chain and
+task execution. For every configured network it pins the files of the recent
+orders' results, every current state of the Enclave State Registry and the
+latest body of each CAS session from chain into the Kubo at
+`IPFS_CONNECT_URL`, keeps that Kubo peered with the validators' IPFS nodes published on chain and
 with the peers in `IPFS_SWARM`, and pins every image the network's image
 registry records as registered (`ImageRegistered` and
 `TrustedZoneImageRegistered`; ECImageRegistryV2 and later): while the fetch
@@ -1258,8 +1259,49 @@ after a registration); one that cannot be reached is replaced by a provider
 the routing system names and that takes a connection;
 without one the attempt is counted and the image tried later, nothing
 fetched, so a registration whose node is gone costs a lookup, not a fetch
-run to its bounds. `IPFS_INTAKE_BIND=host:port` adds the payload intake
-(`ipfs_intake.py`). Its settings, in the environment:
+run to its bounds.
+
+A result's text is its node's own. Its file is pinned where its root states at
+most `fileMaxBytes` of the parameter set in force at the order's approval
+(104,857,600 where none is), above which no member asks for it (`protocol
+result: <cid> is not pinned: its root states <n> bytes, more than the <bound>
+of fileMaxBytes`, said once), and the pin is ended where Kubo holds more of it
+than its root states (a 64th and 1 MiB more, for the tree's own blocks). A
+state and a session body are bounded by the time of one try alone, and a
+registered image by the bounds below. After a round, at most once per
+`IPFS_CLEANUP_INTERVAL_MINUTES`, the mirror judges its pins as a node's
+cleanup does: the current states and the registered images stay, and a
+superseded state, a session body that is the latest no more and the result of
+an order past the newest 200 are unpinned `IPFS_PIN_RETENTION_DAYS` after
+they were last recorded. What a round, the intake or that pass leaves
+unpinned is collected after a round, once an hour at most.
+
+A node replicates too, between its orders: a round begins only while no order,
+test or probe of the process holds the task slot, and pins nothing more once
+one does. It pins the current states and the latest session bodies alone;
+results and registered images are the mirror's, and the registered images an
+earlier release of the agent pinned on a node are released once. Each is
+pinned only where its root's stated size leaves free both
+`ESR_MIN_FREE_STORAGE_GB` and the storage the node's record in force states
+on the PoX (`storageGB` of its word), on the network's folder's filesystem
+and on `/`, under a watch of the same bound; where that record is not read
+nothing is pinned that round.
+
+A pin of the replication that fails ten times (`ESR_PIN_MAX_ATTEMPTS`; a
+state's twice a round, any other's once, each within
+`ESR_PIN_ATTEMPT_TIMEOUT_SECONDS`, 30 s) is given up for a time and tried once
+more 600 s later, then after twice as long each time, 21,600 s at the most; a
+CID Kubo holds by then is recorded at once.
+
+The first scan of the Enclave State Registry of an agent with no record of its
+own reaches back `ESR_SCAN_LOOKBACK_BLOCKS` blocks (50,000): a state whose last
+commit lies before that is not in the table. A mirror is therefore started
+with that setting reaching the registry's first block.
+
+`IPFS_INTAKE_BIND=host:port` adds the payload intake
+(`ipfs_intake.py`). No runner of this line uploads through it: a runner adds
+its files through its own IPFS API, and a mirror of this line is run without
+`IPFS_INTAKE_BIND`. Its settings, in the environment:
 `IPFS_INTAKE_MAX_BYTES` (104857600) the largest body;
 `IPFS_INTAKE_RETENTION_SECONDS` (90000) how long an accepted block stays
 pinned; `IPFS_INTAKE_MAX_BODIES` (4) the body bytes it holds at
@@ -1306,7 +1348,8 @@ resolver, is refused. A `doTerms` that answers the terms not recorded is
 read again within the chain wait. A request takes at most 300 payloads
 (`OWNER_SIGNED_PAYLOADS_PER_REQUEST`), signed or not, lodged or in flight
 (429 past it), and an accepted block is released
-`IPFS_INTAKE_RETENTION_SECONDS` after its acceptance.
+`IPFS_INTAKE_RETENTION_SECONDS` after its acceptance, unpinned then only
+where nothing else of the process holds it.
 
 Settings, in the environment: `ESR_REPLICATION_INTERVAL_SECONDS` (300) is
 the cadence of the replication round, which scans the registry for new

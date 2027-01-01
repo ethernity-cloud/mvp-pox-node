@@ -138,12 +138,15 @@ def no_real_connection(request, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def own_pin_caches(monkeypatch):
-    """Each test that runs with utils loaded starts with no pin cache shared
-    in the process (utils._shared_pin_caches), whose entries
-    Storage._release_pin reads, and leaves none to the tests after it."""
+    """Each test that runs with utils loaded starts with no pin cache, no
+    progress file and no holder of pins shared in the process
+    (utils._shared_pin_caches, whose entries Storage._release_pin reads,
+    utils._shared_caches and utils._pin_holders, which utils.pin_reasons
+    reads with them), and leaves none to the tests after it."""
     utils = sys.modules.get("utils")
     if utils is not None:
-        monkeypatch.setattr(utils, "_shared_pin_caches", {})
+        for name in ("_shared_pin_caches", "_shared_caches", "_pin_holders"):
+            monkeypatch.setattr(utils, name, {})
 
 
 @pytest.fixture(autouse=True)

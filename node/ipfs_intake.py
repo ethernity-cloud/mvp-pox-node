@@ -119,7 +119,12 @@ The road of one upload (PayloadIntake.upload, which the handler calls):
    upload is answered 503. Then 200, `pinned`.
 
 One accepted upload per (network, request, cid); an accepted block stays
-pinned for `retention_seconds` (25 h) after acceptance.
+pinned for `retention_seconds` (25 h) after acceptance. Kubo keeps one pin
+of a CID for every network and every road of the process: the release of an
+upload past its time unpins its block only where nothing else holds it
+(utils.pin_reasons: an upload of the same CID within its time, a pin cache,
+a current state, a registered image), and the ledger names its blocks to
+the process's other roads the same way (utils.hold_pins).
 
 The server is http.server's ThreadingHTTPServer on the address
 IPFS_INTAKE_BIND names, its socket listening with a queue of
@@ -158,7 +163,7 @@ from eth_account.messages import encode_defunct
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 import config
-from utils import canonical_cid, unixfs_cid
+from utils import canonical_cid, hold_pins, pin_reasons, unixfs_cid
 
 # The path of an upload: the network (lower-case letters, digits and '_'),
 # the DO request id as 1 to 78 ASCII digits, the digits of 2**256 - 1, read
@@ -444,9 +449,13 @@ class PayloadIntake:
     def __init__(self, ledger_path, bind, logger, max_bytes=100 * 1024 * 1024,
                  retention_seconds=25 * 3600, chain_wait_seconds=60,
                  retention_interval=600, max_bodies=4, read_seconds=30,
-                 max_chain_reads=32, header_seconds=30, body_bytes_per_second=64 * 1024, networks=()):
+                 max_chain_reads=32, header_seconds=30, body_bytes_per_second=64 * 1024, networks=(),
+                 unpinned=lambda: None):
         self.logger = logger
         self.max_bytes = max_bytes
+        # Called after a pass of the releases that unpinned a block: the
+        # process's ask for a collection of Kubo's.
+        self.unpinned = unpinned
         # The names of the process's networks, in lower case: one of them
         # whose handle has not registered yet is answered 503, another name
         # without a backend 404 (_upload).
@@ -563,6 +572,7 @@ class PayloadIntake:
                 if code is not None:
                     self._reply(code, reply)
 
+        hold_pins('the payload intake', self._holds)
         self._server = _Server(self._bind, Handler)
         self._server.daemon_threads = True
         threading.Thread(target=self._server.serve_forever, name="ipfs-intake-http",
@@ -870,21 +880,38 @@ class PayloadIntake:
             except Exception as e:
                 self.logger.warning(f"[intake] retention pass failed: {e}")
 
-    def _release_expired(self):
-        """Unpin what is older than retention_seconds. An entry leaves the
-        ledger once its pin_rm answered True; one whose pin_rm made no call
-        (no IPFS connection) or raised stays for the next pass."""
+    def _within_time(self, entry, now):
+        return now - float(entry.get('accepted', 0)) <= self.retention_seconds
+
+    def _holds(self, cid, but):
+        """The uploads of `cid` within their time, of any network and
+        request, the ledger's entry `but` (its key) left out
+        (utils.hold_pins)."""
         now = time.time()
+        return [f"the upload {key}" for key, entry in self.ledger.items()
+                if entry['cid'] == cid and key != but and self._within_time(entry, now)]
+
+    def _release_expired(self):
+        """Unpin what is older than retention_seconds and held by nothing
+        else of the process (utils.pin_reasons). An entry leaves the
+        ledger once its pin_rm answered True, or with no call where another
+        record holds its CID; one whose pin_rm made no call
+        (no IPFS connection) or raised, or whose CID's other records were not
+        read, stays for the next pass. A pass that unpinned a block asks for
+        a collection (`unpinned`)."""
+        now = time.time()
+        collect = False
         for key, entry in self.ledger.items():
             network, do_req, cid = entry['network'], entry['do_req'], entry['cid']
             backend = self.backends.get(network)
             if backend is None:
                 continue
-            if now - float(entry.get('accepted', 0)) <= self.retention_seconds:
+            if self._within_time(entry, now):
                 continue
             reason = f'older than {self.retention_seconds}s'
             try:
-                unpinned = backend.storage.pin_rm(cid)
+                held = pin_reasons(cid, key)
+                unpinned = bool(held) or backend.storage.pin_rm(cid)
             except Exception as e:
                 backend.logger.warning(f"[intake] unpin {cid}: {e}")
                 continue
@@ -893,4 +920,8 @@ class PayloadIntake:
                                     f"({reason}): no IPFS connection to unpin it")
                 continue
             self.ledger.remove(key)
-            backend.logger.info(f"[intake] {network} request {do_req}: released {cid} ({reason})")
+            collect = collect or not held
+            backend.logger.info(f"[intake] {network} request {do_req}: released {cid} ({reason})"
+                                f"{f', which stays pinned for {held[0]}' if held else ''}")
+        if collect:
+            self.unpinned()

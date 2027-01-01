@@ -278,6 +278,6 @@ def test_the_cleanup_runs_the_leftover_pass_with_either_retention_switch_at_0(ag
     node.ipfs_cache = SimpleNamespace(get_values=[], contains=lambda cid: False, batch=contextlib.nullcontext)
     node._EtnyPoXNode__trustedzones = {}
     node._EtnyPoXNode__replication_only = False
-    node._EtnyPoXNode__replicate_esr_state = lambda: []
+    node._EtnyPoXNode__esr = None
     node._EtnyPoXNode__clear_ipfs_cache()
     assert entries(base) == gone_from(before, removed)

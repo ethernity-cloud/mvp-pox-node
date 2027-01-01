@@ -25,7 +25,7 @@ from web3 import middleware
 from web3.gas_strategies.time_based import fast_gas_price_strategy
 from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
-from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
+from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, pin_reasons, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
 from utils import container_look, trustedzone_refused, CollectionHold, shown, spooled_pins, asking, WaitGaveWay
 import scone_image
@@ -308,6 +308,32 @@ class EnclaveFailed(Exception):
         self.kind = kind
 
 
+class PassedOver(Exception):
+    """A pin the replication does not ask this round (EtnyPoXNode.__repl_pin):
+    str() says why, said once while it stands; an empty text is not said. It
+    counts as no try."""
+
+
+# The two members of esr_progress in which the replication keeps the pins
+# that failed (EtnyPoXNode.__repl_pin), of the current states and of the
+# results and the session bodies: those given up for a time, {cid: [the tries
+# since, the time.time() of the next]}, and the tries of the others, {cid:
+# count}.
+STATE_PINS = ('pin_failed', 'pin_attempts')
+RESULT_PINS = ('repl_pin_failed', 'repl_pin_attempts')
+# How long after a replicated pin was given up, or a registered image's
+# attempt failed, it is tried once more, in seconds, and the most that doubles
+# to with each further try that fails.
+TRIED_AGAIN_SECONDS = 600
+TRIED_AGAIN_MAX_SECONDS = 6 * 3600
+
+
+def tried_again_after(tries):
+    """The seconds after the `tries`-th try that failed at which the next is
+    made."""
+    return min(TRIED_AGAIN_SECONDS * 2 ** min(tries - 1, 32), TRIED_AGAIN_MAX_SECONDS)
+
+
 class GaveWay(Exception):
     """An integration test or a memory probe that takes the task slot itself
     gave way before or during its run: str() says to what, the slot another
@@ -539,10 +565,12 @@ IMAGE_REGISTRY_V2_ABI = json.dumps([
 # garbage collection waits for every pin in flight.
 _registered_image_lock = threading.Lock()
 # Whether a collection of Kubo's is asked for (`due`), by a registered image's
-# attempt, by the floor of free disk or by the removal of an image tree
-# (EtnyPoXNode.__disk_short, __remove_unplaced_tree), and time.time() of the
-# last one that ended whole: a mirror makes it after an attempt
-# (__collect_garbage_if_due), a node in its idle loop
+# attempt, by the floor of free disk, by the removal of an image tree
+# (EtnyPoXNode.__disk_short, __remove_unplaced_tree), by a mirror's clean-up
+# (__mirror_pass) or intake that unpinned a block, or by a node's release of
+# registered images (__release_registered_images), and time.time() of the
+# last one that ended whole: a mirror makes it after an attempt and after a
+# round (__collect_garbage_if_due), a node in its idle loop
 # (__collect_asked_garbage), each at most once an hour.
 _registered_image_gc = {'at': 0, 'due': False}
 # How long after a try of a node's asked collection that did not end whole the
@@ -596,9 +624,19 @@ class EtnyPoXNode:
     # replication-only handle of a chain whose block numbers are not the
     # network's BLOCK_NUMBERS (__bind_pox).
     __pox_client = None
-    # The CID each order's result names, {order: CID or None}, of the orders
-    # a round of the mirror read a result of (__replicate_protocol_results).
+    # What each order's result names, {order: (CID, the bytes its root may
+    # state) or None}, of the orders a round of the mirror read a result of
+    # (__replicate_protocol_results).
     __result_cids = None
+    # Why the replication passed a pin over, as last said, {(STATE_PINS or
+    # RESULT_PINS, CID): text}, None before one (__say_passed_over); and
+    # whether the last read of the node's record gave no answer
+    # (__free_bytes_kept).
+    __passed_over = None
+    __record_unread = False
+    # The time.time() of the last clean-up pass (__clean_up_ipfs,
+    # __mirror_pass), 0 before one.
+    __last_ipfs_cleanup_at = 0
     # The handle's sends (sends.Sender), set at its construction.
     __sender = None
     # The node's standing on the network's PoX (standing.Standing), None on
@@ -963,9 +1001,11 @@ class EtnyPoXNode:
         # handle).
         self.ipfs_cache = ListCacheWithTimestamp.shared(self.cache_config.ipfs_cache_limit,
                                                         self.cache_config.ipfs_cache_filepath, logger)
-        # Resumable replication progress (per network): last scanned block/order
-        # and last pinned version per (enclave,key). Loaded from disk so a
-        # restart resumes at the right height instead of re-scanning from zero.
+        # The replication's progress (per network), one object for every handle
+        # of the network in this process: the last block scanned of the
+        # registry's commits and the table of its current states
+        # (__scan_current_states), which the clean-up pass reads, the pins
+        # that failed and the registered images.
         self.esr_progress = Cache.shared(10_000_000, self.cache_config.esr_progress_filepath)
         self.__esr_last_block = int(self.esr_progress.get('esr_last_block') or 0)
 
@@ -1031,21 +1071,18 @@ class EtnyPoXNode:
         orders_dir."""
         return os.path.join(self.orders_dir(), str(order_id), *names)
 
-    def __esr_current_state_cids(self):
-        """The CIDs that are the current state of some enclave/key in the
-        registry (__esr_records_via_log_scan): StateCommitted events are
-        scanned and each (enclave, key) confirmed against the contract's
-        getState, since the newest event in the scan window is not
-        necessarily the newest commit. Records for every enclave/key in the
-        registry, not only the enclaves whose tasks run on this node:
-        {enclave, key, cid, version}; enclave is the ESR identity address the
-        enclave signs its commits with, so (enclave, key) identifies the
-        progress (last pinned version). Empty when the ESR is unavailable;
-        an empty set protects nothing extra and unpins nothing.
-        """
+    def __current_state_cids(self):
+        """The CIDs of the current states of the network's Enclave State
+        Registry: those of the table `current_states` of esr_progress,
+        {"<enclave>/<key>": {cid, version}}, the object the latest commit of
+        each enclave/key names, of every enclave of the registry and not only
+        of those whose tasks run on this node (__scan_current_states). None
+        while the table is not written yet; empty on a network without a
+        registry."""
         if self.__esr is None:
-            return []
-        return self.__esr_records_via_log_scan()
+            return set()
+        table = self.esr_progress.get('current_states')
+        return None if table is None else {state['cid'] for state in table.values()}
 
     def __esr_record_cid(self, enclave, key, cid):
         """Whether the ESR record of (`enclave`, `key`) names a CID in
@@ -1073,46 +1110,53 @@ class EtnyPoXNode:
                                 f"text; set aside")
         return False
 
-    def __esr_records_via_log_scan(self):
-        """The registry's current records, from its StateCommitted events
-        since the last block scanned (the first scan reaches back
-        esr_scan_lookback_blocks), each (enclave, key) read with getState by
-        its outputs' names (kind, digest, version, committedBlock), its
-        object's CID the pointer's (order_rows.cid_of_pointer); [] where the
-        scan fails."""
-        records = []
+    def __scan_current_states(self):
+        """Brings the table of the current states (__current_state_cids) up to
+        the registry: each (enclave, key) its StateCommitted events since the
+        last block scanned name is read with getState by its outputs' names
+        (kind, digest, version, committedBlock), since the newest event of a
+        scan is not necessarily the newest commit, and its entry set to the
+        object's CID, the pointer's (order_rows.cid_of_pointer), and version;
+        a pair of version 0, or whose record names no CID
+        (__esr_record_cid), leaves the table. The first scan, and the first
+        of an esr_progress without the table, reaches back
+        esr_scan_lookback_blocks. The table is written before the last block
+        scanned, which stays where it stood while a pair was not read: the
+        next scan reads it again. A scan that fails leaves both as they
+        are."""
         try:
+            table = self.esr_progress.get('current_states')
+            if table is None and self.__esr_last_block:
+                self.esr_progress.add('esr_last_block', 0)
+                self.__esr_last_block = 0
             latest_block = self.__w3.eth.block_number
             from_block = self.__esr_last_block or max(0, latest_block - config.esr_scan_lookback_blocks)
             logs = self.__esr_state_committed_logs(from_block, latest_block)
 
-            pairs = {(l['args']['enclave'], l['args']['key']) for l in logs}
-            for enclave, key in pairs:
+            states, unread = dict(table or {}), False
+            for enclave, key in {(l['args']['enclave'], l['args']['key']) for l in logs}:
+                key_text = key.hex() if hasattr(key, 'hex') else str(key)
                 try:
                     time.sleep(self.__network_config.rpc_delay / 1000)
                     state = self.__esr.functions.getState(enclave, key).call()
-                    cid = order_rows.cid_of_pointer(int(state.kind), bytes(state.digest))
-                    key_text = key.hex() if hasattr(key, 'hex') else str(key)
-                    if int(state.version) and self.__esr_record_cid(enclave, key_text,
-                                                                    cid or f"a pointer of kind {state.kind}"):
-                        records.append({
-                            'enclave': enclave,
-                            'key': key_text,
-                            'cid': cid,
-                            'version': int(state.version),
-                        })
                 except Exception as e:
-                    self.logger.debug(f"ESR getState failed for {enclave}/{key.hex()}: {e}")
+                    unread = True
+                    self.logger.debug(f"ESR getState failed for {enclave}/{key_text}: {e}")
+                    continue
+                cid = order_rows.cid_of_pointer(int(state.kind), bytes(state.digest))
+                if int(state.version) and self.__esr_record_cid(enclave, key_text,
+                                                                cid or f"a pointer of kind {state.kind}"):
+                    states[f"{enclave}/{key_text}"] = {'cid': cid, 'version': int(state.version)}
+                else:
+                    states.pop(f"{enclave}/{key_text}", None)
 
-            self.__esr_last_block = latest_block
-            try:
+            if states != table:
+                self.esr_progress.add('current_states', states)
+            if not unread:
                 self.esr_progress.add('esr_last_block', latest_block)
-            except Exception:
-                pass
+                self.__esr_last_block = latest_block
         except Exception as e:
             self.logger.warning(f"ESR state scan failed: {e}")
-            return []
-        return records
 
     def __esr_state_committed_logs(self, from_block, to_block):
         """StateCommitted logs for [from_block, to_block], read one range of
@@ -1125,137 +1169,213 @@ class EtnyPoXNode:
                 from_block=start, to_block=stop))
         return out
 
-    # Pin bookkeeping shared by the result and CAS session replicators:
-    # esr_pin_max_attempts attempts across rounds, then a persisted give-up
-    # set.
-
-    def __repl_pin(self, cid, label):
-        """One bookkept pin attempt. Returns True when the CID is pinned: Kubo
-        holds it pinned already, or its pin/add answered without an error
-        (Storage.pin_add True); then the CID is recorded in the pin cache,
+    def __repl_pin(self, cid, label, names=RESULT_PINS, tries=1, pin=None):
+        """One bookkept pin of the replication, `label` what its lines call
+        it. Returns True when the CID is pinned: Kubo
+        holds it pinned already, or `pin(cid)` pinned it (Storage.pin_add
+        within ESR_PIN_ATTEMPT_TIMEOUT_SECONDS where None); then the CID is
+        recorded in the pin cache,
         so a road that pins it each round (the latest CAS session body among
         them) keeps it from the retention, and one it does not pin again ages
         out. The CID is held among the fetches of the process
         (Storage.fetch_of) from before Kubo is asked until it is recorded, so
         the release of a pin a fetch of it made, which the last holder makes
-        and which spares a CID a pin cache names, waits for the record. A
-        pin_add that made no call (no IPFS connection) gives False and counts
-        no attempt. The attempt and give-up state is read from and persisted
-        in esr_progress. A CID past its budget (esr_pin_max_attempts) lands in
-        the give-up set and is skipped from then on.
-        """
+        and which spares a CID a pin cache names, waits for the record.
+
+        `pin` answers False where it made no call (no IPFS connection) and
+        raises PassedOver where it asks none this round, neither a try; what
+        else it raises is a try that failed, made at most `tries` times in the
+        round. The tries stand in esr_progress under `names` (STATE_PINS,
+        RESULT_PINS): after ESR_PIN_MAX_ATTEMPTS of them the CID is given up
+        for a time and then tried once more, tried_again_after(n) seconds after
+        the n-th try since that failed; a CID Kubo holds is pinned whatever
+        stands there, and leaves it."""
         with self.storage.fetch_of(cid):
-            pinned = self.__repl_pin_attempt(cid, label)
+            pinned = self.__repl_pin_attempt(cid, label, names, tries, pin or self.__plain_pin)
             if pinned:
                 self.ipfs_cache.add(cid)
             return pinned
 
-    def __repl_pin_attempt(self, cid, label):
-        """The attempt of __repl_pin: True when the CID is pinned."""
+    def __plain_pin(self, cid):
+        """Storage.pin_add of `cid` within ESR_PIN_ATTEMPT_TIMEOUT_SECONDS."""
+        return self.storage.pin_add(cid, timeout=int(config.esr_pin_attempt_timeout_seconds))
+
+    def __given_up(self, names):
+        """The CIDs given up under `names`; those of a list, an earlier run's
+        form, are due at once."""
+        held = self.esr_progress.get(names[0]) or {}
+        return {cid: [0, 0] for cid in held} if isinstance(held, list) else dict(held)
+
+    def __repl_pin_attempt(self, cid, label, names, tries, pin):
+        """The tries of __repl_pin: True when the CID is pinned."""
         try:
-            failed = set(self.esr_progress.get('repl_pin_failed') or [])
-            if cid in failed:
+            given_up, attempts = self.__given_up(names), dict(self.esr_progress.get(names[1]) or {})
+            cap = int(config.esr_pin_max_attempts)
+            entry = given_up.get(cid)
+            pinned = self.storage.is_pinned(cid)
+            if not pinned and entry is not None and time.time() < entry[1]:
                 return False
-            if self.storage.is_pinned(cid):
-                return True
-            attempts = self.esr_progress.get('repl_pin_attempts') or {}
-            cap = int(getattr(config, 'esr_pin_max_attempts', 10))
-            if attempts.get(cid, 0) >= cap:
-                failed.add(cid)
-                attempts.pop(cid, None)
-                self.esr_progress.add('repl_pin_failed', list(failed))
-                self.esr_progress.add('repl_pin_attempts', attempts)
-                self.logger.warning(
-                    f"{label}: {cid} not fetchable after {cap} attempts across "
-                    f"rounds; marking failed and giving up")
-                return False
-            counted = attempts.get(cid, 0)
-            attempts[cid] = counted + 1
-            self.esr_progress.add('repl_pin_attempts', attempts)
-            try:
-                pinned = self.storage.pin_add(
-                    cid,
-                    timeout=int(getattr(
-                        config, 'esr_pin_attempt_timeout_seconds', 30)))
-                if not pinned:
-                    if counted:
-                        attempts[cid] = counted
-                    else:
-                        attempts.pop(cid, None)
-                    self.esr_progress.add('repl_pin_attempts', attempts)
+            for _ in range(0 if pinned else tries if entry is None else 1):
+                try:
+                    pinned = pin(cid)
+                    if pinned:
+                        break
                     self.logger.info(f"{label}: {cid} not pinned: no IPFS connection")
                     return False
-                attempts.pop(cid, None)
-                self.esr_progress.add('repl_pin_attempts', attempts)
-                return True
-            except Exception as e:
-                self.logger.info(
-                    f"{label}: pin attempt {attempts.get(cid)}/{cap} for {cid} failed ({e})")
+                except PassedOver as passed:
+                    self.__say_passed_over(names, cid, label, str(passed))
+                    return False
+                except Exception as e:
+                    if entry is None:
+                        attempts[cid] = attempts.get(cid, 0) + 1
+                        self.logger.info(f"{label}: pin attempt {attempts[cid]}/{cap} for {cid} failed ({e})")
+                        if attempts[cid] < cap:
+                            self.esr_progress.add(names[1], attempts)
+                            continue
+                        del attempts[cid]
+                        self.esr_progress.add(names[1], attempts)
+                    since = 1 if entry is None else entry[0] + 1
+                    delay = tried_again_after(since)
+                    given_up[cid] = [since, time.time() + delay]
+                    self.esr_progress.add(names[0], given_up)
+                    self.logger.log(logging.WARNING if entry is None else logging.INFO,
+                                    f"{label}: {cid} not fetchable after {cap} attempts across rounds"
+                                    f"{'' if entry is None else f' and {since - 1} more ({e})'}; it is tried again in "
+                                    f"{delay} s")
+                    return False
+            if not pinned:
                 return False
+            for name, held in zip(names, (given_up, attempts)):
+                if held.pop(cid, None) is not None:
+                    self.esr_progress.add(name, held)
+            return True
         except Exception as e:
             self.logger.debug(f"{label}: pin bookkeeping failed for {cid} ({e})")
             return False
 
-    def __replicate_esr_state(self):
-        """Pin the current ESR state of every enclave, while disk allows.
+    def __say_passed_over(self, names, cid, label, why):
+        """One line for a pin of the roads of `names` not asked this round,
+        said again only where the reason differs from the last said of the
+        CID."""
+        if self.__passed_over is None:
+            self.__passed_over = {}
+        if why and self.__passed_over.get((names, cid)) != why:
+            self.__passed_over[(names, cid)] = why
+            self.logger.info(f"{label}: {cid} is not pinned: {why}")
 
-        Any node holding a state CID keeps that dApp's state available, so a
-        dApp does not depend on the single node that produced it. Bounded by
-        free disk (ESR_MIN_FREE_STORAGE_GB) so replication can never crowd out
-        the storage the node needs to run tasks -- the node stops pinning new
-        state rather than filling up.
+    def __forget_pin_tries(self, names, named):
+        """Cuts what stands under `names` in esr_progress, and the reasons
+        said, to the CIDs `named`, those the roads of it name at this
+        round."""
+        self.__passed_over = {key: why for key, why in (self.__passed_over or {}).items()
+                              if key[0] != names or key[1] in named}
+        for name, held in ((names[0], self.__given_up(names)), (names[1], self.esr_progress.get(names[1]) or {})):
+            kept = {cid: value for cid, value in held.items() if cid in named}
+            if kept != (self.esr_progress.get(name) or {}):
+                self.esr_progress.add(name, kept)
 
-        Never raises: replication is best-effort and must not disturb order
-        processing.
-        """
-        if self.__esr is None:
-            return set()
+    def __watched_pin(self, cid, seconds, stated, keeps):
+        """Storage.pin_add_watched of `cid`, whose root states `stated` bytes,
+        within `seconds`: ended where `keeps()` gives a reason (the free
+        disk), and where the blocks of it Kubo holds (Storage.local_size) pass
+        what its root states by more than a tree's own blocks take
+        (utils.FetchLimit.pin_allowance), so that a root that states less than
+        its tree holds is not fetched on."""
+        allowance = FetchLimit(stated, '').pin_allowance()
+        counted = {}
+
+        def watch():
+            why = keeps()
+            if why is not None:
+                return why
+            held = self.storage.local_size(cid, time.monotonic() + self.storage.PIN_WATCH_ASK_SECONDS, allowance,
+                                           counted)
+            return None if held <= allowance else (f"Kubo holds {held} bytes of it, more than the {allowance} a root "
+                                                   f"that states {stated} bytes takes")
+        self.storage.pin_add_watched(cid, seconds, watch)
+
+    def __round_held(self):
+        """Whether the replication of a node pauses: an order, a test or a
+        probe of any network of the process holds the task slot. A mirror's
+        never does."""
+        return not config.replication_only and get_task_running_on() is not None
+
+    def __free_bytes_kept(self):
+        """The free bytes a node's replication leaves: ESR_MIN_FREE_STORAGE_GB,
+        or the storage the node's record in force states (recordOf's word,
+        `storageGB` in GiB), inside which its offers stand, where that is more.
+        None, said once, where the record is not read."""
+        floor = int(config.esr_min_free_storage_gb * 1024 ** 3)
         try:
-            records = self.__esr_current_state_cids()
-            if not records:
-                return set()
+            head = self.__pox_client.header()
+            record = self.__pox_client.view('recordOf', self.__address, block=head.number)
+        except Exception as e:
+            if not self.__record_unread:
+                self.__record_unread = True
+                self.logger.info(f"The node's record was not read ({e}): no state and no session body is pinned until "
+                                 f"it is")
+            return None
+        self.__record_unread = False
+        if not standing.in_force(record, head.timestamp):
+            return floor
+        return max(floor, node_record.fields_of(record.word)['storageGB'] * 1024 ** 3)
 
-            pinned_versions = self.esr_progress.get('pinned_versions') or {}
-            # Per-CID pin attempts, persisted across cycles and restarts: up to
-            # PINS_PER_CYCLE attempts per replication cycle, MAX_PIN_ATTEMPTS in
-            # all, after which the CID is marked failed and not tried again.
-            PINS_PER_CYCLE = int(getattr(config, 'esr_pin_attempts_per_cycle', 2))
-            MAX_PIN_ATTEMPTS = int(getattr(config, 'esr_pin_max_attempts', 10))
-            pin_attempts = self.esr_progress.get('pin_attempts') or {}
-            pin_failed = set(self.esr_progress.get('pin_failed') or [])
+    def __offer_pin(self, kept):
+        """The pin of a node's replication (__repl_pin), `kept` the free bytes
+        it leaves (__free_bytes_kept; None: it pins nothing): a CID whose
+        root's stated size (Storage.stated_size, the root block alone) fits
+        beside them, the lesser of the free bytes of the network's folder's
+        filesystem and of `/`, pinned under a watch of the same bound
+        (__watched_pin)."""
+        seconds = int(config.esr_pin_attempt_timeout_seconds)
 
+        def free():
+            return min(HardwareInfoProvider.get_storage_bytes(path)[1] for path in (self.cache_config.base_path, '/'))
+
+        def keeps():
+            left = free()
+            return None if left >= kept else f"the disk holds {left} bytes free, fewer than the {kept} the node leaves"
+
+        def pin(cid):
+            if not self.storage.api_up:
+                return False
+            if kept is None:
+                raise PassedOver()
+            stated = self.storage.stated_size(cid, seconds)
+            if free() - stated < kept:
+                raise PassedOver(f"its root states {stated} bytes, which do not fit beside the {kept} free bytes the "
+                                 f"node leaves")
+            self.__watched_pin(cid, seconds, stated, keeps)
+            return True
+        return pin
+
+    def __replicate_esr_state(self, pin=None):
+        """Brings the table of the current states up to the registry
+        (__scan_current_states) and pins each object it names, so that a
+        dApp's state does not depend on the one node that wrote it: Kubo's
+        recursive pins are read once, each CID among them recorded in the pin
+        cache, and every other pinned by __repl_pin, at most
+        ESR_PIN_ATTEMPTS_PER_CYCLE tries a round, `pin` the pin of a node
+        (__offer_pin); with none, the mirror's, nothing is pinned while the
+        free disk is under ESR_MIN_FREE_STORAGE_GB. A node pins nothing more
+        once the task slot is taken (__round_held). Never raises."""
+        if self.__esr is None or not self.storage.api_up:
+            return
+        try:
+            self.__scan_current_states()
+            cids = self.__current_state_cids()
+            if cids is None:
+                return
+            pins = self.storage.recursive_pins() if cids else set()
             pinned = 0
-            kept = set()
-            for rec in records:
-                cid = rec['cid']
-                kept.add(cid)
-                # The CID is held among the fetches of the process
-                # (Storage.fetch_of) from before Kubo is asked until it is
-                # recorded in the pin cache: the release of a pin a fetch of
-                # it made waits for the record, which spares it.
-                with self.storage.fetch_of(cid):
-                    # Progress key: enclave ESR address + state key. Skip an
-                    # entry whose version we have already pinned -- the CID is
-                    # content-addressed and immutable, so an unchanged version
-                    # means nothing new to pin. This is the resumable "ESR
-                    # height" per (enclave, key).
-                    prog_key = f"{rec['enclave']}/{rec['key']}"
-                    if pinned_versions.get(prog_key) == rec['version'] and self.storage.is_pinned(cid):
-                        self.ipfs_cache.add(cid)  # keep it fresh against retention
-                        continue
-
-                    # Already pinned: record progress and clear any attempt
-                    # bookkeeping.
-                    if self.storage.is_pinned(cid):
+            for cid in sorted(cids):
+                if cid in pins:
+                    with self.storage.fetch_of(cid):
                         self.ipfs_cache.add(cid)
-                        pinned_versions[prog_key] = rec['version']
-                        pin_attempts.pop(cid, None)
-                        continue
-
-                    # Given up on this CID already -> do not retry.
-                    if cid in pin_failed:
-                        continue
-
+                    continue
+                if self.__round_held():
+                    break
+                if pin is None:
                     free_gb = HardwareInfoProvider.get_free_storage()
                     if free_gb < config.esr_min_free_storage_gb:
                         self.logger.warning(
@@ -1263,61 +1383,13 @@ class EtnyPoXNode:
                             f"({config.esr_min_free_storage_gb}GB); stopping state replication for this round"
                         )
                         break
-
-                    # Up to PINS_PER_CYCLE attempts this cycle, within the
-                    # persisted MAX_PIN_ATTEMPTS in all. A pin_add that made no
-                    # call (no IPFS connection) counts no attempt and ends this
-                    # CID's cycle.
-                    got = False
-                    for _ in range(PINS_PER_CYCLE):
-                        if pin_attempts.get(cid, 0) >= MAX_PIN_ATTEMPTS:
-                            break
-                        pin_attempts[cid] = pin_attempts.get(cid, 0) + 1
-                        try:
-                            # Short per-attempt timeout: a not-yet-fetchable CID
-                            # must fail fast rather than block the shared IPFS
-                            # daemon for the full 600s and starve
-                            # order-processing pins.
-                            got = self.storage.pin_add(
-                                cid,
-                                timeout=int(getattr(config, 'esr_pin_attempt_timeout_seconds', 30)))
-                        except Exception as e:
-                            self.logger.debug(
-                                f"ESR pin attempt {pin_attempts[cid]}/{MAX_PIN_ATTEMPTS} "
-                                f"for {cid} failed: {e}")
-                            continue
-                        if not got:
-                            pin_attempts[cid] -= 1
-                            if not pin_attempts[cid]:
-                                pin_attempts.pop(cid)
-                            self.logger.debug(f"ESR state {cid} not pinned: no IPFS connection")
-                        break
-                    if got:
-                        pinned += 1
-                        self.ipfs_cache.add(cid)
-                        pinned_versions[prog_key] = rec['version']
-                        pin_attempts.pop(cid, None)
-                    elif pin_attempts.get(cid, 0) >= MAX_PIN_ATTEMPTS:
-                        # Exhausted all retries across cycles -> mark failed,
-                        # stop.
-                        pin_failed.add(cid)
-                        pin_attempts.pop(cid, None)
-                        self.logger.warning(
-                            f"ESR state {cid} not fetchable after {MAX_PIN_ATTEMPTS} "
-                            f"attempts across cycles; marking failed and giving up.")
-
-            try:
-                self.esr_progress.add('pinned_versions', pinned_versions)
-                self.esr_progress.add('pin_attempts', pin_attempts)
-                self.esr_progress.add('pin_failed', list(pin_failed))
-            except Exception:
-                pass
+                if self.__repl_pin(cid, "ESR state", STATE_PINS, int(config.esr_pin_attempts_per_cycle), pin):
+                    pinned += 1
+            self.__forget_pin_tries(STATE_PINS, cids - pins)
             if pinned:
-                self.logger.info(f"Replicated {pinned} ESR state object(s) across {len(records)} enclave/key entries")
-            return kept
+                self.logger.info(f"Replicated {pinned} ESR state object(s) of the {len(cids)} current ones")
         except Exception as e:
             self.logger.warning(f"ESR state replication skipped: {e}")
-            return set()
 
     def __replicate_protocol_results(self, scan_limit=None):
         """Pins the files the results of the newest `scan_limit` orders
@@ -1328,29 +1400,35 @@ class EtnyPoXNode:
         (pox_client.PoxClient.order_result); an order whose orderResultAt
         answers the time 0 holds none. A result read is kept for the
         handle's life, since an order takes one result. One whose last field
-        is no CID in canonical text names no file. Nothing is pinned while
+        is no CID in canonical text names no file. A result's text is its
+        node's own: its file is pinned only where its root states at most
+        fileMaxBytes of the parameter set in force at the order's approval
+        (ORDER_DATA_MAX_BYTES with none), above which no member asks for it,
+        under a watch that ends the pin of a tree of more bytes than that
+        root states (__result_pin). Nothing is pinned while
         the free disk is under ESR_MIN_FREE_STORAGE_GB. Nothing is read on a
-        handle that reads no order (__bind_pox).
+        handle that reads no order (__bind_pox). The road is the mirror's
+        alone.
 
-        Returns the CIDs pinned, which the caller keeps from the retention
-        sweep. Never raises.
+        Returns the CIDs the results of these orders name, None where one was
+        not read. Never raises.
         """
-        kept = set()
+        named, whole, pinned = set(), True, 0
         client = self.__pox_client
         if client is None:
-            return kept
+            return named
         try:
             try:
                 total = int(self.__etny.caller()._getOrdersCount())
                 head = client.header().number
             except Exception as e:
                 self.logger.debug(f"protocol replication: the orders were not read ({e})")
-                return kept
+                return None
 
             limit = scan_limit if scan_limit is not None else int(
                 getattr(config, 'esr_result_scan_orders', 200))
             start = max(0, total - limit)
-            cids = self.__result_cids = {order_id: cid for order_id, cid in (self.__result_cids or {}).items()
+            cids = self.__result_cids = {order_id: found for order_id, found in (self.__result_cids or {}).items()
                                          if order_id >= start}
             for order_id in range(total - 1, start - 1, -1):
                 free_gb = HardwareInfoProvider.get_free_storage()
@@ -1358,34 +1436,65 @@ class EtnyPoXNode:
                     self.logger.warning(
                         f"Free storage {free_gb}GB below ESR_MIN_FREE_STORAGE_GB; "
                         f"stopping protocol-result replication for this round")
-                    break
+                    return None
                 if order_id not in cids:
                     try:
                         result = client.order_result(order_id, head)
+                        last = '' if result is None else result.rsplit(':', 1)[-1].strip()
+                        found = (last, self.__result_bound(order_id, head)) if canonical_cid(last) else None
                     except Exception as e:
                         self.logger.debug(f"protocol replication: the result of order {order_id} was not read ({e})")
+                        whole = False
                         continue
                     if result is None:
                         continue
-                    last = result.rsplit(':', 1)[-1].strip()
-                    cids[order_id] = last if canonical_cid(last) else None
-                cid = cids[order_id]
-                if cid is None:
+                    cids[order_id] = found
+                if cids[order_id] is None:
                     continue
-                try:
-                    if self.__repl_pin(cid, "protocol result"):
-                        kept.add(cid)
-                except Exception as e:
-                    self.logger.debug(f"Could not pin protocol result {cid}: {e}")
-            if kept:
-                self.logger.info(f"Replicated {len(kept)} protocol result object(s)")
-            return kept
+                cid, bound = cids[order_id]
+                named.add(cid)
+                if self.__repl_pin(cid, "protocol result", pin=self.__result_pin(bound)):
+                    pinned += 1
+            if pinned:
+                self.logger.info(f"Replicated {pinned} protocol result object(s)")
+            return named if whole else None
         except Exception as e:
             self.logger.warning(f"Protocol result replication skipped: {e}")
-            return kept
+            return None
 
-    def __replicate_cas_session_registry(self):
-        """Pin the body of every session registered in the SessionRegistry.
+    def __result_bound(self, order_id, head):
+        """fileMaxBytes of the parameter set in force at the approval of the
+        order `order_id`, read at block `head`, ORDER_DATA_MAX_BYTES where
+        none is."""
+        client = self.__pox_client
+        params = client.parameters_in_force(int(client.view('orderApprovedAt', order_id, block=head)), head)
+        return ORDER_DATA_MAX_BYTES if params is None else int(params.fileMaxBytes)
+
+    def __result_pin(self, bound):
+        """The pin of a result's file (__repl_pin) whose root states at most
+        `bound` bytes (Storage.stated_size, the root block alone), within
+        ESR_PIN_ATTEMPT_TIMEOUT_SECONDS and while the free disk stands above
+        ESR_MIN_FREE_STORAGE_GB (__watched_pin)."""
+        seconds = int(config.esr_pin_attempt_timeout_seconds)
+
+        def keeps():
+            return (None if HardwareInfoProvider.get_free_storage() >= config.esr_min_free_storage_gb else
+                    f"the disk fell under {config.esr_min_free_storage_gb}GB free")
+
+        def pin(cid):
+            if not self.storage.api_up:
+                return False
+            stated = self.storage.stated_size(cid, seconds)
+            if stated > bound:
+                raise PassedOver(f"its root states {stated} bytes, more than the {bound} of fileMaxBytes")
+            self.__watched_pin(cid, seconds, stated, keeps)
+            return True
+        return pin
+
+    def __replicate_cas_session_registry(self, pin=None):
+        """Pin the latest body of each session name registered in the
+        SessionRegistry, on the mirror and on a node, whose `pin`
+        (__offer_pin) bounds it by the free disk (__repl_pin).
 
         CAS sessions are registered ON-CHAIN with their body on IPFS as
         CIDv1/raw/sha2-256 (the ESR blob recipe), so the CID is the content
@@ -1397,11 +1506,13 @@ class EtnyPoXNode:
 
         Incremental: scans SessionRegistered logs from where the last round
         stopped (first round reaches back cas_session_registry_scan_blocks).
+        A node pins nothing more once the task slot is taken (__round_held).
+        Returns the CIDs of the latest bodies, None where one was not read.
         Never raises.
         """
-        kept = set()
+        named, whole = set(), True
         if self.__cas_session_registry is None:
-            return kept
+            return named
         # Names whose LATEST body this round should ensure. Persisted, so a
         # name discovered once keeps being checked for new versions even when
         # no new event lands inside the current scan window.
@@ -1417,7 +1528,7 @@ class EtnyPoXNode:
                 start = max(0, head - window)
             if start > head:
                 self.__cas_sessreg_last_block = head
-                return kept
+                return None
             topic0 = self.__w3.keccak(
                 text="SessionRegistered(bytes32,string,uint32,address,uint8)").hex()
             if not topic0.startswith('0x'):
@@ -1476,18 +1587,22 @@ class EtnyPoXNode:
                         self.logger.debug(f"cas-session-registry latest({shown(str(name))}): its body "
                                           f"{str(body_cid)[:80]!r} is not a CID in canonical text; not pinned")
                         continue
-                    if self.__repl_pin(body_cid, "CAS session body"):
-                        if body_cid not in kept:
+                    if self.__round_held():
+                        return None
+                    if self.__repl_pin(body_cid, "CAS session body", pin=pin):
+                        if body_cid not in named:
                             self.logger.info(
                                 f"[cas-session-registry] pinned {shown(str(name))} "
                                 f"v{rec[3]} (latest) body {body_cid}")
-                        kept.add(body_cid)
+                    named.add(body_cid)
                 except Exception as e:
+                    whole = False
                     self.logger.debug(
                         f"cas-session-registry latest({shown(str(name))}) failed ({e})")
         except Exception as e:
             self.logger.debug(f"cas-session-registry replication failed ({e})")
-        return kept
+            return None
+        return named if whole else None
 
     def __replicate_registered_images(self):
         """Pin the images registered on this network's ECImageRegistryV2 that
@@ -1770,7 +1885,7 @@ class EtnyPoXNode:
         """Count a failed attempt and set the next one after a delay that
         doubles from 10 minutes to 6 hours."""
         attempts = entry.get('attempts', 0) + 1
-        delay = min(600 * 2 ** (attempts - 1), 6 * 3600)
+        delay = tried_again_after(attempts)
         self.__record_registered_image(ipfs_hash, attempts=attempts, next_at=time.time() + delay)
         self.logger.warning(f"[image-registry] {ipfs_hash} not judged or pinned ({str(error)[:300]}); "
                             f"tried again in {delay}s")
@@ -1831,10 +1946,12 @@ class EtnyPoXNode:
         record the refusal under the current bounds, keeping only what a later
         round reads. A CID another entry of this network that is not refused
         uses as its image or compose stays pinned, and is added to that
-        entry's pinned_cids. An entry without pinned_cids keeps its pins: they
+        entry's pinned_cids; one another record of the process holds
+        (utils.pin_reasons) stays pinned for it. An entry without pinned_cids keeps its pins: they
         cannot be told from another use of the same CIDs on this node.
         Returns whether anything was unpinned;
-        raises when an unpin does not take, before the refusal is recorded."""
+        raises when an unpin does not take, or what else holds a CID is not
+        read, before the refusal is recorded."""
         refusal = str(refusal)[:200]
         images = self.esr_progress.get('registered_images') or {}
         users = {}
@@ -1848,7 +1965,7 @@ class EtnyPoXNode:
             if cid in users:
                 user = images[users[cid]]
                 user['pinned_cids'] = sorted(set(user.get('pinned_cids') or []) | {cid})
-            else:
+            elif not pin_reasons(cid, (self.esr_progress, ipfs_hash)):
                 self.storage.unpin(cid)
                 unpinned = True
         if ipfs_hash in images:
@@ -1918,9 +2035,11 @@ class EtnyPoXNode:
             self.__unpeer_publisher(peer_id)
 
     def __collect_garbage_if_due(self):
-        """On a replication-only agent, which runs no hourly cleanup, collect
-        what refused, unreadable and failed attempts fetched, and what the
-        disk floor stopped: at most once an hour in the process, under
+        """On a replication-only agent, whose clean-up runs no collection of
+        its own, collect
+        what refused, unreadable and failed attempts fetched, what the
+        disk floor stopped and what the clean-up and the intake unpinned: at
+        most once an hour in the process, under
         _registered_image_lock, so no registered-image pin holds Kubo's pin
         lock while the collector waits for it. The collection is
         Storage.collect_garbage: held off by a utils.hold_collection of the
@@ -1946,14 +2065,12 @@ class EtnyPoXNode:
         return self.__etny, self.storage, self.logger, self.__pox_client
 
     def run_esr_replication_loop(self):
-        """Replication loop for THIS network, paired with its processing thread.
-
-        Mirrors this network's on-chain results and ESR state hashes into the
-        node's IPFS, using this network's own contracts/RPC. Runs on its own
-        cadence (esr_replication_interval_seconds, default 300s) and covers BOTH
-        registries: ESR StateCommitted current-version CIDs and protocol-contract
-        order result CIDs, refreshing their cache timestamps so the retention
-        sweep never ages out live content.
+        """Replication loop for THIS network, paired with its processing thread:
+        a round (__replication_round) every esr_replication_interval_seconds
+        (300), using this network's own contracts and RPC, and, on a
+        replication-only process, which runs no order loop, the clean-up of
+        its pins (__mirror_pass) and the collection one asks
+        (__collect_after_round) after it.
 
         Best-effort: any error is logged and the loop waits for the next tick.
         It runs for the life of the process: the daily restart of the
@@ -1968,7 +2085,8 @@ class EtnyPoXNode:
         reconnect asks no restart of the daemon the order roads share; it
         asks Kubo `id` and logs its own warning and error lines where Kubo
         does not answer); a round that then has no connection asks Kubo
-        nothing more and says so in one line of its own. The round's pins go
+        nothing more and says so in one line of its own. A mirror's pins of
+        the states and the session bodies go
         through Storage.pin_add, which, after ten failed pins in a row,
         probes a local daemon with `version` and restarts it where the probe
         fails too.
@@ -1982,19 +2100,66 @@ class EtnyPoXNode:
                     self.logger.info("[esr-replication] no IPFS connection; this round asks Kubo nothing")
                 else:
                     with self.ipfs_cache.batch():
-                        if self.__esr is not None:
-                            self.__replicate_esr_state()
-                        self.__replicate_protocol_results()
-                        self.__replicate_cas_session_registry()
-                        self.__replicate_registered_images()
+                        self.__replication_round()
                         # A replication-only process has no order loop, so
                         # its peering upkeep and re-announcing run from here;
                         # the throttle inside keeps this to once per
                         # IPFS_PEER_SYNC_SECONDS.
                         self.__maybe_sync_ipfs_peers()
+                    if config.replication_only:
+                        self.__mirror_pass()
+                        self.__collect_after_round()
             except Exception as e:
                 self.logger.warning(f"[esr-replication] round failed: {e}")
             time.sleep(interval)
+
+    def __replication_round(self):
+        """One round of the replication. On the mirror (a replication-only
+        process): the current states, the results of the newest orders, the
+        latest session bodies and a registered image. On a node, whose
+        storage is its orders': the current states and the latest session
+        bodies alone, each pinned beside the free bytes its record states
+        (__offer_pin, __free_bytes_kept), between orders (none begins while
+        the task slot is held, the scan of the registry waiting with it); the
+        registered images an earlier run of the agent pinned are released
+        first (__release_registered_images). The tries of pins that failed
+        are cut to what the round's roads name."""
+        if config.replication_only:
+            self.__replicate_esr_state()
+            named = [self.__replicate_protocol_results(), self.__replicate_cas_session_registry()]
+            self.__replicate_registered_images()
+        else:
+            if self.__round_held():
+                return
+            self.__release_registered_images()
+            pin = self.__offer_pin(self.__free_bytes_kept())
+            self.__replicate_esr_state(pin)
+            named = [self.__replicate_cas_session_registry(pin)]
+        if None not in named:
+            self.__forget_pin_tries(RESULT_PINS, set().union(*named))
+
+    def __release_registered_images(self):
+        """On a node, whose replication keeps no registered image: what the
+        table `registered_images` of an esr_progress an earlier run of the
+        agent wrote says it pinned is unpinned once, each CID another record
+        of the process holds left (utils.pin_reasons), the publishers'
+        peerings it left removed, a collection asked and the table taken
+        out. An unpin that fails leaves the table for the next round."""
+        images = self.esr_progress.get('registered_images')
+        if images is None:
+            return
+        try:
+            self.__remove_leftover_peerings()
+            for cid in dict.fromkeys(cid for entry in images.values() for cid in entry.get('pinned_cids') or []):
+                if not pin_reasons(cid, (self.esr_progress, None)):
+                    self.storage.unpin(cid)
+                    _registered_image_gc['due'] = True
+        except Exception as e:
+            self.logger.info(f"The registered images an earlier run pinned were not all released ({e}); next round")
+            return
+        self.esr_progress.rem('registered_images')
+        self.logger.info(f"Released the {len(images)} registered image(s) an earlier run of the agent recorded: the "
+                         f"mirror keeps them")
 
     def __maybe_clear_ipfs_cache(self):
         """Run the pin cleanup at most once per IPFS_CLEANUP_INTERVAL_MINUTES.
@@ -2138,18 +2303,17 @@ class EtnyPoXNode:
         once an hour old (__remove_leftovers), whatever IPFS_PIN_RETENTION_DAYS
         and IMAGE_TREE_RETENTION_DAYS say. While
         IPFS_PIN_RETENTION_DAYS is enabled: the hashes to keep are read (the
-        latest trustedzone images; the current ESR state, which
-        __replicate_esr_state reads and also pins and records; the
-        registered images kept as ones the SDK builds); the stale image trees
+        latest trustedzone images, of the image registry, and the current
+        states, of the table the replication's scan keeps,
+        __current_state_cids: while that table is not written yet the pass
+        ends here); the stale image trees
         are removed (__remove_stale_image_trees), then the entries under the base
         path the pin cache does not name, by their age
         (__remove_unnamed_entries); then each entry of the pin cache is
-        judged: one that is no CID in canonical text is dropped with no call
-        to Kubo or Storage.rm for it; one to keep is pinned and refreshed
-        once Storage.pin_add returned True; one older than the retention is
-        unpinned and, once Storage.pin_rm returned True, its files and its
-        entry are removed (Storage.rm), while one whose pin_rm made no call
-        stays for the next pass. Kubo's garbage collection runs last. The
+        judged (__judge_pin_cache): one older than the retention is unpinned,
+        but where another record of the process holds its pin
+        (utils.pin_reasons), and its files and its entry removed
+        (Storage.rm). Kubo's garbage collection runs last. The
         pass runs in one batch of the pin cache (ListCacheWithTimestamp.batch):
         what it removes from and records in the cache asks for no write, and
         the pass's end asks for one; a write another thread asks for
@@ -2191,8 +2355,6 @@ class EtnyPoXNode:
             self.__last_ipfs_cleanup_at = time.time()
             return
 
-        current_time = time.time()
-
         keep_hashes = []
         # The image trees of the latest trustedzones, kept whatever their age
         # (__remove_stale_image_trees).
@@ -2220,70 +2382,18 @@ class EtnyPoXNode:
                 self.__last_ipfs_cleanup_at = time.time()
                 return
 
-        # Replicate current ESR state and protect it from expiry. Only the CIDs
-        # that are STILL the current version for some enclave/key are kept --
-        # superseded versions age out like anything else, so a dApp never loses
-        # live state while stale revisions are still reclaimed.
-        try:
-            keep_hashes.extend(self.__replicate_esr_state())
-        except Exception as e:
-            logger.warning(f"ESR replication skipped during cleanup: {e}")
-
-        # A registered image this node keeps as one the SDK builds stays pinned for the registered-image replication,
-        # which shares this esr_progress.
-        for ipfs_hash, entry in (self.esr_progress.get('registered_images') or {}).items():
-            if entry.get('verified_under'):
-                keep_hashes.extend(c for c in (ipfs_hash, entry.get('compose')) if c)
+        # The current states of the registry, each the object its latest
+        # commit names for some enclave/key (the table the replication's scan
+        # keeps): a superseded one ages out like any other pin.
+        states = self.__current_state_cids()
+        if states is None:
+            logger.info("The current states of this network are not read yet: nothing is unpinned this round")
+            self.__last_ipfs_cleanup_at = time.time()
+            return
 
         self.__remove_stale_image_trees(keep_trees)
-        self.__remove_unnamed_entries(set(keep_hashes) | keep_trees, retention_seconds)
-
-        retention_hours = retention_seconds / 3600
-        removed = 0
-        for hash in list(self.ipfs_cache.get_values):
-          if not canonical_cid(hash):
-            # The cache names pins by CIDs in canonical text: an entry that
-            # is none is dropped from the cache, with no call to Kubo and no
-            # removal for it.
-            logger.warning(f"Dropping {str(hash)[:80]!r} from the pin cache: not a CID in canonical text")
-            self.ipfs_cache.rem(hash)
-            continue
-          if hash not in keep_hashes:
-            timestamp = self.ipfs_cache.get_timestamp(hash)
-            if timestamp:
-                age = current_time - timestamp
-                if age > retention_seconds:
-                    logger.debug(f"Deleting {hash} (Age: {age / 3600:.2f} hours)")
-                    # Its files and its entry go only after a pin_rm Kubo
-                    # answered (True); otherwise both stay for the next pass.
-                    try:
-                        if not self.storage.pin_rm(hash):
-                            logger.debug(f"{hash} kept for the next pass: no IPFS connection to unpin it")
-                            continue
-                        self.storage.rm(hash)
-                        removed += 1
-                        logger.debug(f"Successfully deleted {hash}")
-                    except Exception as e:
-                        logger.debug(f"Failed to delete {hash}: {e}")
-                else:
-                    logger.debug(f"Hash {hash} is within the {retention_hours:.0f}h retention (Age: {age / 3600:.2f} hours). Keeping pin.")
-            else:
-                logger.warning(f"No timestamp found for {hash}. Unable to determine age. Skipping deletion.")
-          else:
-            # A hash to keep (a current trustedzone image) is pinned if it is
-            # not, and its cache entry refreshed so it does not age out, once
-            # Kubo answered the pin (Storage.pin_add True). A pin that raises
-            # is logged, and the pass goes on to the next entry.
-            try:
-                pinned = self.storage.pin_add(hash)
-            except Exception as e:
-                logger.warning(f"The pin of {hash}, a hash to keep, failed ({e}); its entry is not refreshed")
-                continue
-            if pinned:
-                self.ipfs_cache.add(hash)
-
-        if removed:
-            logger.info(f"IPFS cleanup removed {removed} expired pin(s) (retention {retention_hours:.0f}h)")
+        self.__remove_unnamed_entries(set(keep_hashes) | keep_trees | states, retention_seconds)
+        self.__judge_pin_cache(set(keep_hashes), states, retention_seconds)
 
         # Unpinning removes pins only; the blocks are reclaimed by Kubo's
         # garbage collection, run here as part of the same throttled pass
@@ -2298,6 +2408,107 @@ class EtnyPoXNode:
                 logger.warning(f"Periodic IPFS garbage collection skipped: {gc_err}")
 
         self.__last_ipfs_cleanup_at = time.time()
+
+    def __judge_pin_cache(self, keep, states, retention_seconds, files=True):
+        """Judges each entry of the network's pin cache: one that is no CID
+        in canonical text dropped, with no call to Kubo and no removal for
+        it; a hash of `keep` (a current trustedzone image) pinned where it is
+        not and its entry refreshed once Kubo answered the pin; a current
+        state (`states`) refreshed where Kubo holds it pinned, its pin the
+        replication's; any other older than `retention_seconds` taken out of
+        the cache, with its files where `files` (Storage.rm), once Kubo
+        unpinned it, or with no unpin where another record of the process
+        holds its CID (utils.pin_reasons). One whose unpin made no call or
+        failed, or whose CID's other records were not read, stays for the
+        next pass. Whether a pin was removed."""
+        logger = self.logger
+        retention_hours = retention_seconds / 3600
+        now = time.time()
+        removed, unpinned = 0, False
+        for cid in list(self.ipfs_cache.get_values):
+            if not canonical_cid(cid):
+                logger.warning(f"Dropping {str(cid)[:80]!r} from the pin cache: not a CID in canonical text")
+                self.ipfs_cache.rem(cid)
+                continue
+            if cid in keep or cid in states:
+                # A pin that raises is logged, and the pass goes on to the
+                # next entry.
+                try:
+                    pinned = self.storage.pin_add(cid) if cid in keep else self.storage.is_pinned(cid)
+                except Exception as e:
+                    logger.warning(f"The pin of {cid}, a hash to keep, failed ({e}); its entry is not refreshed")
+                    continue
+                if pinned:
+                    self.ipfs_cache.add(cid)
+                continue
+            timestamp = self.ipfs_cache.get_timestamp(cid)
+            if not timestamp:
+                logger.warning(f"No timestamp found for {cid}. Unable to determine age. Skipping deletion.")
+                continue
+            age = now - timestamp
+            if age <= retention_seconds:
+                logger.debug(f"Hash {cid} is within the {retention_hours:.0f}h retention (Age: {age / 3600:.2f} hours). "
+                             f"Keeping pin.")
+                continue
+            logger.debug(f"Deleting {cid} (Age: {age / 3600:.2f} hours)")
+            # Its files and its entry go only after a pin_rm Kubo answered
+            # (True), or where another record holds the pin; otherwise both
+            # stay for the next pass.
+            try:
+                held = pin_reasons(cid, self.ipfs_cache)
+                if held:
+                    logger.debug(f"{cid} stays pinned for {held[0]}")
+                elif not self.storage.pin_rm(cid):
+                    logger.debug(f"{cid} kept for the next pass: no IPFS connection to unpin it")
+                    continue
+                else:
+                    unpinned = True
+                if files:
+                    self.storage.rm(cid)
+                else:
+                    self.ipfs_cache.rem(cid)
+                removed += 1
+                logger.debug(f"Successfully deleted {cid}")
+            except Exception as e:
+                logger.debug(f"Failed to delete {cid}: {e}")
+        if removed:
+            logger.info(f"IPFS cleanup removed {removed} expired pin(s) (retention {retention_hours:.0f}h)")
+        return unpinned
+
+    def __mirror_pass(self):
+        """The mirror's clean-up, which the replication's loop makes after a
+        round, at most once per IPFS_CLEANUP_INTERVAL_MINUTES, in one batch of
+        the pin cache: each entry judged as a node's pass judges it
+        (__judge_pin_cache), the current states of the registry kept and one
+        past IPFS_PIN_RETENTION_DAYS that nothing else holds unpinned: a
+        superseded state, a session body that is the latest no more, the
+        result of an order past the scan. A registered image stands in no pin
+        cache. It removes no file, and asks the collection the loop makes
+        (__collect_after_round) where it unpinned. None of it where the
+        retention or the interval is 0, or before the registry's states are
+        read."""
+        interval = float(config.ipfs_cleanup_interval_minutes_default) * 60
+        retention_seconds = float(config.ipfs_pin_retention_days_default) * 24 * 60 * 60
+        if interval <= 0 or retention_seconds <= 0 or time.time() - self.__last_ipfs_cleanup_at < interval:
+            return
+        states = self.__current_state_cids()
+        if states is None:
+            return
+        self.__last_ipfs_cleanup_at = time.time()
+        with self.ipfs_cache.batch():
+            if self.__judge_pin_cache(set(), states, retention_seconds, files=False):
+                _registered_image_gc['due'] = True
+
+    def __collect_after_round(self):
+        """The mirror's collection where one is due (__collect_garbage_if_due),
+        after a round of the replication, unless a registered image's attempt
+        holds _registered_image_lock."""
+        if not _registered_image_lock.acquire(blocking=False):
+            return
+        try:
+            self.__collect_garbage_if_due()
+        finally:
+            _registered_image_lock.release()
 
     def __remove_leftovers(self):
         """The leftover pass: removes from this network's base path, and from
@@ -5321,22 +5532,23 @@ class EtnyPoXNode:
         stand (placement.Images._room): taken out of the agent's file of
         extracted trees, its directory removed (utils.remove_tree), unpinned
         in Kubo and, once Kubo answered, taken out of the pin cache, and a
-        collection asked (_registered_image_gc). A tree the registered
-        images' replication keeps stays pinned and named; one whose unpin
+        collection asked (_registered_image_gc). One another record of the
+        process holds (utils.pin_reasons) is taken out of this network's pin
+        cache and stays pinned; one whose unpin
         was not answered stays in the pin cache, whose clean-up unpins it at
         its age."""
         base = str(self.cache_config.base_path)
         forget_extracted_image_tree(base, tree)
         remove_tree(os.path.join(base, tree))
-        registered = (self.esr_progress.get('registered_images') or {}).get(tree) or {}
-        unpinned = False
-        if not registered.get('verified_under'):
-            try:
-                unpinned = self.storage.pin_rm(tree)
-            except Exception as e:
-                self.logger.warning(f"The image tree {tree} was not unpinned ({e}); the clean-up unpins it at its age")
-        if unpinned:
+        held, unpinned = [], False
+        try:
+            held = pin_reasons(tree, self.ipfs_cache)
+            unpinned = not held and self.storage.pin_rm(tree)
+        except Exception as e:
+            self.logger.warning(f"The image tree {tree} was not unpinned ({e}); the clean-up unpins it at its age")
+        if held or unpinned:
             self.ipfs_cache.rem(tree)
+        if unpinned:
             _registered_image_gc['due'] = True
         self.logger.info(f"Removed the image tree {tree}, which no request the node would place on names: "
                          f"{placement.IMAGE_TREES_UNPLACED_MAX} stand at most for requests the node has not placed on")
@@ -7781,7 +7993,8 @@ if __name__ == '__main__':
                     read_seconds=config.ipfs_intake_read_seconds,
                     max_chain_reads=config.ipfs_intake_max_chain_reads,
                     header_seconds=config.ipfs_intake_header_seconds,
-                    body_bytes_per_second=config.ipfs_intake_body_bytes_per_second)
+                    body_bytes_per_second=config.ipfs_intake_body_bytes_per_second,
+                    unpinned=lambda: _registered_image_gc.update(due=True))
                 _payload_intake.start()
             for network in network_configs:
                 start_esr_replication_for_network(network)
