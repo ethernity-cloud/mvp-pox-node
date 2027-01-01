@@ -257,9 +257,8 @@ def test_a_build_whose_trustedzone_every_member_refused_is_placed_on_no_more_in_
         node._EtnyPoXNode__run_enclaves(ORDER, "a bucket", 0, 0, 3, None, 0, None, lambda text: None,
                                         (TREE, TRUSTEDZONE))
     images = placement.images_of("bloxberg_testnet", node.logger)
-    held = placement.HeldImage(None, None, BUILD)
-    assert images.unadmitted(held) == (WHY if kept_off else None)
+    assert images.unadmitted(BUILD) == (WHY if kept_off else None)
     assert [m for m in caplog.messages if "every member" in m] == ([
         f"Order {ORDER}: the CAS of every member asked refused its trustedzone; no further request whose image tree "
         f"holds its certified build {BUILD.tree} of {TRUSTEDZONE} is placed on in this process"] if kept_off else [])
-    assert images.unadmitted(held._replace(build=BUILD._replace(tree="another build's tree"))) is None
+    assert images.unadmitted(BUILD._replace(tree="another build's tree")) is None

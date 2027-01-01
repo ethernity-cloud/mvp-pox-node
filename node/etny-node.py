@@ -6409,7 +6409,7 @@ class EtnyPoXNode:
             self.ipfs_cache.rem(tree)
         if unpinned:
             _registered_image_gc['due'] = True
-        self.logger.info(f"Removed the image tree {tree}, which no request the node would place on names: "
+        self.logger.info(f"Removed the image tree {tree} for the image of another request: "
                          f"{placement.IMAGE_TREES_UNPLACED_MAX} stand at most for requests the node has not placed on")
 
     def __placement_trustedzone(self, image_metadata):

@@ -27,9 +27,12 @@ field 2) one the node runs; its strings CIDs in canonical text
 (utils.request_cids) and its metadata3 naming suite 2 (utils.suite_of); the
 offer covering it (matching.covers without the template: the resources,
 the GFLOPS it asks and its ceiling, the enclave memory and the EPC); its
-data owner's declined orders of the last 24 h fewer than two (below); no
-order of its image tree run without its securelock in this process
-(Images.unstarted); the
+data owner's declined orders of the last 24 h fewer than two (below);
+nothing that keeps the node off its image tree, whether the tree is held or
+not (Images.kept_off): an order of it run without its securelock in this
+process, or, known since the tree was held, a certified build in it whose
+trustedzone the CAS of every member asked refused in an order's run of this
+process or whose compose is outside the form; the
 image registry's record of its image tree (imageDetails) holding a
 certificate and naming metadata1 field 3 as its compose; not reserved (a
 request that buys rows, a session or relaysPerHour above 0 in doTerms, is
@@ -49,17 +52,15 @@ request's image named or asked for: its compose and its image tree are held
 outside the task slot, one image at a time, while the passes go on, no tree
 while the free disk is under the agent's floor nor a further one while
 IMAGE_TREES_UNPLACED_MAX stand for requests the node has not placed on and
-requests the last pass that could place found taken name each
-(Images._room); a compose outside the form, and a compose or tree whose
+requests the last pass that could place found taken name each and their
+certified build is known (Images._room); a compose outside the form, and a compose or tree whose
 content the node refuses or that passes its bound in bytes, make the
 request out for good. Once its tree is held, the certified build of its
 trustedzone (metadata1 field 2) whose image the tree holds is found in the
 image registry's list and that build's compose fetched
 (Images._certified, certified_builds.py): a tree that holds none of the
 list's makes the request out for good, and while a build of the list or that
-compose is not read the request is not now; so is one whose tree holds a
-build whose trustedzone the CAS of every member asked refused in an order's
-run of this process (Images.unadmitted). A request whose image is held is
+compose is not read the request is not now. A request whose image is held is
 taken up before a newer one whose image is not.
 
 The node places one order at a time (Placement.tick): no placement while a
@@ -113,6 +114,7 @@ and "node above maxGflops" are out while the offer stands; every other text
 ("status must be available" of the node's own offer among them) and a
 refusal without one is not now."""
 import json
+import math
 import threading
 import time
 from collections import namedtuple
@@ -122,7 +124,7 @@ from web3.logs import DISCARD
 import matching
 import node_record
 import sends
-from certified_builds import NoBuild, NotRead
+from certified_builds import BUILD_AGAIN_SECONDS, NoBuild, NotRead
 from constants import ORDER_FETCH_SECONDS, OUTCOMES, RPC_REPLICA_LAG_BLOCKS
 from pox_client import NotText, ReadEnd, Refused
 from utils import (ArchiveRefused, BoundReached, DeadlinePassed, OtherBytes, block_ranges, request_cids,
@@ -373,10 +375,19 @@ class Images:
         # order} (refused_by_members).
         self.refused_builds = {}
         # The trustedzone names whose certified builds are to be read
-        # (look_at_builds), and why the compose of a certified build is no
-        # compose of an order, by its CID (_certified).
+        # (look_at_builds), and the composes of certified builds that are
+        # outside the form, by their CID (_certified).
         self.looks = []
-        self.unfit = {}
+        self.unfit = set()
+        # Of each image tree kept off for the certified build it holds, that
+        # build, by the tree and the trustedzone's name (kept_off).
+        self.kept_trees = {}
+        # The image trees held whose certified build is not known, each with
+        # the trustedzone's name (_certified), and the clock before which no
+        # image of a tree that left while it was not is asked for again, by
+        # the tree (_room).
+        self.unknown = set()
+        self.rests = {}
         self.fetch_compose = self.read_compose = self.fetch_tree = self.tree_held = None
         self.disk_short = self.unplaced_trees = self.remove_tree = self.pull_images = self.builds = None
 
@@ -457,8 +468,10 @@ class Images:
         else (WANTED, None), the image asked for where it is not: first,
         again once the wait after a fetch that ended without it or was not
         made, or after a pull that did not end with docker holding its images,
-        is over (_again, _waits), again where a tree held is no longer, or
-        where the registry's list holds a newer build of its digest. An
+        is over (_again, _waits), again where a tree held is no longer (one
+        that left while its certified build was not known, once its rest is
+        over: _room), or where the registry's list holds a newer build of its
+        digest. An
         image not known of which nothing is to be fetched or found
         (_held_now) is held at once. With `ahead`, the image of a hand-over
         the node may accept or holds the acceptance of: it stands before
@@ -489,6 +502,9 @@ class Images:
                 held = self._held_now(*image)
                 if held is not None:
                     return HELD, held
+            if known is None and not ahead and not self._stands(tree) and self.clock() < self.rests.get(
+                    tree, -math.inf):
+                known = self.known[image] = (AGAIN, self.rests[tree])
             if known is None or (known[0] == AGAIN and (first or self.clock() >= known[1])):
                 self.known[image] = (WANTED, None)
                 self.wanted.append(image)
@@ -502,7 +518,7 @@ class Images:
         """The run of the order `order_id` of the image tree `tree` began
         without its securelock, whose container did not start: the
         placement's judgement takes no further request of the tree in this
-        process (unstarted). The image's state stays as it is."""
+        process (kept_off). The image's state stays as it is."""
         with self.lock:
             self.without_securelock[tree] = int(order_id)
 
@@ -517,17 +533,47 @@ class Images:
         """The CAS of every member asked refused the trustedzone of the
         certified build `build` (certified_builds.Build) in the run of the
         order `order_id`: the placement's judgement takes no further request
-        in this process whose image tree holds that build (unadmitted). The
+        in this process whose image tree holds that build (kept_off). The
         image's state stays as it is."""
         with self.lock:
             self.refused_builds[build.tree] = int(order_id)
 
-    def unadmitted(self, held):
-        """Why the node places on no request of the image `held` (HeldImage)
-        any more (refused_by_members), None where nothing keeps it."""
-        order_id = self.refused_builds.get(held.build.tree)
+    def unadmitted(self, build):
+        """Why the node places on no request whose image tree holds the
+        certified build `build` any more (refused_by_members), None where
+        nothing keeps it."""
+        order_id = self.refused_builds.get(build.tree)
         return None if order_id is None else (f"the CAS of every member asked refused the trustedzone of the certified "
-                                              f"build {held.build.tree} its image tree holds, for order {order_id}")
+                                              f"build {build.tree} its image tree holds, for order {order_id}")
+
+    def _outside_the_form(self, build):
+        """Why the node places on no request whose image tree holds the
+        certified build `build` while its compose is known to be outside the
+        form (_certified), None where it is not."""
+        return None if build.compose not in self.unfit else (
+            f"the compose of the certified build {build.tree} its image tree holds is outside the form")
+
+    def kept_off(self, tree, trustedzone):
+        """Why the node places on no request of the image tree `tree` whose
+        trustedzone is `trustedzone` now, None where nothing keeps it: its
+        securelock did not start (unstarted), or the certified build it holds,
+        found for it (CertifiedBuilds.kept) or kept by this answer before,
+        whether the tree stands or not, is refused by the members (unadmitted)
+        or its compose outside the form. Once the registry's list holds a
+        newer build of the digest, that one is the tree's
+        (CertifiedBuilds.newest_as)."""
+        why = self.unstarted(tree)
+        if why is not None:
+            return why
+        with self.lock:
+            build = self.kept_trees.pop((tree, trustedzone), None) or self.builds.kept(tree, trustedzone)
+            if build is None:
+                return None
+            build = self.builds.newest_as(build, trustedzone)
+            why = self.unadmitted(build) or self._outside_the_form(build)
+            if why is not None:
+                self.kept_trees[tree, trustedzone] = build
+            return why
 
     def pull(self, tree, compose, trustedzone):
         """The pull of the images of (tree, compose) before a placement on a
@@ -658,31 +704,39 @@ class Images:
         `deadline` where no stored file gives its CID and read through the
         form. Else the image's state: refused where the tree holds no
         certified build; asked for again later (_waits), and said once, while
-        a build of the registry's list is not read, and while the build's
-        compose is not fetched or is outside the form, `deadline` passed
-        among the reasons of each."""
+        a build of the registry's list is not read, the tree then among those
+        that leave for another request's (`unknown`, _room), and while the
+        build's compose is not fetched, `deadline` passed among the reasons
+        of each; and, said once, while that compose is outside the form, for
+        which the node places on no request of the tree (kept_off)."""
         unknown = "its trustedzone's certified build is not known"
+        with self.lock:
+            self.unknown.discard((tree, trustedzone))
         try:
             build = self.builds.find(tree, trustedzone, deadline)
         except NoBuild as none:
             return self._refused(tree, str(none))
-        except (NotRead, DeadlinePassed) as why:
-            return self._waits(tree, str(why), unknown)
-        except Exception as e:
-            return self._waits(tree, repr(e), unknown)
-        why, read = self.unfit.get(build.compose), None
-        if why is None:
+        except (DeadlinePassed, Exception) as e:
+            with self.lock:
+                self.unknown.add((tree, trustedzone))
+            return self._waits(tree, str(e) if isinstance(e, (NotRead, DeadlinePassed)) else repr(e), unknown)
+        read = None
+        if build.compose not in self.unfit:
             try:
                 read = self.read_compose(build.compose)
                 if read is None and self.fetch_compose(build.compose, deadline):
                     read = self.read_compose(build.compose)
-                why = "it was not fetched" if read is None else read[1] and "it is outside the form"
+                why = "it was not fetched"
             except (DeadlinePassed, Exception) as e:
                 why = str(e) or repr(e)
-            if read is not None and why is not None:
-                self.unfit[build.compose] = why
-        if why is not None:
-            return self._waits(tree, why, f"the compose of its certified build {build.tree} is not held")
+            if read is None:
+                return self._waits(tree, why, f"the compose of its certified build {build.tree} is not held")
+            if read[1] is not None:
+                self.unfit.add(build.compose)
+        kept = self._outside_the_form(build)
+        if kept is not None:
+            self._say(tree, f"The image {tree}: the node places on no request of it ({kept})")
+            return AGAIN, self.clock() + IMAGE_AGAIN_SECONDS
         return HELD, (read[0], build)
 
     def _room(self, tree):
@@ -690,9 +744,12 @@ class Images:
         asked for again later (_waits): while the free disk is short
         (disk_short), and while IMAGE_TREES_UNPLACED_MAX trees stand for
         requests the node has not placed on (unplaced_trees) that requests
-        of the last pass name. A tree none of them names leaves for it, the
-        oldest first: forgotten here, then removed (remove_tree), those that
-        stand read again after each. Before the
+        of the last pass name and whose certified build is known. A tree none
+        of them names leaves for it, the oldest first, and after those one
+        whose certified build is not known (_build_unknown), the oldest
+        first: forgotten here, or its images asked for again no sooner than
+        BUILD_AGAIN_SECONDS from then, which one line says, then removed
+        (remove_tree), those that stand read again after each. Before the
         first pass ended no tree leaves, and the image is asked for again at
         its next ask. A tree asked ahead of the requests' (state) is fetched
         whatever trees stand, the disk's floor alone asked, and leaves for
@@ -711,10 +768,23 @@ class Images:
             with self.lock:
                 if self.named is None:
                     return AGAIN, self.clock()
-                self.leaving = next((held for held in standing
-                                     if held not in self.named and not self._is_ahead(held)), None)
+                leaves = [held for held in standing if not self._is_ahead(held)]
+                self.leaving = next((held for held in leaves if held not in self.named), None)
+                rests = None
+                if self.leaving is None:
+                    self.leaving = next((held for held in leaves if self._build_unknown(held)), None)
+                    if self.leaving is not None:
+                        rests = self._waits(self.leaving, "its certified build is not known",
+                                            "it left for the image of another request", BUILD_AGAIN_SECONDS)
+                        self.rests = {held: at for held, at in self.rests.items() if self.clock() < at}
+                        self.rests[self.leaving] = rests[1]
+                        self.wanted = [image for image in self.wanted if image[0] != self.leaving]
+                self.unknown = {held for held in self.unknown if held[0] != self.leaving}
                 for image in [image for image in self.known if image[0] == self.leaving]:
-                    del self.known[image]
+                    if rests is None:
+                        del self.known[image]
+                    else:
+                        self.known[image] = rests
             if self.leaving is None:
                 return self._waits(tree, f"{len(standing)} image trees stand for requests the node has not placed on "
                                          f"and each is named by one it judges")
@@ -731,11 +801,25 @@ class Images:
         IMAGE_AGAIN_SECONDS, or in `seconds` where given: `what`, `why` and
         that time said once while they stand."""
         when = f"every {IMAGE_AGAIN_SECONDS} s" if seconds is None else f"in {seconds} s"
-        text = f"The image {tree}: {what} ({why}); it is looked at again {when}"
+        self._say(tree, f"The image {tree}: {what} ({why}); it is looked at again {when}")
+        return AGAIN, self.clock() + (IMAGE_AGAIN_SECONDS if seconds is None else seconds)
+
+    def _say(self, tree, text):
+        """Logs `text`, what keeps the image of `tree` now, where it is not
+        what was said of it last."""
         if self.said.get(tree) != text:
             self.said[tree] = text
             self.logger.info(text)
-        return AGAIN, self.clock() + (IMAGE_AGAIN_SECONDS if seconds is None else seconds)
+
+    def _build_unknown(self, tree):
+        """Whether the node places on no request of the tree `tree`, which is
+        held, because the certified build it holds is not known: that of one
+        of its images is not, and every other of them is refused or waits for
+        the same."""
+        images = [(known[0], (tree, image[2]) in self.unknown) for image, known in self.known.items()
+                  if image[0] == tree]
+        return any(unknown for _, unknown in images) and all(
+            unknown or state == REFUSED for state, unknown in images)
 
     def _refused(self, tree, why):
         self.logger.info(f"The image {tree} is refused: {why}")
@@ -1533,12 +1617,12 @@ class Placement:
         where the PoX takes it, its challenge (Challenges.state), then, once
         that is held, its image, whose tree is named for the pass
         (Images.passed) and asked for (Images.state): out for good where
-        either is refused, not now while it is not held, nor where the image
-        is held and its certified build kept off (Images.unadmitted). Out for good is a
-        request a text of whose strings is no UTF-8 (pox_client.NotText), too.
-        A read that gives no answer
-        is not now, and leaves the tree named as the last pass that answered
-        for the request left it (_unread)."""
+        either is refused, not now while it is not held, nor where the build
+        found for it since the check keeps the node off it (Images.kept_off).
+        Out for good is a request a text of whose strings is no UTF-8
+        (pox_client.NotText), too. A read that gives no answer is not now,
+        and leaves the tree named as the last pass that answered for the
+        request left it (_unread)."""
         status = int(stamp.status)
         if status == CANCELED:
             return OUT, "it is cancelled"
@@ -1573,14 +1657,15 @@ class Placement:
         if state != HELD:
             return NOT_NOW, "its challenge is not held: it is fetched before the node places"
         self.named[request_id] = cids.tree
-        state, what = self.images.state(cids.tree, cids.compose, requested_trustedzone(strings.metadata1))
+        trustedzone = requested_trustedzone(strings.metadata1)
+        state, what = self.images.state(cids.tree, cids.compose, trustedzone)
         if state == REFUSED:
             return OUT, what
         if state != HELD:
             return NOT_NOW, "its image is not held: it is fetched before the node places"
-        unadmitted = self.images.unadmitted(what)
-        if unadmitted is not None:
-            return NOT_NOW, unadmitted
+        kept = self.images.kept_off(cids.tree, trustedzone)
+        if kept is not None:
+            return NOT_NOW, kept
         return TAKEN, f"the PoX takes its placement on offer {offer_id}"
 
     def _unread(self, request_id, why):
@@ -1599,9 +1684,8 @@ class Placement:
         its metadata3's suite SUITE; the offer covering it (matching.covers
         without the template); fewer than DECLINED_MAX declined orders of its
         data owner kept (PlacementFile.declined, those within LAPSED_SECONDS
-        of the pass's time); no order of its image tree run without its
-        securelock on this node (Images.unstarted); its image tree
-        registered with a certificate
+        of the pass's time); nothing that keeps the node off its image tree
+        (Images.kept_off); its image tree registered with a certificate
         and metadata1 field 3 as its compose; not reserved. A request that
         buys rows (a session, or relaysPerHour above 0 in doTerms) is
         placed as any other: the order's run serves its rows
@@ -1624,9 +1708,9 @@ class Placement:
         if len(self.file.declined.get(facts.owner, ())) >= DECLINED_MAX:
             return NOT_NOW, (f"{DECLINED_MAX} orders of the node on requests of its data owner were rejected within "
                              f"{LAPSED_SECONDS // 3600} h")
-        unstarted = self.images.unstarted(cids.tree)
-        if unstarted is not None:
-            return NOT_NOW, unstarted
+        kept = self.images.kept_off(cids.tree, requested_trustedzone(facts.strings.metadata1))
+        if kept is not None:
+            return NOT_NOW, kept
         record = self._image_record(cids.tree, block)
         if record is None:
             return self._unread(request_id, "the image registry gave no answer for its image tree")

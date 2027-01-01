@@ -268,6 +268,14 @@ class CertifiedBuilds:
             return next((Build(tree, compose) for tree, compose, given in reversed(self.lists.get(name, ()))
                          if given == digest), None)
 
+    def newest_as(self, build, name):
+        """The newest build of `name`'s list read to give the digest the
+        build `build` of it gives: `build` itself where no newer one does and
+        where its digest is not known."""
+        with self.lock:
+            digest = next((given for tree, _, given in reversed(self.lists.get(name, ())) if tree == build.tree), None)
+            return self.newest(name, digest) if digest else build
+
     def kept(self, tree, name):
         """The build found for the request's tree `tree` under `name`, as the
         file holds it; None for none."""

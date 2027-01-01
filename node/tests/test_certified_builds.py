@@ -256,6 +256,22 @@ def test_the_build_of_a_requests_tree_is_the_listed_one_whose_image_it_holds(wor
     assert world.builds.find(request, NAME) == builds[1] and world.entries == world.paths == []
 
 
+def test_the_newest_build_as_another_is_the_last_of_the_list_read_to_give_its_image(world):
+    first, other = world.certify("first"), world.certify("other")
+    assert world.builds.newest_as(first, NAME) == first
+    while world.builds.look(NAME):
+        pass
+    assert world.builds.newest_as(first, NAME) == first and world.builds.newest_as(other, NAME) == other
+    newer = world.certify("a newer one", image="first")
+    world.builds.grow(NAME)
+    # Its own tree is not read: which image it holds is not known.
+    assert world.builds.newest_as(first, NAME) == first
+    world.builds.look(NAME)
+    assert world.builds.newest_as(first, NAME) == newer and world.builds.newest_as(other, NAME) == other
+    none = Build(cid("no build's tree"), cid("no build's compose"))
+    assert world.builds.newest_as(none, NAME) == none and world.builds.newest_as(first, "another name") == first
+
+
 def test_what_was_read_and_found_is_read_back_by_another_process_and_the_list_is_read_on_from_there(world):
     first = world.certify("first")
     second = world.certify("second", files={})

@@ -103,10 +103,7 @@ class Held:
     def pull(self, tree, compose, trustedzone):
         return placement.HELD, False
 
-    def unstarted(self, tree):
-        return None
-
-    def unadmitted(self, held):
+    def kept_off(self, tree, trustedzone):
         return None
 
     def passed(self, named):

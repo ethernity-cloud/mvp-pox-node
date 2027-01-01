@@ -50,12 +50,14 @@ class Builds:
     """The certified builds as Images asks for them: every tree holds BUILD,
     known without a find, but for the trees of `unknown`, whose build a find
     makes known, and those of `of` ({tree: its build, or the exception a find
-    raises}). Each find is recorded in `finds`, each look in `looked`, where
+    raises}). `newer` is the newest build of a build's digest, by that build.
+    Each find is recorded in `finds`, each look in `looked`, where
     a look answers that another build waits while `waiting` is not 0."""
 
     def __init__(self):
         self.unknown = set()
         self.of = {}
+        self.newer = {}
         self.finds = []
         self.looked = []
         self.waiting = 0
@@ -63,6 +65,11 @@ class Builds:
     def held(self, tree, name):
         build = self.of.get(tree, BUILD)
         return None if tree in self.unknown or isinstance(build, Exception) else build
+
+    kept = held
+
+    def newest_as(self, build, name):
+        return self.newer.get(build, build)
 
     def find(self, tree, name, deadline):
         self.finds.append((tree, name))
@@ -459,10 +466,6 @@ def refused_content(store):
     store.fetch_compose = raising(utils.ArchiveRefused(BUILD.compose, "a directory"))
 
 
-def outside_the_form(store):
-    store.remote[BUILD.compose] = (None, "its compose (metadata1 field 3) is not in the form (rule environment)")
-
-
 def raising(error):
     def fetch(cid, deadline):
         raise error
@@ -470,9 +473,8 @@ def raising(error):
 
 
 @pytest.mark.parametrize("without, why, fetches", [
-    (fetched_by_none, "it was not fetched", 3), (refused_content, None, 0),
-    (outside_the_form, "it is outside the form", 1)],
-    ids=["not fetched", "content the node refuses", "outside the form"])
+    (fetched_by_none, "it was not fetched", 3), (refused_content, None, 0)],
+    ids=["not fetched", "content the node refuses"])
 def test_an_image_whose_builds_compose_is_not_held_is_asked_for_again_and_said_once(caplog, without, why, fetches):
     caplog.set_level(logging.INFO)
     store, clock = Store(), Clock()
@@ -489,6 +491,47 @@ def test_an_image_whose_builds_compose_is_not_held_is_asked_for_again_and_said_o
     assert caplog.messages == [f"The image {TREE}: the compose of its certified build {BUILD.tree} is not held ({why}); "
                                f"it is looked at again every 300 s"]
     assert store.fetched == [("compose", BUILD.compose)] * fetches
+
+
+UNFIT = f"the compose of the certified build {BUILD.tree} its image tree holds is outside the form"
+MARKED = (f"the CAS of every member asked refused the trustedzone of the certified build {BUILD.tree} its image tree "
+          f"holds, for order 7")
+
+
+def test_a_tree_whose_builds_compose_is_outside_the_form_is_kept_off_from_then_on_and_said_once(caplog):
+    caplog.set_level(logging.INFO)
+    store, clock = Store(), Clock()
+    store.composes = {COMPOSE: ("compose values", None)}
+    store.remote[BUILD.compose] = (None, "its compose (metadata1 field 3) is not in the form (rule environment)")
+    store.trees.add(TREE)
+    images = images_on(store, clock)
+    assert images.kept_off(TREE, TRUSTEDZONE) is None
+    for _ in range(3):
+        assert images.state(*IMAGE) == (placement.WANTED, None)
+        assert settled(images, TREE) == (placement.WANTED, None)
+        assert images.kept_off(TREE, TRUSTEDZONE) == UNFIT
+        clock.t += placement.IMAGE_AGAIN_SECONDS
+    assert caplog.messages == [f"The image {TREE}: the node places on no request of it ({UNFIT})"]
+    assert store.fetched == [("compose", BUILD.compose)]
+
+
+@pytest.mark.parametrize("why", [MARKED, UNFIT], ids=["refused by the members", "its compose outside the form"])
+def test_a_tree_is_kept_off_for_its_build_once_it_is_gone_too_until_the_list_holds_a_newer_build_of_the_image(why):
+    """Another tree that holds the build is kept off with it; one whose
+    build is not known, and the same tree under another trustedzone's name
+    whose build is not, are not."""
+    store = Store()
+    images = images_on(store)
+    store.builds.unknown |= {TREE, OTHER_TREE}
+    images.refused_by_members(BUILD, 7) if why == MARKED else images.unfit.add(BUILD.compose)
+    assert images.kept_off(TREE, TRUSTEDZONE) is None
+    store.builds.unknown.clear()
+    assert images.kept_off(TREE, TRUSTEDZONE) == images.kept_off(OTHER_TREE, TRUSTEDZONE) == why
+    store.builds.unknown |= {TREE, OTHER_TREE}
+    assert images.kept_off(TREE, TRUSTEDZONE) == why and images.kept_off(TREE, "another trustedzone") is None
+    newer = certified_builds.Build(utils.unixfs_cid(b"a newer build's tree"), utils.unixfs_cid(b"its newer compose"))
+    store.builds.newer[BUILD] = newer
+    assert images.kept_off(TREE, TRUSTEDZONE) is None and images.kept_trees == {(OTHER_TREE, TRUSTEDZONE): BUILD}
 
 
 def test_an_image_whose_digest_a_newer_build_gives_is_that_builds(caplog):

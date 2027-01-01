@@ -1299,22 +1299,26 @@ the offer covering its cores, memory, storage and bandwidth, the GFLOPS it
 asks and its ceiling (`doTerms`' `maxGflops`), the enclave memory its
 memory needs and its minimum EPC (`doStamp`; out while the offer stands);
 its data owner with fewer than two declined orders of the last 24 h (below;
-not now); no order of its image tree run without its securelock since the
-agent's start (section "An order's run"; not now);
+not now); nothing that keeps the node off its image tree, whether the tree
+is held or not (not now, and nothing of it is fetched): no order of the tree
+run without its securelock since the agent's start (section "An order's
+run"), and, known once the tree was held, the certified build in it neither
+one whose compose is outside the form nor one whose trustedzone the CAS of
+every member asked refused, in its log, in an order's run since the agent's
+start (`Order <id>: the CAS of every member asked refused its
+trustedzone; no further request whose image tree holds its certified build
+<tree> of <name> is placed on in this process`: the sweep over the members
+that answer and attest came back to one that had refused it, and no start
+object was read), a newer build of the same image in the registry's list
+taking that one's place;
 the image registry's record of its image tree (`imageDetails`) holding a
 certificate (not now) and naming metadata1 field 3 as its compose (out for
 good); not reserved (not now), a request that buys rows (a session, or
 `relaysPerHour` above 0 in `doTerms`) taken as any other; no reason to take
 no order (not now); the
 placement's `eth_call`, which answers for the price and the escrow; its
-challenge held and of the form, then its image held (below), and the
-certified build its image tree holds not one whose trustedzone the CAS of
-every member asked refused, in its log, in an order's run since the agent's
-start (not now; `Order <id>: the CAS of every member asked refused its
-trustedzone; no further request whose image tree holds its certified build
-<tree> of <name> is placed on in this process`: the sweep over the members
-that answer and attest came back to one that had refused it, and no start
-object was read). A request's `getDORequestImages`, strings, `doTerms`, `doStamp` and data owner
+challenge held and of the form, then its image held (below). A request's
+`getDORequestImages`, strings, `doTerms`, `doStamp` and data owner
 (`_getDORequest`) are read once, its stamp at every pass.
 
 Before it places, a node holds the request's stored challenge (metadata1
@@ -1366,7 +1370,11 @@ may accept or of a reservation
 the node follows. With five standing, the oldest that no request the PoX
 took at the last pass that could place
 names leaves before the sixth is fetched: its directory is removed, it is
-unpinned and a collection is asked; while each is named the sixth is not
+unpinned and a collection is asked. Where each is named, the oldest whose
+certified build is not known (below) leaves so, and is fetched again for its
+requests no sooner than 3,600 s later (`The image <tree>: it left for the
+image of another request (its certified build is not known); it is looked at
+again in 3600 s`); while each is named and its build known the sixth is not
 fetched, said once. A request whose reads gave no answer at a pass names
 what it named before. The image of a hand-over the node may accept is
 fetched before every request's, whatever trees stand, the free disk's floor
@@ -1391,11 +1399,14 @@ build. The build's compose (`trustedZoneImageDetails`) is then fetched as the
 request's and held to the compose form. A tree whose image is none of the
 list's, or that gives no digest, makes the request out for good, once every
 build of the list was compared; while the list, a build the tree might hold or
-the build's compose is not read, and where that compose is outside the form,
+the build's compose is not read,
 the request is not now, its image looked at again every 300 s, one line saying
 so (`The image <tree>: its trustedzone's certified build is not known (<why>);
 ...`, `The image <tree>: the compose of its certified build <build> is not
-held (<why>); ...`). The node reads the list and each build's digest ahead of
+held (<why>); ...`). Where that compose is outside the form, the node places
+on no request of the tree (`The image <tree>: the node places on no request
+of it (the compose of the certified build <build> its image tree holds is
+outside the form)`). The node reads the list and each build's digest ahead of
 the requests, at a handle's start and every 300 s from then on, while no image
 is asked for: from the tree it holds of the build, else the tag's link and
 the manifest alone through its Kubo, within 60 s a build, one not read being

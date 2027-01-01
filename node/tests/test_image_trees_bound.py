@@ -9,7 +9,11 @@ names its tree and has it fetched only at a pass whose eth_call takes its
 placement (placement.Placement._judge); with five
 standing a sixth is fetched only once one that no such request
 names has left, the oldest first, its directory removed, unpinned and out of
-the pin cache; while each of the five is named none is fetched and none
+the pin cache; a tree kept off for the certified build it holds is named by
+none (Images.kept_off), and one whose certified build is not known leaves
+once each is named, asked for again no sooner than
+certified_builds.BUILD_AGAIN_SECONDS later; while each of the five is named
+and its build known none is fetched and none
 removed, said once; the image of a hand-over the node may accept is fetched
 next whatever stands and leaves for none (Images.state's `ahead`). Not
 counted: the latest trustedzone images, the tree of a
@@ -26,6 +30,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import certified_builds
 import placement
 import pox_client
 import swift_stream_service
@@ -144,6 +149,96 @@ def test_while_each_of_five_trees_is_named_no_sixth_is_fetched_and_none_leaves_a
     five.look()
     five.look()
     assert sixth in five.look() and five.store.removed == [TREES[2]]
+
+
+# ------------------------ the trees the node places on no request of
+
+REFUSED_BUILD = certified_builds.Build(utils.unixfs_cid(b"the build's tree"), utils.unixfs_cid(b"the build's compose"))
+NOT_KNOWN = "1 of the 4 certified builds of its trustedzone the image registry lists are not read"
+
+
+@pytest.mark.parametrize("why", [
+    f"the CAS of every member asked refused the trustedzone of the certified build {REFUSED_BUILD.tree} its image tree "
+    f"holds, for order 7",
+    f"the compose of the certified build {REFUSED_BUILD.tree} its image tree holds is outside the form"],
+    ids=["the members' refusal of their build", "its compose outside the form"])
+def test_five_trees_kept_off_for_their_build_hold_no_place_and_are_fetched_once(tmp_path, caplog, why):
+    """Five requests' trees hold the build, which their fetch makes known,
+    and what was found for a tree is forgotten with it: a sixth's request is
+    placed on, and no pass names or fetches one of the five again."""
+    caplog.set_level(logging.INFO)
+    trees = Trees(tmp_path)
+    store, images = trees.store, trees.net.held
+    store.builds.unknown = set(TREES[:5])
+    store.builds.of = dict.fromkeys(TREES[:5], REFUSED_BUILD)
+    store.remote[REFUSED_BUILD.compose] = ("its values", None)
+    if "outside the form" in why:
+        store.remote[REFUSED_BUILD.compose] = (None, "its compose (metadata1 field 3) is not in the form")
+    else:
+        images.refused_by_members(REFUSED_BUILD, 7)
+    requests = [trees.ask(tree) for tree in TREES[:5]]
+    assert trees.look() == [] and sorted(trees.fetched()) == sorted(TREES[:5])
+    assert trees.look() == [] and images.named == set()
+    assert all(f"DO request {request_id}: {placement.NOT_NOW}: {why}" in caplog.messages for request_id in requests)
+    oldest = store.standing[0]
+    sixth = trees.ask(TREES[5])
+    trees.look()
+    store.builds.unknown.add(oldest)
+    assert trees.look() == [sixth] and store.removed == [oldest]
+    for _ in range(3):
+        assert trees.look() == [sixth] and images.named == {TREES[5]}
+    assert trees.fetched()[5:] == [TREES[5]] and store.removed == [oldest]
+    trees.net.tick()
+    assert trees.net.placement.placing["request"] == sixth
+
+
+def test_a_tree_whose_build_is_not_known_leaves_for_a_sixth_and_is_fetched_again_after_its_rest_alone(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    trees = Trees(tmp_path)
+    store = trees.store
+    store.builds.of = {tree: certified_builds.NotRead(NOT_KNOWN) for tree in TREES[:5]}
+    for tree in TREES[:5]:
+        trees.ask(tree)
+    assert trees.look() == trees.look() == [] and trees.net.held.named == set(TREES[:5])
+    oldest_first = list(store.standing)
+    sixth = trees.ask(TREES[5])
+    trees.look()
+    left = trees.clock.t - placement.IMAGE_AGAIN_SECONDS
+    assert trees.look() == [sixth] and store.removed == oldest_first[:1]
+    said = (f"The image {oldest_first[0]}: it left for the image of another request (its certified build is not "
+            f"known); it is looked at again in 3600 s")
+    while trees.clock.t < left + certified_builds.BUILD_AGAIN_SECONDS:
+        assert trees.look() == [sixth]
+    assert trees.fetched()[5:] == [TREES[5]] and store.removed == oldest_first[:1]
+    assert [m for m in caplog.messages if "it left for" in m] == [said]
+    # Its rest is over: it is fetched once more, and the next of the five
+    # whose build is not known leaves for it.
+    trees.look()
+    assert trees.fetched()[6:] == oldest_first[:1] and store.removed == oldest_first[:2]
+    store.builds.of.pop(oldest_first[0])
+    trees.look()
+    assert len(trees.look()) == 2 and trees.fetched()[7:] == []
+
+
+def test_a_tree_no_request_names_leaves_before_one_whose_build_is_not_known_and_one_of_a_known_build_never(five, caplog):
+    caplog.set_level(logging.INFO)
+    oldest_first = list(five.store.standing)
+    unknown, gone, later = oldest_first[0], oldest_first[2], oldest_first[4]
+    for tree in (unknown, later):
+        five.store.builds.of[tree] = certified_builds.NotRead(NOT_KNOWN)
+    five.look()
+    five.net.at("cancel", request=five.requests[TREES.index(gone)])
+    five.net.chain.mine()
+    five.look()
+    five.ask(TREES[5])
+    for _ in range(3):
+        five.look()
+    assert five.store.removed == [gone] and five.fetched()[5:] == [TREES[5]]
+    five.ask(TREES[6])
+    for _ in range(3):
+        five.look()
+    assert five.store.removed == [gone, unknown] and five.fetched()[6:] == [TREES[6]]
+    assert set(five.store.standing) == {oldest_first[1], oldest_first[3], later, TREES[5], TREES[6]}
 
 
 # ------------------------------ the requests whose placement the PoX takes
