@@ -138,6 +138,10 @@ def test_kubo_answers_first_the_file_is_taken_and_the_gateway_is_not_asked(tmp_p
     s.fetch_file(CID, time.monotonic() + 5, FetchLimit(1000, "bound"))
     assert (tmp_path / CID).read_bytes() == FILE and s.cache.contains(CID)
     assert [call[:2] for call in s.calls] == [("kubo", 1)] and s.pinned == []
+    # The staging directory is removed on the thread of Kubo's tries.
+    ends = time.monotonic() + 5
+    while len(list(tmp_path.iterdir())) > 1 and time.monotonic() < ends:
+        time.sleep(0.01)
     assert sorted(p.name for p in tmp_path.iterdir()) == [CID]
 
 
@@ -242,8 +246,9 @@ def test_a_refusal_and_a_bound_of_kubo_end_the_fetch_and_the_gateways_are_asked_
     s.fetch_file(CID, time.monotonic() + 5, FetchLimit(1000, "bound"))
     assert (tmp_path / CID).read_bytes() == FILE and s.pinned == [] and s.cache.contains(CID)
     assert len([call for call in s.calls if call[0] == "gateway"]) >= 2
-    assert set(caplog.messages) == {f"{CID}: downloading the file from the IPFS gateway https://gateway.example",
-                                    f"{CID}: the gateway's try did not give the file ({refusal})"}
+    assert set(caplog.messages) - {f"{CID}: the fetch has ended; the gateway's answer is read no further"} == {
+        f"{CID}: downloading the file from the IPFS gateway https://gateway.example",
+        f"{CID}: the gateway's try did not give the file ({refusal})"}
 
 
 def test_an_archive_of_the_gateway_that_is_not_the_cids_content_does_not_end_the_fetch_kubo_serves(tmp_path):

@@ -3,9 +3,10 @@ of Kubo's release archive. A gateway answer of the media type inode/symlink
 (utils.refuse_symlink_answer), in any letter case and with parameters, is
 content the node refuses (ArchiveRefused) before any byte of its body is
 read: nothing is written under the base path, the CID is not flagged in the
-cache, nothing is added or pinned, the answer is closed and the gateway is
-asked once; so on Storage.fetch_file's gateway try, on download() with no
-Kubo connected and on download() after the fetch through Kubo failed. An answer
+cache, nothing is added or pinned and the answer is closed; on download()
+with no Kubo connected and on download() after the fetch through Kubo failed
+the gateway is asked once, and Storage.fetch_file asks it again up to its
+deadline. An answer
 of any other media type, or of none, is unpacked by its archive
 (utils.unpack_archive). Kubo's release archive is unpacked into go-ipfs
 only where every member is a regular file or a directory
@@ -122,17 +123,19 @@ def test_a_gateway_answer_of_a_symbolic_link_is_refused_before_its_body_is_read_
 
 
 @pytest.mark.parametrize("content_type", SYMLINK_TYPES)
-def test_a_gateway_answer_of_a_symbolic_link_ends_an_orders_file_fetch_and_leaves_nothing(tmp_path, content_type):
-    """Storage.fetch_file with no Kubo connected: its gateway try is
-    refused, and the fetch ends with the refusal."""
+def test_a_gateway_answer_of_a_symbolic_link_is_not_used_by_an_orders_file_fetch_and_leaves_nothing(tmp_path,
+                                                                                                    content_type):
+    """Storage.fetch_file with no Kubo connected: each gateway try is
+    refused and the gateway asked again, up to the deadline."""
     destination, sentinel, outside = place(tmp_path)
     before = os.stat(sentinel).st_mtime_ns
     s, answers, calls = gateway_storage(destination.parent, FILE, content_type)
     s.FILE_GATEWAY_FROM_SECONDS = 0
-    with pytest.raises(ArchiveRefused, match="inode/symlink"):
-        s.fetch_file(CID, time.monotonic() + 5, utils.FetchLimit(1000, "its code holds more than 1000 bytes"))
+    s.FILE_AGAIN_SECONDS = 0.2
+    with pytest.raises(utils.DeadlinePassed):
+        s.fetch_file(CID, time.monotonic() + 1, utils.FetchLimit(1000, "its code holds more than 1000 bytes"))
     assert_nothing_left(destination, sentinel, outside, before)
-    assert len(answers) == 1 and answers[0].reads == 0 and answers[0].closed >= 1 and calls == []
+    assert len(answers) >= 2 and all(answer.reads == 0 and answer.closed >= 1 for answer in answers) and calls == []
 
 
 @pytest.mark.parametrize("content_type", ["application/x-tar", "text/plain", "application/octet-stream", None],
