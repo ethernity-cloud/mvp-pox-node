@@ -1143,8 +1143,14 @@ good); not reserved (not now), a request that buys rows (a session, or
 `relaysPerHour` above 0 in `doTerms`) taken as any other; no reason to take
 no order (not now); the
 placement's `eth_call`, which answers for the price and the escrow; its
-challenge held and of the form, then its image held (below). A
-request's `getDORequestImages`, strings, `doTerms`, `doStamp` and data owner
+challenge held and of the form, then its image held (below), and the
+certified build its image tree holds not one whose trustedzone the CAS of
+every member asked refused, in its log, in an order's run since the agent's
+start (not now; `Order <id>: the CAS of every member asked refused its
+trustedzone; no further request whose image tree holds its certified build
+<tree> of <name> is placed on in this process`: the sweep over the members
+that answer and attest came back to one that had refused it, and no start
+object was read). A request's `getDORequestImages`, strings, `doTerms`, `doStamp` and data owner
 (`_getDORequest`) are read once, its stamp at every pass.
 
 Before it places, a node holds the request's stored challenge (metadata1

@@ -385,3 +385,29 @@ def test_no_further_request_of_a_tree_run_without_its_securelock_is_placed_on_in
     net.restart()
     placed(net)
     assert net.placement.order["request"] == request_id
+
+
+def test_no_further_request_of_a_certified_build_every_member_refused_is_placed_on_in_the_process(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net, store = Net(tmp_path), Store()
+    compose = next(iter(net.images.values()))["dockerComposeHash"]
+    store.composes[compose] = ("compose values", None)
+    store.trees.add(REQUEST_TREE)
+    net.held = images_on(store)
+    net.placement = net.new_placement()
+    build = net.held.state(*IMAGE)[1].build
+    net.held.refused_by_members(build, 9)
+    request_id = net.add()
+    net.chain.mine()
+    net.ticks(3)
+    assert net.placement.order is None and net.placement.placing is None and kind_of(net, request_id) is None
+    assert [m for m in caplog.messages if m.startswith(f"DO request {request_id}: ")] == [
+        f"DO request {request_id}: not now: the CAS of every member asked refused the trustedzone of the certified "
+        f"build {build.tree} its image tree holds, for order 9"]
+    # What an acceptance reads of the image stays as it is, and another
+    # process places on it.
+    assert net.held.state(*IMAGE) == (placement.HELD, HELD_IMAGE)
+    net.held = images_on(store)
+    net.restart()
+    placed(net)
+    assert net.placement.order["request"] == request_id

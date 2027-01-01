@@ -138,7 +138,7 @@ class Processes:
                             ("etny", chain.pox), ("pricing", chain.pricing), ("matching", None),
                             ("sender", sends.Sender(net.queue, net.network)), ("file_windows", []),
                             ("enclave_up", False), ("dial_validators", lambda: None),
-                            ("number_of_cpus", 8), ("certified_builds", self.builds)):
+                            ("number_of_cpus", 8), ("certified_builds", self.builds), ("cas_selection", None)):
             setattr(node, f"_EtnyPoXNode__{name}", value)
         node.storage = SimpleNamespace(
             stated_size=net.node.stat, own_file=net.node.fetch, cache=SimpleNamespace(contains=net.node.pinned),

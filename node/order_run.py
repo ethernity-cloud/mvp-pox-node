@@ -198,9 +198,48 @@ END_KINDS = (POSTED, CLOSED_OWN, CLOSED_BY_CHAIN)
 # inputHead, the heads as bytes) and the pointer of result.txt (kind, digest
 # as bytes; 0 and zeros for none).
 Call = namedtuple('Call', 'outputs inputs outputHead inputHead kind digest')
-# What a look at the trustedzone's container answers: whether it runs, and
-# whether the CAS refused it (utils.trustedzone_refused).
-Trustedzone = namedtuple('Trustedzone', 'running refused')
+# What a look at the trustedzone's container answers: whether it runs,
+# whether the CAS refused it (utils.trustedzone_refused), and whether that
+# refusal stands in its log (utils.refused_in_log).
+Trustedzone = namedtuple('Trustedzone', 'running refused in_log', defaults=(False,))
+
+
+class MemberRefusals:
+    """The members of the validator set one run's trustedzone was started
+    for, each by its validator's address, None for the CAS address its
+    compose holds, the one it runs for `member`, and those of them whose CAS
+    refused it in its log (utils.refused_in_log)."""
+
+    def __init__(self, member):
+        self.member = member
+        self.asked = {member}
+        self.refused = set()
+        self.round = self.last = False
+
+    def look(self, refused):
+        """A look at the trustedzone: whether its member's CAS `refused` it
+        in its log."""
+        self.last = bool(refused)
+        if refused and self.member is not None:
+            self.refused.add(self.member)
+
+    def next(self, member, started):
+        """The sweep's next member is `member`, and the trustedzone was
+        `started` again for it or not."""
+        self.round = bool(started) and member in self.asked and self.asked <= self.refused
+        self.asked.add(member)
+        if started:
+            self.member = member
+
+    def every(self):
+        """Whether the CAS of every member refused it: its last start came
+        back to a member it was started for before, the CAS of each it was to
+        be started for having refused it, and the last look finds it refused.
+        A member the sweep passed over gave no answer or did not attest
+        (cas_resolver.resolve_cas)."""
+        return self.round and self.last
+
+
 # The run's file in the order's folder, the most bytes of it read (a chosen
 # bound), and its members, those of the run's state (run_state).
 RUN_FILE = 'run.json'

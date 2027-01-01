@@ -106,6 +106,9 @@ class Held:
     def unstarted(self, tree):
         return None
 
+    def unadmitted(self, held):
+        return None
+
     def passed(self, named):
         self.named = set(named)
 

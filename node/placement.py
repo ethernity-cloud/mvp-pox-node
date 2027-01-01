@@ -57,7 +57,9 @@ trustedzone (metadata1 field 2) whose image the tree holds is found in the
 image registry's list and that build's compose fetched
 (Images._certified, certified_builds.py): a tree that holds none of the
 list's makes the request out for good, and while a build of the list or that
-compose is not read the request is not now. A request whose image is held is
+compose is not read the request is not now; so is one whose tree holds a
+build whose trustedzone the CAS of every member asked refused in an order's
+run of this process (Images.unadmitted). A request whose image is held is
 taken up before a newer one whose image is not.
 
 The node places one order at a time (Placement.tick): no placement while a
@@ -365,6 +367,10 @@ class Images:
         # The image trees whose securelock's container did not start for an
         # order of the node, {tree: the order} (ran_without_securelock).
         self.without_securelock = {}
+        # The certified builds whose trustedzone the CAS of every member
+        # asked refused in an order's run, by their image tree, {tree: the
+        # order} (refused_by_members).
+        self.refused_builds = {}
         # The trustedzone names whose certified builds are to be read
         # (look_at_builds), and why the compose of a certified build is no
         # compose of an order, by its CID (_certified).
@@ -504,6 +510,22 @@ class Images:
         order_id = self.without_securelock.get(tree)
         return None if order_id is None else (f"the securelock's container of its image tree did not start on this "
                                               f"node for order {order_id}")
+
+    def refused_by_members(self, build, order_id):
+        """The CAS of every member asked refused the trustedzone of the
+        certified build `build` (certified_builds.Build) in the run of the
+        order `order_id`: the placement's judgement takes no further request
+        in this process whose image tree holds that build (unadmitted). The
+        image's state stays as it is."""
+        with self.lock:
+            self.refused_builds[build.tree] = int(order_id)
+
+    def unadmitted(self, held):
+        """Why the node places on no request of the image `held` (HeldImage)
+        any more (refused_by_members), None where nothing keeps it."""
+        order_id = self.refused_builds.get(held.build.tree)
+        return None if order_id is None else (f"the CAS of every member asked refused the trustedzone of the certified "
+                                              f"build {held.build.tree} its image tree holds, for order {order_id}")
 
     def pull(self, tree, compose, trustedzone):
         """The pull of the images of (tree, compose) before a placement on a
@@ -1495,7 +1517,8 @@ class Placement:
         where the PoX takes it, its challenge (Challenges.state), then, once
         that is held, its image, whose tree is named for the pass
         (Images.passed) and asked for (Images.state): out for good where
-        either is refused, not now while it is not held. Out for good is a
+        either is refused, not now while it is not held, nor where the image
+        is held and its certified build kept off (Images.unadmitted). Out for good is a
         request a text of whose strings is no UTF-8 (pox_client.NotText), too.
         A read that gives no answer
         is not now, and leaves the tree named as the last pass that answered
@@ -1539,6 +1562,9 @@ class Placement:
             return OUT, what
         if state != HELD:
             return NOT_NOW, "its image is not held: it is fetched before the node places"
+        unadmitted = self.images.unadmitted(what)
+        if unadmitted is not None:
+            return NOT_NOW, unadmitted
         return TAKEN, f"the PoX takes its placement on offer {offer_id}"
 
     def _unread(self, request_id, why):

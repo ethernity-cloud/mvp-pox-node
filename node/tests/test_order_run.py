@@ -376,6 +376,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     node._EtnyPoXNode__trustedzones = {TRUSTEDZONE: "dcap"}
     node._EtnyPoXNode__integration_images = [TRUSTEDZONE]
     node._EtnyPoXNode__certified_builds = builds
+    node._EtnyPoXNode__cas_selection = None
     node._EtnyPoXNode__replication_only = False
     node._EtnyPoXNode__advertised_record = lambda: None
     node._EtnyPoXNode__start_enclave_environment = start

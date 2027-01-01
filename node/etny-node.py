@@ -27,7 +27,7 @@ from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
 from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, pin_reasons, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
-from utils import container_look, trustedzone_refused, CollectionHold, shown, spooled_pins, asking, WaitGaveWay
+from utils import container_look, refused_in_log, trustedzone_refused, CollectionHold, shown, spooled_pins, asking, WaitGaveWay
 from utils import ask_meanwhile, taken_within, PinAborted
 from utils import held_device_nodes, requested_trustedzone
 import certified_builds
@@ -3566,10 +3566,10 @@ class EtnyPoXNode:
                            f"and what its trustedzone signs is posted; no further request of the image tree "
                            f"{enclave_image_hash} is placed on in this process")
         self.__run_enclaves(order_id, bucket_name, start_deadline, order_end, order.do_req, compose, approved_at,
-                            state, keep)
+                            state, keep, (enclave_image_hash, enclave_image_name))
 
     def __run_enclaves(self, order_id, bucket_name, deadline, order_end, request_id, compose, approved_at, state,
-                       keep):
+                       keep, image=None):
         """The run of order `order_id` (of DO request `request_id`) once its
         enclaves are up: one object (order_run.Run) from `state`
         (order_run.run_state, or the state of the run file a process started
@@ -3584,7 +3584,11 @@ class EtnyPoXNode:
         the CAS refused is started again for the registry's next member
         (__restart_trustedzone) where the trustedzone of `compose` (the
         values the order's file was written from) names a CAS (None: a
-        compose they are of is not held, and it is not started again). The windows of
+        compose they are of is not held, and it is not started again); where
+        the CAS of every member asked refused it and no start object was
+        read, the placement takes no further request of the certified build
+        that `image`, the order's image tree and its trustedzone's name (None
+        where its strings are refused), names (__keep_off_build). The windows of
         a reserved order are read (order_windows.Windows). Its heartbeat is
         what an order's run ticks (__in_order_tick), asked meanwhile by what
         a tick waits for, a call of the store or a docker command (__waiting,
@@ -3596,9 +3600,19 @@ class EtnyPoXNode:
         before its end's line (__run_ended). The enclaves are removed, and
         the slot is free once the run returns."""
         logger = self.logger
-        containers = SimpleNamespace(trustedzone=self.__trustedzone_look,
-                                     names_cas=compose is not None and self.__names_cas(compose),
-                                     restart=lambda: self.__restart_trustedzone(order_id, compose, deadline))
+        refusals = order_run.MemberRefusals(self.__cas_member())
+
+        def look():
+            trustedzone = self.__trustedzone_look()
+            refusals.look(trustedzone.in_log)
+            return trustedzone
+
+        def restart():
+            started = self.__restart_trustedzone(order_id, compose, deadline)
+            refusals.next(self.__cas_member(), started)
+            return started
+        containers = SimpleNamespace(trustedzone=look, restart=restart,
+                                     names_cas=compose is not None and self.__names_cas(compose))
         run = order_run.Run(order_id, bucket_name, deadline, order_end,
                             order_run.OrderChain(self.__pox_client, self.__etny, self.__pricing, self.__network_config,
                                                  order_id, request_id),
@@ -3616,8 +3630,24 @@ class EtnyPoXNode:
                 time.sleep(order_run.TICK_SECONDS)
                 end = run.tick()
         self.__run_ended(order_id, end, logging.INFO if end.kind == order_run.POSTED else logging.WARNING)
+        if refusals.every() and run.state['start'] is None:
+            self.__keep_off_build(order_id, image)
         self.__open_file_window(run)
         self.__enclave_environment_down()
+
+    def __keep_off_build(self, order_id, image):
+        """After the run of order `order_id`, whose trustedzone the CAS of
+        every member asked refused (order_run.MemberRefusals): the placement
+        takes no further request in this process whose image tree holds the
+        certified build that the order's (`image`, its image tree and its
+        trustedzone's name) does (placement.Images.refused_by_members)."""
+        build = None if image is None else self.__certified_builds.kept(*image)
+        if build is None:
+            return
+        placement.images_of(self.__network, self.logger).refused_by_members(build, order_id)
+        self.logger.warning(f"Order {order_id}: the CAS of every member asked refused its trustedzone; no further "
+                            f"request whose image tree holds its certified build {build.tree} of {image[1]} is placed "
+                            f"on in this process")
 
     def __run_keep(self, order_id):
         """The write of order `order_id`'s run file, order_run.RUN_FILE in its
@@ -3664,10 +3694,11 @@ class EtnyPoXNode:
             metadata = self.__read_until(lambda: self.__pox_client.request_strings(
                 order.do_req, self.__pox_client.header().number), f"Order {order_id}: its request's strings")
         cids, refusal = request_cids(metadata)
-        bucket_name = compose = None
+        bucket_name = compose = image = None
         if not refusal:
             v3, _, enclave_image_name = metadata[1].split(':')[:3]
             bucket_name = order_bucket_name(enclave_image_name, v3)
+            image = (cids.tree, enclave_image_name)
             # The values the order's file was written from, of files the node
             # holds; without them its trustedzone is not started again.
             held, certified = self.__placement_compose(cids.compose), self.__kept_build(cids.tree, enclave_image_name)
@@ -3698,7 +3729,7 @@ class EtnyPoXNode:
                     f"{'its' if state['result'] else 'no'} result taken, {len(state['sends'])} send(s) asked, "
                     f"{state['restarts']} restart(s))")
         self.__run_enclaves(order_id, state['bucket'], deadline, placed_at + int(do_req.duration) * 3600,
-                            order.do_req, compose, approved_at, state, self.__run_keep(order_id))
+                            order.do_req, compose, approved_at, state, self.__run_keep(order_id), image)
         return True
 
     def __start_stands(self, order_id, state):
@@ -5361,12 +5392,19 @@ class EtnyPoXNode:
 
     def __trustedzone_look(self):
         """The order's trustedzone container as order_run.Run looks at it
-        (utils.container_look): whether it runs, and whether the CAS refused
-        it (utils.trustedzone_refused). Raises OSError where docker gives no
+        (utils.container_look): whether it runs, whether the CAS refused
+        it (utils.trustedzone_refused) and whether its log says so
+        (utils.refused_in_log). Raises OSError where docker gives no
         answer."""
         state, log_text = container_look(ENCLAVE_TRUSTEDZONE)
         return order_run.Trustedzone(bool(state) and state.get('Status') == 'running',
-                                     trustedzone_refused(state, log_text))
+                                     trustedzone_refused(state, log_text), refused_in_log(log_text))
+
+    def __cas_member(self):
+        """The validator's address of the CAS the network's selection names
+        (__cas_selection), None where it names none."""
+        kept = self.__cas_selection
+        return None if kept is None else kept['selection']['address']
 
     def __restart_trustedzone(self, order_id, compose, deadline):
         """Starts the trustedzone of order `order_id` again for the registry's

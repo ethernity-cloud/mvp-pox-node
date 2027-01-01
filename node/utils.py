@@ -697,14 +697,20 @@ def docker_container_states(names, timeout=5):
     return container_states_in(output) if code is not None else {}
 
 
+def refused_in_log(log_text):
+    """Whether the tail of an enclave's log `log_text` holds a CAS refusal
+    (CAS_REFUSAL_MARKER)."""
+    return any(CAS_REFUSAL_MARKER in line for line in (log_text or '').splitlines())
+
+
 def trustedzone_refused(state, log_text):
     """Whether the trustedzone's container whose docker inspect .State is
     `state` (None where docker knows no such container) and the tail of
     whose log is `log_text` was refused by the CAS: a CAS refusal in its log
-    (CAS_REFUSAL_MARKER), whether it runs again or not, or an exit with
+    (refused_in_log), whether it runs again or not, or an exit with
     status 1 while it does not run, the trustedzones' end where their CAS
     check got no answer."""
-    if any(CAS_REFUSAL_MARKER in line for line in (log_text or '').splitlines()):
+    if refused_in_log(log_text):
         return True
     return bool(state) and state.get('Status') != 'running' and int(state.get('ExitCode') or 0) == 1
 

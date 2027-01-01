@@ -6,7 +6,9 @@ again or not, or an exit with status 1) is started again with a compose
 file written anew for the registry's next member while the start window
 lasts; a trustedzone that does not run once the window has passed ends
 nothing, one line saying so, and the node closes the order at the end of
-the wait for transaction.call. The chain, the store, docker and the
+the wait for transaction.call. Where the CAS of every member asked refused
+it in its log and no start object was read, the placement takes no further
+request of its certified build (order_run.MemberRefusals). The chain, the store, docker and the
 registry's sweep are stand-ins; the clock is moved by hand."""
 import logging
 
@@ -14,9 +16,10 @@ import pytest
 
 import cas_resolver
 import order_run
+import placement
 import sends
 import utils
-from test_order_run import CHALLENGE_TEXT, ORDER, agent, order_node
+from test_order_run import BUILD, CHALLENGE_TEXT, ORDER, TREE, TRUSTEDZONE, agent, order_node
 from test_order_run_tick import EPOCH, vector, run_on, ticks
 
 REFUSAL = "CAS sent an error: the session's policy does not admit this enclave"
@@ -170,7 +173,7 @@ def test_the_agents_look_reads_the_trustedzone_alone_and_its_log_where_it_is_tro
 
     monkeypatch.setattr(utils, "run_ended_at", ended_at)
     node = object.__new__(agent.EtnyPoXNode)
-    assert node._EtnyPoXNode__trustedzone_look() == order_run.Trustedzone(True, True)
+    assert node._EtnyPoXNode__trustedzone_look() == order_run.Trustedzone(True, True, True)
     assert asked == [["docker", "inspect"], ["docker", "logs"]]
 
     def silent(command, timeout, merged):
@@ -179,3 +182,82 @@ def test_the_agents_look_reads_the_trustedzone_alone_and_its_log_where_it_is_tro
     monkeypatch.setattr(utils, "run_ended_at", silent)
     with pytest.raises(OSError):
         node._EtnyPoXNode__trustedzone_look()
+
+
+# ------------------------------------------------- refused by every member
+
+IN_LOG = order_run.Trustedzone(False, True, True)
+EXITED_1 = order_run.Trustedzone(False, True)
+RUNS = order_run.Trustedzone(True, False)
+NOT_STARTED = "not started"
+WHY = f"the CAS of every member asked refused the trustedzone of the certified build {BUILD.tree} its image tree " \
+      f"holds, for order {ORDER}"
+
+
+@pytest.mark.parametrize("first, next_members, looks, start, kept_off", [
+    (0, [1, 0], [IN_LOG, IN_LOG, IN_LOG], None, True),
+    (0, [0], [IN_LOG, IN_LOG], None, True),
+    (0, [1, 2, 1], [IN_LOG, IN_LOG, IN_LOG, IN_LOG], None, True),
+    (0, [NOT_STARTED, 0, 1, 0], [IN_LOG, IN_LOG, IN_LOG, IN_LOG, IN_LOG], None, True),
+    (0, [NOT_STARTED, 0], [IN_LOG, IN_LOG, IN_LOG], None, False),
+    (0, [1, 0], [IN_LOG, EXITED_1, IN_LOG], None, False),
+    (0, [1, 2], [IN_LOG, IN_LOG, IN_LOG], None, False),
+    (0, [1, 0], [IN_LOG, IN_LOG, IN_LOG], {"wallet": "0x" + "56" * 20}, False),
+    (0, [1, 0], [IN_LOG, IN_LOG, RUNS], None, False),
+    (None, [None, None], [IN_LOG, IN_LOG, IN_LOG], None, False),
+], ids=["both of two members", "the one member there is", "the two that answer of three, the first then silent",
+        "both, the second at its second start", "a second member whose start failed",
+        "one of two gave no answer", "a third member not asked before", "a start object read",
+        "the last start not refused", "the compose's own address"])
+def test_a_build_whose_trustedzone_every_member_refused_is_placed_on_no_more_in_the_process(
+        agent, monkeypatch, tmp_path, caplog, first, next_members, looks, start, kept_off):
+    """__run_enclaves with a run whose ticks look at the trustedzone and
+    start it again where it is refused, as order_run.Run's do, and which
+    ends at the last of `looks`; `next_members` are the members the sweeps
+    answer, NOT_STARTED the second member with an `up` that fails."""
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
+    monkeypatch.setattr(placement, "_images", {})
+    answers, looked = list(next_members), list(looks)
+
+    def selection(index):
+        return None if index is None else {"selection": {"address": f"0x{index:040x}", "index": index}, "at": 0}
+
+    def restart(order_id, compose, deadline):
+        member = answers.pop(0)
+        node._EtnyPoXNode__cas_selection = selection(1 if member == NOT_STARTED else member)
+        return member != NOT_STARTED
+
+    class Run:
+        def __init__(self, order_id, bucket, deadline, order_end, chain, read, containers, *args, **kwargs):
+            self.containers = containers
+            self.state = {"start": start}
+
+        def tick(self):
+            if self.containers.trustedzone().refused and looked:
+                self.containers.restart()
+            return None if looked else order_run.End(order_run.CLOSED_OWN, "closed")
+
+        def beat(self):
+            pass
+
+    monkeypatch.setattr(order_run, "Run", Run)
+    monkeypatch.setattr(order_run, "TICK_SECONDS", 0)
+    node.order_folder = str(tmp_path)
+    node._EtnyPoXNode__cas_selection = selection(first)
+    node._EtnyPoXNode__trustedzone_look = lambda: looked.pop(0)
+    node._EtnyPoXNode__restart_trustedzone = restart
+    for name in ("sender", "pricing"):
+        setattr(node, f"_EtnyPoXNode__{name}", None)
+    for name in ("params_in_force", "file_max_bytes", "pins", "order_rows", "run_ended", "open_file_window",
+                 "enclave_environment_down"):
+        setattr(node, f"_EtnyPoXNode__{name}", lambda *args: None)
+    with caplog.at_level(logging.WARNING):
+        node._EtnyPoXNode__run_enclaves(ORDER, "a bucket", 0, 0, 3, None, 0, None, lambda text: None,
+                                        (TREE, TRUSTEDZONE))
+    images = placement.images_of("bloxberg_testnet", node.logger)
+    held = placement.HeldImage(None, None, BUILD)
+    assert images.unadmitted(held) == (WHY if kept_off else None)
+    assert [m for m in caplog.messages if "every member" in m] == ([
+        f"Order {ORDER}: the CAS of every member asked refused its trustedzone; no further request whose image tree "
+        f"holds its certified build {BUILD.tree} of {TRUSTEDZONE} is placed on in this process"] if kept_off else [])
+    assert images.unadmitted(held._replace(build=BUILD._replace(tree="another build's tree"))) is None

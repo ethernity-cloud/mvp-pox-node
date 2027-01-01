@@ -368,7 +368,7 @@ def test_a_tick_of_an_orders_run_that_waits_for_the_store_asks_the_runs_heartbea
     monkeypatch.setattr(agent.time, "sleep", lambda seconds: None)
     node.order_folder = str(tmp_path)
     node.swift_stream_service = store
-    for name in ("sender", "pricing", "etny", "pox_client"):
+    for name in ("sender", "pricing", "etny", "pox_client", "cas_selection"):
         setattr(node, f"_EtnyPoXNode__{name}", None)
     for name in ("params_in_force", "file_max_bytes", "pins", "order_rows", "run_ended", "open_file_window",
                  "enclave_environment_down"):
