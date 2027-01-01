@@ -293,8 +293,9 @@ class AcceptorPlace:
             end = self.acceptance.ended(head)
             if end is not None:
                 if end == 'served' and record['reverts']:
-                    self.logger.info(f"The node's place of reservation {record['reservation']} had reverted; an order of "
-                                     f"the reservation is placed on the node's offer, and the place is not asked again")
+                    self.logger.info(f"The node's place of reservation {record['reservation']} had reverted; an order "
+                                     f"of the reservation is placed on the node's offer, and the place is not asked "
+                                     f"again")
                 self._forget()
                 return 'ended'
         except ReadEnd as e:

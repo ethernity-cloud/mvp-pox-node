@@ -599,8 +599,8 @@ CLAUSE1_REFUSALS = {"challenge is not base64": NOT_BASE64, "challenge is longer 
 @pytest.mark.parametrize("case", CLAUSE1["cases"], ids=[case["name"] for case in CLAUSE1["cases"]])
 def test_each_case_of_clause_1_of_the_validators_table_is_refused_by_it_or_after_it_for_its_envelope(
         agent, monkeypatch, tmp_path, case):
-    """A text that holds clause 1 is today's JSON envelope in base64, which
-    is no challenge of a suite 2 order."""
+    """A text that holds clause 1 is a JSON envelope in base64, which is no
+    challenge of a suite 2 order."""
     stored = stored_text(case)
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, stored)
     run(node)
