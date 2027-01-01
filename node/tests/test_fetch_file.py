@@ -8,10 +8,13 @@ the fetch; every other end, the gateway's refusals among them, is tried again
 over each source until the deadline, the validators' nodes dialled between
 two tries of Kubo. The Storage is built without its network setup; its Kubo
 get (_download_through_kubo), its gateway try (fetch_ipfs_content, or, where
-a test says so, the request under it) and the add and pin of a gateway's file
-(_post_download_processing) are stand-ins, and the figures of time are cut to
-fractions of a second. An order whose get times out three times and then
-answers starts (the run of test_order_run with this Storage)."""
+a test says so, the request under it) and the ask for the add and pin of a
+gateway's file (_pin_taken_file) are stand-ins, and the figures of time are
+cut to fractions of a second. An order whose get times out three times and
+then answers starts (the run of test_order_run with this Storage), and so
+does one whose files come from the gateway while Kubo takes their adds and
+answers none: the adds and the pins are asked in the background, there the
+agent's own over a stand-in of Kubo's API."""
 import logging
 import socket
 import tarfile
@@ -43,6 +46,10 @@ class Cache:
 
     def add(self, cid):
         self.cids.add(cid)
+
+    def add_written(self, cid):
+        self.cids.add(cid)
+        return True
 
 
 def storage(tmp_path, kubo, gateway=None, cached=()):
@@ -77,7 +84,7 @@ def storage(tmp_path, kubo, gateway=None, cached=()):
     tries_of = {}
     s._download_through_kubo = through_kubo
     s.fetch_ipfs_content = through_gateway
-    s._post_download_processing = lambda cid, path: (s.pinned.append(cid), s.cache.add(cid))
+    s._pin_taken_file = lambda cid, path: s.pinned.append(cid)
     s.release_tree_hold = lambda cid: None
     return s
 
@@ -642,3 +649,116 @@ def test_an_order_whose_get_times_out_three_times_and_then_answers_starts(agent,
     assert results == [] and events[-1][0] == "start"
     assert asked.count(CODE) == 4 and dialled[:3] == [True, True, True]
     assert (base / CODE).read_bytes() == CODE_BYTES
+
+
+# ------------------------------------- the add and the pin of a gateway's file
+
+class KuboApi:
+    """Kubo's API as an add and a pin of a file ask it: each call waits for
+    `answers` (threading.Event) and is recorded in `calls` as (command, the
+    CID it concerns, whether a hold of the collection stands). An add reads
+    its body to its end and answers the CID its parameters give the one of
+    `files` the body holds."""
+
+    def __init__(self, files):
+        self.files, self.calls, self.answers = files, [], threading.Event()
+
+    def __call__(self, command, params=None, data=None, headers=None, timeout=None):
+        cid = params.get("arg")
+        if command == "add":
+            body = b"".join(iter(data.read, b""))
+            held = next(file for file in self.files if file in body)
+            raw = {key: params[key] for key in params if key != "pin"} == Storage.RAW_ADD_PARAMS
+            assert params["pin"] == ("true" if raw else "false")
+            cid = utils.unixfs_cid(held) if raw else utils.dag_pb_file_cidv0(held)
+        self.calls.append((command, cid, utils.collection_held()))
+        assert self.answers.wait(30)
+        return {"Hash": cid} if command == "add" else {"Pins": [cid]}
+
+
+def pinning(s, files, queued=None):
+    """`s` with the agent's own _pin_taken_file over a KuboApi of `files`
+    (the one returned) that answers nothing yet; its work runs on threads of
+    its own, or is appended to `queued` where given."""
+    del s._pin_taken_file
+    s._api_call = kubo = KuboApi(files)
+    s._pin_fail_streak, s.announced = 0, []
+    s.provide = s.announced.append
+    s.executor = SimpleNamespace(
+        submit=queued.append if queued is not None else
+        lambda work: threading.Thread(target=work, daemon=True).start())
+    return kubo
+
+
+def until(true, seconds=20):
+    end = time.monotonic() + seconds
+    while not true() and time.monotonic() < end:
+        time.sleep(0.02)
+    return true()
+
+
+def test_an_order_whose_files_the_gateway_gives_starts_while_kubo_answers_no_add_and_pins_them_once_it_does(
+        agent, monkeypatch, tmp_path):
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
+    contents = {utils.unixfs_cid(CHALLENGE_TEXT.encode()): CHALLENGE_TEXT.encode(), CODE: CODE_BYTES,
+                INPUT: b"the sealed input"}
+    node.storage = s = storage(base, silent, gateway=lambda n, cid, path, limit, wait: write(
+        path, contents[cid], limit, cid))
+    kubo = pinning(s, contents.values())
+    monkeypatch.setattr(agent.config, "ipfs_peer_sync_seconds", 300)
+    node._EtnyPoXNode__start_peers_look = lambda look: None
+    began = time.monotonic()
+    run(node)
+    assert results == [] and events[-1][0] == "start" and time.monotonic() - began < 10
+    assert all((base / cid).read_bytes() == data and s.cache.contains(cid) for cid, data in contents.items())
+    # Each add was taken by Kubo and answered by nothing, under a hold of the
+    # collection.
+    assert until(lambda: len(kubo.calls) == 3)
+    assert sorted(kubo.calls) == sorted(("add", cid, True) for cid in contents) and s.announced == []
+    kubo.answers.set()
+    assert until(lambda: len(s.announced) == 3) and sorted(s.announced) == sorted(contents)
+    assert until(lambda: not utils.collection_held())
+
+
+def test_a_gateways_cidv0_file_is_added_as_kubos_default_add_names_it_and_pinned_in_the_same_hold(tmp_path):
+    cid, queued = utils.dag_pb_file_cidv0(FILE), []
+    s = storage(tmp_path, silent, gateway=lambda n, cid, path, limit, wait: write(path, FILE, limit, cid))
+    kubo = pinning(s, [FILE], queued)
+    s.fetch_file(cid, time.monotonic() + 5, FetchLimit(1000, "bound"))
+    assert (tmp_path / cid).read_bytes() == FILE and s.cache.contains(cid) and kubo.calls == [] and len(queued) == 1
+    kubo.answers.set()
+    queued[0]()
+    assert kubo.calls == [("add", cid, True), ("pin/add", cid, True)] and s.announced == [cid]
+    assert not utils.collection_held()
+
+
+def test_a_gateways_file_removed_before_its_add_is_not_added(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    queued = []
+    s = storage(tmp_path, silent, gateway=lambda n, cid, path, limit, wait: write(path, FILE, limit, cid))
+    kubo = pinning(s, [FILE], queued)
+    s.connect = lambda: pytest.fail("Kubo was asked")
+    s.fetch_file(CID, time.monotonic() + 5, FetchLimit(1000, "bound"))
+    (tmp_path / CID).unlink()
+    s.api_up = False
+    queued[0]()
+    assert kubo.calls == [] and s.announced == []
+    assert f"the gateway's file ({CID}) is removed; its queued pin ends" in caplog.messages
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_the_pin_of_a_gateways_file_is_asked_again_while_the_file_stands_and_then_no_more(tmp_path, caplog):
+    s, queued = storage(tmp_path, silent), []
+    (tmp_path / CID).write_bytes(FILE)
+    kubo = pinning(s, [FILE], queued)
+    kubo.answers.set()
+    answers = [False, True]
+    s.api_up, s.connect = False, lambda: answers.pop(0)
+    Storage._pin_taken_file(s, CID, str(tmp_path / CID), attempts=3, delay=0)
+    queued[0]()
+    assert kubo.calls == [("add", CID, True)] and s.announced == [CID] and answers == []
+    s.api_up, s.connect = False, lambda: False
+    Storage._pin_taken_file(s, CID, str(tmp_path / CID), attempts=2, delay=0)
+    queued[1]()
+    assert len(kubo.calls) == 1 and not utils.collection_held()
+    assert f"Background pin of the gateway's file ({CID}) failed after 2 attempts; it is asked no more" in caplog.messages

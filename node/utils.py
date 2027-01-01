@@ -4372,9 +4372,10 @@ class Storage:
         time, each try waiting FILE_GATEWAY_WAIT_SECONDS for its connection
         and for each piece of its answer (fetch_ipfs_content). The first
         whole file whose bytes give `cid` (file_gives_cid) is renamed to
-        target/<cid> and taken, which ends the fetch (_FileFetch.take):
-        recorded in the cache and, where the gateway served it, added to Kubo
-        and pinned (_post_download_processing); nothing the other source
+        target/<cid> and taken, which ends the fetch (_FileFetch.take) and
+        records it in the cache; where the gateway served it, its add to Kubo
+        and its pin are asked in the background then (_pin_taken_file), and
+        the fetch waits for neither. Nothing the other source
         fetches after it is used, and the body of the gateway's answer is
         read no further (_FileFetch.reads).
 
@@ -4489,7 +4490,6 @@ class Storage:
         DeadlinePassed is logged and nothing raised. Returns the refusal of
         what it answered (ArchiveRefused: an archive unpack_archive refuses,
         a file whose bytes give another CID), None for any other end."""
-        took = False
         try:
             with _staging(out_path, cid, self.logger) as staging:
                 path = os.path.join(staging, cid)
@@ -4499,16 +4499,13 @@ class Storage:
                                         wait=self.FILE_GATEWAY_WAIT_SECONDS, reads=fetch.reads)
                 with _on_disk(cid):
                     gives = file_gives_cid(path, cid)
-                took = gives and fetch.take(path, out_path, self.logger)
+                if gives and fetch.take(path, out_path, self.logger, record=lambda: self.cache.add(cid)):
+                    self._pin_taken_file(cid, out_path)
             if not gives:
                 self.logger.info(f"{cid}: the gateway served a file whose bytes give another CID; it is not used")
                 return ArchiveRefused(cid, "the gateway served a file whose bytes give another CID")
-            if took:
-                self._post_download_processing(cid, out_path)
         except Exception as e:
-            if took:
-                self.logger.warning(f"{cid}: the gateway's file is taken, and what follows its take failed ({e})")
-            elif fetch.ended():
+            if fetch.ended():
                 self.logger.info(f"{cid}: the fetch has ended; the gateway's answer is read no further")
             else:
                 self.logger.info(f"{cid}: the gateway's try did not give the file ({e})")
@@ -5432,16 +5429,18 @@ class Storage:
         with _file_pins_lock:
             return self._file_pin_key(cid) in _file_pins
 
-    def _pin_in_background(self, cid, add, name, attempts, delay, spool=None, ended=None):
+    def _pin_in_background(self, cid, add, name, attempts, delay, gone=None, ended=None, spooled=True):
         """Queues on the executor the add and pin of `cid` (`add`, a call
         that answers the CID Kubo stored) and its record, as
-        pin_bytes_deferred describes, and returns `cid`. Where `spool`, the
-        one file `add` reads, is given, it is read before each attempt and
-        after an attempt whose add raised; where it is gone the work ends
-        there (_spool_gone): no further attempt, no connect, and the
-        Storage's connection left as it is. `ended`, where given, is called
-        once the attempts are over, or where the work is not queued. Never
-        raises."""
+        pin_bytes_deferred describes, and returns `cid`. Where `gone`, which
+        answers and says whether the one file `add` reads is gone, is given,
+        it is asked before each attempt and after an attempt whose add
+        raised; where it answers True the work ends there: no further
+        attempt, no connect, and the Storage's connection left as it is.
+        `ended`, where given, is called once the attempts are over, or where
+        the work is not queued. `spooled` is whether the bytes stand in the
+        spool of pending pins, where drain_pending_pins takes up a pin whose
+        attempts are over. Never raises."""
         def _work():
             try:
                 _attempts()
@@ -5451,7 +5450,7 @@ class Storage:
 
         def _attempts():
             for attempt in range(attempts):
-                if spool is not None and self._spool_gone(cid, spool, name):
+                if gone is not None and gone():
                     return
                 try:
                     # add_bytes_raw raises off self.api_up without calling
@@ -5471,29 +5470,29 @@ class Storage:
                         return
                     if stored == cid:
                         # Pinned and recorded, the record in no written file:
-                        # the spool stays for drain_pending_pins.
-                        self.logger.warning(f"Background pin of {name} ({cid}): its record was not written; "
-                                            f"the spool stays")
+                        # a spool stays for drain_pending_pins.
+                        self.logger.warning(f"Background pin of {name} ({cid}): its record was not written"
+                                            f"{'; the spool stays' if spooled else ''}")
                         return
-                    # The spool is kept: the bytes are not pinned under the
-                    # CID the caller published.
+                    # A spool is kept: the bytes are not pinned under the CID
+                    # the caller published.
                     self.logger.warning(
                         f"Background pin of {name}: IPFS stored {stored}, expected {cid}")
                     self._unpin_stray_add(stored)
                     return
                 except Exception as e:
-                    if spool is not None and self._spool_gone(cid, spool, name):
+                    if gone is not None and gone():
                         return
                     self.logger.warning(
                         f"Background pin attempt {attempt + 1}/{attempts} for {name} failed: {e}")
                     # The next attempt reconnects first.
                     self.api_up = False
                     time.sleep(delay)
-            # The spool stays on disk: drain_pending_pins picks it up on the
+            # A spool stays on disk: drain_pending_pins picks it up on the
             # next cycle or after a restart.
             self.logger.error(
                 f"Background pin of {name} ({cid}) failed after {attempts} attempts; "
-                f"queued for retry")
+                f"{'queued for retry' if spooled else 'it is asked no more'}")
 
         try:
             self.executor.submit(_work)
@@ -5627,7 +5626,34 @@ class Storage:
             self.logger.warning(f"{name} ({cid}) is filed in the spool of pending pins and its pin queued; its name "
                                 f"was not written beside it: {e}")
         return self._pin_in_background(cid, lambda: self.add_file_raw(spool, name=name), name, attempts, delay,
-                                       spool=spool)
+                                       gone=lambda: self._spool_gone(cid, spool, name))
+
+    def _pin_taken_file(self, cid, path, attempts=10, delay=30):
+        """Asks in the background (_pin_in_background) for the add to Kubo of
+        the gateway's file a fetch took at `path`, whose bytes give `cid`
+        (file_gives_cid), and for the pin of `cid`, the two in one hold of
+        the garbage collection (hold_collection). The add gives `cid`: for a
+        CIDv0 Kubo's default add (add_path), the pin asked after it, for any
+        other add_file_raw, which pins what it adds. The file is the add's
+        body and is not spooled: where it is removed, as with an order's
+        files, the work ends. Never raises."""
+        name = "the gateway's file"
+
+        def add():
+            with hold_collection():
+                if not cid.startswith('Qm'):
+                    return self.add_file_raw(path, name=cid)
+                stored = self.add_path(path)
+                if stored == cid and not self.pin_add(cid):
+                    raise Exception("Not connected")
+                return stored
+
+        def gone():
+            if os.path.exists(path):
+                return False
+            self.logger.info(f"{name} ({cid}) is removed; its queued pin ends")
+            return True
+        self._pin_in_background(cid, add, name, attempts, delay, gone=gone, spooled=False)
 
     def _remove_stopped_reads(self, directory):
         """Removes each file of `directory` named SPOOL_READ_PREFIX ...
