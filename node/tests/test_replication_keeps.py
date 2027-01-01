@@ -921,6 +921,102 @@ def test_the_mirror_pins_a_state_above_the_floor_whatever_a_record_says(agent, m
     assert CIDS[0] in w.kubo.pinned
 
 
+def mirror_of(w, state, body):
+    """The registry of `w` names the state `state`, its SessionRegistry one
+    session of the body `body`, and its one order's result CID. Returns a
+    round of it, ten blocks on."""
+    w.registry.commit(KEYS[0], state, 1)
+    w.node._EtnyPoXNode__cas_session_registry, sessions = cas_session_registry_of(body)
+    w.node._EtnyPoXNode__w3 = sessions
+
+    def later_round():
+        w.registry.head += 10
+        sessions.eth.block_number = w.registry.head
+        round_of(w)
+    return later_round
+
+
+def test_the_mirrors_pin_of_a_state_or_a_session_body_ends_where_kubo_holds_more_than_its_root_states(world, caplog):
+    caplog.set_level(logging.INFO)
+    w = world(mirror=True)
+    later_round = mirror_of(w, CIDS[0], CIDS[5])
+    watched(w)
+    # A root of `stated` bytes takes a 64th and 1 MiB more.
+    for cid in (CIDS[0], CIDS[5]):
+        w.kubo.stated[cid], w.held[cid] = 64 * MIB, 66 * MIB + 1
+    later_round()
+    assert w.kubo.pinned == {CID} and asked(w, "watched") == [CIDS[0], CIDS[0], CID, CIDS[5]]
+    assert w.node.esr_progress.get("pin_attempts") == {CIDS[0]: 2}
+    assert w.node.esr_progress.get("repl_pin_attempts") == {CIDS[5]: 1}
+    assert [m for m in caplog.messages if CIDS[5] in m] == [
+        f"CAS session body: pin attempt 1/10 for {CIDS[5]} failed (Kubo holds {66 * MIB + 1} bytes of it, more than the "
+        f"{66 * MIB} a root that states {64 * MIB} bytes takes)"]
+    w.held.update({CIDS[0]: 66 * MIB, CIDS[5]: 66 * MIB})
+    later_round()
+    assert w.kubo.pinned == {CIDS[0], CID, CIDS[5]}
+
+
+def test_the_mirror_begins_no_pin_under_its_floor_and_says_so_once_a_round(agent, monkeypatch, world, caplog):
+    w = world(mirror=True)
+    later_round = mirror_of(w, CIDS[0], CIDS[5])
+    w.registry.commit(KEYS[1], CIDS[1], 1)
+    free = [9]
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_free_storage", staticmethod(lambda: free[0]))
+    said = ("Free storage 9GB is below ESR_MIN_FREE_STORAGE_GB (10GB): this round pins no state, no result and no "
+            "session body Kubo does not hold")
+    for rounds in (1, 2):
+        later_round()
+        assert w.kubo.pinned == set() and asked(w, "files/stat") == asked(w, "pin/add") == []
+        assert [m for m in caplog.messages if "ESR_MIN_FREE_STORAGE_GB" in m] == [said] * rounds
+    assert not any(w.node.esr_progress.get(name) for name in ("pin_attempts", "repl_pin_attempts"))
+    free[0] = 10
+    later_round()
+    assert w.kubo.pinned == {CIDS[0], CIDS[1], CID, CIDS[5]}
+
+
+def test_a_mirrors_pin_under_way_ends_where_the_disk_falls_under_its_floor(agent, monkeypatch, world, caplog):
+    caplog.set_level(logging.INFO)
+    w = world(mirror=True)
+    later_round = mirror_of(w, CIDS[0], CIDS[5])
+    watched(w)
+    free = [10]
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_free_storage", staticmethod(lambda: free[0]))
+    pin = w.node.storage.pin_add_watched
+
+    def falling(cid, timeout, watch, **values):
+        free[0] = 9
+        pin(cid, timeout, watch)
+    w.node.storage.pin_add_watched = falling
+    later_round()
+    assert w.kubo.pinned == set() and asked(w, "watched") == [CIDS[0]]
+    assert f"ESR state: pin attempt 1/10 for {CIDS[0]} failed (the disk fell under 10GB free)" in caplog.messages
+
+
+def test_a_root_whose_size_is_not_read_is_a_failed_try_of_the_mirrors_and_ten_in_a_row_probe_the_local_daemon(world):
+    w = world(mirror=True)
+    later_round = mirror_of(w, CIDS[0], CIDS[5])
+    w.kubo.unserved.update((CIDS[0], CIDS[5]))
+    storage = w.node.storage
+    storage.client_connect_url = "/ip4/127.0.0.1/tcp/5001/http"
+    restarts, kubo = [], storage._api_call
+    storage.restart_ipfs_service = lambda: restarts.append(len(asked(w, "files/stat")))
+
+    def unanswered(command, params=None, **values):
+        if command == "version":
+            raise ConnectionError("no answer")
+        return kubo(command, params, **values)
+    storage._api_call = unanswered
+    # A round's tries: the state's two, the result's one, which Kubo makes in
+    # the first round, and the body's one.
+    later_round()
+    assert w.node.esr_progress.get("pin_attempts") == {CIDS[0]: 2}
+    assert w.node.esr_progress.get("repl_pin_attempts") == {CIDS[5]: 1} and w.kubo.pinned == {CID}
+    for _ in range(4):
+        later_round()
+    # The tenth in a row since the result's is the fourth round's last.
+    assert restarts == [4 + 3 * 3]
+
+
 def test_the_registered_images_of_an_earlier_run_are_released_once_on_a_node(agent, world, tmp_path):
     w = world()
     unpinning(w)

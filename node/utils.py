@@ -6283,45 +6283,52 @@ class Storage:
             return False
         try:
             self._api_call('pin/add', params={'arg': hash}, timeout=timeout)
-            self._pin_fail_streak = 0
+            self.pin_made()
             return True
         except Exception as e:
             self.logger.info(f'error while adding pin')
             self.logger.error(e)
-            # One failed pin restarts nothing: a pin of a CID not yet
-            # propagated times out in the normal course. Ten consecutive
-            # failures, across CIDs, mark a daemon that accepts connections
-            # but answers nothing; a local daemon is then probed with
-            # `version` and restarted when the probe fails too, at most once
-            # per 10 minutes.
-            self._pin_fail_streak = getattr(self, '_pin_fail_streak', 0) + 1
-            if (self._pin_fail_streak >= 10
-                    and "127.0.0.1" in self.client_connect_url):
-                import time as _time
-                last = getattr(self, '_pin_wedge_restart_at', 0)
-                if _time.time() - last >= 600:  # at most once per 10 min
-                    healthy = False
-                    try:
-                        self._api_call('version', timeout=10)
-                        healthy = True
-                    except Exception:
-                        pass
-                    if not healthy:
-                        self.logger.warning(
-                            f"IPFS daemon unresponsive ({self._pin_fail_streak} "
-                            f"consecutive pin failures and health probe timed "
-                            f"out) -- restarting IPFS service")
-                        self._pin_wedge_restart_at = _time.time()
-                        self._pin_fail_streak = 0
-                        try:
-                            self.restart_ipfs_service()
-                        except Exception as restart_error:
-                            self.logger.error(f"Failed to restart IPFS service: {restart_error}")
-                    else:
-                        # The daemon answers; the streak starts over.
-                        self._pin_fail_streak = 0
-            self._ensure_provider_path(suspect=True)
+            self.pin_failed()
             raise
+
+    def pin_made(self):
+        """A pin Kubo made: the failures pin_failed counts begin anew."""
+        self._pin_fail_streak = 0
+
+    def pin_failed(self):
+        """A pin that failed, of pin_add and of the mirror's replication. One
+        restarts nothing: a pin of a CID not yet propagated times out in the
+        normal course. Ten in a row, across CIDs, mark a daemon that accepts
+        connections but answers nothing; a local daemon is then probed with
+        `version` and restarted when the probe fails too, at most once per 10
+        minutes."""
+        self._pin_fail_streak = getattr(self, '_pin_fail_streak', 0) + 1
+        if (self._pin_fail_streak >= 10
+                and "127.0.0.1" in self.client_connect_url):
+            import time as _time
+            last = getattr(self, '_pin_wedge_restart_at', 0)
+            if _time.time() - last >= 600:  # at most once per 10 min
+                healthy = False
+                try:
+                    self._api_call('version', timeout=10)
+                    healthy = True
+                except Exception:
+                    pass
+                if not healthy:
+                    self.logger.warning(
+                        f"IPFS daemon unresponsive ({self._pin_fail_streak} "
+                        f"consecutive pin failures and health probe timed "
+                        f"out) -- restarting IPFS service")
+                    self._pin_wedge_restart_at = _time.time()
+                    self._pin_fail_streak = 0
+                    try:
+                        self.restart_ipfs_service()
+                    except Exception as restart_error:
+                        self.logger.error(f"Failed to restart IPFS service: {restart_error}")
+                else:
+                    # The daemon answers; the streak starts over.
+                    self._pin_fail_streak = 0
+        self._ensure_provider_path(suspect=True)
 
     def pin_rm(self, hash):
         """pin/rm `hash` in the connected Kubo: True when Kubo removed the pin

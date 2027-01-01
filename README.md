@@ -1305,10 +1305,13 @@ A result's text is its node's own. Its file is pinned where its root states at
 most `fileMaxBytes` of the parameter set in force at the order's approval
 (104,857,600 where none is), above which no member asks for it (`protocol
 result: <cid> is not pinned: its root states <n> bytes, more than the <bound>
-of fileMaxBytes`, said once), and the pin is ended where Kubo holds more of it
-than its root states (a 64th and 1 MiB more, for the tree's own blocks). A
-state and a session body are bounded by the time of one try alone, and a
-registered image by the bounds below. After a round, at most once per
+of fileMaxBytes`, said once). The pin of a result, a state or a session body
+is ended where Kubo holds more of it than its root states (a 64th and 1 MiB
+more, for the tree's own blocks) and where the free disk falls under
+`ESR_MIN_FREE_STORAGE_GB`, and none is begun under it, said once a round
+(`Free storage <n>GB is below ESR_MIN_FREE_STORAGE_GB (<floor>GB): this round
+pins no state, no result and no session body Kubo does not hold`); a
+registered image is bounded below. After a round, at most once per
 `IPFS_CLEANUP_INTERVAL_MINUTES`, the mirror judges its pins as a node's
 cleanup does: the current states and the registered images stay, and a
 superseded state, a session body that is the latest no more and the result of

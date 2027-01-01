@@ -10,6 +10,7 @@ connection). The callers read the answer: the replication's bookkept pin
 records no pin and counts no attempt for a call not made, and the payload
 intake keeps a ledger entry whose unpin was not made."""
 import importlib.util
+import json
 import logging
 import time
 from pathlib import Path
@@ -116,14 +117,18 @@ def replicating_node(agent, tmp_path, s):
     return node
 
 
-def test_a_replicated_pin_not_asked_of_kubo_is_not_pinned_and_counts_no_attempt(agent, tmp_path):
+def test_a_replicated_pin_not_asked_of_kubo_is_not_pinned_and_counts_no_attempt(agent, monkeypatch, tmp_path):
     s, calls = storage(connected=False)
     node = replicating_node(agent, tmp_path, s)
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_free_storage", staticmethod(lambda: 1000))
+
+    def pinned(cid):
+        return node._EtnyPoXNode__repl_pin(cid, "protocol result", node._EtnyPoXNode__mirror_pin())
     node.esr_progress.add("repl_pin_attempts", {CID: 2})
-    assert node._EtnyPoXNode__repl_pin(CID, "protocol result") is False
+    assert pinned(CID) is False
     assert calls == [] and node.esr_progress.get("repl_pin_attempts") == {CID: 2}
     other = utils.unixfs_cid(b"another object")
-    assert node._EtnyPoXNode__repl_pin(other, "protocol result") is False
+    assert pinned(other) is False
     assert node.esr_progress.get("repl_pin_attempts") == {CID: 2}
     s.api_up = True
 
@@ -131,11 +136,14 @@ def test_a_replicated_pin_not_asked_of_kubo_is_not_pinned_and_counts_no_attempt(
         calls.append((command, params))
         if command == "pin/ls":
             raise Exception(f"IPFS API error: 500 - path '{params['arg']}' is not pinned")
-        return {}
+        if command == "files/stat":
+            return {"Type": "file", "Size": 10}
+        return SimpleNamespace(iter_lines=lambda: [json.dumps({"Pins": [CID]}).encode()], close=lambda: None)
 
     s._api_call = kubo
-    assert node._EtnyPoXNode__repl_pin(CID, "protocol result") is True
-    assert calls == [("pin/ls", {"arg": CID, "type": "recursive"}), ("pin/add", {"arg": CID})]
+    assert pinned(CID) is True
+    assert [(command, params["arg"]) for command, params in calls] == [
+        ("pin/ls", CID), ("files/stat", f"/ipfs/{CID}"), ("pin/add", CID)]
     assert node.esr_progress.get("repl_pin_attempts") == {}
     assert node.ipfs_cache.get_values == [CID]
 

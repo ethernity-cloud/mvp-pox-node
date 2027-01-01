@@ -28,7 +28,7 @@ from web3.gas_strategies.rpc import rpc_gas_price_strategy
 from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, pin_reasons, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
 from utils import container_look, trustedzone_refused, CollectionHold, shown, spooled_pins, asking, WaitGaveWay
-from utils import ask_meanwhile, taken_within
+from utils import ask_meanwhile, taken_within, PinAborted
 import scone_image
 import compose_form
 import pox20
@@ -696,9 +696,11 @@ class EtnyPoXNode:
     # Why the replication passed a pin over, as last said, {(STATE_PINS or
     # RESULT_PINS, CID): text}, None before one (__say_passed_over); and
     # whether the last read of the node's record gave no answer
-    # (__free_bytes_kept).
+    # (__free_bytes_kept); whether the round that runs has said the mirror's
+    # free disk is under its floor (__under_floor).
     __passed_over = None
     __record_unread = False
+    __floor_said = False
     # The time.time() of the last clean-up pass (__clean_up_ipfs,
     # __mirror_pass), 0 before one.
     __last_ipfs_cleanup_at = 0
@@ -1289,12 +1291,11 @@ class EtnyPoXNode:
                 from_block=start, to_block=stop))
         return out
 
-    def __repl_pin(self, cid, label, names=RESULT_PINS, tries=1, pin=None):
+    def __repl_pin(self, cid, label, pin, names=RESULT_PINS, tries=1):
         """One bookkept pin of the replication, `label` what its lines call
         it. Returns True when the CID is pinned: Kubo
-        holds it pinned already, or `pin(cid)` pinned it (Storage.pin_add
-        within ESR_PIN_ATTEMPT_TIMEOUT_SECONDS where None); then the CID is
-        recorded in the pin cache,
+        holds it pinned already, or `pin(cid)` pinned it (__offer_pin,
+        __mirror_pin); then the CID is recorded in the pin cache,
         so a road that pins it each round (the latest CAS session body among
         them) keeps it from the retention, and one it does not pin again ages
         out. The CID is held among the fetches of the process
@@ -1311,14 +1312,10 @@ class EtnyPoXNode:
         the n-th try since that failed; a CID Kubo holds is pinned whatever
         stands there, and leaves it."""
         with self.storage.fetch_of(cid):
-            pinned = self.__repl_pin_attempt(cid, label, names, tries, pin or self.__plain_pin)
+            pinned = self.__repl_pin_attempt(cid, label, names, tries, pin)
             if pinned:
                 self.ipfs_cache.add(cid)
             return pinned
-
-    def __plain_pin(self, cid):
-        """Storage.pin_add of `cid` within ESR_PIN_ATTEMPT_TIMEOUT_SECONDS."""
-        return self.storage.pin_add(cid, timeout=int(config.esr_pin_attempt_timeout_seconds))
 
     def __given_up(self, names):
         """The CIDs given up under `names`; those of a list, an earlier run's
@@ -1476,11 +1473,12 @@ class EtnyPoXNode:
         recursive pins are read once, each CID among them recorded in the pin
         cache, and every other pinned by __repl_pin, at most
         ESR_PIN_ATTEMPTS_PER_CYCLE tries a round, `pin` the pin of a node
-        (__offer_pin); with none, the mirror's, nothing is pinned while the
-        free disk is under ESR_MIN_FREE_STORAGE_GB. A node pins nothing more
-        once the task slot is taken (__round_held). Never raises."""
+        (__offer_pin), the mirror's (__mirror_pin) where None. A node pins
+        nothing more once the task slot is taken (__round_held). Never
+        raises."""
         if self.__esr is None or not self.storage.api_up:
             return
+        pin = pin or self.__mirror_pin()
         try:
             self.__scan_current_states()
             cids = self.__current_state_cids()
@@ -1495,15 +1493,7 @@ class EtnyPoXNode:
                     continue
                 if self.__round_held():
                     break
-                if pin is None:
-                    free_gb = HardwareInfoProvider.get_free_storage()
-                    if free_gb < config.esr_min_free_storage_gb:
-                        self.logger.warning(
-                            f"Free storage {free_gb}GB is below ESR_MIN_FREE_STORAGE_GB "
-                            f"({config.esr_min_free_storage_gb}GB); stopping state replication for this round"
-                        )
-                        break
-                if self.__repl_pin(cid, "ESR state", STATE_PINS, int(config.esr_pin_attempts_per_cycle), pin):
+                if self.__repl_pin(cid, "ESR state", pin, STATE_PINS, int(config.esr_pin_attempts_per_cycle)):
                     pinned += 1
             self.__forget_pin_tries(STATE_PINS, cids - pins)
             if pinned:
@@ -1523,12 +1513,9 @@ class EtnyPoXNode:
         is no CID in canonical text names no file. A result's text is its
         node's own: its file is pinned only where its root states at most
         fileMaxBytes of the parameter set in force at the order's approval
-        (ORDER_DATA_MAX_BYTES with none), above which no member asks for it,
-        under a watch that ends the pin of a tree of more bytes than that
-        root states (__result_pin). Nothing is pinned while
-        the free disk is under ESR_MIN_FREE_STORAGE_GB. Nothing is read on a
-        handle that reads no order (__bind_pox). The road is the mirror's
-        alone.
+        (ORDER_DATA_MAX_BYTES with none), above which no member asks for it
+        (__mirror_pin). Nothing is read on a handle that reads no order
+        (__bind_pox). The road is the mirror's alone.
 
         Returns the CIDs the results of these orders name, None where one was
         not read. Never raises.
@@ -1551,12 +1538,6 @@ class EtnyPoXNode:
             cids = self.__result_cids = {order_id: found for order_id, found in (self.__result_cids or {}).items()
                                          if order_id >= start}
             for order_id in range(total - 1, start - 1, -1):
-                free_gb = HardwareInfoProvider.get_free_storage()
-                if free_gb < config.esr_min_free_storage_gb:
-                    self.logger.warning(
-                        f"Free storage {free_gb}GB below ESR_MIN_FREE_STORAGE_GB; "
-                        f"stopping protocol-result replication for this round")
-                    return None
                 if order_id not in cids:
                     try:
                         result = client.order_result(order_id, head)
@@ -1573,7 +1554,7 @@ class EtnyPoXNode:
                     continue
                 cid, bound = cids[order_id]
                 named.add(cid)
-                if self.__repl_pin(cid, "protocol result", pin=self.__result_pin(bound)):
+                if self.__repl_pin(cid, "protocol result", self.__mirror_pin(bound)):
                     pinned += 1
             if pinned:
                 self.logger.info(f"Replicated {pinned} protocol result object(s)")
@@ -1590,11 +1571,29 @@ class EtnyPoXNode:
         params = client.parameters_in_force(int(client.view('orderApprovedAt', order_id, block=head)), head)
         return ORDER_DATA_MAX_BYTES if params is None else int(params.fileMaxBytes)
 
-    def __result_pin(self, bound):
-        """The pin of a result's file (__repl_pin) whose root states at most
-        `bound` bytes (Storage.stated_size, the root block alone), within
-        ESR_PIN_ATTEMPT_TIMEOUT_SECONDS and while the free disk stands above
-        ESR_MIN_FREE_STORAGE_GB (__watched_pin)."""
+    def __under_floor(self):
+        """Whether the mirror's free disk is under ESR_MIN_FREE_STORAGE_GB,
+        said once a round of its replication."""
+        free_gb = HardwareInfoProvider.get_free_storage()
+        if free_gb >= config.esr_min_free_storage_gb:
+            return False
+        if not self.__floor_said:
+            self.__floor_said = True
+            self.logger.warning(f"Free storage {free_gb}GB is below ESR_MIN_FREE_STORAGE_GB "
+                                f"({config.esr_min_free_storage_gb}GB): this round pins no state, no result and no "
+                                f"session body Kubo does not hold")
+        return True
+
+    def __mirror_pin(self, bound=None):
+        """The pin of the mirror's replication (__repl_pin): none is begun
+        while the free disk is under ESR_MIN_FREE_STORAGE_GB (__under_floor),
+        nor of a CID whose root states more than `bound` bytes
+        (Storage.stated_size, the root block alone; no bound where None); one
+        begun is made within ESR_PIN_ATTEMPT_TIMEOUT_SECONDS and ended where
+        the free disk falls under that floor or Kubo holds more of the tree
+        than its root states (__watched_pin). A root whose size is not read is
+        a pin that failed, and the failures of the daemon are counted
+        (Storage.pin_failed)."""
         seconds = int(config.esr_pin_attempt_timeout_seconds)
 
         def keeps():
@@ -1604,17 +1603,26 @@ class EtnyPoXNode:
         def pin(cid):
             if not self.storage.api_up:
                 return False
-            stated = self.storage.stated_size(cid, seconds)
-            if stated > bound:
-                raise PassedOver(f"its root states {stated} bytes, more than the {bound} of fileMaxBytes")
-            self.__watched_pin(cid, seconds, stated, keeps)
+            if self.__under_floor():
+                raise PassedOver()
+            try:
+                stated = self.storage.stated_size(cid, seconds)
+                if bound is not None and stated > bound:
+                    raise PassedOver(f"its root states {stated} bytes, more than the {bound} of fileMaxBytes")
+                self.__watched_pin(cid, seconds, stated, keeps)
+            except (PassedOver, PinAborted):
+                raise
+            except Exception:
+                self.storage.pin_failed()
+                raise
+            self.storage.pin_made()
             return True
         return pin
 
     def __replicate_cas_session_registry(self, pin=None):
         """Pin the latest body of each session name registered in the
-        SessionRegistry, on the mirror and on a node, whose `pin`
-        (__offer_pin) bounds it by the free disk (__repl_pin).
+        SessionRegistry (__repl_pin), `pin` the pin of a node (__offer_pin),
+        the mirror's (__mirror_pin) where None.
 
         CAS sessions are registered ON-CHAIN with their body on IPFS as
         CIDv1/raw/sha2-256 (the ESR blob recipe), so the CID is the content
@@ -1709,7 +1717,7 @@ class EtnyPoXNode:
                         continue
                     if self.__round_held():
                         return None
-                    if self.__repl_pin(body_cid, "CAS session body", pin=pin):
+                    if self.__repl_pin(body_cid, "CAS session body", pin or self.__mirror_pin()):
                         if body_cid not in named:
                             self.logger.info(
                                 f"[cas-session-registry] pinned {shown(str(name))} "
@@ -2205,11 +2213,9 @@ class EtnyPoXNode:
         reconnect asks no restart of the daemon the order roads share; it
         asks Kubo `id` and logs its own warning and error lines where Kubo
         does not answer); a round that then has no connection asks Kubo
-        nothing more and says so in one line of its own. A mirror's pins of
-        the states and the session bodies go
-        through Storage.pin_add, which, after ten failed pins in a row,
-        probes a local daemon with `version` and restarts it where the probe
-        fails too.
+        nothing more and says so in one line of its own. After ten failed
+        pins in a row a mirror probes a local daemon with `version` and
+        restarts it where the probe fails too (Storage.pin_failed).
         """
         interval = float(getattr(config, 'esr_replication_interval_seconds', 300))
         while True:
@@ -2245,6 +2251,7 @@ class EtnyPoXNode:
         first (__release_registered_images). The tries of pins that failed
         are cut to what the round's roads name."""
         if config.replication_only:
+            self.__floor_said = False
             self.__replicate_esr_state()
             named = [self.__replicate_protocol_results(), self.__replicate_cas_session_registry()]
             self.__replicate_registered_images()
