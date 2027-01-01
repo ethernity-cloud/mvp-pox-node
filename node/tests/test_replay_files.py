@@ -212,6 +212,26 @@ def test_a_read_of_the_predecessor_that_shows_the_input_answered_ends_its_runnin
     assert 0 in net.run.rows.files.replay_done
 
 
+def test_a_second_input_of_one_name_is_staged_where_the_first_was_answered_before_its_file_was_in_hand(tmp_path):
+    """Two inputs of the predecessor of one seq name one object. The first is
+    answered while its file's fetch runs, and the second, of another file,
+    read after that fetch ended: the object holds the second's file."""
+    net = successor(tmp_path, replays=LARGE[:1], hold=True)
+    net.tick(mine=True)
+    assert len(net.node.held) == 1
+    net.add_output(output_row(0), net.chain.head, order=PREDECESSOR)
+    net.tick(mine=True)
+    net.node.run_held()
+    net.tick(mine=True)
+    assert net.node.puts == []
+    net.node.file(SMALL[0])
+    net.add_input(input_row(1, SMALL[0], order=PREDECESSOR, seq=0), block=net.chain.head, order=PREDECESSOR)
+    for _ in range(3):
+        net.tick(mine=True)
+        net.node.run_held()
+    assert net.store.objects.get(replay(0)) == SMALL[0] and net.node.puts == [replay(0)]
+
+
 def test_a_want_found_while_a_replays_file_runs_is_fetched_once_it_is_in_hand(tmp_path):
     net = successor(tmp_path, replays=LARGE[:1], hold=True)
     net.store.objects["state.want." + cid(SMALL[9])] = cid(SMALL[9]).encode()

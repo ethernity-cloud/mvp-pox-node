@@ -713,7 +713,9 @@ class Files:
         """The input row `row` at `position`, read at `now` (the run's
         clock): the file it names joins the queue, as held where the run's
         file names its position staged and as answered where it names it
-        acked."""
+        acked. A file every earlier row of which is answered is asked for
+        again for this one, its object whether removed from the bucket or
+        still to be: the fetch looks for it there first."""
         pointer = input_pointer(row)
         if pointer is None:
             return
@@ -739,7 +741,7 @@ class Files:
         self.read_at[position] = now
         if not self._live(file) and file.state in (WANTED, HELD):
             file.state = GONE
-        elif self._live(file) and file.state == GONE and not self.closed:
+        elif self._live(file) and file.state in (GONE, REMOVING) and not self.closed:
             file.state = WANTED
 
     def ack(self, position):
@@ -765,13 +767,14 @@ class Files:
         without an answer at `now` (the run's clock), whose file is the
         object `name` of the pointer (`kind`, `digest`): it joins the queue
         as a replay's file, unless its replay is answered already. A second
-        position of one name is one file."""
+        position of one name is one file, and a file of its own where the
+        replay of every earlier one was answered before it was staged."""
         if position in self.replay_done or position in self.replay_names:
             return
         self.predecessor = int(predecessor)
         with self.lock:
             file = self.files.get(name)
-            if file is None:
+            if file is None or file.state == GONE:
                 file = self.files[name] = _File(name, kind, digest, replay=True)
                 if self.closed:
                     file.state = GONE
@@ -1013,8 +1016,11 @@ class Files:
         elif outcome[0] in ('left', 'past'):
             file.state, file.past = LEFT, outcome[0] == 'past'
             run.logger.warning(f"Order {run.order_id}: the file of {rows} ({file.cid}) is not staged: {outcome[1]}")
-        elif outcome[0] == 'stopped' or self.closed or not self._live(file):
+        elif self.closed or not self._live(file):
             file.state = GONE
+        elif outcome[0] == 'stopped':
+            # A row read since the fetch was stopped names the file.
+            file.state = WANTED
         else:
             file.state = WANTED
             run._say(f"file {file.name}", f"Order {run.order_id}: the file of {rows} ({file.cid}) was not fetched "

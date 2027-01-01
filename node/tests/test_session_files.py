@@ -194,6 +194,60 @@ def test_two_rows_of_one_pointer_are_one_object_removed_once_output_rows_ack_the
         f"Order 7: {name_of(SMALL[0])} is removed from the bucket: output rows answer its input rows 0, 1"]
 
 
+@pytest.mark.parametrize("removed", [False, True], ids=["the object stays", "the object goes all the same"])
+def test_a_file_whose_removal_failed_is_asked_for_again_once_a_new_row_names_it(tmp_path, monkeypatch, removed):
+    """Its one row acked, the file is to be removed and the store's answer
+    fails; the row read at the next tick names it again: it is staged for
+    that row, its object in the bucket taken as it stands or put again where
+    the removal was made, and removed once that row is acked."""
+    net = net_of(tmp_path, SMALL[0])
+    net.tick()
+    net.tick()
+    name = name_of(SMALL[0])
+    assert staged(net) == [name] and net.node.puts == [name]
+    remove, answers = net.node.remove, []
+
+    def failing(what):
+        answers.append(what)
+        if len(answers) > 1:
+            return remove(what)
+        if removed:
+            net.store.objects.pop(what)
+        return False, "the store gave no answer"
+    monkeypatch.setattr(net.node, "remove", failing)
+    net.store.objects["session.output.0.proof"] = frame(0, ack=0)
+    net.tick()
+    assert answers == [name]
+    net.add_input(input_row(1, SMALL[0]), block=1011)
+    net.chain.head = 1020
+    for _ in range(3):
+        net.tick()
+    assert staged(net) == [name] and answers == [name] and net.run.state["inputs"]["staged"] == "3"
+    assert net.node.puts == [name] * (2 if removed else 1)
+    net.store.objects["session.output.1.proof"] = frame(1, ack=1)
+    for _ in range(3):
+        net.tick()
+    assert staged(net) == [] and answers == [name, name]
+
+
+def test_a_file_whose_fetch_the_last_ack_stopped_is_asked_for_again_where_a_new_row_names_it_before_its_end(tmp_path):
+    net = net_of(tmp_path, LARGE[0], hold=True)
+    net.tick()
+    assert len(net.node.held) == 1
+    net.store.objects["session.output.0.proof"] = frame(0, ack=0)
+    net.tick()
+    net.add_input(input_row(1, LARGE[0]), block=1011)
+    net.chain.head = 1020
+    net.tick()
+    # The stopped fetch runs to its end, and is the only one of the file.
+    assert len(net.node.held) == 1 and net.node.puts == []
+    net.node.run_held()
+    net.tick()
+    net.node.run_held()
+    net.tick()
+    assert staged(net) == [name_of(LARGE[0])] and net.store.objects[name_of(LARGE[0])] == LARGE[0]
+
+
 def test_the_acks_of_the_vectors_are_read_as_64_bits_and_a_replays_answer_ends_no_own_fetch(tmp_path):
     vectors = spec_json("agent-objects.json")["vectors"]["replayAcks"]
     assert len(vectors["cases"]) == 3
