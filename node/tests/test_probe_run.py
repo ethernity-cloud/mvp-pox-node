@@ -19,8 +19,11 @@ probe's .env, the compose the agent writes, with EDMM off and the memory
 limit of the size, started within
 ORDER_START_SECONDS, both objects read within 4,096 and 1,024 bytes before
 the bucket is removed; a compose outside the form, a tree past its bound
-and a start that fails end it, each logged, the environment and the bucket
-removed. The fetches, docker and the store are stand-ins."""
+and a start that fails end it, the environment and the bucket removed where
+it had taken the slot. A size that was not started or not judged (a read, a
+fetch, a store step, the start that failed) ends the search and the stored
+record stands; one whose enclave did not pass is passed over. The fetches,
+docker and the store are stand-ins."""
 import contextlib
 import importlib.util
 import json
@@ -395,21 +398,29 @@ def test_a_run_that_gives_a_record_runs_on_the_integration_tests_road(agent, mon
     assert "Probe 2 GiB (ecld-probe-amoy-2g): image QmProbe2, compose QmCompose" in caplog.text
 
 
-def test_a_compose_outside_the_form_runs_no_probe(agent, monkeypatch, tmp_path, caplog):
+def not_judged(agent, monkeypatch, node):
+    """Why the run of the 2 GiB probe, which takes the task slot itself, ends
+    with its size not judged."""
+    monkeypatch.setattr(agent, "_order_looks", {})
+    with pytest.raises(agent.ProbeNotJudged) as raised:
+        node._EtnyPoXNode__run_probe_own_slot(probe(2), 1024)
+    assert agent.get_task_running_on() is None
+    return str(raised.value)
+
+
+def test_a_compose_outside_the_form_runs_no_probe(agent, monkeypatch, tmp_path):
     node, events = run_node(agent, monkeypatch, tmp_path, compose=OUTSIDE_COMPOSE)
-    assert node._EtnyPoXNode__run_probe(probe(2), 1024) is None
-    assert events == fetched(agent)[:1] + [("removed", agent.INTEGRATION_BUCKET)]
-    assert ("Probe 2 GiB: its registered compose is not in the form "
-            f"({compose_form.RULES['service-name']})") in caplog.text
+    assert not_judged(agent, monkeypatch, node) == ("probe 2 GiB: its registered compose is not in the form "
+                                                    f"({compose_form.RULES['service-name']})")
+    assert events == fetched(agent)[:1]
     assert not Path(node.orders_dir()).exists()
 
 
-def test_a_tree_past_its_bound_runs_no_probe(agent, monkeypatch, tmp_path, caplog):
+def test_a_tree_past_its_bound_runs_no_probe(agent, monkeypatch, tmp_path):
     node, events = run_node(agent, monkeypatch, tmp_path, tree_bound=True)
-    assert node._EtnyPoXNode__run_probe(probe(2), 1024) is None
-    assert events == fetched(agent) + [("removed", agent.INTEGRATION_BUCKET)]
-    assert (f"Probe 2 GiB: its registered image tree holds more than {agent.ORDER_TREE_MAX_BYTES} bytes"
-            in caplog.text)
+    assert not_judged(agent, monkeypatch, node) == (f"probe 2 GiB: its registered image tree holds more than "
+                                                    f"{agent.ORDER_TREE_MAX_BYTES} bytes")
+    assert events == fetched(agent)
 
 
 @pytest.mark.parametrize("objects, texts", [
@@ -426,13 +437,126 @@ def test_an_object_past_its_bound_is_taken_as_one_not_written(agent, monkeypatch
     assert events[-1] == ("removed", agent.INTEGRATION_BUCKET)
 
 
-def test_a_start_that_fails_reads_no_object_and_removes_the_environment(agent, monkeypatch, tmp_path, caplog):
+def test_a_start_that_fails_reads_no_object_and_removes_the_environment(agent, monkeypatch, tmp_path):
     failure = "the enclave containers did not start - docker answered no"
     node, events = run_node(agent, monkeypatch, tmp_path, start_failure=failure,
                             objects={"probe.2.etny": b"line\n", "probe.time.2.etny": b"a\nb\n"})
-    assert node._EtnyPoXNode__run_probe(probe(2), 1024) is None
+    assert not_judged(agent, monkeypatch, node) == f"probe 2 GiB: {failure}"
     assert [event[0] for event in events][-3:] == ["upload_file", "start", "removed"]
-    assert f"Probe 2 GiB: {failure}" in caplog.text
+
+
+# ------------------------ a larger size not judged, a smaller that would pass
+
+BOTH = {f"probe.{kind}{size}.etny": b"line\n" for size in (16, 8) for kind in ("", "time.")}
+BOTH_IMAGES = {ADVERTISED[0]: ("QmTrustedzone", "its cert", "QmItsCompose"),
+               **{f"ecld-probe-amoy-{size}g": (f"QmProbe{size}", "cert", "QmCompose") for size in (16, 8)}}
+
+
+def no_answer(*args):
+    raise requests.ConnectionError("no answer")
+
+
+def first_raises(monkeypatch, holder, name):
+    """The method `name` of `holder` whose first call gives no answer."""
+    made, calls = getattr(holder, name), []
+
+    def asked(*args):
+        calls.append(args)
+        return no_answer() if len(calls) == 1 else made(*args)
+    monkeypatch.setattr(holder, name, asked)
+
+
+def larger_fails(agent, monkeypatch, node, registry, fails):
+    """What fails of the 16 GiB probe's run, and why its run ends."""
+    store = node.swift_stream_service
+    if fails == "the image registry's read":
+        first_raises(monkeypatch, registry, "defaultReleaseCount")
+        return "the image registry was not read (no answer)"
+    if fails == "the trustedzone's certificate":
+        found = registry.getLatestTrustedZoneImageCertPublicKey
+        monkeypatch.setattr(registry, "getLatestTrustedZoneImageCertPublicKey",
+                            lambda name, version: no_answer() if name == ADVERTISED[0] else found(name, version))
+        return "the certificate of ecld-nodenithy-amoy was not read on the image registry (no answer)"
+    if fails == "a validator's seat":
+        first_raises(monkeypatch, agent.bench_record, "bench_record_from")
+        return "the validator seat could not be read (no answer)"
+    if fails in ("its tree's bound", "its tree's fetch"):
+        def fetch_tree(self, image_hash, attempts, delay, deadline=None, limit=None):
+            if image_hash != "QmProbe16":
+                return True
+            if fails == "its tree's bound":
+                raise utils.BoundReached(image_hash, "its tree is past its bound")
+            return False
+        monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__fetch_image_tree", fetch_tree)
+        return "its tree is past its bound" if fails == "its tree's bound" else \
+            "its image could not be downloaded from IPFS"
+    if fails == "its bucket":
+        create, answers = store.create_bucket, [(False, "the store is full")]
+        monkeypatch.setattr(store, "create_bucket", lambda bucket: answers.pop() if answers else create(bucket))
+        return "the object store did not prepare the order's bucket ("
+    if fails == "its start":
+        start = agent.EtnyPoXNode._EtnyPoXNode__start_enclave_environment
+
+        def starting(self, image_hash, values, deadline, trustedzones=()):
+            if image_hash == "QmProbe16":
+                raise agent.EnclaveFailed("docker answered no")
+            start(self, image_hash, values, deadline, trustedzones)
+        monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__start_enclave_environment", starting)
+        return "docker answered no"
+    first_raises(monkeypatch, store, "read_object")
+    return "its probe.16.etny was not read"
+
+
+FAILS = ["the image registry's read", "the trustedzone's certificate", "a validator's seat", "its tree's bound",
+         "its tree's fetch", "its bucket", "its start", "the read of what it wrote"]
+
+
+def larger_stands(agent, monkeypatch, tmp_path):
+    """(node, events, registry): run_node with the probes of 16 and 8 GiB
+    found in the image registry, each writing a record that is admitted, and
+    the stored record of 16 GiB due for its re-measure."""
+    node, events = run_node(agent, monkeypatch, tmp_path, objects=BOTH)
+    registry = Registry([{16: LISTED, 8: LISTED}], BOTH_IMAGES)
+    node._EtnyPoXNode__image_registry = SimpleNamespace(caller=lambda: registry)
+    node._EtnyPoXNode__bench_store.put({"size": 16, "encmem": 16}, "QmProbe16", 1)
+    node._EtnyPoXNode__is_seated = lambda address: True
+    monkeypatch.setattr(agent, "_order_looks", {})
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__probe_due", lambda self, now, monotonic: True)
+    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
+    monkeypatch.setattr(agent.bench_record, "bench_record_from", lambda etny, time_etny, size, *rest: (
+        {"size": size, "encmem": size, "custorage": 37, "epc": 1024, "t0": 1, "t1": 2}, None))
+    return node, events, registry
+
+
+@pytest.mark.parametrize("fails", FAILS)
+def test_a_larger_size_that_was_not_judged_leaves_its_standing_record_and_no_smaller_one_is_tried(
+        agent, monkeypatch, tmp_path, caplog, fails):
+    node, events, registry = larger_stands(agent, monkeypatch, tmp_path)
+    why = larger_fails(agent, monkeypatch, node, registry, fails)
+    node._EtnyPoXNode__run_probe_if_due()
+    store = node._EtnyPoXNode__bench_store
+    assert (store.entry["size"], store.entry["image_hash"], store.entry["passed_at"]) == (16, "QmProbe16", 1)
+    assert any(m.startswith(f"The memory probe failed: probe 16 GiB: {why}") for m in caplog.messages)
+    assert node._EtnyPoXNode__probe_retry[0] == 1 and agent.get_task_running_on() is None
+    assert not [event for event in events if "QmProbe8" in event]
+
+
+@pytest.mark.parametrize("ends", ["its enclave ends", "its wait passes"])
+def test_a_smaller_sizes_record_takes_the_standing_ones_place_where_the_larger_ones_enclave_did_not_pass(
+        agent, monkeypatch, tmp_path, ends):
+    node, events, _ = larger_stands(agent, monkeypatch, tmp_path)
+
+    def wait(self, bucket, name, timeout):
+        if name == "probe.16.etny":
+            if ends == "its enclave ends":
+                raise agent.EnclaveFailed("the trustedzone ended with status 1")
+            return False
+        return True
+    monkeypatch.setattr(agent.EtnyPoXNode, "wait_for_enclave_v2", wait)
+    node._EtnyPoXNode__run_probe_if_due()
+    store = node._EtnyPoXNode__bench_store
+    assert (store.entry["size"], store.entry["image_hash"]) == (8, "QmProbe8")
+    assert node._EtnyPoXNode__probe_retry == (0, 0.0)
 
 
 def test_the_probe_waits_while_docker_holds_no_registry_image(agent, monkeypatch, tmp_path, caplog):
@@ -487,27 +611,24 @@ def test_a_probe_that_raises_backs_off_and_removes_nothing_after_its_slot_was_gi
     assert "The memory probe failed: disk" in caplog.messages
 
 
-def test_a_registry_that_gives_no_answer_finds_no_probe_and_admits_no_record(agent, monkeypatch, tmp_path, caplog):
-    """Each read that fails is the answer none, logged: the run goes on with
-    the next size, and no run raises for it."""
+def test_a_registry_that_gives_no_answer_judges_no_size_and_admits_no_record(agent, monkeypatch, tmp_path):
+    """A read that fails is no answer on the size: neither that the registry
+    holds no probe of it, nor that its record is not admitted."""
     node = probe_node(agent, monkeypatch, tmp_path)
     images = {"ecld-probe-amoy-2g": ("QmProbe2", "cert2", "QmCompose2")}
 
-    class Silent(Registry):
-        def defaultReleaseCount(self):
-            raise requests.ConnectionError("no answer")
-    node._EtnyPoXNode__image_registry = SimpleNamespace(caller=lambda: Silent([{2: LISTED}], images))
-    assert node._EtnyPoXNode__find_probe(2) is None
-    assert caplog.messages == ["Probe 2 GiB: the image registry was not read (no answer)"]
-
-    class Half(Registry):
-        def getLatestTrustedZoneImageCertPublicKey(self, name, version):
-            raise requests.ConnectionError("no answer")
-    node._EtnyPoXNode__image_registry = SimpleNamespace(caller=lambda: Half([{2: LISTED}], images))
-    assert node._EtnyPoXNode__find_probe(2) is None and len(caplog.messages) == 2
+    def raises(call, text):
+        with pytest.raises(agent.ProbeNotJudged) as raised:
+            call()
+        assert str(raised.value) == text
+    for name in ("defaultReleaseCount", "probeMrenclave", "getLatestTrustedZoneImageCertPublicKey"):
+        registry = Registry([{2: LISTED}], images)
+        monkeypatch.setattr(registry, name, no_answer)
+        node._EtnyPoXNode__image_registry = SimpleNamespace(caller=lambda: registry)
+        raises(lambda: node._EtnyPoXNode__find_probe(2), "probe 2 GiB: the image registry was not read (no answer)")
     monkeypatch.setattr(agent.bench_record, "bench_record_from", lambda *args: pytest.fail("a record was made"))
-    assert node._EtnyPoXNode__admit_bench_record(probe(2), ("probe", "time"), ADVERTISED) == (
-        None, "the certificate of ecld-nodenithy-amoy was not read on the image registry (no answer)")
+    raises(lambda: node._EtnyPoXNode__admit_bench_record(probe(2), ("probe", "time"), ADVERTISED),
+           "probe 2 GiB: the certificate of ecld-nodenithy-amoy was not read on the image registry (no answer)")
 
 
 def test_the_probe_alone_leaves_tests_settled_as_it_stands(agent, monkeypatch, tmp_path):

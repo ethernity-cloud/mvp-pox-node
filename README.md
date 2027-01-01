@@ -1068,10 +1068,15 @@ the agent ticks the node's standing there as below.
   label; `probe.<g>.etny` and `probe.time.<g>.etny` read within 4,096 and
   1,024 bytes. A run that raises removes its environment and its bucket
   before it gives the slot back, and nothing where it had not taken it. A
-  size for which the image registry gives no answer is passed over, and a
-  record is not admitted without the registry's certificate of the
-  advertised trustedzone. A run that admits no bench record is tried again after the
-  integration test's backoff; its end changes no integration test's pass.
+  smaller size is tried only where the larger one has no probe in the image
+  registry, or its enclave was started and gave no record that is admitted: a
+  read of the image registry (the advertised trustedzone's certificate among
+  them) or of a validator's seat that gives no answer, files not fetched or
+  refused, a step of the object store or a start that fails ends the run
+  (`The memory probe failed: probe <g> GiB: <why>`), and the stored record
+  stands. A run that admits no bench record is tried again after the
+  integration test's backoff, the largest size first; its end changes no
+  integration test's pass.
 - The farm step names no payout: the join sets it, and a node with a named
   wallet joins once that wallet's `approveFarm` names the farm.
 - The memory figure, the host's total less the larger of

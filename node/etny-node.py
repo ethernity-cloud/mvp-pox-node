@@ -387,6 +387,19 @@ class GaveWay(Exception):
         self.again = again
 
 
+class ProbeNotJudged(Exception):
+    """A run of the memory probe that ends with no answer on what its size
+    passes: the size's enclave was not started, or what it wrote or what its
+    record is held to was not read; str() is why. No smaller size is tried,
+    whose record would stand in the place of a larger one's
+    (EtnyPoXNode.__run_probe_if_due)."""
+
+
+# What a read of an object of the store answers where the store gave none
+# (EtnyPoXNode.__bucket_object, __test_object).
+OBJECT_NOT_READ = "was not read"
+
+
 def tests_settled(network_name):
     """The Event set once each of `network_name`'s test images has run once.
     dict.setdefault is atomic, so every thread gets the same Event."""
@@ -4771,21 +4784,22 @@ class EtnyPoXNode:
         to that file and (True, its count of bytes) answered. (False, why)
         otherwise, `why` a text with no ':' that quotes nothing of the
         object: read_object's (not in the bucket, a size or a body past the
-        bound, a body short of its size) or "was not read" where the client
+        bound, a body short of its size) or OBJECT_NOT_READ where the client
         raises, an S3 error past the store's restarts among them, the
         exception logged at debug. utils.DeadlinePassed is raised on."""
         try:
             return self.swift_stream_service.read_object(bucket_name, name, max_bytes, path)
         except Exception as e:
             self.logger.debug(f"{name} of {bucket_name} was not read ({e})")
-            return False, "was not read"
+            return False, OBJECT_NOT_READ
 
     def __test_object(self, name, max_bytes, deadline=None):
         """__bucket_object of the object `name` of the integration bucket,
         read within TEST_STORE_SECONDS and, where given, `deadline`
         (time.monotonic(), the order's whose backstop runs the test;
-        SwiftStreamService.within): a read its own bound ends "was not read",
-        and utils.DeadlinePassed is raised where `deadline` has passed."""
+        SwiftStreamService.within): a read its own bound ends answers
+        OBJECT_NOT_READ, and utils.DeadlinePassed is raised where `deadline`
+        has passed."""
         bound = time.monotonic() + TEST_STORE_SECONDS
         try:
             with self.swift_stream_service.within(bound if deadline is None else min(bound, deadline)):
@@ -4795,7 +4809,7 @@ class EtnyPoXNode:
                 raise
             self.logger.warning(f"{name} of {self.integration_bucket_name} was not read within {TEST_STORE_SECONDS} s "
                                 f"({passed})")
-            return False, "was not read"
+            return False, OBJECT_NOT_READ
 
     def create_folder_v1(self, order_directory):
         if not os.path.exists(order_directory):
@@ -6641,11 +6655,19 @@ class EtnyPoXNode:
         leaves the stored one standing until it expires and tries the same
         claim again after a backoff doubling from
         INTEGRATION_TEST_RETRY_MIN_SECONDS up to
-        INTEGRATION_TEST_RETRY_MAX_SECONDS (OD22 A). A run that raises removes
-        its environment and its bucket before it gives its slot back, where
-        it had taken it (__run_probe_own_slot), as an integration test that
-        raises does, and the probe counts as one that admitted none. While docker holds no registry image (held_registry_image) the
-        probe waits REGISTRY_TEST_WAIT_SECONDS, its backoff left as it is.
+        INTEGRATION_TEST_RETRY_MAX_SECONDS (OD22 A). A smaller size is tried
+        only where the larger one has no probe or its enclave was started and
+        gave no record that is admitted: where a size was not started or not
+        judged (ProbeNotJudged: a read of the image registry or of a seat, a
+        fetch, a step of the object store or the start that failed), the run
+        ends, so that no smaller size's record takes the stored one's place
+        for it, and every size is tried again after the backoff. A run that
+        raises removes its environment and its bucket before it gives its
+        slot back, where it had taken it (__run_probe_own_slot), as an
+        integration test that raises does, and the probe counts as one that
+        admitted none. While docker holds no registry image
+        (held_registry_image) the probe waits REGISTRY_TEST_WAIT_SECONDS, its
+        backoff left as it is.
         The run of each size fetches its files without the task slot and
         takes the slot then (__take_slot_for_run), giving it back at its
         end; a run that gives way (GaveWay: the slot held, or an order of the
@@ -6721,8 +6743,8 @@ class EtnyPoXNode:
         ECImageRegistryV4 default release listing the size, and the image
         the registry holds under the size's name (config probe_image) as
         getLatestTrustedZoneImageCertPublicKey answers it; None when the
-        registry answers neither, a registry before V4 included, and where a
-        read of it gives no answer, which is logged."""
+        registry answers neither, a registry before V4 included. A read of it
+        that gives no answer raises ProbeNotJudged."""
         registry = self.__image_registry.caller()
 
         def latest(name):
@@ -6736,8 +6758,7 @@ class EtnyPoXNode:
         except (exceptions.ContractLogicError, exceptions.BadFunctionCallOutput):
             return None
         except Exception as e:
-            self.logger.warning(f"Probe {size} GiB: the image registry was not read ({e})")
-            return None
+            raise ProbeNotJudged(f"probe {size} GiB: the image registry was not read ({e})") from e
 
     def __run_probe(self, probe, claim):
         """Runs the probe `probe` (probe_run.ProbeImage) as an integration
@@ -6759,15 +6780,17 @@ class EtnyPoXNode:
         environment started (__start_enclave_environment). The wait for
         probe.<g>.etny lasts up to INTEGRATION_TEST_SECONDS; probe.<g>.etny is
         then read within CAPABILITY_OBJECT_MAX_BYTES and probe.time.<g>.etny
-        within CAPABILITY_TIME_OBJECT_MAX_BYTES (__bucket_object), an object
-        not read whole or not UTF-8 taken as one not written. Returns
-        (probe.<g>.etny, probe.time.<g>.etny), None where the probe wrote no
-        probe.<g>.etny; a compose outside the form, a fetch refused, past its
-        bound or its deadline, a bucket not prepared and a start that fails
-        each log their reason and return None. Every way out removes the
-        environment and the bucket (__clean_up_integration_test). The caller
-        holds the task slot, or the run takes it once its files are fetched
-        (__run_probe_own_slot)."""
+        within CAPABILITY_TIME_OBJECT_MAX_BYTES (__test_object), an object
+        past its bound or not UTF-8 taken as one not written. Returns
+        (probe.<g>.etny, probe.time.<g>.etny) once the environment and the
+        bucket are removed (__clean_up_integration_test), None where the
+        probe's enclave was started and wrote no probe.<g>.etny: the wait
+        passed, or ended with the enclave (EnclaveFailed, logged). A compose
+        outside the form, a fetch refused, past its bound or its deadline, a
+        bucket not prepared, a start that fails and an object the store did
+        not give raise ProbeNotJudged. The run takes the task slot once its
+        files are fetched, and its caller removes the environment and the
+        bucket where it raises (__run_probe_own_slot)."""
         logger = self.logger
         base_path = str(self.cache_config.base_path)
         size = probe.size
@@ -6787,28 +6810,19 @@ class EtnyPoXNode:
             if fetched:
                 compose, refusal = self.__order_compose(f'{base_path}/{probe.compose_hash}', "its registered compose")
                 if refusal:
-                    logger.warning(f"Probe {size} GiB: {refusal}")
-                    self.__clean_up_integration_test()
-                    return None
+                    raise ProbeNotJudged(f"probe {size} GiB: {refusal}")
                 with self.__waiting(self.__give_way):
                     fetched = self.__fetch_image_tree(probe.image_hash, attempts=10, delay=3, deadline=fetch_deadline,
                                                       limit=limits['tree'])
         except BoundReached as reached:
-            logger.warning(f"Probe {size} GiB: {reached}")
-            self.__clean_up_integration_test()
-            return None
+            raise ProbeNotJudged(f"probe {size} GiB: {reached}") from None
         except ArchiveRefused:
-            logger.warning(f"Probe {size} GiB: the node refuses the content of its image")
-            self.__clean_up_integration_test()
-            return None
+            raise ProbeNotJudged(f"probe {size} GiB: the node refuses the content of its image") from None
         except DeadlinePassed as passed:
-            logger.warning(f"Probe {size} GiB: {passed}; its files were not fetched within {ORDER_FETCH_SECONDS} s")
-            self.__clean_up_integration_test()
-            return None
+            raise ProbeNotJudged(f"probe {size} GiB: {passed}; its files were not fetched within "
+                                 f"{ORDER_FETCH_SECONDS} s") from None
         if not fetched:
-            logger.warning(f"Probe {size} GiB: its image could not be downloaded from IPFS")
-            self.__clean_up_integration_test()
-            return None
+            raise ProbeNotJudged(f"probe {size} GiB: its image could not be downloaded from IPFS")
         # Its files fetched, the probe takes the task slot here where it
         # takes it itself, or gives way (GaveWay).
         self.__take_slot_for_run()
@@ -6829,11 +6843,12 @@ class EtnyPoXNode:
         except DeadlinePassed as passed:
             unprepared = str(passed)
         if unprepared is not None:
-            logger.warning(f"Probe {size} GiB: {unprepared}")
-            self.__clean_up_integration_test()
-            return None
+            raise ProbeNotJudged(f"probe {size} GiB: {unprepared}")
         try:
             self.__start_enclave_environment(probe.image_hash, compose, start_deadline)
+        except EnclaveFailed as e:
+            raise ProbeNotJudged(f"probe {size} GiB: {e}") from None
+        try:
             written = self.wait_for_enclave_v2(INTEGRATION_BUCKET, object_name, INTEGRATION_TEST_SECONDS)
         except EnclaveFailed as e:
             logger.warning(f"Probe {size} GiB: {e}")
@@ -6844,6 +6859,8 @@ class EtnyPoXNode:
             for name, max_bytes in ((object_name, CAPABILITY_OBJECT_MAX_BYTES),
                                     (time_name, CAPABILITY_TIME_OBJECT_MAX_BYTES)):
                 found, raw = self.__test_object(name, max_bytes)
+                if not found and raw == OBJECT_NOT_READ:
+                    raise ProbeNotJudged(f"probe {size} GiB: its {name} {OBJECT_NOT_READ}")
                 try:
                     texts.append(raw.decode('utf-8') if found else None)
                 except UnicodeDecodeError:
@@ -6858,8 +6875,9 @@ class EtnyPoXNode:
         chain id and PoX, its statements signed by a seated member of the
         network's registry, under the probe image's certificate and under
         none of the advertised trustedzone's, beside the advertised
-        trustedzone record's GFLOPS; (None, reason) otherwise, where the
-        registry gives no answer to the read of that certificate too."""
+        trustedzone record's GFLOPS; (None, reason) otherwise. A read of that
+        certificate or of a member's seat that gives no answer raises
+        ProbeNotJudged."""
         image, record = advertised
         try:
             found = tuple(self.__image_registry.caller().getLatestTrustedZoneImageCertPublicKey(image, 'v3'))
@@ -6867,14 +6885,15 @@ class EtnyPoXNode:
         except exceptions.ContractLogicError:
             trustedzone_certs = []
         except Exception as e:
-            return None, f"the certificate of {image} was not read on the image registry ({e})"
+            raise ProbeNotJudged(f"probe {probe.size} GiB: the certificate of {image} was not read on the image "
+                                 f"registry ({e})") from e
         try:
             return bench_record.bench_record_from(
                 objects[0], objects[1], probe.size, self.__address, time.time(), self.__network_config.chain_id,
                 self.__network_config.contract_address, self.__validator_registry_address(), self.__is_seated,
                 [probe.cert], trustedzone_certs, record['gflops'])
         except Exception as e:
-            return None, f"the validator seat could not be read ({e})"
+            raise ProbeNotJudged(f"probe {probe.size} GiB: the validator seat could not be read ({e})") from e
 
     def __retest_requirement(self, trustedzone, deadline=None):
         """Run now, past any backoff, the failed integration tests that decide

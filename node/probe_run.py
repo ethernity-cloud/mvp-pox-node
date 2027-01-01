@@ -97,7 +97,9 @@ def run_largest(sizes, find, run, admit, log):
     (`find(size)`, a ProbeImage or None), runs (`run(probe)`: the two
     objects' texts, None when the run produced none) and writes a record
     `admit(probe, objects)` admits ((record, None) or (None, reason));
-    (None, None) when no size does. Each size passed over is logged."""
+    (None, None) when no size does. Each size passed over is logged. What
+    `find`, `run` or `admit` raises ends the search: no smaller size is tried
+    after a size that was not judged."""
     for size in sizes:
         probe = find(size)
         if probe is None:
