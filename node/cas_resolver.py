@@ -53,7 +53,7 @@ import re
 import socket
 
 import json_bound
-from utils import shown
+from utils import shown, utf8_text
 
 # DCAP quote layout (fixed offsets, version 3 ECDSA quote):
 #   [0:48]    quote header
@@ -95,19 +95,22 @@ VALIDATOR_REGISTRY_ABI = [
      "inputs": [], "outputs": [{"type": "uint64"}]},
 ]
 
-# The endpoint directory, read straight from the store.
+# The endpoint directory, read straight from the store. Each string[] is read
+# as bytes[], whose encoding is the same: its entries are taken as text one by
+# one (published_texts, utils.utf8_text).
 CAS_KEY_STORE_ABI = [
     {"name": "multiaddrsOf", "type": "function", "stateMutability": "view",
-     "inputs": [{"type": "address"}], "outputs": [{"type": "string[]"}]},
+     "inputs": [{"type": "address"}], "outputs": [{"type": "bytes[]"}]},
     {"name": "ensNamesOf", "type": "function", "stateMutability": "view",
-     "inputs": [{"type": "address"}], "outputs": [{"type": "string[]"}]},
+     "inputs": [{"type": "address"}], "outputs": [{"type": "bytes[]"}]},
 ]
 
 # ValidatorIpfsEndpoints: where each validator's IPFS node is reached, as
-# multiaddrs carrying the peer id (`/ip4/.../tcp/4001/p2p/<id>`).
+# multiaddrs carrying the peer id (`/ip4/.../tcp/4001/p2p/<id>`), its string[]
+# read as bytes[] as the store's.
 IPFS_ENDPOINTS_ABI = [
     {"name": "ipfsMultiaddrsOf", "type": "function", "stateMutability": "view",
-     "inputs": [{"type": "address"}], "outputs": [{"type": "string[]"}]},
+     "inputs": [{"type": "address"}], "outputs": [{"type": "bytes[]"}]},
 ]
 # A validator's published IPFS multiaddr as validator_ipfs_multiaddrs takes
 # it, as it is published (pox-smart-contract-litvm spec/verdict-word.json
@@ -122,12 +125,24 @@ IPFS_MULTIADDR_PEER = re.compile(r'.+/p2p/[^/]+')
 IPFS_MULTIADDRS_TAKEN = 8
 
 
+def published_texts(entries):
+    """The texts of the published `entries` (bytes) in their order, None in
+    the place of one that is no UTF-8 text."""
+    return [utf8_text(entry) for entry in entries]
+
+
+def entry_shown(entry):
+    """utils.shown of the published `entry` (bytes), each byte of it that is
+    no UTF-8 as its escape."""
+    return shown(bytes(entry).decode('utf-8', 'backslashreplace'))
+
+
 def validator_ipfs_multiaddrs(w3, registry_address, endpoints_address, logger):
     """The IPFS multiaddrs of every ACTIVE validator, in registry order, each
-    held as it is published, nothing taken off its ends: one outside
-    IPFS_MULTIADDR_TEXT, or that does not end in /p2p/<peer id> after a
-    transport (IPFS_MULTIADDR_PEER), is passed over, said with its text as
-    utils.shown shows it; of each validator the first IPFS_MULTIADDRS_TAKEN
+    held as it is published, nothing taken off its ends: one that is no UTF-8
+    text or outside IPFS_MULTIADDR_TEXT, or that does not end in
+    /p2p/<peer id> after a transport (IPFS_MULTIADDR_PEER), is passed over,
+    said with its text as entry_shown shows it; of each validator the first IPFS_MULTIADDRS_TAKEN
     of the form are taken, in the order published, and nothing after them is
     looked at. Several validators sharing one Kubo publish the same
     multiaddr; the list keeps one copy. Raises on a chain read that fails
@@ -143,16 +158,16 @@ def validator_ipfs_multiaddrs(w3, registry_address, endpoints_address, logger):
         if not _chain(lambda: reg.caller().isValidator(v)):
             continue
         taken = 0
-        for ma in _chain(lambda: endpoints.caller().ipfsMultiaddrsOf(v)):
+        for entry in _chain(lambda: endpoints.caller().ipfsMultiaddrsOf(v)):
             if taken == IPFS_MULTIADDRS_TAKEN:
                 break
-            ma = str(ma)
-            if not IPFS_MULTIADDR_TEXT.fullmatch(ma):
-                logger.warning(f"IPFS peers: validator {v} publishes {shown(ma)}, which is no multiaddr of at "
+            ma = utf8_text(entry)
+            if ma is None or not IPFS_MULTIADDR_TEXT.fullmatch(ma):
+                logger.warning(f"IPFS peers: validator {v} publishes {entry_shown(entry)}, which is no multiaddr of at "
                                f"most 256 printable characters; skipped")
                 continue
             if not IPFS_MULTIADDR_PEER.fullmatch(ma):
-                logger.warning(f"IPFS peers: validator {v} publishes {shown(ma)}, which does not "
+                logger.warning(f"IPFS peers: validator {v} publishes {entry_shown(entry)}, which does not "
                                f"end in /p2p/<peer id> after a transport; skipped")
                 continue
             taken += 1
@@ -205,8 +220,8 @@ def parse_multiaddr(ma):
 
 
 def order_endpoints(multiaddrs):
-    """The endpoints (kind, host, port) of `multiaddrs` that parse_multiaddr
-    takes, in their published order."""
+    """The endpoints (kind, host, port) of `multiaddrs` (published_texts) that
+    parse_multiaddr takes, in their published order."""
     return [p for p in (parse_multiaddr(m) for m in multiaddrs) if p]
 
 
@@ -381,15 +396,15 @@ def resolve_cas(w3, registry_address, logger, probe_timeout=10, start_at=None, a
             # ENS names first. Resolution needs an ENS registry on the chain;
             # bloxberg has none, so the names are recorded but cannot be
             # dialed.
-            for name in _chain(lambda: store.caller().ensNamesOf(v)):
+            for entry in _chain(lambda: store.caller().ensNamesOf(v)):
                 try:
-                    resolved = w3.ens.address(name)  # noqa: F841
-                    logger.info(f"CAS resolver: ENS {shown(str(name))} resolvable but ENS "
+                    w3.ens.address(bytes(entry).decode('utf-8'))
+                    logger.info(f"CAS resolver: ENS {entry_shown(entry)} resolvable but ENS "
                                 f"multiaddr records are not defined yet; skipping")
                 except Exception:
-                    logger.debug(f"CAS resolver: no ENS resolution for {shown(str(name))}")
-            for _kind, host, port in order_endpoints(
-                    _chain(lambda: store.caller().multiaddrsOf(v))):
+                    logger.debug(f"CAS resolver: no ENS resolution for {entry_shown(entry)}")
+            for _kind, host, port in order_endpoints(published_texts(
+                    _chain(lambda: store.caller().multiaddrsOf(v)))):
                 rp = rest_port_for(port)
                 if rp is None:
                     logger.info(f"CAS resolver: {host}:{port} pairs with no "

@@ -182,7 +182,8 @@ def members_chain():
         chain.contracts[address.lower()] = Contract(address, abi)
     chain.answer(REGISTRY, "setEpoch", 3)
     chain.answer(REGISTRY, "keyStore", STORE)
-    chain.answer(STORE, "multiaddrsOf", lambda arguments, block: ADDRESSES[arguments[0].lower()])
+    chain.answer(STORE, "multiaddrsOf", lambda arguments, block: [
+        multiaddr.encode() for multiaddr in ADDRESSES[arguments[0].lower()]])
     return chain
 
 

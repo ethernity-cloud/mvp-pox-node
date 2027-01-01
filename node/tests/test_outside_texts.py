@@ -95,7 +95,8 @@ class Endpoints:
 
     def contract(self, address, abi):
         calls = {"validatorCount": lambda: 1, "validatorSet": lambda index: "0x" + "0a" * 20,
-                 "isValidator": lambda validator: True, "ipfsMultiaddrsOf": lambda validator: list(self.multiaddrs)}
+                 "isValidator": lambda validator: True,
+                 "ipfsMultiaddrsOf": lambda validator: [multiaddr.encode() for multiaddr in self.multiaddrs]}
         return SimpleNamespace(caller=lambda: SimpleNamespace(**calls))
 
 
@@ -169,7 +170,7 @@ class Named(Registry):
         self.name = name
 
     def contract(self, address, abi):
-        calls = dict(vars(super().contract(address, abi).caller()), ensNamesOf=lambda validator: [self.name])
+        calls = dict(vars(super().contract(address, abi).caller()), ensNamesOf=lambda validator: [self.name.encode()])
         return SimpleNamespace(caller=lambda: SimpleNamespace(**calls))
 
 

@@ -29,7 +29,7 @@ from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subp
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
 from utils import container_look, refused_in_log, trustedzone_refused, CollectionHold, shown, spooled_pins, asking, WaitGaveWay
 from utils import ask_meanwhile, taken_within, PinAborted
-from utils import held_device_nodes, requested_trustedzone
+from utils import held_device_nodes, requested_trustedzone, utf8_text
 import certified_builds
 import scone_image
 import compose_form
@@ -407,14 +407,6 @@ def cut(error, most):
     log, the RPC URLs taken out of it before the cut (config.RpcUrls): the
     logger's filter knows no part of one."""
     return config.rpc_urls.shown(str(error))[:most]
-
-
-def utf8_text(raw):
-    """The text of the bytes `raw`, None where they are no UTF-8."""
-    try:
-        return bytes(raw).decode('utf-8')
-    except UnicodeDecodeError:
-        return None
 
 
 class GaveWay(Exception):

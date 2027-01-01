@@ -416,7 +416,8 @@ class Registry:
                  "isValidator": lambda validator: True,
                  "validators": lambda validator: (bytes.fromhex(MRENCLAVE), bytes.fromhex(CERT), True, 0, 0, 1,
                                                   ADDRESS),
-                 "ensNamesOf": lambda validator: [], "multiaddrsOf": lambda validator: list(self.multiaddrs)}
+                 "ensNamesOf": lambda validator: [],
+                 "multiaddrsOf": lambda validator: [multiaddr.encode() for multiaddr in self.multiaddrs]}
         return SimpleNamespace(caller=lambda: SimpleNamespace(**calls))
 
 

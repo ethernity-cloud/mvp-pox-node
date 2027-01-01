@@ -84,7 +84,8 @@ def exchange(url, text, opener=OPENER, most=ANSWER_MAX_BYTES, seconds=EXCHANGE_S
 
 def record_endpoints(multiaddrs):
     """The REST endpoints (host, REST port) of a member's published
-    `multiaddrs`, in their published order: each that
+    `multiaddrs` (cas_resolver.published_texts), in their published order:
+    each that
     cas_resolver.parse_multiaddr takes (order_endpoints), with the REST port
     its enclave port pairs with (rest_port_for); one whose port pairs with
     none passed over."""
@@ -122,8 +123,8 @@ class Members:
     def read(self, block):
         """The Set at `block`: seats() of the approvals contract, setEpoch()
         of its registry(), and the REST endpoints of each seat's multiaddrsOf
-        in the registry's keyStore() (record_endpoints). Raises what a read
-        raises."""
+        in the registry's keyStore() (record_endpoints), an entry that is no
+        UTF-8 text passed over. Raises what a read raises."""
         seats = [str(seat).lower() for seat in self.approvals.functions.seats().call(block_identifier=block)]
         registry = self.w3.eth.contract(
             address=self.w3.to_checksum_address(self.approvals.functions.registry().call(block_identifier=block)),
@@ -132,7 +133,7 @@ class Members:
         store = self.w3.eth.contract(
             address=self.w3.to_checksum_address(registry.functions.keyStore().call(block_identifier=block)),
             abi=cas_resolver.CAS_KEY_STORE_ABI)
-        endpoints = {seat: record_endpoints(store.functions.multiaddrsOf(self.w3.to_checksum_address(seat))
-                                            .call(block_identifier=block))
-                     for seat in seats}
+        endpoints = {seat: record_endpoints(cas_resolver.published_texts(
+            store.functions.multiaddrsOf(self.w3.to_checksum_address(seat)).call(block_identifier=block)))
+            for seat in seats}
         return Set(seats, epoch, endpoints)

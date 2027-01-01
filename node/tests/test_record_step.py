@@ -206,8 +206,10 @@ class Stand:
         self.epoch = epoch
         self.chain.answer(REGISTRY, "setEpoch", lambda args, block: self.epoch)
         self.chain.answer(REGISTRY, "keyStore", STORE)
-        self.chain.answer(STORE, "multiaddrsOf", lambda args, block: (
-            [] if args[0].lower() == VECTORS["validator"] else [f"/dns4/{host(args[0].lower())}/tcp/19765"]))
+        # What each seat publishes, its entries' bytes.
+        self.published = {seat: [] if seat == VECTORS["validator"] else [f"/dns4/{host(seat)}/tcp/19765".encode()]
+                          for seat in self.seats}
+        self.chain.answer(STORE, "multiaddrsOf", lambda args, block: self.published[args[0].lower()])
         W3.provider = self.chain
         self.pox = Pox(self.chain, **pox)
         self.members = Members()
@@ -407,6 +409,21 @@ def test_each_member_is_asked_at_the_address_its_name_resolves_to_and_none_at_on
     stand.tick()
     assert sorted(seat for seat, _ in stand.members.asked) == sorted(MEMBERS)
     assert "http://10.0.0.5:9081/validator/record" in stand.members.urls
+
+
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside one of the form"])
+def test_a_published_entry_that_is_no_text_is_passed_over_and_the_record_is_signed(tmp_path, caplog, beside):
+    caplog.set_level(logging.INFO, logger=LOG.name)
+    stand = Stand(tmp_path, seats=MEMBERS)
+    stand.published[MEMBERS[0]] = [b"/ip4/\xff"] + stand.published[MEMBERS[0]] * beside
+    stand.tick()
+    answering = MEMBERS if beside else MEMBERS[1:]
+    assert sorted(seat for seat, _ in stand.members.asked) == sorted(answering)
+    assert set(stand.file.load()["signatures"][3]) == set(answering)
+    (sent,) = stand.pox.sent("setRecord")
+    assert any(f"{MEMBERS[0]} gave no answer" in message for message in caplog.messages) is not beside
+    stand.settle()
+    assert stand.pox.record_at(stand.chain.head)["admitted"] is True
 
 
 # ------------------------------------------------------------ the epochs

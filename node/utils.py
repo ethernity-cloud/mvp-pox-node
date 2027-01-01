@@ -2637,6 +2637,14 @@ def shown(text, most=SHOWN_MAX_CHARACTERS):
     return form[:most + 2] + '...'
 
 
+def utf8_text(raw):
+    """The text of the bytes `raw`, None where they are no UTF-8."""
+    try:
+        return bytes(raw).decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+
+
 def environment_failure(step, output):
     """The reason an order's enclave environment did not come up: `step` says
     what did not start, `output` is the failing docker command's output, of
