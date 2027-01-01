@@ -1,7 +1,8 @@
 """What the node holds of a reservation's template before it accepts a
 hand-over and before its own place on a reservation (etny-node.py
-__acceptance_content): the image its strings name and their stored challenge,
-each asked for whatever the state of the other. A challenge that fails the
+__template_content): the image its strings name and their stored challenge,
+each asked for whatever the state of the other, a hand-over's image before
+every request's and a reservation's the node follows in its turn. A challenge that fails the
 envelope's form is refused; one nobody serves is waited for, the image fetched
 meanwhile; one whose file is gone withdraws no acceptance that stands, one
 refused does. The acceptance (acceptance.Acceptance) is the one the agent
@@ -11,6 +12,7 @@ agent's own hooks over test_placement_challenge's stand-in of
 Storage.fetch_file, the images through test_placement_images' Store."""
 import logging
 import os
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -33,9 +35,10 @@ NO_FORM = f"its challenge is refused ({FIELD} is no envelope of a suite 2 challe
 FETCHED = [("compose", COMPOSE), ("tree", TREE)]
 
 
-def strings_of(stored):
-    """A template's strings that name the challenge of the bytes `stored`."""
-    return f"v3:{TREE}:{TRUSTEDZONE}:{COMPOSE}:{utils.unixfs_cid(stored)}:certificate", f"v3:{CODE}", f"v4:{INPUT}"
+def strings_of(stored, tree=TREE):
+    """A template's strings that name the challenge of the bytes `stored` and
+    the image tree `tree`."""
+    return f"v3:{tree}:{TRUSTEDZONE}:{COMPOSE}:{utils.unixfs_cid(stored)}:certificate", f"v3:{CODE}", f"v4:{INPUT}"
 
 
 class Content:
@@ -62,15 +65,16 @@ class Content:
         content the handle's."""
         self.handover(folder / "handover", stored)
         k = Keeper(folder, versions={1: strings_of(stored)})
-        k.look.content = self.node._EtnyPoXNode__acceptance_content
+        k.look.content = self.node._EtnyPoXNode__reservation_look.content
         return k
 
     def settle(self):
         """Waits until no fetch runs."""
         self.lodged.settle()
-        if self.images.thread is not None:
-            self.images.thread.join(10)
-            assert not self.images.thread.is_alive()
+        thread = self.images.thread
+        if thread is not None:
+            thread.join(10)
+            assert not thread.is_alive()
 
     def run(self, net, ticks):
         """`ticks` of `net`, the fetches each began ended before the next."""
@@ -126,12 +130,40 @@ def test_a_hand_over_whose_challenge_nobody_serves_is_accepted_once_it_comes_its
 def test_the_challenge_is_asked_for_while_the_image_registry_gives_no_answer(tmp_path, content):
     def no_answer(tree):
         raise ConnectionError("the RPC gives no answer")
-    content.handover(tmp_path / "handover", STORED)
+    h = content.handover(tmp_path / "handover", STORED)
     content.node._EtnyPoXNode__image_registry = SimpleNamespace(functions=SimpleNamespace(imageDetails=no_answer))
-    state = content.node._EtnyPoXNode__acceptance_content
-    assert state(strings_of(STORED)) == (placement.WANTED, ("image", "challenge"))
+    assert h.acc.content(strings_of(STORED)) == (placement.WANTED, ("image", "challenge"))
     content.settle()
     assert content.lodged.asked() == [CID] and content.store.fetched == []
+
+
+def test_a_hand_overs_image_is_fetched_before_a_followed_reservations_and_that_one_in_its_turn(tmp_path, content):
+    """While a request's image is fetched and another's waits, a pass asks
+    the hand-over's image and then the reservation's, twice: the hand-over's
+    is fetched next, the other request's after it, the reservation's last;
+    and with five trees standing for requests the last pass named, the
+    hand-over's alone is fetched."""
+    h = content.handover(tmp_path / "handover", STORED)
+    acceptance_of, look_of = h.acc.content, content.node._EtnyPoXNode__reservation_look.content
+    store, images = content.store, content.images
+    trees = [utils.unixfs_cid(b"image tree %d" % n) for n in range(6)]
+    running, waiting, handed_over, followed, sixth, seventh = trees
+    content.records.update({tree: ("certificate", COMPOSE) for tree in trees})
+    store.hold[running] = threading.Event()
+    images.state(running, COMPOSE)
+    images.state(waiting, COMPOSE)
+    for _ in range(2):
+        assert acceptance_of(strings_of(STORED, handed_over))[1] == ("image", "challenge")
+        assert look_of(strings_of(STORED, followed))[1] == ("image", "challenge")
+    store.hold[running].set()
+    content.settle()
+    assert [cid for what, cid in store.fetched if what == "tree"] == [running, handed_over, waiting, followed]
+    store.standing.append("a fifth request's")
+    images.passed(store.standing)
+    look_of(strings_of(STORED, seventh))
+    acceptance_of(strings_of(STORED, sixth))
+    content.settle()
+    assert [cid for what, cid in store.fetched if what == "tree"][4:] == [sixth] and store.removed == []
 
 
 def accepted(tmp_path, content):

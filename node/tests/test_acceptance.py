@@ -1422,7 +1422,7 @@ class NodeTests:
                 ("run_integration_test", lambda image, deadline: None)):
             setattr(node, f"_EtnyPoXNode__{name}", value)
         if self.registry is None:
-            node._EtnyPoXNode__acceptance_content = lambda strings: h.content
+            node._EtnyPoXNode__template_content = lambda strings, ahead=False: h.content
         self.node = node
         h.acc, _ = node._EtnyPoXNode__bind_acceptance()
         h.file = h.acc.file

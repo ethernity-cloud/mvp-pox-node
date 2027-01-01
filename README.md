@@ -1184,7 +1184,8 @@ unpinned and a collection is asked; while each is named the sixth is not
 fetched, said once. A request whose reads gave no answer at a pass names
 what it named before. The image of a hand-over the node may accept is
 fetched before every request's, whatever trees stand, the free disk's floor
-alone asked (section "PoX 2.0 matching"). The collection asked runs in the idle loop, at most once
+alone asked (section "PoX 2.0 matching"); that of a reservation the node
+follows is fetched in its turn, as a request's. The collection asked runs in the idle loop, at most once
 an hour and not while the tree of a request's image is fetched, unless
 `IPFS_PERIODIC_GC` is 0. A request whose image is held is
 taken up before a newer one whose image is not. The line a node needs is
