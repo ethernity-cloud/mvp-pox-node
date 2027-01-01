@@ -14,7 +14,9 @@ one that leaves ACTIVE inside the claim; the window's version on an RPC
 that answers no read at the announcement's block, with and without a
 TemplateSet after it; the bond; the place's answers; remainingHours at the
 bound; reservedOffer's arguments and a BOOKED offer; an offer that does not
-fit; the offer replaced by the announced order's GFLOPS, then accepted;
+fit; the offer replaced by the announced order's GFLOPS, then accepted; a
+hand-over that waits for that offer beside a test that comes due, between
+the offer's cancel and its add, beside another reason and past its claim;
 the record in force before toBlock; orders of the process before and after
 the due moment; a placement held back for its result deadline; the record
 written before the send and read back by a process started again; the
@@ -1768,6 +1770,120 @@ def test_a_hand_over_waits_for_the_offer_until_the_offer_states_its_gflops_or_it
     h.run(20)
     assert acceptance.offer_awaited() is None and h.asked() == []
     assert (h.acc.bound is None) is (end == "its claim is over")
+
+
+def awaited_net(tmp_path):
+    """The farm's announcement of an order of fewer GFLOPS than the node's
+    offer states, which waits for the offer."""
+    h = Handover(tmp_path, gflops=200)
+    h.announce()
+    for _ in range(20):
+        h.tick()
+        if acceptance.offer_awaited() is not None:
+            break
+    assert acceptance.offer_awaited() == ("this network", ANNOUNCED) and h.acc.bound[:2] == (RESERVATION, ANNOUNCED)
+    return h
+
+
+def test_the_test_of_its_trustedzone_due_while_it_waits_for_the_offer_runs_and_the_hand_over_is_then_accepted(
+        agent, monkeypatch, tmp_path):
+    """The image registry certifies a new image of the trustedzone while the
+    hand-over waits for the offer: the next look leaves the test to run, no
+    offer is replaced and nothing accepted before it passed."""
+    h = Handover(tmp_path, gflops=200)
+    tested = NodeTests(agent, monkeypatch, h, [TRUSTEDZONE])
+    node = tested.node
+    runs = beside_a_test(agent, monkeypatch, tested, [TRUSTEDZONE], lambda: 18, (CERTIFIED[1], None, None))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__admit_capability_record", lambda *args, **kwargs: None)
+    node._EtnyPoXNode__validator_registry_address = lambda: ""
+    h.net.busy = True
+    h.net.standing.busy = lambda: h.net.busy or agent.get_task_running_on() is not None
+    h.announce()
+    h.run(12)
+    assert acceptance.offer_awaited() == ("this network", ANNOUNCED) and node._EtnyPoXNode__own_runs_wait() is True
+    tested.latest = CERTIFIED[1]
+    tested.read_registry()
+    assert agent.integration_test_passed == {}
+    h.tick()
+    assert acceptance.offer_awaited() is None and node._EtnyPoXNode__own_runs_wait() is False
+    h.net.busy = False
+    assert node._EtnyPoXNode__run_integration_test_if_due(TRUSTEDZONE, own_slot=True) is True
+    assert runs == [TRUSTEDZONE] and agent.integration_test_passed == {TRUSTEDZONE: CERTIFIED[1]}
+    assert h.asked() == []
+    h.run(40)
+    assert added_gflops(h) == [250, 200] and len(h.accepted()) == 1
+
+
+@pytest.mark.parametrize("due", [False, True], ids=["nothing else against it", "its trustedzone's test due"])
+def test_between_the_offers_cancel_and_its_add_the_hand_over_waits_for_the_offer_where_nothing_else_stands(tmp_path,
+                                                                                                          due):
+    h = awaited_net(tmp_path)
+    if due:
+        h.trustedzone, h.acc.untested = "its integration test is due", lambda metadata1: True
+    between = 0
+    for _ in range(60):
+        h.tick()
+        if h.net.standing.offer is None:
+            between += 1
+            assert acceptance.offer_awaited() == (None if due else ("this network", ANNOUNCED))
+        elif between:
+            break
+    assert between > 0 and added_gflops(h) == [250, 200]
+
+
+@pytest.mark.parametrize("stands", ["a reason to take no order", "a leave", "an exclusion"])
+def test_a_hand_over_waits_for_the_offer_at_no_look_that_finds_another_thing_against_it(tmp_path, stands):
+    h = Handover(tmp_path, gflops=200)
+    h.net.busy = True
+    h.announce()
+    h.run(12)
+    assert acceptance.offer_awaited() == ("this network", ANNOUNCED)
+    if stands == "an exclusion":
+        h.broker.excluded[NODE.lower()] = 2 ** 40
+    else:
+        h.holding, h.leaving = (REASON, False) if stands == "a reason to take no order" else ((), True)
+    look(h)
+    assert acceptance.offer_awaited() is None and h.acc.bound[:2] == (RESERVATION, ANNOUNCED)
+    h.holding, h.leaving = (), False
+    h.broker.excluded.clear()
+    look(h)
+    assert acceptance.offer_awaited() == ("this network", ANNOUNCED)
+
+
+def test_a_hand_over_waits_for_the_offer_no_longer_than_its_claim_whatever_handle_looks_at_it(tmp_path, monkeypatch):
+    clock = SimpleNamespace(now=5000.0)
+    monkeypatch.setattr(acceptance, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    h = Handover(tmp_path, gflops=200)
+    h.net.busy = True
+    h.announce()
+    h.run(12)
+    assert acceptance.offer_awaited() == ("this network", ANNOUNCED)
+    look(h)
+    left = (h.acc.found[(RESERVATION, ANNOUNCED)]["time"] + PARAMS["farmClaimSeconds"]
+            - h.net.chain.time_of(h.net.chain.head))
+    assert 0 < left < PARAMS["farmClaimSeconds"]
+    clock.now += left - 1
+    assert acceptance.offer_awaited() == ("this network", ANNOUNCED)
+    clock.now += 1
+    assert acceptance.offer_awaited() is None
+
+
+@pytest.mark.parametrize("due", [True, False], ids=["due", "failed"])
+def test_the_image_and_the_challenge_are_asked_for_while_its_trustedzones_test_is_due(tmp_path, caplog, due):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    asked = []
+    h.acc.content = lambda strings: asked.append(tuple(strings)) or h.content
+    h.content = (placement.WANTED, ("image", "challenge"))
+    h.trustedzone, h.acc.untested = (placement.NOT_NOW, "its test has not passed"), lambda metadata1: due
+    h.announce()
+    h.run(14)
+    assert set(asked) == ({STRINGS} if due else set()) and h.asked() == []
+    assert h.acc.awaited == ({(RESERVATION, ANNOUNCED): CIDS[0]} if due else {})
+    assert said(caplog, "the node does not run its trustedzone (its test has not passed)") == 1
+    h.content, h.trustedzone = (placement.HELD, None), None
+    h.run(4)
+    assert len(h.accepted()) == 1
 
 
 # ------------------------------------------- an offer no look has read yet

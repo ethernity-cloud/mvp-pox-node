@@ -65,11 +65,15 @@ at least the lesser of the version's orderHours plus 24 and the whole
 hours, rounded up, from the due moment to the reservation's end. With them
 passed the image the version's strings name and their stored challenge are
 held (`content`): what of them is not is asked for and the acceptance waits
-for it, one of them refused drops the announcement. The reads are made and
-the two are asked for from the first
-look that finds the announcement, another appointee's time and that of the
-offer's replacement included, and the
-image tree of each announcement whose reads pass, the offer's GFLOPS aside,
+for it, one of them refused drops the announcement. A trustedzone of the
+node's whose integration test is due or runs and has not failed stands
+against the acceptance as the offer's GFLOPS do: the other reads are made,
+nothing is accepted and no offer replaced before that test passed. The reads
+are made and the two are asked for from the first
+look that finds the announcement, another appointee's time, that of the
+offer's replacement and that of the test included, and the
+image tree of each announcement whose reads pass, the offer's GFLOPS and a
+test that is due aside,
 is in use (`awaited`) until
 its claim is over, its reads fail or its acceptance stands. The acceptance is
 asked of
@@ -192,6 +196,10 @@ ACCEPT = 'acceptHandover'
 WITHDRAW = 'withdrawAcceptance'
 # The hand-overs the broker refused the node that the file keeps, the newest.
 REFUSED_KEPT = 64
+# Why no acceptance is asked while the standing keeps no offer of the node,
+# between an offer's cancel and the add of the one that replaces it among
+# others.
+NO_OFFER = 'the node keeps no offer'
 # The reason to take no order, on another network where others place on the
 # node's offer, of an acceptance that stands.
 ELSEWHERE = 'the node holds an acceptance of a hand-over on another network'
@@ -208,7 +216,8 @@ INTEGER_FIELDS = ('reservation', 'order', 'fromBlock', 'toBlock', 'version', 'an
 # network: the result deadline of the order each network's placement holds
 # (None while it is not stated), the successor's due moment of each
 # network's standing acceptance, and the announced order of each network whose
-# hand-over waits for the node's offer to state its GFLOPS.
+# hand-over waits for the node's offer to state its GFLOPS, with the
+# time.monotonic() its claim ends at.
 _lock = threading.Lock()
 _orders = {}
 _accepted = {}
@@ -275,21 +284,23 @@ def accepted_elsewhere(network):
         return any(n != network for n in _accepted)
 
 
-def await_offer(network, order):
+def await_offer(network, order, seconds=0.0):
     """The hand-over of `order` on `network` waits for the node's offer to
-    state the order's GFLOPS; none of that network does where None."""
+    state the order's GFLOPS for `seconds` from now at the most, what is left
+    of its claim; none of that network does where None."""
     with _lock:
         if order is None:
             _offer_awaited.pop(network, None)
         else:
-            _offer_awaited[network] = int(order)
+            _offer_awaited[network] = (int(order), time.monotonic() + seconds)
 
 
 def offer_awaited():
     """(network, order) of a hand-over of the process that waits for the
-    node's offer (await_offer), None for none."""
+    node's offer (await_offer), its claim not over; None for none."""
     with _lock:
-        return next(iter(_offer_awaited.items()), None)
+        now = time.monotonic()
+        return next(((network, order) for network, (order, until) in _offer_awaited.items() if now < until), None)
 
 
 def due_block(from_block, params):
@@ -427,8 +438,9 @@ class Acceptance:
         # names the node the acceptor of is recorded again (_taken_up).
         self.recorded = {}
         # The image tree of each of them whose reads before the send passed,
-        # the offer's GFLOPS aside, at the last look that made them, and of
-        # the one of `bound`, {(reservation, order): tree}.
+        # the offer's GFLOPS and a test that is due aside, at the last look
+        # that made them, and of the one of `bound`, {(reservation, order):
+        # tree}.
         self.awaited = {}
         self.bound = None
         await_offer(self.network, None)
@@ -618,17 +630,25 @@ class Acceptance:
         the node, whose reads pass and whose image and challenge the node
         holds (_content_held) is accepted. The reads are made and the two
         asked for while another appointee's time runs too, and while the
-        offer states more GFLOPS than the announced order: the offer is
-        replaced for it (`bound`) once that time is over, and no test or
-        probe of the process runs until it is (await_offer). The image tree of
-        each announcement whose reads pass, the offer's GFLOPS aside, is kept
-        (`awaited`) until its claim is over or its reads fail, of the one the
-        offer is replaced for until its claim is over."""
+        offer states more GFLOPS than the announced order or the trustedzone's
+        integration test is due or runs (`untested`): the offer is
+        replaced for it (`bound`) once that time is over and its GFLOPS alone
+        stand against the acceptance. Each look decides whether that one
+        waits for the offer (await_offer), for which no test or probe of the
+        process runs: it does where its GFLOPS alone stand against it, as
+        before where the standing keeps no offer (the add after the cancel
+        not read yet), and not where anything else does, a reason to take no
+        order or a leave among it. The image tree of
+        each announcement whose reads pass, the offer's GFLOPS and a test
+        that is due aside, is kept (`awaited`) until its claim is over or its
+        reads fail, of the one the offer is replaced for until its claim is
+        over."""
         if self._taken_up(head, params):
             return 'taken up'
         if not self.found:
             return 'none'
         if holding or leaving:
+            await_offer(self.network, None)
             self._once('holding', f"No hand-over is accepted while the node "
                                   f"{'leaves this network' if leaving else 'holds: ' + '; '.join(holding)}")
             return 'none'
@@ -640,22 +660,29 @@ class Acceptance:
             why, drop, ready = self._checks(head, params, a)
             what = (f"The hand-over of order {a['order']} (reservation {a['reservation']}) is not accepted at block "
                     f"{head.number}")
+            bound = self.bound is not None and self.bound[:2] == key
             if ready is None:
-                if self.bound is None or self.bound[:2] != key:
+                if not bound:
                     self.awaited.pop(key, None)
+                elif why != NO_OFFER:
+                    await_offer(self.network, None)
                 self._once(f"{key} {why}", f"{what}: {why}")
                 if drop:
                     del self.found[key]
                 continue
-            held = self._content_held(key, a, ready, head, a['time'] + int(params.farmClaimSeconds))
-            if why is None and self.bound is not None and self.bound[:2] == key:
+            until = a['time'] + int(params.farmClaimSeconds)
+            held = self._content_held(key, a, ready, head, until)
+            replaces = ready.get('replaces', False) and key in self.found
+            if bound and not replaces:
                 await_offer(self.network, None)
-            if why is not None and key in self.found:
-                if waits:
-                    why += " once the appointee's time is over"
-                else:
-                    self.bound, self.narrowed = (*key, ready['gflops']), False
-                    await_offer(self.network, key[1])
+            if key not in self.found:
+                continue
+            if replaces and waits:
+                why += " once the appointee's time is over"
+            elif replaces:
+                self.bound, self.narrowed = (*key, ready['gflops']), False
+                await_offer(self.network, key[1], until - t)
+            if why is not None:
                 self._once(f"{key} {why}", f"{what}: {why}")
             elif held and not waits:
                 self._accept(head, a, ready)
@@ -723,12 +750,14 @@ class Acceptance:
         """(why, drop, ready) of the reads before the acceptance of `a` at
         `head` (the module's text): `why` the first that fails (None where
         all pass), `drop` whether the announcement is asked for no more,
-        `ready` {version, gflops, offer, dueBlock, dueAt} where all pass,
-        {version, gflops} where the node's AVAILABLE offer fits but for its
-        GFLOPS and is replaced for the announcement, None otherwise. Where
-        the node is the acceptor (`accepted`) its acceptance is
-        no failure, and neither is a trustedzone whose integration test is
-        due or runs and has not failed (`untested`); while the node's offer
+        `ready` {version, gflops, offer, dueBlock, dueAt} where all pass or
+        where all but the trustedzone do, whose integration test is due or
+        runs and has not failed (`untested`; `why` names it then),
+        {version, gflops, replaces} where the node's AVAILABLE offer fits but
+        for its GFLOPS, `replaces` where these alone stand against the
+        acceptance and the offer is replaced for the announcement, None
+        otherwise. Where the node is the acceptor (`accepted`) its acceptance
+        is no failure, and neither is such a trustedzone; while the node's offer
         is not read (`offer_read`) none of the reads that need it is made and
         none of them fails. A read that gives no answer raises its
         pox_client.ReadEnd."""
@@ -756,15 +785,17 @@ class Acceptance:
             refusal = e.refusal
         if refusal:
             return f"the strings of template version {version} are refused: {refusal}", True, None
-        refusal = self.trustedzone(strings[0])
-        if refusal is not None and not (accepted and self.untested(strings[0])):
-            return f"the node does not run its trustedzone ({refusal[1] if isinstance(refusal, tuple) else refusal})", \
-                False, None
+        refusal, due_test = self.trustedzone(strings[0]), None
+        if refusal is not None:
+            why = f"the node does not run its trustedzone ({refusal[1] if isinstance(refusal, tuple) else refusal})"
+            if not self.untested(strings[0]):
+                return why, False, None
+            due_test = None if accepted else why
         offer = self.offer()
         if offer is None:
             if accepted and not self.offer_read():
                 return None, False, None
-            return "the node keeps no offer", False, None
+            return due_test or NO_OFFER, False, None
         terms = view('templateVersionOf', rid, version, block=b, at=broker)
         gflops = int(view('orderTerms', order, block=b).gflops)
         keys = view('keysOf', strings[0], block=b)
@@ -775,8 +806,9 @@ class Acceptance:
             loose = view('reservedOffer', int(offer.dp_request_id), resources, 0, keys.trustedZoneKey, keys.imageKey,
                          block=b)
             if loose.fits and offer.available and not accepted:
-                return (f"offer {offer.dp_request_id} states more than the {gflops} GFLOPS of order {order}: it is "
-                        f"replaced by one that states them"), False, {'version': version, 'gflops': gflops}
+                why = due_test or (f"offer {offer.dp_request_id} states more than the {gflops} GFLOPS of order {order}: "
+                                   f"it is replaced by one that states them")
+                return why, False, {'version': version, 'gflops': gflops, 'replaces': due_test is None}
             return f"offer {offer.dp_request_id} does not fit the reservation's template version {version}", False, None
         millis = max(1, int(params.blockMillis))
         due = due_block(a['fromBlock'], params)
@@ -805,8 +837,8 @@ class Acceptance:
         hours = min(int(terms.orderHours) + 24, -(-(int(r.end) - due_at) // 3600))
         if int(view('remainingHours', rid, block=b, at=broker).hoursLeft) < hours:
             return f"reservation {rid} holds fewer than {hours} hours left", False, None
-        return None, False, {'version': version, 'gflops': gflops, 'offer': int(offer.dp_request_id), 'dueBlock': due,
-                             'dueAt': due_at}
+        return due_test, False, {'version': version, 'gflops': gflops, 'offer': int(offer.dp_request_id),
+                                 'dueBlock': due, 'dueAt': due_at}
 
     def _unended(self, order, block):
         """Whether the PoX holds neither a result nor a settlement outcome of

@@ -192,7 +192,7 @@ def test_a_probe_gives_way_to_a_hand_over_that_waits_for_the_offer_and_is_not_st
     def run_probe(self, probe, claim):
         self._EtnyPoXNode__take_slot_for_run()
         steps.append(agent.get_task_running_on())
-        agent.acceptance.await_offer(OTHER, ORDER)
+        agent.acceptance.await_offer(OTHER, ORDER, 3600)
         self._EtnyPoXNode__give_way()
         steps.append("went on")
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe", run_probe)
