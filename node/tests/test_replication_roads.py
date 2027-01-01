@@ -200,7 +200,8 @@ def esr_of(token):
     functions = SimpleNamespace(getState=lambda enclave, key: SimpleNamespace(call=lambda: state))
     committed = SimpleNamespace(get_logs=lambda from_block, to_block: [
         {"args": {"enclave": ENCLAVE, "key": KEY, "version": 1}}])
-    registry = SimpleNamespace(functions=functions, events=SimpleNamespace(StateCommitted=lambda: committed))
+    registry = SimpleNamespace(address="0x" + "44" * 20, functions=functions,
+                               events=SimpleNamespace(StateCommitted=lambda: committed))
     return registry, SimpleNamespace(eth=SimpleNamespace(block_number=100))
 
 

@@ -1139,16 +1139,23 @@ class EtnyPoXNode:
 
     def __current_state_cids(self):
         """The CIDs of the current states of the network's Enclave State
-        Registry: those of the table `current_states` of esr_progress,
-        {"<enclave>/<key>": {cid, version}}, the object the latest commit of
-        each enclave/key names, of every enclave of the registry and not only
-        of those whose tasks run on this node (__scan_current_states). None
-        while the table is not written yet; empty on a network without a
-        registry."""
+        Registry: those of its table (__state_table). None while the table is
+        not written yet; empty on a network without a registry."""
         if self.__esr is None:
             return set()
-        table = self.esr_progress.get('current_states')
+        table = self.__state_table()
         return None if table is None else {state['cid'] for state in table.values()}
+
+    def __state_table(self):
+        """The table `current_states` of esr_progress, {"<enclave>/<key>":
+        {cid, version}}, the object the latest commit of each enclave/key
+        names, of every enclave of the network's registry and not only of
+        those whose tasks run on this node (__scan_current_states); None
+        where none stands that was read from that registry, whose address
+        esr_progress holds beside it (`states_registry`)."""
+        if self.esr_progress.get('states_registry') != str(self.__esr.address).lower():
+            return None
+        return self.esr_progress.get('current_states')
 
     def __esr_record_cid(self, enclave, key, cid):
         """Whether the ESR record of (`enclave`, `key`) names a CID in
@@ -1196,13 +1203,21 @@ class EtnyPoXNode:
         reads it again. A scan that fails leaves both as they are. Whether
         the scan was whole, each range and each pair of it read: its time
         stands then beside the table (`states_scanned_at`, time.time()). One
-        scan of a network runs at a time (_state_scan_locks), and what the
+        scan of a network runs at a time (_state_scan_locks). A table of
+        another registry than the network's, or one beside which no registry
+        is named, is taken out with its last block and its time first, and
+        the scan is the first of this one. What the
         thread's waits ask (utils.asking) is asked while it waits for its
         turn, before each range and before each pair."""
         lock = _state_scan_locks.setdefault(self.__network_config.name, threading.Lock())
         taken_within(lock, math.inf)
         try:
-            table = self.esr_progress.get('current_states')
+            registry = str(self.__esr.address).lower()
+            if self.esr_progress.get('states_registry') != registry:
+                for name in ('current_states', 'esr_last_block', 'states_scanned_at'):
+                    self.esr_progress.rem(name)
+                self.esr_progress.add('states_registry', registry)
+            table = self.__state_table()
             last_block = 0 if table is None else int(self.esr_progress.get('esr_last_block') or 0)
             scanned_at = time.time()
             latest_block = self.__w3.eth.block_number
@@ -1258,7 +1273,7 @@ class EtnyPoXNode:
         if self.__esr is None:
             return True
         scanned_at = self.esr_progress.get('states_scanned_at')
-        return (self.esr_progress.get('current_states') is not None and scanned_at is not None
+        return (self.__state_table() is not None and scanned_at is not None
                 and 0 <= time.time() - scanned_at <= float(config.ipfs_cleanup_interval_minutes_default) * 60)
 
     def __esr_state_committed_logs(self, from_block, to_block):

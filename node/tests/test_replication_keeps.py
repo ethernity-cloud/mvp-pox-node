@@ -46,6 +46,7 @@ class Registry:
     `read`."""
 
     def __init__(self):
+        self.address = "0x" + "4A" * 20
         self.head = 100_000
         self.state_head = self.logs_head = self.logs_away = None
         self.commits = []
@@ -473,6 +474,44 @@ def test_an_esr_progress_without_the_table_is_scanned_from_the_lookback_anew_and
     clean_up(agent, monkeypatch, w.node)
     assert w.registry.scans[0][0] == w.registry.head - 50_000 and cids_of(w) == {CIDS[0]}
     assert asked(w, "pin/rm") == [OLD_CID] and w.node.ipfs_cache.contains(CIDS[0])
+
+
+@pytest.mark.parametrize("before", ["another registry's table", "a table that names no registry"])
+def test_a_process_started_with_another_registrys_address_reads_its_states_anew_and_the_old_ones_age_out(
+        agent, monkeypatch, world, before):
+    """The new registry's first commit stands at a block the old one's scans
+    had passed; the states of both stand in the pin cache."""
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 7)
+    w.registry.head += 20_000
+    round_of(w)
+    if before == "a table that names no registry":
+        w.node.esr_progress.rem("states_registry")
+    for name in ("_shared_caches", "_shared_pin_caches"):
+        monkeypatch.setattr(utils, name, {})
+    again = world(kubo=w.kubo)
+    again.registry.address = "0x" + "4B" * 20
+    again.registry.head = w.registry.head
+    again.registry.commits = [(again.registry.head - 10_000, KEYS[0], CIDS[1], 1)]
+    again.registry.away = True
+    old(again, CIDS[0])
+    assert again.node._EtnyPoXNode__current_state_cids() is None
+    clean_up(agent, monkeypatch, again.node)
+    assert asked(again, "pin/rm") == [] and again.node._EtnyPoXNode__current_state_cids() is None
+    again.registry.away = False
+    round_of(again)
+    assert cids_of(again) == {CIDS[1]} == again.node._EtnyPoXNode__current_state_cids()
+    assert again.registry.scans[0][0] == again.registry.head - 50_000 and CIDS[1] in again.kubo.pinned
+    clean_up(agent, monkeypatch, again.node)
+    assert asked(again, "pin/rm") == [CIDS[0]] and again.node.ipfs_cache.contains(CIDS[1])
+    # The next process goes on from the new registry's table.
+    for name in ("_shared_caches", "_shared_pin_caches"):
+        monkeypatch.setattr(utils, name, {})
+    third = world(kubo=w.kubo)
+    third.registry.address = again.registry.address.lower()
+    third.registry.commits, third.registry.head = again.registry.commits, again.registry.head + 5
+    round_of(third)
+    assert third.registry.scans == [(again.registry.head - 8, again.registry.head + 5)]
 
 
 # ------------------------------------------ the table the clean-up judges by
