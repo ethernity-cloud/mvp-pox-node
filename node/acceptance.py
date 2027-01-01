@@ -60,8 +60,10 @@ passed the image the version's strings name and their stored challenge are
 held (`content`): what of them is not is asked for and the acceptance waits
 for it, one of them refused drops the announcement. The reads are made and
 the two are asked for from the first
-look that finds the announcement, another appointee's time included, and the
-image tree of each announcement whose reads pass is in use (`awaited`) until
+look that finds the announcement, another appointee's time and that of the
+offer's replacement included, and the
+image tree of each announcement whose reads pass, the offer's GFLOPS aside,
+is in use (`awaited`) until
 its claim is over, its reads fail or its acceptance stands. The acceptance is
 asked of
 the queue under acceptHandover:<order>, the record written first, its test
@@ -385,8 +387,9 @@ class Acceptance:
         self.look_at = None
         self.read_to = None
         self.found = {}
-        # The image tree of each of them whose reads before the send passed
-        # at the last look that made them, {(reservation, order): tree}.
+        # The image tree of each of them whose reads before the send passed,
+        # the offer's GFLOPS aside, at the last look that made them, and of
+        # the one of `bound`, {(reservation, order): tree}.
         self.awaited = {}
         self.bound = None
         self.said = set()
@@ -554,9 +557,12 @@ class Acceptance:
         """With no record: the first announcement found whose claim admits
         the node, whose reads pass and whose image and challenge the node
         holds (_content_held) is accepted. The reads are made and the two
-        asked for while another appointee's time runs too, the offer not narrowed
-        then; the image tree of each announcement whose reads pass is kept
-        (`awaited`) until its claim is over or its reads fail."""
+        asked for while another appointee's time runs too, and while the
+        offer states more GFLOPS than the announced order: the offer is
+        replaced for it (`bound`) once that time is over. The image tree of
+        each announcement whose reads pass, the offer's GFLOPS aside, is kept
+        (`awaited`) until its claim is over or its reads fail, of the one the
+        offer is replaced for until its claim is over."""
         if not self.found:
             return 'none'
         if holding or leaving:
@@ -568,18 +574,26 @@ class Acceptance:
         for key, a in sorted(self.found.items(), key=lambda item: (item[1]['block'], item[1]['index'])):
             waits = (a['appointed'] not in (ZERO_ADDRESS, self.node)
                      and t < a['time'] + int(params.appointeeClaimSeconds))
-            why, drop, ready = self._checks(head, params, a, narrow=not waits)
-            if why is not None:
-                self.awaited.pop(key, None)
-                self._once(f"{key} {why}", f"The hand-over of order {a['order']} (reservation {a['reservation']}) is "
-                                           f"not accepted at block {head.number}: {why}")
+            why, drop, ready = self._checks(head, params, a)
+            what = (f"The hand-over of order {a['order']} (reservation {a['reservation']}) is not accepted at block "
+                    f"{head.number}")
+            if ready is None:
+                if self.bound is None or self.bound[:2] != key:
+                    self.awaited.pop(key, None)
+                self._once(f"{key} {why}", f"{what}: {why}")
                 if drop:
                     del self.found[key]
                 continue
-            if not self._content_held(key, a, ready, head, a['time'] + int(params.farmClaimSeconds)) or waits:
-                continue
-            self._accept(head, a, ready)
-            return 'asked'
+            held = self._content_held(key, a, ready, head, a['time'] + int(params.farmClaimSeconds))
+            if why is not None and key in self.found:
+                if waits:
+                    why += " once the appointee's time is over"
+                else:
+                    self.bound, self.narrowed = (*key, ready['gflops']), False
+                self._once(f"{key} {why}", f"{what}: {why}")
+            elif held and not waits:
+                self._accept(head, a, ready)
+                return 'asked'
         return 'none'
 
     def _content_held(self, key, a, ready, head, until):
@@ -639,18 +653,19 @@ class Acceptance:
                      if (log[1], log[2]) > (a['block'], a['index'])]
         return logs
 
-    def _checks(self, head, params, a, accepted=False, narrow=True):
+    def _checks(self, head, params, a, accepted=False):
         """(why, drop, ready) of the reads before the acceptance of `a` at
         `head` (the module's text): `why` the first that fails (None where
         all pass), `drop` whether the announcement is asked for no more,
-        `ready` {version, strings, gflops, offer, dueBlock, dueAt} where all
-        pass. Where the node is the acceptor (`accepted`) its acceptance is
+        `ready` {version, gflops, offer, dueBlock, dueAt} where all pass,
+        {version, gflops} where the node's AVAILABLE offer fits but for its
+        GFLOPS and is replaced for the announcement, None otherwise. Where
+        the node is the acceptor (`accepted`) its acceptance is
         no failure, and neither is a trustedzone whose integration test is
         due or runs and has not failed (`untested`); while the node's offer
         is not read (`offer_read`) none of the reads that need it is made and
-        none of them fails. An offer that fits but for its GFLOPS is replaced
-        for the announcement where `narrow`. A read that gives no answer
-        raises its pox_client.ReadEnd."""
+        none of them fails. A read that gives no answer raises its
+        pox_client.ReadEnd."""
         view, b, t, node = self.client.view, head.number, int(head.timestamp), self.node
         broker, rid, order = (self.record['broker'] if accepted else self.broker), a['reservation'], a['order']
         r = view('reservationOf', rid, block=b, at=broker)
@@ -691,12 +706,8 @@ class Acceptance:
             loose = view('reservedOffer', int(offer.dp_request_id), resources, 0, keys.trustedZoneKey, keys.imageKey,
                          block=b)
             if loose.fits and offer.available and not accepted:
-                why = (f"offer {offer.dp_request_id} states more than the {gflops} GFLOPS of order {order}: it is "
-                       f"replaced by one that states them")
-                if not narrow:
-                    return f"{why} once the appointee's time is over", False, None
-                self.bound, self.narrowed = (rid, order, gflops), False
-                return why, False, None
+                return (f"offer {offer.dp_request_id} states more than the {gflops} GFLOPS of order {order}: it is "
+                        f"replaced by one that states them"), False, {'version': version, 'gflops': gflops}
             return f"offer {offer.dp_request_id} does not fit the reservation's template version {version}", False, None
         millis = max(1, int(params.blockMillis))
         due = due_block(a['fromBlock'], params)

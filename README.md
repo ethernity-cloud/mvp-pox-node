@@ -842,7 +842,8 @@ the agent ticks the node's standing there as below.
   are fetched, ...`), one of them refused ends the look at that hand-over
   (`its challenge is refused (<why>)`). The
   reads are made and the two asked for from the first look that finds the
-  announcement, while another appointee's time runs too; the image tree of an
+  announcement, while the offer still states more GFLOPS than the announced
+  order and while another appointee's time runs too; the image tree of an
   announcement whose reads pass leaves for no other until its claim is
   over or its reads fail. The record of the
   acceptance, `node/<network>/acceptance.json`, a file of the PoX, is

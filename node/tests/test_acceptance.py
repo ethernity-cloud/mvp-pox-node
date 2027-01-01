@@ -496,12 +496,49 @@ def test_the_offer_is_narrowed_for_an_announcement_only_once_the_appointees_time
     h.announce(appointed=APPOINTEE)
     h.run(14)
     offer = h.net.standing.offer.dp_request_id
-    assert h.acc.bound is None and h.acc.awaited == {} and said(
+    assert h.acc.bound is None and h.acc.awaited == {(RESERVATION, ANNOUNCED): CIDS[0]} and said(
         caplog, f"offer {offer} states more than the 180 GFLOPS of order {ANNOUNCED}: it is replaced by one that "
                 f"states them once the appointee's time is over") == 1
     h.net.jump(600)
     h.run(30)
     assert len(h.accepted()) == 1 and h.net.standing.offer.dp_request_id != offer
+
+
+@pytest.mark.parametrize("appointed", [APPOINTEE, ZERO], ids=["another appointee's time", "the node's own"])
+def test_the_image_is_asked_at_the_first_look_while_the_offer_states_more_gflops_than_the_order(tmp_path, appointed):
+    h = Handover(tmp_path, gflops=180)
+    asked = []
+    h.content = (placement.WANTED, ("image",))
+    h.acc.content = lambda strings: asked.append(tuple(strings)) or h.content
+    offer = h.net.standing.offer.dp_request_id
+    h.announce(appointed=appointed)
+    for _ in range(14):
+        h.tick()
+        if h.acc.found:
+            break
+    assert asked == [STRINGS] and h.acc.awaited == {(RESERVATION, ANNOUNCED): CIDS[0]}
+    narrowed = appointed == ZERO
+    assert h.acc.bound == ((RESERVATION, ANNOUNCED, 180) if narrowed else None)
+    # Asked at each look while the offer is replaced, and its tree kept.
+    for _ in range(30):
+        h.tick()
+        assert h.acc.awaited == {(RESERVATION, ANNOUNCED): CIDS[0]}
+    assert (h.net.standing.offer.dp_request_id != offer) is narrowed and h.asked() == []
+    h.net.jump(600)
+    h.content = (placement.HELD, None)
+    h.run(30)
+    assert len(h.accepted()) == 1 and h.acc.awaited == {}
+
+
+def test_the_offer_is_not_narrowed_for_a_hand_over_whose_image_is_refused(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path, gflops=180)
+    h.content = (placement.REFUSED, "its image is refused (its compose is outside the form)")
+    offer = h.net.standing.offer.dp_request_id
+    h.announce()
+    h.run(30)
+    assert h.acc.found == {} and h.acc.bound is None and h.net.standing.offer.dp_request_id == offer
+    assert said(caplog, "is not accepted: its image is refused (its compose is outside the form)") == 1
 
 
 def test_a_hand_over_whose_image_is_refused_is_dropped(tmp_path, caplog):
