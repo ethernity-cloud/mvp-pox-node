@@ -23,9 +23,11 @@ from types import SimpleNamespace
 import pytest
 from web3 import Web3
 
+import acceptance
 import chain_stand_in
 import node_record
 import order_rows
+import standing
 import utils
 from ipfs_intake import PayloadIntake
 from test_replication_roads import (CACHES, CID, DAY, LOGGER, OLD_CID, Chain, RoundEnded, agent,
@@ -737,35 +739,65 @@ def nothing_taken(w, tree_or_file):
     return asked(w, "pin/rm") == [] and set(w.node.ipfs_cache.get_values) == set(CIDS[:3]) and tree_or_file.exists()
 
 
+def collections_of(agent, monkeypatch):
+    """The storages Kubo's collection is asked of from here on (etny-node.py
+    collect_garbage), in a process with no acceptance."""
+    asked_of = []
+    monkeypatch.delenv("IPFS_PERIODIC_GC", raising=False)
+    monkeypatch.setattr(agent, "collect_garbage", lambda storage, logger: asked_of.append(storage))
+    monkeypatch.setattr(acceptance, "_accepted", {})
+    return asked_of
+
+
+def due_in(seconds, days=8):
+    """The due moment of a successor `seconds` from now on the clock of a
+    pass `days` days on."""
+    return int(time.time() + days * DAY + seconds)
+
+
+@pytest.mark.parametrize("comes", ["an order of the node on the network", "a successor that falls due"])
 @pytest.mark.parametrize("during", ["a read of a key", "a range of the logs", "another scan of the network"])
-def test_the_scan_a_pass_makes_ends_where_an_order_of_the_node_appears_on_its_network(agent, monkeypatch, caplog,
-                                                                                        world, during):
-    """What it read by then is kept, another network's order ends nothing, and
-    the next pass reads what was left."""
+def test_a_pass_ends_at_its_scan_with_no_collection_where_an_order_of_its_network_or_a_due_successor_comes(
+        agent, monkeypatch, caplog, world, during, comes):
+    """What the scan read by then is kept, another network's order ends
+    nothing, and the next pass reads what was left and collects."""
     w = world()
+    collected = collections_of(agent, monkeypatch)
     eight_days_without_a_round(w)
     unnamed = w.node.cache_config.base_path / CIDS[7]
     unnamed.write_bytes(b"a file the pin cache does not name")
-    block, read, lock, appeared = w.node.esr_progress.get("esr_last_block"), len(w.registry.read), threading.Lock(), []
-    scans = len(w.registry.scans)
+    block, read, lock, begun = w.node.esr_progress.get("esr_last_block"), len(w.registry.read), threading.Lock(), []
+    scans, due = len(w.registry.scans), due_in(agent.CLEAN_UP_SECONDS - 60)
 
-    def look():
-        begun = {"a read of a key": len(w.registry.read) > read, "a range of the logs": len(w.registry.scans) > scans,
-                 "another scan of the network": lock.locked()}[during]
-        appeared.append(begun)
-        return 7 if begun else None
-    monkeypatch.setattr(agent, "_order_looks", {OTHER_NET: lambda: 5, NET: look})
+    def tick():
+        if {"a read of a key": len(w.registry.read) > read, "a range of the logs": len(w.registry.scans) > scans,
+                "another scan of the network": lock.locked()}[during]:
+            begun.append(True)
+            if comes == "a successor that falls due":
+                acceptance._accepted[OTHER_NET] = due
+    monkeypatch.setattr(agent, "_order_looks", {
+        OTHER_NET: lambda: 5, NET: lambda: 7 if begun and comes == "an order of the node on the network" else None})
     monkeypatch.setattr(agent, "ENCLAVE_CONTAINER_POLL_SECONDS", 0)
     monkeypatch.setattr(utils, "ASK_SECONDS", 0.01)
-    monkeypatch.setattr(w.node, "_EtnyPoXNode__tick_meanwhile", lambda: None, raising=False)
+    monkeypatch.setattr(w.node, "_EtnyPoXNode__tick_meanwhile", tick, raising=False)
     monkeypatch.setattr(agent, "_state_scan_locks", {NET: lock})
-    if during == "another scan of the network":
+    scan = w.node._EtnyPoXNode__scan_current_states
+
+    def beside_another(until):
         assert lock.acquire(blocking=False)
+        return scan(until)
+    if during == "another scan of the network":
+        monkeypatch.setattr(w.node, "_EtnyPoXNode__scan_current_states", beside_another, raising=False)
     with caplog.at_level(logging.INFO, logger=LOGGER.name):
         clean_up(agent, monkeypatch, w.node, days=8)
-    assert appeared[-1] is True and nothing_taken(w, unnamed)
-    assert caplog.messages.count("The scan of the network's current states ended before it was whole (order 7 of the "
-                                 "node appeared); the next one reads what it did not") == 1
+    why = ("order 7 of the node appeared" if comes == "an order of the node on the network" else
+           f"the successor of a hand-over the node accepted falls due at {standing.utc(due)}")
+    assert begun and nothing_taken(w, unnamed)
+    assert collected == [] and w.node._EtnyPoXNode__last_ipfs_cleanup_at == 0
+    assert caplog.messages.count(f"The scan of the network's current states ended before it was whole ({why}); the next "
+                                 f"one reads what it did not") == 1
+    assert caplog.messages.count(f"The IPFS clean-up ends at its scan of the registry ({why}): it removes no pin and "
+                                 f"asks no collection, and the next idle pass makes it") == 1
     if during == "another scan of the network":
         assert len(w.registry.scans) == scans and lock.locked()
         lock.release()
@@ -774,10 +806,71 @@ def test_the_scan_a_pass_makes_ends_where_an_order_of_the_node_appears_on_its_ne
     else:
         assert w.node.esr_progress.get("esr_last_block") == w.registry.head and not lock.locked()
         assert len(w.registry.read) == read + 1 and len(unread_of(w)) == 1
-    monkeypatch.setattr(agent, "_order_looks", {OTHER_NET: lambda: 5, NET: lambda: None})
+    monkeypatch.setattr(w.node, "_EtnyPoXNode__tick_meanwhile", lambda: None)
+    monkeypatch.setattr(w.node, "_EtnyPoXNode__scan_current_states", scan, raising=False)
+    begun.clear()
+    acceptance._accepted.clear()
     clean_up(agent, monkeypatch, w.node, days=8)
     assert asked(w, "pin/rm") == [CIDS[0]] and not unnamed.exists() and cids_of(w) == {CIDS[1], CIDS[2]}
     assert len(w.registry.read) == read + 2
+    assert collected == [w.node.storage] and w.node._EtnyPoXNode__last_ipfs_cleanup_at > time.time() + 7 * DAY
+
+
+@pytest.mark.parametrize("wanted", ["an order of the node on the network", "a successor that falls due",
+                                    "a successor past its due moment"])
+def test_a_pass_that_has_to_scan_does_not_begin_beside_one_of_the_two_and_the_idle_pass_after_it_makes_it(
+        agent, monkeypatch, caplog, world, wanted):
+    """What it waits for is said once; no collection a removed tree asked for
+    is made meanwhile."""
+    w = world()
+    collected = collections_of(agent, monkeypatch)
+    eight_days_without_a_round(w)
+    scans, tree, order = len(w.registry.scans), aged_tree(w, CIDS[6], 3), []
+    due = due_in({"a successor that falls due": agent.CLEAN_UP_SECONDS - 60}.get(wanted, -400))
+    if wanted == "an order of the node on the network":
+        order.append(7)
+        why = "order 7 of the node appeared"
+    else:
+        acceptance._accepted[OTHER_NET] = due
+        why = f"the successor of a hand-over the node accepted falls due at {standing.utc(due)}"
+    agent._registered_image_gc["due"] = True
+    monkeypatch.setattr(agent, "_order_looks", {OTHER_NET: lambda: 5, NET: lambda: order[0] if order else None})
+    for name in ("maybe_sync_ipfs_peers", "look_at_builds", "retry_holds", "maybe_retry_integration_tests"):
+        monkeypatch.setattr(w.node, f"_EtnyPoXNode__{name}", lambda: None, raising=False)
+    monkeypatch.setattr(w.node, "_EtnyPoXNode__start_tests_pending", False, raising=False)
+    monkeypatch.setattr(w.node.storage, "connect", lambda attempts: True)
+    w.clock[0] = 8 * DAY
+    with caplog.at_level(logging.INFO, logger=LOGGER.name):
+        for _ in range(2):
+            w.node._EtnyPoXNode__local_duties()
+    assert len(w.registry.scans) == scans and tree.exists() and nothing_taken(w, tree)
+    assert collected == [] and w.node._EtnyPoXNode__last_ipfs_cleanup_at == 0
+    assert caplog.messages.count(f"The IPFS clean-up waits: {why}") == 1
+    assert "Cleaning up ipfs cache" not in caplog.messages
+    order.clear()
+    acceptance._accepted.clear()
+    w.node._EtnyPoXNode__local_duties()
+    assert asked(w, "pin/rm") == [CIDS[0]] and not tree.exists() and cids_of(w) == {CIDS[1], CIDS[2]}
+    # The pass's own collection, and the one asked, whose stand-in ends none whole.
+    assert collected == [w.node.storage] * 2 and w.node._EtnyPoXNode__last_ipfs_cleanup_at > time.time() + 7 * DAY
+
+
+@pytest.mark.parametrize("stands", ["a successor due after the bounds of the scan and the collection",
+                                    "a table no scan is to bring up"])
+def test_a_pass_that_gives_way_to_neither_is_made_whole_with_its_collection(agent, monkeypatch, world, stands):
+    w = world()
+    collected = collections_of(agent, monkeypatch)
+    eight_days_without_a_round(w)
+    assert agent.CLEAN_UP_SECONDS == 1050
+    w.clock[0] = 8 * DAY
+    if stands == "a table no scan is to bring up":
+        w.node._EtnyPoXNode__scan_current_states()
+        acceptance._accepted[NET] = due_in(0)
+        monkeypatch.setattr(agent, "_order_looks", {NET: lambda: 7})
+    else:
+        acceptance._accepted[NET] = due_in(agent.CLEAN_UP_SECONDS + 60)
+    w.node._EtnyPoXNode__maybe_clear_ipfs_cache()
+    assert asked(w, "pin/rm") == [CIDS[0]] and cids_of(w) == {CIDS[1], CIDS[2]} and collected == [w.node.storage]
 
 
 @pytest.mark.parametrize("slow", ["a read of a key", "a range of the logs", "another scan of the network"])

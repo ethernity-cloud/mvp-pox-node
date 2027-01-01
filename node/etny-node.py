@@ -29,7 +29,7 @@ from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subp
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
 from utils import container_look, refused_in_log, trustedzone_refused, CollectionHold, shown, spooled_pins, asking, WaitGaveWay
 from utils import ask_meanwhile, taken_within, PinAborted
-from utils import held_device_nodes, requested_trustedzone, utf8_text
+from utils import held_device_nodes, requested_trustedzone, utf8_text, TREE_HOLDS_PASS_SECONDS
 import certified_builds
 import scone_image
 import compose_form
@@ -295,6 +295,13 @@ TEST_STORE_SECONDS = 120
 # ORDER_START_SECONDS, since an order of the node is placed and run by the
 # loop the pass holds.
 STATES_SCAN_SECONDS = 300
+# How long a clean-up pass holds the loop from the beginning of the scan it
+# makes itself to the end of Kubo's collection, in seconds: the scan, the wait
+# for the holds of trees and the pass over them with the margin of Kubo's
+# answer, and the collection, each at its own bound (Storage.collect_garbage).
+# The unpins between the two stand in no term of it.
+CLEAN_UP_SECONDS = (STATES_SCAN_SECONDS + 2 * TREE_HOLDS_PASS_SECONDS + Storage.KUBO_ANSWER_MARGIN_SECONDS
+                    + Storage.COLLECTION_SECONDS)
 # How long the object store's reads of one look at an open window of an
 # order's files take at most, those for its result.txt (__window_result) and
 # those for its rows' files (__rows_counted) each, in seconds: a chosen value.
@@ -742,6 +749,9 @@ class EtnyPoXNode:
     # (__mirror_pass), 0 before one.
     __last_ipfs_cleanup_at = 0
     __last_states_cleanup_at = 0
+    # What the last clean-up pass that was due and did not begin waited for
+    # (__clean_up_ipfs), None once one began.
+    __clean_up_waits_said = None
     # The handle's sends (sends.Sender), set at its construction.
     __sender = None
     # The node's standing on the network's PoX (standing.Standing), None on
@@ -2469,20 +2479,22 @@ class EtnyPoXNode:
     def __maybe_clear_ipfs_cache(self):
         """Run the pin cleanup at most once per IPFS_CLEANUP_INTERVAL_MINUTES.
         Called from the order-processing loop beside the heartbeat; a call
-        within the interval costs one timestamp comparison. Never raises:
-        reclaiming disk does not interrupt order processing.
+        within the interval costs one timestamp comparison. Whether the pass
+        was due and gave way (__clean_up_ipfs): the next call makes it. Never
+        raises: reclaiming disk does not interrupt order processing.
         """
         try:
             interval = float(getattr(config, 'ipfs_cleanup_interval_minutes_default', 60)) * 60
             if interval <= 0:
-                return
+                return False
             last = getattr(self, '_EtnyPoXNode__last_ipfs_cleanup_at', 0) or 0
             if (time.time() - last) < interval:
-                return
-            self.__clear_ipfs_cache()
+                return False
+            return self.__clear_ipfs_cache()
         except Exception as e:
             self.logger.warning(f"Periodic IPFS cleanup skipped: {e}")
             self.__last_ipfs_cleanup_at = time.time()
+            return False
 
     def __collect_asked_garbage(self):
         """The collection of Kubo's asked for (_registered_image_gc: the free
@@ -2618,10 +2630,12 @@ class EtnyPoXNode:
         (Storage.rm). The states are those of the table the scans of the
         registry keep (__current_state_cids); where the last whole scan is
         older than the pass's interval (__states_current) the pass makes one
-        itself, bounded in time and ended by an order of the node
-        (__pass_scan), and where that is not whole neither
-        the unnamed entries nor the pin cache's are looked at. Kubo's garbage
-        collection runs last. The
+        itself, bounded in time (__pass_scan), and where that is not whole
+        neither the unnamed entries nor the pin cache's are looked at. Such a
+        pass gives way to an order of the node and to the successor of an
+        acceptance that falls due (__loop_wanted): it does not begin, or ends
+        with its scan, and the next idle pass makes it. Kubo's garbage
+        collection runs last. Answers whether the pass gave way. The
         pass runs in one batch of the pin cache (ListCacheWithTimestamp.batch):
         what it removes from and records in the cache asks for no write, and
         the pass's end asks for one; a write another thread asks for
@@ -2629,11 +2643,25 @@ class EtnyPoXNode:
         (__tick_meanwhile) is asked from its waits and before each read of
         the image registry, each tree and each entry it judges."""
         with self.__waiting(self.__tick_meanwhile), self.ipfs_cache.batch():
-            self.__clean_up_ipfs()
+            return self.__clean_up_ipfs()
 
     def __clean_up_ipfs(self):
-        """The steps of the cleanup pass (__clear_ipfs_cache)."""
+        """The steps of the cleanup pass (__clear_ipfs_cache), and whether it
+        gave way: what it waits for is said once, and its time
+        (__last_ipfs_cleanup_at) stands as it did."""
         logger = self.logger
+
+        # Retention is configurable (IPFS_PIN_RETENTION_DAYS, default 7 days).
+        # 0 disables age-based cleanup entirely, and the scan with it.
+        retention_seconds = float(getattr(config, 'ipfs_pin_retention_days_default', 7)) * 24 * 60 * 60
+        if retention_seconds > 0 and not self.__states_current():
+            wanted = self.__loop_wanted(time.time() + CLEAN_UP_SECONDS)
+            if wanted is not None:
+                if self.__clean_up_waits_said != wanted:
+                    self.__clean_up_waits_said = wanted
+                    logger.info(f"The IPFS clean-up waits: {wanted}")
+                return True
+        self.__clean_up_waits_said = None
 
         logger.info(f"Cleaning up ipfs cache")
 
@@ -2657,13 +2685,10 @@ class EtnyPoXNode:
         # the leftovers are removed whatever the retention switches say.
         self.__remove_leftovers()
 
-        # Retention is configurable (IPFS_PIN_RETENTION_DAYS, default 7 days).
-        # 0 disables age-based cleanup entirely.
-        retention_seconds = float(getattr(config, 'ipfs_pin_retention_days_default', 7)) * 24 * 60 * 60
         if retention_seconds <= 0:
             logger.info("IPFS pin retention is disabled (IPFS_PIN_RETENTION_DAYS=0); skipping cleanup")
             self.__last_ipfs_cleanup_at = time.time()
-            return
+            return False
 
         keep_hashes = []
         # The image trees of the latest trustedzones, kept whatever their age
@@ -2691,7 +2716,7 @@ class EtnyPoXNode:
                     f"round so a transient RPC failure cannot unpin an image that is still in use."
                 )
                 self.__last_ipfs_cleanup_at = time.time()
-                return
+                return False
         # The composes of the certified builds found for the requests' image
         # trees the node holds, which an order of one is written from.
         if self.__certified_builds is not None:
@@ -2703,7 +2728,10 @@ class EtnyPoXNode:
         # scans keep, brought up to the registry here where the last whole
         # one is older than the pass's interval): a superseded one ages out
         # like any other pin.
-        if self.__states_current() or self.__pass_scan():
+        whole = self.__states_current() or self.__pass_scan()
+        if whole is None:
+            return True
+        if whole:
             states = self.__current_state_cids()
             self.__remove_unnamed_entries(set(keep_hashes) | keep_trees | states, retention_seconds)
             self.__judge_pin_cache(set(keep_hashes), states, retention_seconds)
@@ -2724,21 +2752,48 @@ class EtnyPoXNode:
                 logger.warning(f"Periodic IPFS garbage collection skipped: {gc_err}")
 
         self.__last_ipfs_cleanup_at = time.time()
+        return False
+
+    def __loop_wanted(self, until):
+        """What the network's idle loop is to be free for before the time
+        `until` (time.time()), in a line's words: the successor of a
+        hand-over the node accepted that falls due by then, or fell due
+        already (acceptance.earliest_due), which the loop asks the acceptor's
+        place of, or a live order of the node on this network
+        (order_appeared), which the loop places and runs. The orders of the
+        process's other networks, each of its own loop, want nothing of it.
+        None for neither, and where the orders were not read."""
+        due = acceptance.earliest_due()
+        if due is not None and due < until:
+            return f"the successor of a hand-over the node accepted falls due at {standing.utc(due)}"
+        appeared = order_appeared(self.logger, self.__network_config.name)
+        if appeared is not None and appeared[1] is not None:
+            return f"order {appeared[1]} of the node appeared"
+        return None
 
     def __pass_scan(self):
         """The scan of the registry's current states a clean-up pass makes
-        itself (__scan_current_states), whether it was whole: within
-        STATES_SCAN_SECONDS, and ended where an order of the node on this
-        network appeared, which the loop that makes the pass places and runs.
-        The orders of the process's other networks, each of its own loop, end
-        nothing."""
+        itself (__scan_current_states), within STATES_SCAN_SECONDS: whether
+        it was whole; None where the pass gives way (__loop_wanted, asked
+        before the scan begins and from its waits), which ends the scan."""
+        until, gave = time.time() + CLEAN_UP_SECONDS, []
+
         def gives_way():
             self.__tick_meanwhile()
-            appeared = order_appeared(self.logger, self.__network_config.name)
-            if appeared is not None and appeared[1] is not None:
-                raise GaveWay(f"order {appeared[1]} of the node appeared")
-        with self.__waiting(gives_way):
-            return self.__scan_current_states(time.monotonic() + STATES_SCAN_SECONDS)
+            wanted = self.__loop_wanted(until)
+            if wanted is not None:
+                gave.append(wanted)
+                raise GaveWay(wanted)
+        wanted, whole = self.__loop_wanted(until), False
+        if wanted is None:
+            with self.__waiting(gives_way):
+                whole = self.__scan_current_states(time.monotonic() + STATES_SCAN_SECONDS)
+            if not gave:
+                return whole
+            wanted = gave[0]
+        self.logger.info(f"The IPFS clean-up ends at its scan of the registry ({wanted}): it removes no pin and asks no "
+                         f"collection, and the next idle pass makes it")
+        return None
 
     def __judge_pin_cache(self, keep, replicated, retention_seconds, files=True, among=None):
         """Judges each entry of the network's pin cache, those of `among`
@@ -6722,17 +6777,19 @@ class EtnyPoXNode:
         and the object store (resume_processing), what the pass's waits ask
         asked between them: the expired pins reclaimed, at most once per
         IPFS_CLEANUP_INTERVAL_MINUTES; the collection the free disk or a
-        removed image tree asks; the peering with the validators' IPFS nodes,
+        removed image tree asks, which waits with a clean-up pass that gave
+        way; the peering with the validators' IPFS nodes,
         at most once per IPFS_PEER_SYNC_SECONDS; the Storage's connection
         state, which follows the daemon's answer; the certified builds of the
         network's trustedzones asked for (__look_at_builds); and, while no
         task runs,
         the holds tried again, then the start's integration tests while they
         are pending, else those that are due."""
-        self.__maybe_clear_ipfs_cache()
+        gave_way = self.__maybe_clear_ipfs_cache()
         ask_meanwhile()
-        self.__collect_asked_garbage()
-        ask_meanwhile()
+        if not gave_way:
+            self.__collect_asked_garbage()
+            ask_meanwhile()
         self.__maybe_sync_ipfs_peers()
         self.storage.api_up = self.storage.connect(1)
         ask_meanwhile()
