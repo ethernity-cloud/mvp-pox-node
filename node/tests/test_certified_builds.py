@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import threading
 import time
 from types import SimpleNamespace
 
@@ -20,11 +21,13 @@ import pytest
 from web3.exceptions import ContractLogicError
 
 import certified_builds
+import placement
 import utils
 from certified_builds import Build, CertifiedBuilds, NoBuild, NotRead
+from placement_net import COMPOSE
 from test_order_run import (BUILD, BUILD_TEXT, CHALLENGE_TEXT, DEADLINE_PASSED, ORDER, REFUSED, TREE,  # noqa: F401
                             TRUSTEDZONE, agent, order_node, run)
-from test_placement_images import Clock
+from test_placement_images import Clock, Store, images_on, settled
 
 LOG = logging.getLogger("test-certified-builds")
 NAME = TRUSTEDZONE
@@ -383,6 +386,129 @@ def test_a_deadline_that_passes_ends_the_find(world):
         world.builds.find(world.hold("another"), NAME, time.monotonic() - 1)
 
 
+class Slow(io.BytesIO):
+    """A stream of Kubo whose first `slow` reads in the test each take
+    `seconds`."""
+    slow, seconds = 0, 0.0
+
+    def read(self, size=-1):
+        if Slow.slow > 0:
+            Slow.slow -= 1
+            threading.Event().wait(Slow.seconds)
+        return super().read(size)
+
+
+@pytest.fixture
+def slow_kubo(world, monkeypatch):
+    """The open_path of a Kubo of `world` whose first answer is read past a
+    build's bound, which is 0.1 s here."""
+    monkeypatch.setattr(Slow, "slow", 1)
+    monkeypatch.setattr(Slow, "seconds", 0.2)
+    monkeypatch.setattr(certified_builds, "BUILD_READ_SECONDS", 0.1)
+
+    def opened(path, seconds):
+        tree, _, inner = path[len("/ipfs/"):].partition("/")
+        world.paths.append(tree)
+        return Slow(world.remote[tree][inner])
+    return opened
+
+
+@pytest.fixture
+def slow_world(world, slow_kubo):
+    """`world` over slow_kubo; the clocks of its builds and of `images_over`
+    one, which begins at time.monotonic()."""
+    world.clock.t = time.monotonic()
+    world.builds.open_path = slow_kubo
+    return world
+
+
+def images_over(world, build):
+    """(images, store): placement.Images over the builds of `world` and a
+    Store that holds every compose but the one of `build`, which it
+    fetches."""
+    store = Store()
+    store.builds, store.trees = world.builds, world.local
+    store.composes = {COMPOSE: ("compose values", None)}
+    store.remote = {build.compose: ("the build's values", None)}
+    return images_on(store, world.clock), store
+
+
+def test_the_end_of_a_builds_own_time_is_a_build_not_read_and_no_end_of_the_find_or_the_look(slow_world, caplog):
+    caplog.set_level(logging.INFO)
+    world, request = slow_world, slow_world.hold("first")
+    build = world.certify("first")
+    with pytest.raises(NotRead, match="^1 of the 1 certified builds"):
+        world.builds.find(request, NAME, time.monotonic() + 60)
+    assert world.builds.rests == {build.tree: world.clock.t + certified_builds.BUILD_AGAIN_SECONDS}
+    assert [m for m in caplog.messages if "was not read" in m] == [
+        f"The certified build {build.tree} of {NAME} was not read (the read of a certified build: the deadline "
+        f"passed); it is read again in 3600 s, and a request whose image tree holds none of the others waits"]
+    Slow.slow = 1
+    world.clock.t += certified_builds.BUILD_AGAIN_SECONDS
+    assert world.builds.look(NAME) is False and Slow.slow == 0
+    assert world.builds.find(request, NAME, time.monotonic() + 60, resting=False) == build
+
+
+def test_the_end_of_the_callers_time_and_what_its_waits_gave_way_to_end_the_find(world, monkeypatch):
+    world.certify("first")
+    request = world.hold("first")
+    monkeypatch.setattr(Slow, "slow", 1)
+    monkeypatch.setattr(Slow, "seconds", 0.2)
+    world.builds.open_path = lambda path, seconds: Slow(b"x")
+    with pytest.raises(utils.DeadlinePassed):
+        world.builds.find(request, NAME, time.monotonic() + 0.1)
+
+    def gives_way(path, seconds):
+        raise utils.WaitGaveWay("an order appeared")
+    world.builds.open_path = gives_way
+    for deadline in (None, time.monotonic() + 60):
+        with pytest.raises(utils.WaitGaveWay):
+            world.builds.find(request, NAME, deadline)
+    assert world.builds.rests == {}
+
+
+def test_an_image_whose_build_is_not_read_within_its_own_time_is_asked_for_again_and_held(slow_world, caplog):
+    world, tree = slow_world, slow_world.hold("first")
+    build = world.certify("first")
+    images, store = images_over(world, build)
+    for wait in (placement.IMAGE_AGAIN_SECONDS, certified_builds.BUILD_AGAIN_SECONDS, 0):
+        assert images.state(tree, COMPOSE, NAME) == (placement.WANTED, None)
+        found = settled(images, tree, trustedzone=NAME)
+        world.clock.t += wait
+    # Its build rests over the second ask and is read at the third.
+    assert found == (placement.HELD, placement.HeldImage("compose values", "the build's values", build))
+    assert store.fetched == [("compose", build.compose)]
+
+
+@pytest.mark.parametrize("passes_in", ["the build's read", "the fetch of its compose"])
+def test_an_image_whose_own_time_ends_while_its_build_is_read_is_asked_for_again_and_held(slow_world, monkeypatch,
+                                                                                          caplog, passes_in):
+    caplog.set_level(logging.INFO)
+    world, tree = slow_world, slow_world.hold("first")
+    build = world.certify("first")
+    images, store = images_over(world, build)
+    monkeypatch.setattr(certified_builds, "BUILD_READ_SECONDS", 60)
+    if passes_in == "the build's read":
+        monkeypatch.setattr(placement, "ORDER_FETCH_SECONDS", 0.1)
+        said = "its trustedzone's certified build is not known (the read of a certified build: the deadline passed)"
+    else:
+        def passed(cid, deadline):
+            raise utils.DeadlinePassed(f"the fetch of {cid}: the deadline passed")
+        images.fetch_compose = passed
+        said = (f"the compose of its certified build {build.tree} is not held (the fetch of {build.compose}: the "
+                f"deadline passed)")
+    assert images.state(tree, COMPOSE, NAME) == (placement.WANTED, None)
+    assert settled(images, tree, trustedzone=NAME) == (placement.WANTED, None)
+    assert f"The image {tree}: {said}; it is looked at again every 300 s" in caplog.messages
+    monkeypatch.setattr(placement, "ORDER_FETCH_SECONDS", 60)
+    images.fetch_compose = store.fetch_compose
+    # A build the image's own time ended the read of does not rest.
+    world.clock.t += placement.IMAGE_AGAIN_SECONDS
+    assert images.state(tree, COMPOSE, NAME) == (placement.WANTED, None)
+    assert settled(images, tree, trustedzone=NAME) == (placement.HELD, placement.HeldImage("compose values",
+                                                                                           "the build's values", build))
+
+
 def test_the_builds_are_read_ahead_one_a_look_the_newest_first(world):
     trees = [world.certify(name).tree for name in ("first", "second", "third")]
     assert [world.builds.look(NAME) for _ in range(4)] == [True, True, False, False]
@@ -547,6 +673,14 @@ def test_an_order_whose_certified_build_is_not_read_by_its_start_time_out_ends_a
     assert events == [] and node.fetched == [] and world.paths.count(world.listing[1].tree) > 3
     assert len([m for m in caplog.messages if "its certified build is not known" in m]) == 1
     assert [m for m in caplog.messages if m.startswith(f"Order {ORDER}: its certified build was not read (")]
+
+
+def test_a_builds_own_time_that_ends_in_an_orders_start_is_not_the_orders(unknown, slow_kubo, caplog):
+    node, base, events, results, world = unknown
+    node._EtnyPoXNode__certified_builds.open_path = slow_kubo
+    run(node)
+    assert results == [] and events[-1][:2] == ("start", TREE) and Slow.slow == 0
+    assert len([m for m in caplog.messages if "its certified build is not known" in m]) == 1
 
 
 @pytest.mark.parametrize("fetch, stored", [

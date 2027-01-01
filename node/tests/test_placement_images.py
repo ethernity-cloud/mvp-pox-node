@@ -160,10 +160,10 @@ def images_on(store, clock=time.monotonic):
     return images
 
 
-def settled(images, tree, compose=COMPOSE, seconds=10):
-    """The state of the image of `tree`, `compose` and TRUSTEDZONE once its
+def settled(images, tree, compose=COMPOSE, seconds=10, trustedzone=TRUSTEDZONE):
+    """The state of the image of `tree`, `compose` and `trustedzone` once its
     fetch has ended."""
-    image = (tree, compose, TRUSTEDZONE)
+    image = (tree, compose, trustedzone)
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         with images.lock:
@@ -532,6 +532,45 @@ def test_the_builds_of_the_names_asked_for_are_read_one_at_a_time_and_an_image_a
     asked.set()
     assert settled(images, OTHER_TREE) == (placement.HELD, HELD_IMAGE)
     assert order == ["a name", OTHER_TREE, "a name", "a name", "another name"] and images.looks == []
+
+
+class Ended(BaseException):
+    """What no clause of a fetch or a look takes."""
+
+
+def test_an_image_whose_fetch_ends_in_any_exception_is_asked_for_again_and_held(caplog):
+    caplog.set_level(logging.INFO)
+    store, clock = Store(), Clock()
+    images = images_on(store, clock)
+    store.answers[TREE] = Ended()
+    images.state(*IMAGE)
+    images.state(OTHER_TREE, COMPOSE, TRUSTEDZONE)
+    assert settled(images, OTHER_TREE) == (placement.HELD, HELD_IMAGE)
+    assert images.known[IMAGE] == (placement.AGAIN, clock.t + placement.IMAGE_AGAIN_SECONDS)
+    assert f"The image {TREE} is not held (its fetch raised Ended()); it is fetched again in 300 s" in caplog.messages
+    clock.t += placement.IMAGE_AGAIN_SECONDS
+    store.answers[TREE] = True
+    assert images.state(*IMAGE) == (placement.WANTED, None)
+    assert settled(images, TREE) == (placement.HELD, HELD_IMAGE)
+
+
+def test_a_look_at_the_builds_that_ends_in_any_exception_leaves_the_thread_to_the_next_name_and_image(caplog):
+    caplog.set_level(logging.INFO)
+    store = Store()
+    images = images_on(store)
+    look = store.builds.look
+
+    def looking(name):
+        if name == "a name":
+            raise Ended()
+        return look(name)
+    store.builds.look = looking
+    images.look_at_builds(["a name", "another name"])
+    images.state(*IMAGE)
+    assert settled(images, TREE) == (placement.HELD, HELD_IMAGE)
+    assert images.looks == [] and store.builds.looked == ["another name"]
+    assert caplog.messages.count("The certified builds of a name are not read (Ended()); they are read again at their "
+                                 "next look") == 1
 
 
 # ------------------------------------------------- the pass and the images

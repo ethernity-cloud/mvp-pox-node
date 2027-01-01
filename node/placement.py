@@ -579,7 +579,9 @@ class Images:
     def _work(self):
         """Fetches the images asked for, the oldest first, and, while none
         is, reads the certified builds asked for, one at a time
-        (look_at_builds), until nothing is asked for."""
+        (look_at_builds), until nothing is asked for. Whatever a fetch
+        raises, its image is asked for again later; whatever a look raises,
+        its name is looked at again once it is asked for."""
         while True:
             with self.lock:
                 image = self.wanted.pop(0) if self.wanted else None
@@ -588,10 +590,20 @@ class Images:
                     self.thread = None
                     return
             if image is not None:
-                found = self._fetch(*image)
+                try:
+                    found = self._fetch(*image)
+                except BaseException as e:
+                    found = self._again(image[0], f"its fetch raised {e!r}")
                 with self.lock:
                     self.known[image] = found
-            elif not self.builds.look(name):
+                continue
+            try:
+                waiting = self.builds.look(name)
+            except BaseException as e:
+                self.logger.info(f"The certified builds of {name} are not read ({e!r}); they are read again at their "
+                                 f"next look")
+                waiting = False
+            if not waiting:
                 with self.lock:
                     self.looks.remove(name)
 
@@ -647,13 +659,14 @@ class Images:
         form. Else the image's state: refused where the tree holds no
         certified build; asked for again later (_waits), and said once, while
         a build of the registry's list is not read, and while the build's
-        compose is not fetched or is outside the form."""
+        compose is not fetched or is outside the form, `deadline` passed
+        among the reasons of each."""
         unknown = "its trustedzone's certified build is not known"
         try:
             build = self.builds.find(tree, trustedzone, deadline)
         except NoBuild as none:
             return self._refused(tree, str(none))
-        except NotRead as why:
+        except (NotRead, DeadlinePassed) as why:
             return self._waits(tree, str(why), unknown)
         except Exception as e:
             return self._waits(tree, repr(e), unknown)
@@ -664,7 +677,7 @@ class Images:
                 if read is None and self.fetch_compose(build.compose, deadline):
                     read = self.read_compose(build.compose)
                 why = "it was not fetched" if read is None else read[1] and "it is outside the form"
-            except Exception as e:
+            except (DeadlinePassed, Exception) as e:
                 why = str(e) or repr(e)
             if read is not None and why is not None:
                 self.unfit[build.compose] = why

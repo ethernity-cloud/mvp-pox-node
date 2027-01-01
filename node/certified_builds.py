@@ -42,7 +42,7 @@ from collections import namedtuple
 
 import json_bound
 from scone_image import DIGEST, LINK_MAX_BYTES, MANIFEST_MAX_BYTES
-from utils import canonical_cid, time_left, write_beside
+from utils import DeadlinePassed, WaitGaveWay, canonical_cid, time_left, write_beside
 
 REGISTRY_ROOT = 'docker/registry/v2'
 TAG_LINK = f'{REGISTRY_ROOT}/repositories/etny-trustedzone/_manifests/tags/latest/current/link'
@@ -366,11 +366,20 @@ class CertifiedBuilds:
         """Reads the digest of the build `tree` of `name`'s list, from the
         directory the node holds of it where that gives one, else through its
         Kubo; whether it was read. A tree that gives no digest is read: ''. A
-        build not read rests (BUILD_AGAIN_SECONDS), said in one line."""
+        build not read, its own BUILD_READ_SECONDS over among the reasons,
+        rests (BUILD_AGAIN_SECONDS), said in one line. utils.DeadlinePassed
+        is raised where `deadline` passed, and what the thread's waits ask is
+        raised through (utils.WaitGaveWay)."""
         try:
             if not canonical_cid(tree):
                 raise NoDigest("its name is no CID in canonical text")
             digest = self._digest_of_directory(tree) or self._digest_through_kubo(tree, deadline)
+        except WaitGaveWay:
+            raise
+        except DeadlinePassed as e:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise
+            return self._not_read(name, tree, e)
         except NotWhole as e:
             return self._not_read(name, tree, e)
         except NoDigest as e:
