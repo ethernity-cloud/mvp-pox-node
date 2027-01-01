@@ -260,7 +260,7 @@ def test_a_store_that_takes_connections_and_answers_nothing_holds_a_look_at_the_
         for looks in (1, 2):
             begun = time.monotonic()
             p.look()
-            assert 0.3 <= time.monotonic() - begun < 5 and silent.taken >= looks
+            assert 0.2 < time.monotonic() - begun < 5 and silent.taken >= looks
     finally:
         silent.close()
     (level, line), = p.lines

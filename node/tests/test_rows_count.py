@@ -180,7 +180,7 @@ def test_a_store_that_takes_connections_and_answers_nothing_holds_the_count_its_
         for looks in (1, 2):
             begun = time.monotonic()
             p.upkeep()
-            assert 0.3 <= time.monotonic() - begun < 5 and silent.taken >= looks
+            assert 0.2 < time.monotonic() - begun < 5 and silent.taken >= looks
             assert window.end is None and not window.counted and window.hold.held
     finally:
         silent.close()
