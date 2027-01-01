@@ -417,7 +417,8 @@ def test_the_strings_of_the_version_before_the_current_one_are_tried(tmp_path):
 
 
 @pytest.mark.parametrize("current", [0, 1, 2, 5])
-def test_no_version_below_the_first_and_none_below_the_three_under_the_current_one_is_asked(tmp_path, caplog, current):
+def test_no_version_below_the_first_and_none_below_the_three_under_the_current_one_is_asked(
+        tmp_path, caplog, monkeypatch, current):
     caplog.set_level(logging.INFO)
     k = Keeper(tmp_path, versions={v: TEMPLATE for v in range(1, current + 1)} or None, version=current)
     asked = []
@@ -430,8 +431,8 @@ def test_no_version_below_the_first_and_none_below_the_three_under_the_current_o
     def refused(*args, **named):
         raise pox_client.Refused("place", keeper_place.STRINGS)
 
-    k.net.client.template_strings = noted
-    k.net.client.simulate = refused
+    monkeypatch.setattr(k.net.client, "template_strings", noted)
+    monkeypatch.setattr(k.net.client, "simulate", refused)
     k.to_head(DUE + 2)
     assert sorted(set(asked)) == list(range(max(1, current - 3), current + 1))
     assert k.look.file.follows == {} and k.handed() == []
