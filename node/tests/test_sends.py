@@ -999,7 +999,7 @@ def test_on_a_network_that_is_not_eip1559_a_send_is_cancelled_a_tenth_above_its_
 
 @pytest.mark.parametrize("when", ["its transfer signed and not mined", "its transfer mined and not read",
                                   "a cancel that waits, nothing signed"])
-def test_a_process_started_again_goes_on_with_a_cancelled_send_and_reads_it_mined_by_its_own_bytes_alone(
+def test_a_process_started_again_goes_on_with_a_cancelled_send_and_ends_it_cancelled_at_its_transfer(
         monkeypatch, tmp_path, when):
     stand = rising()
     capped_notice(stand, tmp_path, monkeypatch)
@@ -1024,6 +1024,31 @@ def test_a_process_started_again_goes_on_with_a_cancelled_send_and_reads_it_mine
     assert state(stand, "notice:7") == sends.CANCELLED
     assert stand.told == [] and stand.queue.last_mined(BROKER) is None
     stand.step()
+    assert json.loads((tmp_path / "sends_8995.json").read_text())["sends"] == []
+
+
+def test_a_process_started_again_reads_a_cancelled_send_whose_own_bytes_were_mined_meanwhile_as_mined(
+        monkeypatch, tmp_path):
+    """Its transfer is signed and handed; a block takes its own bytes while
+    no process runs: the send is mined, and its caller is told once."""
+    stand = rising()
+    capped_notice(stand, tmp_path, monkeypatch)
+    own = next(t for t in stand.chain.handed if t["name"] == "notice")
+    stand.queue.cancel("notice:7")
+    stand.step()
+    assert len(transfers(stand)) == 1 and stand.told == []
+    stand.chain.pool[(own["from"], 0)] = own
+    block(stand, 10 * GWEI, take=True)
+    restarted(stand, monkeypatch, tmp_path)
+    stand.queue.attach(stand.w3, ACCOUNT, stand.network, lambda kind, receipt: stand.told.append(kind))
+    for _ in range(3):
+        stand.step()
+    mined = stand.queue.status("notice:7")
+    assert mined.state == sends.MINED and mined.receipt["transactionHash"].hex().endswith(own["hash"][2:])
+    assert stand.told == ["notice"] and stand.queue.last_mined(BROKER) == mined.block
+    stand.chain.mine(RPC_REPLICA_LAG_BLOCKS)
+    stand.step()
+    assert stand.told == ["notice"] and len(transfers(stand)) == 1
     assert json.loads((tmp_path / "sends_8995.json").read_text())["sends"] == []
 
 

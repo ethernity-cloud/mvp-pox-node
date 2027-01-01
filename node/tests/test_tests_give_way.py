@@ -91,7 +91,7 @@ def test_an_order_that_appears_in_the_fetch_takes_the_slot_and_the_test_runs_aft
     assert tried == [] and prepared == [] and started == [] and removed == []
     assert agent.integration_test_retry == {} and agent.integration_test_passed == {}
     assert (f"Integration test of {IMAGE} gives way: order {ORDER} of the node appeared on {OTHER}; it runs again "
-            f"once the task slot is free, counted as no failure") in caplog.messages
+            f"once what held it back has ended, counted as no failure") in caplog.messages
     # The order gone, the test runs again, under the slot it takes.
     looks.appeared = None
     assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is True
@@ -107,15 +107,76 @@ def test_a_test_takes_no_slot_and_removes_nothing_where_a_networks_orders_are_no
                                                                                       looks, caplog):
     caplog.set_level(logging.INFO)
     node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks)
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(agent.time, "monotonic", lambda: clock.now)
     monkeypatch.setitem(agent._order_looks, "a third network", no_answer)
-    assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is None
+    for at in (1000.0, 1001.0, 1059.9):
+        clock.now = at
+        assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is None
+    # Tried once in the minute, its failure count as it stands.
     assert len(fetches) == 2 and prepared == [] and started == [] and removed == []
     assert agent.integration_test_retry == {} and agent.get_task_running_on() is None
-    assert (f"Integration test of {IMAGE} gives way: the orders of the node on a third network were not read; it runs "
-            f"again once the task slot is free, counted as no failure") in caplog.messages
+    line = (f"Integration test of {IMAGE} gives way: the orders of the node on a third network were not read; it is "
+            f"tried again in 60 s, counted as no failure")
+    assert [message for message in caplog.messages if "gives way" in message] == [line]
+    clock.now = 1060.0
+    assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is None
+    assert caplog.messages.count(line) == 2
     monkeypatch.setitem(agent._order_looks, "a third network", lambda: None)
+    assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is None
+    clock.now = 1120.0
     assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True) is True
     assert started == ["bloxberg_testnet"]
+
+
+def test_the_starts_tests_stay_left_and_the_idle_pass_waits_a_minute_while_orders_are_not_read(
+        agent, monkeypatch, tmp_path, looks):
+    """The start's test gives way to orders not read: it is left to the idle
+    loop, whose passes within the minute start neither it nor the probe and
+    settle nothing."""
+    node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks)
+    monkeypatch.setattr(agent, "integration_tests_settled", {})
+    monkeypatch.setattr(agent, "_slot_taken_up", {})
+    monkeypatch.setattr(agent.config, "skip_integration_test", False)
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(agent.time, "monotonic", lambda: clock.now)
+    probes = []
+    for name, value in (("replication_only", False), ("integration_images", [IMAGE]), ("passes_loaded", True),
+                        ("last_registry_check_at", 1000.0), ("stopped_on_unsafe_only_platform", lambda: False),
+                        ("probe_due", lambda now, monotonic: True), ("run_probe_if_due", lambda: probes.append(1)),
+                        ("log_runnable_trustedzones", lambda: None)):
+        setattr(node, f"_EtnyPoXNode__{name}", value)
+    monkeypatch.setitem(agent._order_looks, OTHER, no_answer)
+    assert node._EtnyPoXNode__run_start_integration_tests() is False
+    monkeypatch.setitem(agent._order_looks, OTHER, lambda: None)
+    clock.now = 1059.0
+    assert node._EtnyPoXNode__run_start_integration_tests() is False
+    node._EtnyPoXNode__maybe_retry_integration_tests()
+    assert len(fetches) == 2 and started == [] and probes == []
+    assert not agent.tests_settled("bloxberg_testnet").is_set()
+    clock.now = 1060.0
+    assert node._EtnyPoXNode__run_start_integration_tests() is True
+    assert started == ["bloxberg_testnet"] and agent.tests_settled("bloxberg_testnet").is_set()
+
+
+def test_a_probe_that_gives_way_to_orders_not_read_is_tried_again_a_minute_later(agent, monkeypatch, tmp_path, looks,
+                                                                               caplog):
+    import test_probe_run
+    caplog.set_level(logging.INFO)
+    node = test_probe_run.probe_node(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe", lambda self, size: test_probe_run.probe(size))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe",
+                        lambda self, probe, claim: self._EtnyPoXNode__take_slot_for_run())
+    monkeypatch.setitem(agent._order_looks, OTHER, no_answer)
+    assert node._EtnyPoXNode__own_runs_wait() is False
+    node._EtnyPoXNode__run_probe_if_due()
+    assert node._EtnyPoXNode__probe_retry == (0, 0.0) and node._EtnyPoXNode__own_runs_wait() is True
+    assert (f"The memory probe gives way: the orders of the node on {OTHER} were not read; it is tried again in 60 s, "
+            f"its backoff as it stands") in caplog.messages
+    now = agent.time.monotonic()
+    monkeypatch.setattr(agent.time, "monotonic", lambda: now + agent.ORDERS_UNREAD_WAIT_SECONDS)
+    assert node._EtnyPoXNode__own_runs_wait() is False
 
 
 def test_a_look_that_raises_once_the_slot_is_taken_ends_no_test(agent, monkeypatch, tmp_path, looks):

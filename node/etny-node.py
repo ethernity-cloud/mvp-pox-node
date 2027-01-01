@@ -166,6 +166,11 @@ REGISTRY_PULL_INTERVAL_SECONDS = 900
 # before it is tried again (__run_integration_test_if_due): a chosen value,
 # short of the pull's interval; each try costs at most two image inspects.
 REGISTRY_TEST_WAIT_SECONDS = 60
+# How long no integration test and no memory probe of a handle that takes the
+# task slot itself is started after one gave way because the node's orders on
+# a network of the process were not read (__give_way): a chosen value, each
+# try costing the reads before its slot.
+ORDERS_UNREAD_WAIT_SECONDS = 60
 # The compose project of every docker-compose run on an order's or an
 # integration test's compose (`-p`, __enclave_compose; the file the agent
 # writes names no project, and the form refuses a compose's top-level
@@ -344,7 +349,12 @@ def cut(error, most):
 class GaveWay(Exception):
     """An integration test or a memory probe that takes the task slot itself
     gave way before or during its run: str() says to what, the slot another
-    network holds or an order of the node that appeared."""
+    network holds or an order of the node that appeared, and `again` when it
+    runs again."""
+
+    def __init__(self, reason, again="it runs again once what held it back has ended"):
+        super().__init__(reason)
+        self.again = again
 
 
 def tests_settled(network_name):
@@ -672,6 +682,9 @@ class EtnyPoXNode:
     # The due moment of the acceptance that last held the tests back, None
     # before one (__acceptance_near).
     __near_due_said = None
+    # The time.monotonic() before which no test and no probe is started, one
+    # having given way to orders not read (__own_runs_wait).
+    __orders_unread_until = -math.inf
     # The time.monotonic() of the last try of the collection asked for, None
     # before one (__collect_asked_garbage).
     __collection_tried_at = None
@@ -1025,8 +1038,8 @@ class EtnyPoXNode:
         # here, its files fetched and then under the task slot where it is
         # free, unless it passed already or its retry is not yet due
         # (__run_start_integration_tests); where a test gives way (the slot
-        # held, an order of the node) the idle loop runs them once the slot
-        # is free (__start_tests_pending). On a node whose heartbeat counts,
+        # held, an order of the node) the idle loop runs them once what held
+        # them back has ended (__start_tests_pending). On a node whose heartbeat counts,
         # or that holds an acceptance of a hand-over, they are left to the
         # idle loop from here (__tests_wait_for_the_heartbeat): matching is
         # not started yet, and no tick is made while they would run. A
@@ -5900,7 +5913,9 @@ class EtnyPoXNode:
         (OWN_RUN_SECONDS) are over; where it is about to take the slot
         (`taking`), also
         where a network's orders were not read: no slot is taken, and nothing
-        of an order's enclaves removed, on a read that failed."""
+        of an order's enclaves removed, on a read that failed, and the next
+        test or probe is started ORDERS_UNREAD_WAIT_SECONDS later
+        (__own_runs_wait)."""
         self.__tick_meanwhile()
         if not self.__own_slot_run:
             return
@@ -5914,7 +5929,16 @@ class EtnyPoXNode:
         if order is not None:
             raise GaveWay(f"order {order} of the node appeared on {network}")
         if taking:
-            raise GaveWay(f"the orders of the node on {network} were not read")
+            self.__orders_unread_until = time.monotonic() + ORDERS_UNREAD_WAIT_SECONDS
+            raise GaveWay(f"the orders of the node on {network} were not read",
+                          f"it is tried again in {ORDERS_UNREAD_WAIT_SECONDS} s")
+
+    def __own_runs_wait(self):
+        """Whether no integration test and no memory probe that takes the task
+        slot itself is started now: for ORDERS_UNREAD_WAIT_SECONDS after one
+        gave way to orders not read (__give_way), and while an acceptance of
+        a hand-over falls due near (__acceptance_near)."""
+        return time.monotonic() < self.__orders_unread_until or self.__acceptance_near()
 
     def __acceptance_near(self):
         """Whether an acceptance of a hand-over stands on a network of the
@@ -6199,9 +6223,10 @@ class EtnyPoXNode:
         way (GaveWay): its environment and the integration bucket are removed
         where it had taken the slot, nothing of the test is recorded (no
         failure, no backoff), one line says so and None is returned; it runs
-        again once it is due and the slot is free. Nor is it started, None
+        again once what held it back has ended. Nor is it started, None
         too, while the successor of a hand-over the node accepted falls due
-        nearer than the test's bounds (__acceptance_near).
+        nearer than the test's bounds, or a minute after one gave way to
+        orders not read (__own_runs_wait).
 
         `deadline` (time.monotonic(), None for none) is an order's, whose
         backstop runs the test (__retest_requirement): the registry image's
@@ -6219,7 +6244,7 @@ class EtnyPoXNode:
             failures, due_at = integration_test_retry.get(image, (0, 0.0))
             if time.monotonic() < due_at:
                 return True
-            if own_slot and self.__acceptance_near():
+            if own_slot and self.__own_runs_wait():
                 return None
             self.__own_slot_run = bool(own_slot)
             self.__own_run_until = time.time() + OWN_RUN_SECONDS
@@ -6237,8 +6262,7 @@ class EtnyPoXNode:
                         return False
                     tested = self.__run_integration_test(image, deadline)
                 except GaveWay as way:
-                    logger.info(f"Integration test of {image} gives way: {way}; it runs again once the task slot "
-                                f"is free, counted as no failure")
+                    logger.info(f"Integration test of {image} gives way: {way}; {way.again}, counted as no failure")
                     if self.__run_slot_taken:
                         self.__clean_up_integration_test()
                     return None
@@ -6392,7 +6416,8 @@ class EtnyPoXNode:
         (__run_integration_test_if_due with own_slot, __run_probe_if_due); a
         test that gives way ends the pass, the next pass tests again. None is
         started while the successor of a hand-over the node accepted falls
-        due nearer than their bounds (__acceptance_near). The
+        due nearer than their bounds, or within a minute of one that gave way
+        to orders not read (__own_runs_wait). The
         probe runs after the tests, whose trustedzone record its share check
         reads; the tests alone set tests_settled."""
         if self.__replication_only or config.skip_integration_test:
@@ -6405,7 +6430,7 @@ class EtnyPoXNode:
             due = integration_tests_due(self.__integration_images, integration_test_passed, integration_test_remeasure,
                                         integration_test_retry, now)
         probe = self.__probe_due(time.time(), now)
-        if not (due or probe) or self.__acceptance_near():
+        if not (due or probe) or self.__own_runs_wait():
             return
         ran = []
         for image in due:
@@ -6483,8 +6508,7 @@ class EtnyPoXNode:
                     lambda found: self.__run_probe_own_slot(found, claim),
                     lambda found, objects: self.__admit_bench_record(found, objects, advertised), logger.info)
         except GaveWay as way:
-            logger.info(f"The memory probe gives way: {way}; it runs again once the task slot is free, its backoff "
-                        f"as it stands")
+            logger.info(f"The memory probe gives way: {way}; {way.again}, its backoff as it stands")
             return
         except Exception as e:
             logger.warning(f"The memory probe failed: {e}")
@@ -6796,7 +6820,8 @@ class EtnyPoXNode:
                              "they run")
             return True
         if not self.__run_start_integration_tests():
-            self.logger.info("This network's start integration tests gave way: they run once the task slot is free")
+            self.logger.info("This network's start integration tests gave way: they run once what held them back has "
+                             "ended")
             return True
         return False
 
