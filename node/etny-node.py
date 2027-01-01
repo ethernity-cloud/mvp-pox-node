@@ -1328,7 +1328,7 @@ class EtnyPoXNode:
         (pox_client.PoxClient.order_result); an order whose orderResultAt
         answers the time 0 holds none. A result read is kept for the
         handle's life, since an order takes one result. One whose last field
-        is no CID in canonical text names no file. No tree is pinned while
+        is no CID in canonical text names no file. Nothing is pinned while
         the free disk is under ESR_MIN_FREE_STORAGE_GB. Nothing is read on a
         handle that reads no order (__bind_pox).
 
