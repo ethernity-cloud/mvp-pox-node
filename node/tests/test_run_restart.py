@@ -290,15 +290,32 @@ def result_taken(agent, monkeypatch, tmp_path):
     return p, cid
 
 
-def test_result_txt_is_on_disk_before_the_run_file_names_the_result(agent, monkeypatch, tmp_path):
+def test_result_txt_and_its_folders_entry_are_on_disk_before_the_run_file_names_the_result(agent, monkeypatch,
+                                                                                          tmp_path):
+    """The syncs in order: result.txt's bytes, its folder (asked on every
+    platform and made on POSIX), then the run file that names the result."""
     p = Processes(agent, monkeypatch, tmp_path)
-    events, fsync, keep = [], os.fsync, p.net.run.keep
-    monkeypatch.setattr(utils.os, "fsync", lambda descriptor: (events.append(os.fstat(descriptor).st_size),
-                                                              fsync(descriptor))[1])
-    p.net.run.keep = lambda text: (keep(text), events.append(json.loads(text)["result"] is not None))
+    events, fsync, sync_directory, keep = [], os.fsync, utils._sync_directory, p.net.run.keep
+
+    def recording_sync(path):
+        if os.path.samefile(path, p.result_path.parent):
+            events.append("the sync of its folder")
+        sync_directory(path)
+    monkeypatch.setattr(utils, "_sync_directory", recording_sync)
+
+    def recording_fsync(descriptor):
+        synced = os.fstat(descriptor)
+        for name, path in (("result.txt", p.result_path), ("its folder", p.result_path.parent)):
+            if path.exists() and os.path.samestat(synced, os.stat(path)):
+                events.append(name)
+        return fsync(descriptor)
+    monkeypatch.setattr(utils.os, "fsync", recording_fsync)
+    p.net.run.keep = lambda text: (keep(text), json.loads(text)["result"] is not None and events.append("the run file"))
     p.net.finish(0, result=RESULT)
     p.net.run.tick()
-    assert len(RESULT) in events and events.index(len(RESULT)) < events.index(True)
+    first = events[:events.index("the run file") + 1]
+    assert first == ["result.txt", "the sync of its folder"] + (["its folder"] if os.name == "posix" else []) + [
+        "the run file"]
 
 
 @pytest.mark.parametrize("left", [None, RESULT[:7]], ids=["missing", "short"])
