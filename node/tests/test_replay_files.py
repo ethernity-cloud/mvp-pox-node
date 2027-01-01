@@ -168,7 +168,7 @@ def test_a_replays_object_already_in_the_bucket_is_not_staged_again_and_none_is_
     for _ in range(3):
         net.tick()
     assert net.node.removes == [] and net.store.objects[replay(0)] == SMALL[0]
-    assert net.run.state["inputs"] == {"acked": "0", "staged": "0", "bytes": 0}
+    assert net.run.state["inputs"] == {"acked": "0", "staged": "0", "sizes": []}
 
 
 def test_a_root_one_byte_above_message_max_bytes_and_bytes_of_another_tree_are_not_staged(tmp_path, caplog):
@@ -233,7 +233,7 @@ def test_own_messages_up_to_their_sum_beside_replays_leave_no_own_file_for_a_rep
         net.tick()
     assert [net.store.objects.get(replay(p)) for p in range(2)] == LARGE[:2]
     assert [net.store.objects.get(own_name(d)) for d in OWN[:2]] == OWN[:2]
-    assert net.run.rows.files.bytes == len(OWN[0]) + len(OWN[1])
+    assert net.run.rows.files.sizes == {0: len(OWN[0]), 1: len(OWN[1])}
     assert not [r for r in caplog.records if "is not staged" in r.getMessage()]
 
 

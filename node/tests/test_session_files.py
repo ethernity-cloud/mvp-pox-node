@@ -11,11 +11,15 @@ object already in the bucket is not staged again; two rows of one pointer
 are one object, removed once output rows ack them both; the acks read as 64
 bits (agent-objects.json vectors.replayAcks, whole); a session closed while
 files run asks for none; a file not in hand after 60 s is said with its
-position; the figures held to the specification; utils.Storage.own_file
+position; the files summed by position, as the members sum them
+(verdict-word.json memberRecords.sessionFiles.places), whatever order their
+fetches run in, by a run taken up too; the figures held to the
+specification; utils.Storage.own_file
 and SwiftStreamService.object_size. On rows_net's stand-ins."""
 import hashlib
 import json
 import logging
+import random
 from types import SimpleNamespace
 
 import pytest
@@ -26,10 +30,14 @@ import order_run
 import swift_stream_service
 import utils
 from litvm_spec import spec_json
-from rows_net import Net, frame, input_row, pointer_of
+from rows_net import POX, Net, frame, input_row, pointer_of
 
 SMALL = [b"message %d" % n for n in range(40)]
 LARGE = [bytes([65 + n]) * 300_000 for n in range(3)]
+# A full raw block, and the size of a file staged at position 0 that leaves
+# room for sixteen of them below SESSION_BYTES.
+BLOCK = order_rows.RAW_BLOCK_BYTES
+BEFORE = order_rows.SESSION_BYTES - 16 * BLOCK
 
 
 def net_of(tmp_path, *files, hold=False, message_max=20_971_520):
@@ -164,7 +172,7 @@ def test_an_object_already_in_the_bucket_is_not_staged_again(tmp_path):
     net.tick()
     net.tick()
     assert net.node.fetches == [] and net.node.puts == []
-    assert net.run.state["inputs"] == {"acked": "0", "staged": "1", "bytes": len(SMALL[0])}
+    assert net.run.state["inputs"] == {"acked": "0", "staged": "1", "sizes": [len(SMALL[0])]}
 
 
 def test_two_rows_of_one_pointer_are_one_object_removed_once_output_rows_ack_them_both(tmp_path, caplog):
@@ -173,7 +181,7 @@ def test_two_rows_of_one_pointer_are_one_object_removed_once_output_rows_ack_the
     net.tick()
     net.tick()
     assert net.node.puts == [name_of(SMALL[0]), name_of(SMALL[1])]
-    assert net.run.state["inputs"]["bytes"] == len(SMALL[0]) + len(SMALL[1])
+    assert net.run.state["inputs"]["sizes"] == [len(SMALL[0]), len(SMALL[0]), len(SMALL[1])]
     net.store.objects["session.output.0.proof"] = frame(0, ack=0)
     net.tick()
     assert net.node.removes == []
@@ -240,13 +248,270 @@ def test_a_file_not_in_hand_60_s_after_its_row_was_read_is_said_once_with_its_po
                      f"after its row was read"]
 
 
+# ------------------------------------------- the sum of a session's files
+
+def at_the_edge(tmp_path, inputs=None):
+    """A Net whose run is taken up with the file of its first input row
+    staged, of BEFORE bytes, sixteen full raw blocks below SESSION_BYTES;
+    `inputs` what the run's file keeps of it, its size by its position where
+    None."""
+    state = order_run.run_state(7, "bucket", POX)
+    state["inputs"] = inputs or {"acked": "0", "staged": "1", "sizes": [BEFORE]}
+    net = Net(tmp_path, state=state)
+    net.chain.head = 1010
+    net.add_input(input_row(0, pointer=(3, hashlib.sha256(b"a file staged before").digest())), block=1001)
+    return net
+
+
+def name_next(net, data, stated=None):
+    """The next input row, landed at block 1001, names the file `data`, which
+    Kubo serves, its root stating `stated` bytes where given. Its
+    position."""
+    cid = net.node.file(data)
+    if stated is not None:
+        net.node.stated[cid] = stated
+    position = len(net.session.inputs)
+    net.add_input(input_row(position, data), block=1001)
+    return position
+
+
+def not_staged(caplog):
+    return [r.getMessage() for r in caplog.records if "is not staged" in r.getMessage()]
+
+
+def queue_on(net, kept, files, hold=True):
+    """A queue of its own (order_rows.Files) on `net`'s run over an empty
+    bucket, taken up from `kept`, and the rows after the last position `kept`
+    names staged, each naming one of `files` ([(bytes, the size its root
+    states)])."""
+    net.store.objects.clear()
+    net.node.held, net.node.hold = [], hold
+    queue = order_rows.Files(net.run, net.node, kept)
+    for position, (data, size) in enumerate(files, queue.staged.bit_length()):
+        net.node.stated[net.node.file(data)] = size
+        queue.add(position, input_row(position, data), 0)
+    return queue
+
+
+def test_no_file_of_a_later_position_takes_the_room_of_an_earlier_one_whatever_order_their_fetches_run_in(
+        tmp_path, caplog):
+    """Sixteen raw blocks that fill the sum to its last byte and the tree of
+    the position after them run at once, in each of the seventeen orders in
+    which the tree's fetch is the `place`-th to read its root: every raw
+    block is staged; the tree is where no root before it is read yet, and is
+    left where one is."""
+    net = at_the_edge(tmp_path)
+    for place in range(17):
+        caplog.clear()
+        queue = queue_on(net, {"acked": "0", "staged": "1", "sizes": [BEFORE]},
+                         [(data, BLOCK) for data in SMALL[:16]] + [(LARGE[0], 16 * BLOCK)])
+        queue.tick(0)
+        fetches, net.node.held = net.node.held, []
+        assert len(fetches) == 17
+        fetches.insert(place, fetches.pop())
+        for fetch in fetches:
+            fetch()
+        queue.tick(0)
+        assert set(staged(net)) == {name_of(d) for d in SMALL[:16]} | ({name_of(LARGE[0])} if not place else set()), place
+        assert queue.kept()["sizes"] == [BEFORE] + [BLOCK] * 16 + ([] if place else [16 * BLOCK])
+        assert not_staged(caplog) == ([] if not place else [
+            f"Order 7: the file of its input row 17 ({utils.unixfs_cid(LARGE[0])}) is not staged: with its 4194304 "
+            f"bytes the files of the input rows from position 0 to 17 hold more than 1073741824 bytes together"])
+        queue.tick(0)
+        assert net.node.held == []
+
+
+def test_a_file_two_rows_name_is_staged_where_the_sum_to_the_lower_takes_it_and_counts_at_both(tmp_path, caplog):
+    net = at_the_edge(tmp_path)
+    assert name_next(net, LARGE[0], stated=12 * BLOCK) == 1
+    name_next(net, SMALL[0], stated=BLOCK)
+    assert name_next(net, LARGE[0]) == 3
+    name_next(net, SMALL[1], stated=BLOCK)
+    for _ in range(3):
+        net.tick()
+    assert set(staged(net)) == {name_of(LARGE[0]), name_of(SMALL[0])}
+    assert net.run.state["inputs"]["sizes"][1:] == [12 * BLOCK, BLOCK, 12 * BLOCK]
+    (line,) = not_staged(caplog)
+    assert line.startswith("Order 7: the file of its input row 4 ") and "from position 0 to 4 hold more" in line
+
+
+def test_a_file_whose_lower_row_is_answered_is_held_to_the_sum_of_its_higher_one(tmp_path, caplog):
+    net = at_the_edge(tmp_path)
+    name_next(net, LARGE[0], stated=12 * BLOCK)
+    name_next(net, LARGE[0])
+    net.store.objects["session.output.0.proof"] = frame(0, ack=1)
+    for _ in range(3):
+        net.tick()
+    assert staged(net) == [] and net.node.fetches == []
+    (line,) = not_staged(caplog)
+    assert line.startswith("Order 7: the file of its input row 1, 2 ") and "from position 0 to 2 hold more" in line
+
+
+def test_a_file_left_for_the_sum_is_staged_once_a_row_at_a_lower_position_names_it(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = at_the_edge(tmp_path)
+    files = order_rows.Files(net.run, net.node, {"acked": "0", "staged": "2", "sizes": [0, BEFORE]})
+    cid = net.node.file(LARGE[0])
+    net.node.stated[cid] = 17 * BLOCK
+    files.add(4, input_row(4, LARGE[0]), 0)
+    for _ in range(3):
+        files.tick(0)
+    assert staged(net) == [] and len(not_staged(caplog)) == 1 and net.node.stats == [cid]
+    files.add(0, input_row(0, LARGE[0]), 0)
+    for _ in range(2):
+        files.tick(0)
+    assert staged(net) == [name_of(LARGE[0])]
+    assert files.kept()["sizes"] == [17 * BLOCK, BEFORE, 0, 0, 17 * BLOCK]
+    assert (f"Order 7: the file of its input row 4, 0 ({cid}) is asked for again: the files of the input rows from "
+            f"position 0 to its first not answered hold 1073741824 bytes together at the most") in caplog.messages
+
+
+def test_a_root_not_read_and_a_row_that_names_no_file_count_0(tmp_path, caplog):
+    net = at_the_edge(tmp_path)
+    unserved = name_next(net, SMALL[0], stated=BLOCK)
+    net.add_input(input_row(2, pointer=(1, b"\x07" * 32)), block=1001)
+    del net.node.kubo[utils.unixfs_cid(SMALL[0])]
+    for data in SMALL[1:17]:
+        name_next(net, data, stated=BLOCK)
+    for _ in range(4):
+        net.tick()
+    assert set(staged(net)) == {name_of(d) for d in SMALL[1:17]}
+    # Served at last, its own sum counts nothing of the positions after it.
+    net.node.file(SMALL[0])
+    for _ in range(2):
+        net.tick()
+    assert name_of(SMALL[0]) in staged(net) and not_staged(caplog) == []
+    assert net.run.state["inputs"]["sizes"][unserved:] == [BLOCK, 0] + [BLOCK] * 16
+
+
+def test_a_file_the_queue_leaves_counts_0(tmp_path, caplog):
+    """A tree whose bytes are not the ones its root names, one above
+    messageMaxBytes and a raw block above 262,144 bytes, of each of which
+    Kubo states a size: the sixteen raw blocks after them are staged."""
+    net = at_the_edge(tmp_path)
+    name_next(net, LARGE[0], stated=16 * BLOCK)
+    net.node.given[utils.unixfs_cid(LARGE[0])] = LARGE[1]
+    name_next(net, LARGE[2], stated=20_971_521)
+    name_next(net, SMALL[20], stated=BLOCK + 1)
+    for data in SMALL[:16]:
+        name_next(net, data, stated=BLOCK)
+    for _ in range(6):
+        net.tick()
+    assert set(staged(net)) == {name_of(d) for d in SMALL[:16]} and len(not_staged(caplog)) == 3
+    assert net.run.state["inputs"]["sizes"][1:] == [0, 0, 0] + [BLOCK] * 16
+
+
+def test_a_run_taken_up_at_the_edge_sums_as_the_process_before_it(tmp_path, caplog):
+    net = at_the_edge(tmp_path)
+    queue_file = str(tmp_path / "sends_31337.json")
+    net.queue.take_up(queue_file)
+    name_next(net, LARGE[0], stated=7 * BLOCK)
+    name_next(net, LARGE[0])
+    name_next(net, SMALL[0], stated=BLOCK)
+    for _ in range(3):
+        net.tick()
+    before = net.run.state["inputs"]
+    assert before["sizes"] == [BEFORE, 7 * BLOCK, 7 * BLOCK, BLOCK] and "bytes" not in before
+    net.queue._keep_file()
+    assert net.restart(queue_file)["inputs"] == before
+    name_next(net, LARGE[0])
+    name_next(net, SMALL[1], stated=BLOCK)
+    name_next(net, SMALL[2], stated=BLOCK)
+    for _ in range(3):
+        net.tick()
+    # Position 4 names the file of 1 and counts its size; 5 passes the sum by
+    # the sizes the file of the run before it held.
+    assert net.run.state["inputs"]["sizes"] == before["sizes"] + [7 * BLOCK]
+    assert [line.split(" (")[0] for line in not_staged(caplog)] == [
+        "Order 7: the file of its input row 5", "Order 7: the file of its input row 6"]
+
+
+def test_a_run_file_without_the_sizes_counts_its_bytes_as_those_of_the_positions_it_names_staged(tmp_path, caplog):
+    older = {"acked": "0", "staged": "1", "bytes": BEFORE}
+    net = at_the_edge(tmp_path, inputs=older)
+    queue_file = str(tmp_path / "sends_31337.json")
+    net.queue.take_up(queue_file)
+    for data in SMALL[:17]:
+        name_next(net, data, stated=BLOCK)
+    for _ in range(4):
+        net.tick()
+    kept = {"acked": "0", "staged": format((1 << 17) - 1, "x"), "sizes": [0] + [BLOCK] * 16, "bytes": BEFORE}
+    assert net.run.state["inputs"] == kept
+    assert [line.split(" (")[0] for line in not_staged(caplog)] == ["Order 7: the file of its input row 17"]
+    # The next process reads the number back beside the sizes.
+    net.queue._keep_file()
+    caplog.clear()
+    assert net.restart(queue_file)["inputs"] == kept
+    name_next(net, SMALL[17], stated=BLOCK)
+    for _ in range(2):
+        net.tick()
+    assert [line.split(" (")[0] for line in not_staged(caplog)] == [
+        "Order 7: the file of its input row 17", "Order 7: the file of its input row 18"]
+
+
+def test_the_bytes_of_a_run_file_without_the_sizes_are_in_no_sum_below_the_last_position_it_names_staged(tmp_path,
+                                                                                                         caplog):
+    net = at_the_edge(tmp_path)
+    older = {"acked": "0", "staged": "6", "bytes": order_rows.SESSION_BYTES}
+    files = order_rows.Files(net.run, net.node, older)
+    for position, data in ((0, LARGE[0]), (3, LARGE[1])):
+        net.node.file(data)
+        files.add(position, input_row(position, data), 0)
+        for _ in range(2):
+            files.tick(0)
+    assert staged(net) == [name_of(LARGE[0])]
+    assert [line.split(" (")[0] for line in not_staged(caplog)] == ["Order 7: the file of its input row 3"]
+
+
+def test_every_file_the_members_sum_takes_is_staged_in_any_order_of_the_fetches(tmp_path, monkeypatch):
+    """Forty sessions of thirty rows of files of 20 to 400 bytes, some named
+    by two or three rows, under a sum of 3,000 bytes: the members take a file
+    at a position where the sizes from position 0 to it do not pass the sum,
+    each position counted; the queue stages each of them, the fetches that
+    run ended in an order of their own at each tick."""
+    monkeypatch.setattr(order_rows, "SESSION_BYTES", 3000)
+    net = Net(tmp_path)
+    for seed in range(40):
+        rng = random.Random(seed)
+        files = [b"%d of %d" % (n, seed) for n in range(24)]
+        sizes = {data: rng.randrange(20, 401) for data in files}
+        named = files + rng.choices(files, k=6)
+        rng.shuffle(named)
+        queue = queue_on(net, None, [(data, sizes[data]) for data in named])
+        taken, together = set(), 0
+        for data in named:
+            together += sizes[data]
+            if together <= 3000:
+                taken.add(name_of(data))
+        for _ in range(40):
+            queue.tick(0)
+            fetches, net.node.held = net.node.held, []
+            rng.shuffle(fetches)
+            count = rng.randrange(len(fetches) + 1)
+            net.node.held = fetches[count:]
+            for fetch in fetches[:count]:
+                fetch()
+        net.node.run_held()
+        queue.tick(0)
+        assert taken and taken <= set(staged(net)) and len(taken) < len(files), seed
+
+
 def test_a_run_file_of_the_inputs_reads_back_and_one_of_another_form_is_none():
     state = order_run.run_state(7, "bucket", "0x" + "ab" * 20)
-    state["inputs"] = {"acked": "5", "staged": "ff", "bytes": 12}
-    text = order_run.run_text(state)
-    assert order_run.run_of(text.encode(), 7, "0x" + "ab" * 20) == state
-    for bad in ({"acked": "5", "staged": "ff"}, {"acked": "G", "staged": "ff", "bytes": 1},
-                {"acked": "5", "staged": "f" * 257, "bytes": 1}, {"acked": "5", "staged": "ff", "bytes": -1}):
+    full = [order_rows.SESSION_BYTES + 1] * order_rows.SESSION_ROW_BOUND
+    for good in ({"acked": "5", "staged": "ff", "sizes": [1, 0, 3]}, {"acked": "5", "staged": "ff", "bytes": 12},
+                 {"acked": "5", "staged": "ff", "sizes": [], "bytes": 12},
+                 {"acked": "f" * 256, "staged": "f" * 256, "sizes": full}):
+        state["inputs"] = good
+        text = order_run.run_text(state)
+        assert order_run.run_of(text.encode(), 7, "0x" + "ab" * 20) == state
+        assert len(text) < order_run.RUN_FILE_MAX_BYTES // 4
+    for bad in ({"acked": "5", "staged": "ff"}, {"acked": "G", "staged": "ff", "sizes": [1]},
+                {"acked": "5", "staged": "f" * 257, "sizes": [1]}, {"acked": "5", "staged": "ff", "bytes": -1},
+                {"acked": "5", "staged": "ff", "sizes": [1, -1]}, {"acked": "5", "staged": "ff", "sizes": [1.0]},
+                {"acked": "5", "staged": "ff", "sizes": {"0": 1}}, {"acked": "5", "staged": "ff", "sizes": full + [1]},
+                {"acked": "5", "staged": "ff", "sizes": [order_rows.SESSION_BYTES + 2]},
+                {"acked": "5", "staged": "ff", "sizes": [], "more": 1}, {"staged": "ff", "sizes": [1]}):
         state["inputs"] = bad
         assert order_run.run_of(order_run.run_text(state).encode(), 7, "0x" + "ab" * 20) is None
     before = {name: value for name, value in order_run.run_state(7, "bucket", "0x" + "ab" * 20).items()

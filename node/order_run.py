@@ -232,9 +232,12 @@ ROWS_BYTES = 'bytes'
 # it is one with no window open.
 WINDOW_MEMBER = 'window'
 WALLET_TEXT = re.compile(r'0x[0-9a-f]{40}')
+# The members of what a run's file keeps of the queue of the input files
+# (order_rows.Files.kept).
+INPUTS_MEMBERS = {'acked', 'staged', 'sizes', 'bytes'}
 # A set of positions below order_rows.SESSION_ROW_BOUND as the bits of a
 # number in lower-case hex.
-BITS_TEXT = re.compile(r'[0-9a-f]{1,%d}' % (order_rows.SESSION_ROW_BOUND // 4))
+BITS_TEXT =re.compile(r'[0-9a-f]{1,%d}' % (order_rows.SESSION_ROW_BOUND // 4))
 HEX_TEXT = re.compile(r'0x(?:[0-9a-f]{2})+')
 DIGEST_TEXT = re.compile(r'0x[0-9a-f]{64}')
 
@@ -404,9 +407,18 @@ def _end_form(value):
 
 
 def _inputs_form(value):
-    return value is None or (isinstance(value, dict) and set(value) == {'acked', 'staged', 'bytes'}
+    """What order_rows.Files.kept gives: the positions acked and staged, and
+    the `sizes` of the positions staged, or, in a file without them, the
+    bytes of those positions together (`bytes`), which a file written after
+    it keeps beside the sizes."""
+    return value is None or (isinstance(value, dict) and {'acked', 'staged'} < set(value) <= INPUTS_MEMBERS
                              and _matches(BITS_TEXT, value['acked']) and _matches(BITS_TEXT, value['staged'])
-                             and _count(value['bytes']))
+                             and _count(value.get('bytes', 0)) and _sizes_form(value.get('sizes', [])))
+
+
+def _sizes_form(value):
+    return (isinstance(value, list) and len(value) <= order_rows.SESSION_ROW_BOUND
+            and all(_count(size) and size <= order_rows.SESSION_BYTES + 1 for size in value))
 
 
 def _ends_form(value):
@@ -730,7 +742,8 @@ class Run:
     (orderResultAt), the node's own closing asked (its result), the block it
     was mined in, the keys of the sends asked of the queue, the end, and
     what the service of its rows keeps: of its input rows' files the
-    positions acked and staged and the bytes staged (order_rows.Files), of
+    positions acked and staged and the size of each staged
+    (order_rows.Files), of
     its output rows the next position to ask, the running count of their
     files and the validators' count it was made with
     (order_rows.Service), and the ends of its sends, refused or reverted,

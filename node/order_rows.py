@@ -29,12 +29,16 @@ other of kind 3 runs, and none past one of kind 3 that is not in hand. A
 fetch is one thread's: the object already in the bucket is not staged
 again; else the size its root states is read from the node's own IPFS
 node first and held to the order's messageMaxBytes, a raw block to
-RAW_BLOCK_BYTES, and the session's messages together to SESSION_BYTES;
+RAW_BLOCK_BYTES, and the files of the input rows from position 0 to the
+file's own, the lowest no output row acked, to SESSION_BYTES together, each
+position counted (Files._past);
 then the node's own IPFS node's bytes for the CID, written to a file of
 the order's folder within that size (a file that holds more is refused),
 staged only where they give the row's pointer by the pointer rule
 (utils.unixfs_file_cid). A file refused so is left, said once with its
-row's position; any other end of a fetch is asked again at the next tick.
+row's position; one left for the sum alone is asked for again where a row at
+a lower position names it and that position's sum takes it; any other end of
+a fetch is asked again at the next tick.
 Two rows of one pointer name one object, removed from the bucket once output
 rows ack them both. Rows at or past SESSION_ROW_BOUND, the input rows the
 members read, stage no file.
@@ -46,7 +50,8 @@ position (frame_of): bytes 1 to 8 of a row of OUTPUT_ROW_BYTES bytes whose
 first byte is OUTPUT_VERSION, as 64 bits (ack_of): an own input by its
 position, a predecessor's replayed position p by REPLAY_ACK_BASE + p, none
 by NO_ACK. The run's file keeps the positions acked and staged and the
-bytes staged (Files.kept), so that a run taken up stages no file twice.
+size of each position staged (Files.kept), so that a run taken up stages no
+file twice and sums the files as the process before it did.
 
 On a reserved order that succeeded a window (order_windows.Windows) the
 predecessor's inputs it reads no answer to are its replays (Replays,
@@ -99,7 +104,11 @@ RUNNING_STATUSES = (1, 2)
 CLOSED_STATUS = 3
 # The queue of files (agent-objects.json input.writer): the most files of
 # kind 2 that run at once; the most bytes of a raw block (output-seal.json
-# pointer); the most bytes of a session's messages together; the input rows
+# pointer); the most bytes of a session's input files together, from position
+# 0 to a file's own (verdict-word.json memberRecords.sessionFiles.places;
+# Files._past), beyond which the node stages at the most what runs at once,
+# KIND2_RUNNING raw blocks and one tree, whose roots no sum counts before
+# they are read; the input rows
 # a member reads (result-fields.json v6.membersChecks.rowBound), past which
 # no file is staged; the seconds after its row was read from which a file
 # not in hand is said in the log, with its row's position.
@@ -607,8 +616,8 @@ class _File:
     """One file of the queue: its object's name, its pointer (kind, CID),
     the positions of the rows that name it (a replay's file: the
     predecessor's positions, `replay`), its state, the event that ends its
-    fetch, the outcome its fetch left and the bytes its fetch holds against
-    the session's sum."""
+    fetch, the outcome its fetch left and, where it was left, whether for the
+    sum of the session's files alone (Files._past)."""
 
     def __init__(self, name, kind, digest, replay=False):
         self.name = name
@@ -619,7 +628,7 @@ class _File:
         self.state = WANTED
         self.stop = threading.Event()
         self.outcome = None
-        self.reserved = 0
+        self.past = False
 
 
 class Files:
@@ -635,6 +644,19 @@ class Files:
     the parameter set in force at the order's approval; spawn(target, name),
     a thread of its own for `target`. Each raises where it gives no answer. `kept` is what the run's file keeps of it
     (kept), None for a run that begins.
+
+    `sizes` holds the bytes the root of each position's file states. What a
+    file is held to SESSION_BYTES by is the sum of them from position 0 to
+    its lowest position no output row acked, its own among them (_past): a
+    file two rows name counts at each, a position counts while its file is
+    staged, was staged or is being fetched, and one whose row names no file,
+    whose root is not read or whose file the queue left counts 0. The
+    members' sum (verdict-word.json memberRecords.sessionFiles.places)
+    counts, beside those, a file they refuse whose root is a file node, and
+    0 for one whose root is none, of which Kubo states a size too: the queue
+    leaves no file for its sum that theirs takes, where both read the same
+    roots. What a later position stages or fetches is in no sum of an earlier
+    one.
 
     A replay's file (replay; agent-objects.json input.replay) stands in the
     one queue before every file of the order's own, in the order of the
@@ -652,10 +674,17 @@ class Files:
     def __init__(self, run, node, kept=None):
         self.run = run
         self.node = node
-        kept = kept or {'acked': '0', 'staged': '0', 'bytes': 0}
+        kept = kept or {'acked': '0', 'staged': '0', 'sizes': []}
         self.acked = int(kept['acked'], 16)
         self.staged = int(kept['staged'], 16)
-        self.bytes = int(kept['bytes'])
+        self.sizes = {position: size for position, size in enumerate(kept.get('sizes', [])) if size}
+        # A file without `sizes` gives the bytes of the positions it names
+        # staged as one number, `bytes`: they count in the sum of a position
+        # at or past the last of those (`unsized`, their bits), and a file
+        # written after it keeps the number beside the sizes read since.
+        self.bytes = int(kept.get('bytes', 0))
+        self.unsized = sum(1 << p for p in range(self.staged.bit_length())
+                           if self.staged >> p & 1 and p not in self.sizes) if self.bytes else 0
         self.files = {}
         self.names = {}
         self.read_at = {}
@@ -672,9 +701,13 @@ class Files:
 
     def kept(self):
         """What the run's file keeps of the queue: the positions acked and
-        staged, each a bit of a number in lower-case hex, and the bytes
-        staged."""
-        return {'acked': format(self.acked, 'x'), 'staged': format(self.staged, 'x'), 'bytes': self.bytes}
+        staged, each a bit of a number in lower-case hex, the size of each
+        position staged, by position, 0 for any other, and, where a file
+        without the sizes was taken up, the number it gave (`bytes`)."""
+        kept = {'acked': format(self.acked, 'x'), 'staged': format(self.staged, 'x'),
+                'sizes': [self.sizes.get(p, 0) if self.staged >> p & 1 else 0
+                          for p in range(self.staged.bit_length())]}
+        return dict(kept, bytes=self.bytes) if self.bytes else kept
 
     def add(self, position, row, now):
         """The input row `row` at `position`, read at `now` (the run's
@@ -690,16 +723,20 @@ class Files:
                                   f"which the members do not read, stage no file")
             return
         name = input_name(row)
-        file = self.files.get(name)
-        if file is None:
-            file = self.files[name] = _File(name, *pointer)
-            if self.staged >> position & 1:
-                file.state = HELD
-        file.positions.append(position)
+        with self.lock:
+            file = self.files.get(name)
+            if file is None:
+                file = self.files[name] = _File(name, *pointer)
+                if self.staged >> position & 1:
+                    file.state = HELD
+            file.positions.append(position)
+            size = next((self.sizes[p] for p in file.positions if p in self.sizes), None)
+            if size is not None:
+                self._size(file, size)
+            if file.state == HELD:
+                self.staged |= 1 << position
         self.names[position] = name
         self.read_at[position] = now
-        if file.state == HELD:
-            self.staged |= 1 << position
         if not self._live(file) and file.state in (WANTED, HELD):
             file.state = GONE
         elif self._live(file) and file.state == GONE and not self.closed:
@@ -732,12 +769,13 @@ class Files:
         if position in self.replay_done or position in self.replay_names:
             return
         self.predecessor = int(predecessor)
-        file = self.files.get(name)
-        if file is None:
-            file = self.files[name] = _File(name, kind, digest, replay=True)
-            if self.closed:
-                file.state = GONE
-        file.positions.append(position)
+        with self.lock:
+            file = self.files.get(name)
+            if file is None:
+                file = self.files[name] = _File(name, kind, digest, replay=True)
+                if self.closed:
+                    file.state = GONE
+            file.positions.append(position)
         self.replay_names[position] = name
         self.read_at[(REPLAY, position)] = now
 
@@ -788,8 +826,9 @@ class Files:
                                        and (self.precedence or not f.replay) for f in self.files.values())
 
     def tick(self, now):
-        """The outcomes of the fetches that ended, the removals due, the
-        fetches the queue's rule starts, and the line of each file not in
+        """The outcomes of the fetches that ended, the removals due, each
+        file left for the sum alone whose sum passes no more asked for again,
+        the fetches the queue's rule starts, and the line of each file not in
         hand NOT_IN_HAND_SECONDS after its row was read."""
         for file in list(self.files.values()):
             with self.lock:
@@ -801,6 +840,16 @@ class Files:
                 self._remove(file)
         if self.closed:
             return
+        for file in self.files.values():
+            if file.state == LEFT and file.past and self._live(file):
+                with self.lock:
+                    past = self._past(file)
+                if past is None:
+                    file.state, file.past = WANTED, False
+                    self.run.logger.info(f"Order {self.run.order_id}: the file of {self._rows(file, file.positions)} "
+                                         f"({file.cid}) is asked for again: the files of the input rows from "
+                                         f"position 0 to its first not answered hold {SESSION_BYTES} bytes together "
+                                         f"at the most")
         live = sorted((f for f in self.files.values() if f.state != GONE and self._live(f)), key=self._place)
         running = [f for f in self.files.values() if f.state == RUNNING]
         # The files the own ones are counted with: every running file while
@@ -864,6 +913,33 @@ class Files:
         listed = ', '.join(str(p) for p in positions)
         return f"the input {listed} of order {self.predecessor}" if file.replay else f"its input row {listed}"
 
+    def _size(self, file, size):
+        """`size` the bytes the root of `file` states, of each of its
+        positions but those a file without the sizes counts together
+        (`unsized`), a size above SESSION_BYTES held as the first above it;
+        under the lock."""
+        for position in file.positions:
+            if not self.unsized >> position & 1:
+                self.sizes[position] = min(int(size), SESSION_BYTES + 1)
+
+    def _past(self, file):
+        """The lowest position of `file` no output row acked, where the sizes
+        of the positions from 0 to it pass SESSION_BYTES together, each
+        position counted whose file is staged, was staged or is being
+        fetched, and the file's own; None where they do not, or where every
+        row naming it is answered; under the lock."""
+        live = [p for p in file.positions if not self._answered(file, p)]
+        if not live:
+            return None
+        last, counted = min(live), set(file.positions)
+        for other in self.files.values():
+            if other.state == RUNNING and not other.replay:
+                counted.update(other.positions)
+        together = sum(size for p, size in self.sizes.items() if p <= last and (self.staged >> p & 1 or p in counted))
+        if self.unsized.bit_length() <= last + 1:
+            together += self.bytes
+        return last if together > SESSION_BYTES else None
+
     def _start(self, file):
         file.state = RUNNING
         file.stop = threading.Event()
@@ -871,16 +947,18 @@ class Files:
 
     def _fetch(self, file):
         """One fetch of `file`, on its own thread; its outcome left for the
-        tick: ('held', size, counted) where the bucket holds the object,
-        counted where its bytes count toward the session's sum; ('left',
-        why); ('stopped',); ('again', why)."""
+        tick: ('held', size) where the bucket holds the object; ('left',
+        why); ('past', why), left for the sum of the session's files;
+        ('stopped',); ('again', why)."""
         path = os.path.join(self.node.folder, INPUTS_FOLDER, f"{file.name}.part")
         outcome = None
         try:
             size = self.node.has(file.name)
             if size is not None:
-                outcome = ('held', int(size),
-                           not file.replay and not any(self.staged >> p & 1 for p in file.positions))
+                outcome = ('held', int(size))
+                if not file.replay:
+                    with self.lock:
+                        self._size(file, size)
             else:
                 outcome = self._fetched(file, path)
         except Exception as e:
@@ -901,9 +979,11 @@ class Files:
             return 'left', f"its root states {stated} bytes, more than the {self.node.message_max} of messageMaxBytes"
         if not file.replay:
             with self.lock:
-                if self.bytes + sum(f.reserved for f in self.files.values()) + stated > SESSION_BYTES:
-                    return 'left', f"its {stated} bytes pass the {SESSION_BYTES} of the session's messages together"
-                file.reserved = stated
+                self._size(file, stated)
+                past = self._past(file)
+            if past is not None:
+                return 'past', (f"with its {stated} bytes the files of the input rows from position 0 to {past} hold "
+                                f"more than {SESSION_BYTES} bytes together")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         try:
             count = self.node.fetch(file.cid, path, stated, file.stop.is_set)
@@ -914,27 +994,24 @@ class Files:
         if unixfs_file_cid(path) != file.cid:
             return 'left', f"its {count} bytes give another CID than the row's pointer"
         done, why = self.node.put(file.name, path)
-        return ('held', count, not file.replay) if done else ('again', f"the bucket did not take it ({why})")
+        return ('held', count) if done else ('again', f"the bucket did not take it ({why})")
 
     def _ended(self, file, outcome):
         run = self.run
         rows = self._rows(file, file.positions)
-        with self.lock:
-            file.reserved = 0
         if outcome[0] == 'held':
-            file.state = HELD
-            if not file.replay:
-                for position in file.positions:
-                    self.staged |= 1 << position
-            if outcome[2]:
-                self.bytes += outcome[1]
+            with self.lock:
+                file.state = HELD
+                if not file.replay:
+                    for position in file.positions:
+                        self.staged |= 1 << position
             run.said.pop(f"file {file.name}", None)
             run.logger.info(f"Order {run.order_id}: the file of {rows} ({file.cid}) is staged as {file.name} "
                             f"({outcome[1]} bytes)")
             if not file.replay and not self._live(file):
                 file.state = REMOVING
-        elif outcome[0] == 'left':
-            file.state = LEFT
+        elif outcome[0] in ('left', 'past'):
+            file.state, file.past = LEFT, outcome[0] == 'past'
             run.logger.warning(f"Order {run.order_id}: the file of {rows} ({file.cid}) is not staged: {outcome[1]}")
         elif outcome[0] == 'stopped' or self.closed or not self._live(file):
             file.state = GONE
