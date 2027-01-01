@@ -825,7 +825,8 @@ def image_trees(base_path, misnamed=None):
 # one complete extraction. A tree is forgotten where its directory is
 # removed or absent: __remove_stale_image_trees forgets a stale tree before
 # it removes its directory and a named tree whose directory is absent;
-# __remove_unnamed_entries and Storage.rm forget a directory they remove.
+# __remove_unplaced_tree, __remove_unnamed_entries and Storage.rm forget a
+# tree whose directory they remove.
 EXTRACTED_TREES_MARKER = '.extracted-image-trees'
 
 

@@ -318,7 +318,8 @@ def test_a_place_lost_to_another_senders_place_reverts_once_and_is_not_asked_aga
     a.to_head(a.net.chain.head + 6)
     assert len(a.handed()) == 1 and len(a.mined(status=0)) == 1 and a.mined() == []
     assert a.file.record is None
-    assert said(caplog, f"Another sender placed first on reservation {RESERVATION}") == 1
+    assert said(caplog, f"The node's place of reservation {RESERVATION} had reverted; an order of the reservation is "
+                        f"placed on the node's offer, and the place is not asked again") == 1
     assert [run[0] for run in a.net.runs] == [a.broker.state(a.net.chain.head)["successor"]]
 
 

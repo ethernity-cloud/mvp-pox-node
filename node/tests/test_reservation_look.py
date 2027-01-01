@@ -29,6 +29,7 @@ from eth_utils import keccak
 
 import keeper_place
 import placement
+import pox_client
 import sends
 import utils
 from broker_net import ASSIGNED, NONE, RESERVATION, ZERO, Broker, table_of
@@ -413,6 +414,28 @@ def test_the_strings_of_the_version_before_the_current_one_are_tried(tmp_path):
     k.broker.write(k.net.chain.head, lambda s: s.__setitem__("version", 2))
     k.to_head(DUE + 1)
     assert k.follow()["version"] == 1
+
+
+@pytest.mark.parametrize("current", [0, 1, 2, 5])
+def test_no_version_below_the_first_and_none_below_the_three_under_the_current_one_is_asked(tmp_path, caplog, current):
+    caplog.set_level(logging.INFO)
+    k = Keeper(tmp_path, versions={v: TEMPLATE for v in range(1, current + 1)} or None, version=current)
+    asked = []
+    strings = k.net.client.template_strings
+
+    def noted(rid, version, *args, **named):
+        asked.append(version)
+        return strings(rid, version, *args, **named)
+
+    def refused(*args, **named):
+        raise pox_client.Refused("place", keeper_place.STRINGS)
+
+    k.net.client.template_strings = noted
+    k.net.client.simulate = refused
+    k.to_head(DUE + 2)
+    assert sorted(set(asked)) == list(range(max(1, current - 3), current + 1))
+    assert k.look.file.follows == {} and k.handed() == []
+    assert said(caplog, "a read gave no answer") == 0
 
 
 def test_an_answer_of_no_order_is_not_followed(tmp_path):

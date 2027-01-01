@@ -190,8 +190,9 @@ class MissedWindow:
         self._passed(window, grace, millis)
         if figure(head.number, window.toBlock, millis) <= 2 * grace:
             return
+        stands = f"reservation {self.reservation} names order {predecessor} its current order still"
         if not self.base_fee:
-            self._explain(FAIL, landed=True)
+            self._explain(FAIL, stands)
             self._ask(FAIL, head, None)
             return
         held, fees = self._cap_wait()
@@ -203,7 +204,7 @@ class MissedWindow:
         self.said.discard('cap')
         if not self._notice(head, fees):
             return
-        self._explain(FAIL, landed=False)
+        self._explain(FAIL, stands)
         if figure(head.number, window.toBlock, millis) > 2 * grace + self.notice_seconds:
             self._ask(FAIL, head, fees)
 
@@ -274,7 +275,7 @@ class MissedWindow:
             if e.reason == NOTICED:
                 self.noticed = True
                 self._drop(window, (NOTICE,))
-                self._explain(NOTICE, landed=True)
+                self._explain(NOTICE, "a notice of it stands")
                 self._once('noticed', f"Order {run.order_id}: a notice of order {window.predecessor} stands; its fail "
                                       f"follows the count of the notice's wait")
                 return True
@@ -284,7 +285,7 @@ class MissedWindow:
             run._say('missed window', f"Order {run.order_id}: the notice of order {window.predecessor} was not read "
                                       f"({e}); it is read again with the order's next reads")
             return False
-        self._explain(NOTICE, landed=False)
+        self._explain(NOTICE, "no notice of it stands")
         self._ask(NOTICE, head, fees)
         return False
 
@@ -384,25 +385,23 @@ class MissedWindow:
             if not self.run.sender.drop(key):
                 self.run.sender.cancel(key)
 
-    def _explain(self, kind, landed):
-        """The reason, once, of a reverted send of `kind`: another sender's
-        send landed first (`landed`), or no other sender's stands as the
-        node reads it, and the broker's reason is not read."""
+    def _explain(self, kind, found):
+        """What the node reads after a reverted send of `kind`, said once:
+        `found`. The broker's reason is not read."""
         if kind not in self.unexplained:
             return
         self.unexplained.discard(kind)
         window = self.run.windows.succeeded
-        why = ("another sender's send landed first" if landed
-               else f"no other sender's {kind} stands, and the broker's reason is not read")
-        self.run.logger.info(f"Order {self.run.order_id}: its {kind} of order {window.predecessor} reverted: {why}")
+        self.run.logger.info(f"Order {self.run.order_id}: its {kind} of order {window.predecessor} reverted, and the "
+                             f"broker's reason is not read: {found}")
 
     def _closed(self, window, reservation):
         """The look's end where the reservation names no current order or
         another than the predecessor: said once with what it names, but
         where the node's own fail was read mined, which is said by itself
         (tick)."""
-        self._explain(FAIL, landed=True)
         current = f"order {reservation.currentOrder}" if reservation.hasOrder else "no order"
+        self._explain(FAIL, f"reservation {self.reservation} names {current} its current order")
         if self._keys(window)[FAIL] in self.mined:
             self._end(window, None)
             return

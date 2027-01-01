@@ -521,7 +521,8 @@ def test_a_fail_that_reverts_is_asked_again_twice_at_most(tmp_path, caplog):
     assert [t["status"] for t in net.chain.mined if t["name"] == "fail"] == [0, 0, 0]
     assert said(caplog, f"its fail of order {PREDECESSOR} ended reverted or cancelled {sends.SENDS_OF_ONE_MAX} times; it "
                         f"is not sent again") == 1
-    assert said(caplog, f"its fail of order {PREDECESSOR} reverted: another sender's send landed first") >= 1
+    assert said(caplog, f"its fail of order {PREDECESSOR} reverted, and the broker's reason is not read: reservation "
+                        f"{RESERVATION} names order {PREDECESSOR} its current order still") == 3
     assert net.run.state["ends"] == {}
 
 

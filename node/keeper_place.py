@@ -72,8 +72,8 @@ rankedOffers(id, false, 0, 256) names the node's offer, makes the
 reservation followed (the placement is due and the broker takes the node's
 place: of the order under a placement notice more than a grace and its
 blocks old, else the place that records the notice), "strings do not
-match the template" tries the three versions below at this look, and every
-other answer is the next id. A reservation followed stands in keeper.json,
+match the template" tries the three versions below at this look, none
+below the first, and every other answer is the next id. A reservation followed stands in keeper.json,
 a file of the PoX (KeeperFile), written before a send is asked. At each
 look it is read again by the same call, the node at place k among
 rankedOffers(id, false, 0, 256), from 0 (an offer not named sends
@@ -140,8 +140,8 @@ NOTED = 2**256 - 2
 # placement notice's OrderNoticed.
 HANDOVER_NOT_SERVED = 9
 # The template versions a place tries, the record's and the three below it,
-# and the first version of a reservation's template, below which the
-# acceptor's place tries none.
+# and the first version of a reservation's template, below which none is
+# tried.
 VERSIONS_TRIED = 4
 FIRST_VERSION = 1
 # The offers rankedOffers is asked for.
@@ -293,8 +293,8 @@ class AcceptorPlace:
             end = self.acceptance.ended(head)
             if end is not None:
                 if end == 'served' and record['reverts']:
-                    self.logger.info(f"Another sender placed first on reservation {record['reservation']}: the "
-                                     f"node's place of it is not asked again")
+                    self.logger.info(f"The node's place of reservation {record['reservation']} had reverted; an order of "
+                                     f"the reservation is placed on the node's offer, and the place is not asked again")
                 self._forget()
                 return 'ended'
         except ReadEnd as e:
@@ -602,11 +602,12 @@ class ReservationLook:
     def _first(self, rid, head, params, offer):
         """A reservation of the cursor: followed where the place answers an
         order's id, or 2^256 - 2 with the node's offer ranked, of its
-        current version or of one of the three below."""
+        current version or of one of the three below, FIRST_VERSION the
+        lowest."""
         r = self.client.view('reservationOf', rid, block=head.number, at=self.broker)
         version = int(r.templateVersion)
         for tried in range(VERSIONS_TRIED):
-            if version - tried < 0:
+            if version - tried < FIRST_VERSION:
                 return
             answer, _ = self._call(rid, version - tried, offer, head)
             if answer != STRINGS:
