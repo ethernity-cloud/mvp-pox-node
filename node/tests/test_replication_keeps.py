@@ -21,7 +21,9 @@ import time
 from types import SimpleNamespace
 
 import pytest
+from web3 import Web3
 
+import chain_stand_in
 import node_record
 import order_rows
 import utils
@@ -886,33 +888,99 @@ def test_the_mirrors_pass_is_made_once_an_interval_and_none_by_a_nodes_replicati
     assert passes == [0, 3601, 7300]
 
 
-NOT_CLEANED = ("The pins of this network are not cleaned up after this round: the results and the session bodies the "
-               "network names were not all read")
+STATES_ALONE = ("The results and the session bodies this network names were not all read this round: of its pins the "
+                "superseded states alone are cleaned up")
 NO_WHOLE_SCAN = ("The pins of this network are not cleaned up after this round: no scan of its registry's current states "
                  "was whole in the last 60 minutes")
 
 
-@pytest.mark.parametrize("fails", ["a result", "the latest version of a session", "a range of the sessions' logs"])
-def test_the_mirrors_pass_is_not_made_after_a_round_that_did_not_read_all_its_roads_name(agent, monkeypatch, world,
-                                                                                          caplog, fails):
+@pytest.mark.parametrize("fails", ["a result", "the latest version of a session", "the record of a session",
+                                   "a range of the sessions' logs"])
+def test_after_a_round_that_did_not_read_all_its_roads_name_the_superseded_states_alone_are_unpinned(
+        agent, monkeypatch, world, caplog, fails):
+    """Key 0's first object is superseded; the current states, a result's
+    file, a session's body and a pin no road names stay, whatever their
+    entries' age, until the next round that read all."""
     w = world(mirror=True)
     mirror_of(w, CIDS[0], CIDS[5])
-    w.kubo.pinned.update((CIDS[0], CID, CIDS[5], OLD_CID))
-    old(w, CIDS[0], CID, CIDS[5], OLD_CID)
+    w.registry.commit(KEYS[1], CIDS[1], 1)
     sessions, w3 = w.node._EtnyPoXNode__cas_session_registry.functions, w.node._EtnyPoXNode__w3
     w3.eth.block_number = w.registry.head
-    w.node.esr_progress.add("cas_session_names", ["session-a"])
+    a_round_of_the_loop(agent, monkeypatch, w)
+    assert w.kubo.pinned == {CIDS[0], CIDS[1], CID, CIDS[5]} and not w.node.esr_progress.get("states_left")
+    w.registry.commit(KEYS[0], CIDS[2], 2)
+    w.kubo.pinned.add(OLD_CID)
+    old(w, CIDS[0], CIDS[1], CID, CIDS[5], OLD_CID)
+    w.chain.results[1] = None
     with monkeypatch.context() as away:
         owner, name = {"a result": (w.chain, "order_result"), "the latest version of a session": (sessions, "latest"),
+                       "the record of a session": (sessions, "record"),
                        "a range of the sessions' logs": (w3.eth, "get_logs")}[fails]
         away.setattr(owner, name, lambda *args: 1 / 0)
         with caplog.at_level(logging.INFO, logger=LOGGER.name):
-            a_round_of_the_loop(agent, monkeypatch, w)
-    assert asked(w, "pin/rm") == [] and w.kubo.pinned == {CIDS[0], CID, CIDS[5], OLD_CID}
-    assert caplog.messages.count(NOT_CLEANED) == 1
-    w3.eth.block_number += 1
+            for w.clock[0] in (3601, 3661, 3721):
+                w3.eth.block_number = w.registry.head = w.registry.head + 2
+                a_round_of_the_loop(agent, monkeypatch, w)
+    assert asked(w, "pin/rm") == [CIDS[0]] and w.kubo.pinned == {CIDS[1], CIDS[2], CID, CIDS[5], OLD_CID}
+    assert set(w.node.ipfs_cache.get_values) == w.kubo.pinned
+    assert caplog.messages.count(STATES_ALONE) == 1 and agent._registered_image_gc["due"] is True
+    w3.eth.block_number = w.registry.head = w.registry.head + 2
+    w.clock[0] = 3781
     a_round_of_the_loop(agent, monkeypatch, w)
-    assert asked(w, "pin/rm") == [OLD_CID] and set(w.node.ipfs_cache.get_values) == {CIDS[0], CID, CIDS[5]}
+    assert asked(w, "pin/rm") == [CIDS[0], OLD_CID] and w.node.esr_progress.get("states_left") == []
+    assert set(w.node.ipfs_cache.get_values) == {CIDS[1], CIDS[2], CID, CIDS[5]}
+
+
+def test_a_result_never_answered_holds_the_superseded_states_of_no_later_start(agent, monkeypatch, world):
+    """Key 0's first object leaves the table in one process, under the
+    retention's age; the pass that unpins it is a later process's, whose every
+    round fails to read one result."""
+    def unanswered(w):
+        w.chain.results = {0: f"v3:0xdead:{CID}", 1: f"v3:0xdead:{OLD_CID}"}
+        order_result = w.chain.order_result
+        w.chain.order_result = lambda order_id, at: 1 / 0 if order_id == 1 else order_result(order_id, at)
+        return w
+    w = unanswered(world(mirror=True))
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    a_round_of_the_loop(agent, monkeypatch, w)
+    w.registry.commit(KEYS[0], CIDS[1], 2)
+    w.registry.head += 100
+    a_round_of_the_loop(agent, monkeypatch, w)
+    assert w.node.esr_progress.get("states_left") == [CIDS[0]] and asked(w, "pin/rm") == []
+    for name in ("_shared_caches", "_shared_pin_caches"):
+        monkeypatch.setattr(utils, name, {})
+    again = unanswered(world(mirror=True, kubo=w.kubo))
+    again.registry.commits, again.registry.head = w.registry.commits, w.registry.head + 100
+    again.clock[0] = 8 * DAY
+    a_round_of_the_loop(agent, monkeypatch, again)
+    assert asked(again, "pin/rm") == [CIDS[0]] and again.kubo.pinned == {CIDS[1], CID}
+    assert set(again.node.ipfs_cache.get_values) == {CIDS[1], CID}
+    assert again.chain.read == []
+
+
+def test_a_state_that_left_the_table_and_is_named_again_stays_and_a_node_keeps_no_list_of_them(agent, monkeypatch,
+                                                                                                 world):
+    w = world(mirror=True)
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    round_of(w)
+    w.registry.commit(KEYS[0], CIDS[1], 2)
+    round_of(w)
+    assert w.node.esr_progress.get("states_left") == [CIDS[0]]
+    w.registry.commit(KEYS[1], CIDS[0], 1)
+    round_of(w)
+    assert w.node.esr_progress.get("states_left") == []
+    w.registry.commit(KEYS[1], CIDS[2], 2)
+    round_of(w)
+    assert w.node.esr_progress.get("states_left") == [CIDS[0]]
+    w.node.ipfs_cache.rem(CIDS[0])
+    w.registry.commit(KEYS[2], CIDS[3], 1)
+    round_of(w)
+    assert w.node.esr_progress.get("states_left") == []
+    monkeypatch.setattr(agent.config, "replication_only", False)
+    w.node.esr_progress.rem("states_left")
+    w.registry.commit(KEYS[2], CIDS[4], 2)
+    round_of(w)
+    assert w.node.esr_progress.get("states_left") is None and CIDS[4] in cids_of(w)
 
 
 def test_a_mirror_8_days_under_its_floor_keeps_what_the_network_names_and_unpins_what_it_does_not(agent, monkeypatch,
@@ -1191,6 +1259,81 @@ def test_a_range_of_the_sessions_logs_not_read_is_read_by_the_next_round(world):
     del ranges[:]
     round_of(w)
     assert ranges[0] == (2000, 2999) and ranges[-1] == (10_000, 10_000) and w.kubo.pinned == {CIDS[5]}
+
+
+SESSION_REGISTERED = {"type": "event", "name": "SessionRegistered", "anonymous": False, "inputs": [
+    {"name": "id", "type": "bytes32", "indexed": True}, {"name": "name", "type": "string", "indexed": False},
+    {"name": "version", "type": "uint32", "indexed": False}, {"name": "creator", "type": "address", "indexed": False},
+    {"name": "hashAlgo", "type": "uint8", "indexed": False}]}
+
+
+def sessions_of(agent, w, sessions):
+    """A SessionRegistry on a chain of its own at block 10,000, read by the
+    agent's own ABI: `sessions`, {id: (block, name, body CID, image CID)}, the
+    names and CIDs bytes, each logged, the latest of a name its last. Returns
+    (the chain, the ids `record` was asked, what each record answers by id: an
+    exception raised, False for a record not there)."""
+    address, creator = "0x" + "44" * 20, "0x" + "22" * 20
+    chain = chain_stand_in.Chain(head=10_000)
+    chain.contracts[address] = chain_stand_in.Contract(
+        address, json.loads(agent.CAS_SESSION_REGISTRY_ABI) + [SESSION_REGISTERED])
+    records, asked, answers = {}, [], {}
+    for version, (session, (block, name, body, image)) in enumerate(sessions.items(), start=1):
+        records[session] = (session, creator, name, version, body, image, 0, 1_800_000_000, True)
+        chain.emit(address, "SessionRegistered", block, id=session, name=name, version=version, creator=creator,
+                   hashAlgo=0)
+
+    def record(args, block):
+        asked.append(args[0])
+        answer = answers.get(args[0], True)
+        return (chain_stand_in.Revert("no answer") if isinstance(answer, Exception) else
+                records[args[0]][:-1] + (answer,))
+    chain.answer(address, "record", record)
+    chain.answer(address, "latest", lambda args, block: [
+        session for session, entry in records.items() if entry[2] == args[0].encode()][-1])
+    w3 = Web3(chain)
+    w.node._EtnyPoXNode__cas_session_registry = w3.eth.contract(
+        address=Web3.to_checksum_address(address), abi=agent.CAS_SESSION_REGISTRY_ABI)
+    w.node._EtnyPoXNode__w3 = w3
+    return chain, asked, answers
+
+
+@pytest.mark.parametrize("answer", [ConnectionError("no answer"), False], ids=["no answer", "a record not there yet"])
+def test_a_session_whose_record_was_not_read_is_read_by_the_next_round_and_the_later_ones_by_this(agent, world, answer):
+    w = world()
+    first, second = b"\x01" * 32, b"\x02" * 32
+    chain, asked, answers = sessions_of(agent, w, {
+        first: (2500, b"session-a", CIDS[5].encode(), b""), second: (7500, b"session-b", CIDS[6].encode(), b"")})
+    answers[first] = answer
+    queried = lambda: [int(params[0]["fromBlock"], 16) for method, params in chain.requests if method == "eth_getLogs"]
+    assert w.node._EtnyPoXNode__replicate_cas_session_registry(w.node._EtnyPoXNode__mirror_pin()) is None
+    assert w.kubo.pinned == {CIDS[6]} and asked == [first, second, second] and queried()[-1] == 10_000
+    answers.clear()
+    del asked[:], chain.requests[:]
+    assert w.node._EtnyPoXNode__replicate_cas_session_registry(w.node._EtnyPoXNode__mirror_pin()) == {CIDS[5], CIDS[6]}
+    assert w.kubo.pinned == {CIDS[5], CIDS[6]} and queried()[0] == 2000 and asked[:2] == [first, second]
+    # A round at the same head reads no range and names the latest bodies; one
+    # at a head below it is not whole.
+    del chain.requests[:]
+    assert w.node._EtnyPoXNode__replicate_cas_session_registry(w.node._EtnyPoXNode__mirror_pin()) == {CIDS[5], CIDS[6]}
+    assert queried() == []
+    chain.lag = 5
+    assert w.node._EtnyPoXNode__replicate_cas_session_registry(w.node._EtnyPoXNode__mirror_pin()) is None
+
+
+def test_a_session_whose_names_or_cids_are_no_text_names_no_body_and_counts_as_read(agent, world):
+    w = world()
+    sessions = {b"\x01" * 32: (100, b"session-\xff", CIDS[4].encode(), b""),
+                b"\x02" * 32: (200, b"session-b", CIDS[5].encode() + b"\xfe", b""),
+                b"\x03" * 32: (300, b"session-c", CIDS[6].encode(), b"\xfd")}
+    chain, asked, _ = sessions_of(agent, w, sessions)
+    assert w.node._EtnyPoXNode__replicate_cas_session_registry(w.node._EtnyPoXNode__mirror_pin()) == {CIDS[6]}
+    assert w.kubo.pinned == {CIDS[6]} and asked[:3] == list(sessions)
+    assert sorted(w.node.esr_progress.get("cas_session_names")) == ["session-b", "session-c"]
+    del asked[:]
+    chain.mine(1)
+    assert w.node._EtnyPoXNode__replicate_cas_session_registry(w.node._EtnyPoXNode__mirror_pin()) == {CIDS[6]}
+    assert asked == [b"\x02" * 32, b"\x03" * 32]
 
 
 @pytest.mark.parametrize("lesser", ["/", "the network's folder"])

@@ -402,6 +402,14 @@ def cut(error, most):
     return config.rpc_urls.shown(str(error))[:most]
 
 
+def utf8_text(raw):
+    """The text of the bytes `raw`, None where they are no UTF-8."""
+    try:
+        return bytes(raw).decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+
+
 class GaveWay(Exception):
     """An integration test or a memory probe that takes the task slot itself
     gave way before or during its run: str() says to what, the slot another
@@ -643,6 +651,19 @@ IMAGE_REGISTRY_V2_ABI = json.dumps([
                  {"name": "name", "type": "string"}]}
     for name in ("imageDetails", "trustedZoneImageDetails")
 ])
+# What the replication reads of ethernity-cas's SessionRegistry: the hash of a
+# name's latest version and the record of a hash, (hash, creator, name,
+# version, body CID, image CID, hash algorithm, time, whether it exists). The
+# record's strings are read as their bytes (utf8_text): the contract holds
+# them as their creator gave them.
+CAS_SESSION_REGISTRY_ABI = json.dumps([
+    {"type": "function", "name": "latest", "stateMutability": "view", "inputs": [{"name": "name", "type": "string"}],
+     "outputs": [{"name": "", "type": "bytes32"}]},
+    {"type": "function", "name": "record", "stateMutability": "view",
+     "inputs": [{"name": "sessionHash", "type": "bytes32"}],
+     "outputs": [{"name": "", "type": kind} for kind in (
+         "bytes32", "address", "bytes", "uint32", "bytes", "bytes", "uint8", "uint64", "bool")]},
+])
 # One registered-image attempt at a time in the process, across networks: a
 # pin's growth bound reads the repository every attempt writes, and a mirror's
 # garbage collection waits for every pin in flight.
@@ -707,10 +728,6 @@ class EtnyPoXNode:
     # replication-only handle of a chain whose block numbers are not the
     # network's BLOCK_NUMBERS (__bind_pox).
     __pox_client = None
-    # What each order's result names, {order: (CID, the bytes its root may
-    # state) or None}, of the orders a round of the mirror read a result of
-    # (__replicate_protocol_results).
-    __result_cids = None
     # Why the replication passed a pin over, as last said, {(STATE_PINS or
     # RESULT_PINS, CID): text}, None before one (__say_passed_over); and
     # whether the last read of the node's record gave no answer
@@ -720,8 +737,10 @@ class EtnyPoXNode:
     __record_unread = False
     __floor_said = False
     # The time.time() of the last clean-up pass (__clean_up_ipfs,
-    # __mirror_pass), 0 before one.
+    # __mirror_pass), and of the mirror's last one of superseded states alone
+    # (__mirror_pass), 0 before one.
     __last_ipfs_cleanup_at = 0
+    __last_states_cleanup_at = 0
     # The handle's sends (sends.Sender), set at its construction.
     __sender = None
     # The node's standing on the network's PoX (standing.Standing), None on
@@ -989,19 +1008,8 @@ class EtnyPoXNode:
             sr_address = (config.cas_session_registry_addresses.get(
                 (self.__network_config.name or "").upper()) or "").strip()
             if sr_address:
-                # Minimal inline ABI: the record(bytes32) auto-getter is all
-                # replication needs (events are matched by topic, not ABI).
-                sr_abi = ('[{"type":"function","name":"latest","stateMutability":"view",'
-                          '"inputs":[{"name":"name","type":"string"}],'
-                          '"outputs":[{"type":"bytes32"}]},'
-                          '{"type":"function","name":"record","stateMutability":"view",'
-                          '"inputs":[{"name":"sessionHash","type":"bytes32"}],'
-                          '"outputs":[{"type":"bytes32"},{"type":"address"},'
-                          '{"type":"string"},{"type":"uint32"},{"type":"string"},'
-                          '{"type":"string"},{"type":"uint8"},{"type":"uint64"},'
-                          '{"type":"bool"}]}]')
                 self.__cas_session_registry = self.__w3.eth.contract(
-                    address=self.__w3.to_checksum_address(sr_address), abi=sr_abi)
+                    address=self.__w3.to_checksum_address(sr_address), abi=CAS_SESSION_REGISTRY_ABI)
                 logger.info(f"CAS Session Registry: {sr_address}")
             else:
                 logger.info(f"No CAS Session Registry deployed on {self.__network_config.name}; session replication disabled")
@@ -1277,10 +1285,13 @@ class EtnyPoXNode:
         reads them with its own; the last block scanned moves on, but where a
         range of the logs was not read, which leaves the table, those pairs
         and that block as they stood. The time of a whole scan stands beside
-        the table (`states_scanned_at`, time.time()). A table of another
+        the table (`states_scanned_at`, time.time()), and on the mirror the
+        CIDs that left the table, replaced or gone, while the pin cache names
+        them (`states_left`, __mirror_pass). A table of another
         registry than the network's, or one beside which no registry is
-        named, is taken out with all that stands beside it first, and the
-        scan is the first of this one. Whether the scan was whole."""
+        named, is taken out with its keys not read, its block and its time
+        first, and the scan is the first of this one. Whether the scan was
+        whole."""
         registry = str(self.__esr.address).lower()
         if self.esr_progress.get('states_registry') != registry:
             for name in ('current_states', 'states_unread', 'esr_last_block', 'states_scanned_at'):
@@ -1323,9 +1334,14 @@ class EtnyPoXNode:
                 else:
                     states.pop(name, None)
         finally:
-            # The table and the pairs not read are written before the block
-            # the next scan begins from.
-            for name, value in (('current_states', states), ('states_unread', unread)):
+            # What left the table, the table and the pairs not read are written
+            # before the block the next scan begins from.
+            written = [('current_states', states), ('states_unread', unread)]
+            if config.replication_only:
+                current = {state['cid'] for state in states.values()}
+                left = set(self.esr_progress.get('states_left') or ()) | {state['cid'] for state in (table or {}).values()}
+                written.insert(0, ('states_left', sorted(cid for cid in left - current if self.ipfs_cache.contains(cid))))
+            for name, value in written:
                 if value != self.esr_progress.get(name):
                     self.esr_progress.add(name, value)
             self.esr_progress.add('esr_last_block', latest_block)
@@ -1615,8 +1631,12 @@ class EtnyPoXNode:
         A result is the text 'v<n>:<transaction_hex>:<result_cid>' of the
         order's OrderResult log, in the block orderResultAt names
         (pox_client.PoxClient.order_result); an order whose orderResultAt
-        answers the time 0 holds none. A result read is kept for the
-        handle's life, since an order takes one result. One whose last field
+        answers the time 0 holds none. What was read of a result is kept in
+        esr_progress while the order is one of these (`results_read`, {'pox':
+        the PoX's address, 'orders': {order: [CID, the bytes its root may
+        state] or None}}), since an order takes one result: no later round
+        and no later start reads it again. It is written before the round's
+        first pin. One whose last field
         is no CID in canonical text, or that is no UTF-8 text
         (pox_client.NotText), names no file. A result's text is its
         node's own: its file is pinned only where its root states at most
@@ -1643,28 +1663,31 @@ class EtnyPoXNode:
             limit = scan_limit if scan_limit is not None else int(
                 getattr(config, 'esr_result_scan_orders', 200))
             start = max(0, total - limit)
-            cids = self.__result_cids = {order_id: found for order_id, found in (self.__result_cids or {}).items()
-                                         if order_id >= start}
-            for order_id in range(total - 1, start - 1, -1):
-                if order_id not in cids:
-                    try:
-                        result = client.order_result(order_id, head)
-                        last = '' if result is None else result.rsplit(':', 1)[-1].strip()
-                        found = (last, self.__result_bound(order_id, head)) if canonical_cid(last) else None
-                    except pox_client.NotText as e:
-                        self.logger.debug(f"protocol replication: the result of order {order_id} names no file ({e})")
-                        cids[order_id] = None
-                        continue
-                    except Exception as e:
-                        self.logger.debug(f"protocol replication: the result of order {order_id} was not read ({e})")
-                        whole = False
-                        continue
-                    if result is None:
-                        continue
-                    cids[order_id] = found
-                if cids[order_id] is None:
+            orders = [str(order_id) for order_id in range(total - 1, start - 1, -1)]
+            pox = str(self.__network_config.contract_address).lower()
+            kept = self.esr_progress.get('results_read') or {}
+            read = {order: found for order, found in (kept['orders'] if kept.get('pox') == pox else {}).items()
+                    if start <= int(order) < total}
+            for order in orders:
+                if order in read:
                     continue
-                cid, bound = cids[order_id]
+                try:
+                    result = client.order_result(int(order), head)
+                    last = '' if result is None else result.rsplit(':', 1)[-1].strip()
+                    found = [last, self.__result_bound(int(order), head)] if canonical_cid(last) else None
+                except pox_client.NotText as e:
+                    self.logger.debug(f"protocol replication: the result of order {order} names no file ({e})")
+                    read[order] = None
+                    continue
+                except Exception as e:
+                    self.logger.debug(f"protocol replication: the result of order {order} was not read ({e})")
+                    whole = False
+                    continue
+                if result is not None:
+                    read[order] = found
+            if kept != {'pox': pox, 'orders': read}:
+                self.esr_progress.add('results_read', {'pox': pox, 'orders': read})
+            for cid, bound in filter(None, map(read.get, orders)):
                 named.add(cid)
                 if self.__repl_pin(cid, "protocol result", self.__mirror_pin(bound)):
                     pinned += 1
@@ -1746,10 +1769,12 @@ class EtnyPoXNode:
 
         Incremental: scans SessionRegistered logs from where the last round
         stopped (first round reaches back cas_session_registry_scan_blocks):
-        past the head, or at the first block of a range that was not read.
+        past the head, or at the first block of the first range that was not
+        read or a session's record of which was not; the ranges after one
+        whose record was not read are read all the same.
         A node pins nothing more once the task slot is taken (__round_held).
-        Returns the CIDs of the latest bodies, None where one or a range of
-        the logs was not read. Never raises.
+        Returns the CIDs of the latest bodies, None where one, a record or a
+        range of the logs was not read. Never raises.
         """
         named, whole = set(), True
         if self.__cas_session_registry is None:
@@ -1767,7 +1792,9 @@ class EtnyPoXNode:
             if start <= 0:
                 window = int(getattr(config, 'cas_session_registry_scan_blocks', 200000))
                 start = max(0, head - window)
-            if start > head:
+            # A head below the last one read is a replica's behind it; the same
+            # head has no range left to read.
+            if start > head + 1:
                 self.__cas_sessreg_last_block = head
                 return None
             topic0 = self.__w3.keccak(
@@ -1775,7 +1802,9 @@ class EtnyPoXNode:
             if not topic0.startswith('0x'):
                 topic0 = '0x' + topic0
             chunk = self.__network_config.logs_chunk_blocks
-            frm = start
+            # `again` is the first block of the first range a session of which
+            # was not read, None where there is none.
+            frm, again = start, None
             while frm <= head:
                 to = min(frm + chunk - 1, head)
                 try:
@@ -1794,19 +1823,28 @@ class EtnyPoXNode:
                         session_hash = lg['topics'][1]
                         rec = self.__cas_session_registry.functions.record(
                             session_hash).call()
-                        # (hash, creator, name, version, bodyCid, imageCid,
-                        #  hashAlgo, registeredAt, exists)
+                        # The registry removes no record: one it logged and
+                        # answers not to exist is the answer of a replica
+                        # behind the log.
                         if not rec[8]:
-                            continue
+                            raise LookupError("the RPC's head is below the session's block")
                         # A name's events discover the name; the body pinned is
                         # its latest version's, so a superseded session body is
-                        # never fetched.
-                        names_seen.add(rec[2])
+                        # never fetched. A name that is no UTF-8 text names
+                        # none.
+                        name = utf8_text(rec[2])
+                        if name is None:
+                            self.logger.debug(f"cas-session-registry: the name {rec[2][:80]!r} is no UTF-8 text; its "
+                                              f"sessions name no body")
+                        else:
+                            names_seen.add(name)
                     except Exception as e:
                         self.logger.debug(
                             f"cas-session-registry record failed ({e})")
+                        whole = False
+                        again = frm if again is None else again
                 frm = to + 1
-            self.__cas_sessreg_last_block = frm
+            self.__cas_sessreg_last_block = frm if again is None else again
 
             # Resolve and pin the LATEST body per known name.
             try:
@@ -1823,11 +1861,11 @@ class EtnyPoXNode:
                         latest_hash).call()
                     if not rec[8] or not rec[4]:
                         continue
-                    body_cid = rec[4]
+                    body_cid = utf8_text(rec[4])
                     # A body is pinned only by a CID in canonical text.
-                    if not canonical_cid(body_cid):
+                    if body_cid is None or not canonical_cid(body_cid):
                         self.logger.debug(f"cas-session-registry latest({shown(str(name))}): its body "
-                                          f"{str(body_cid)[:80]!r} is not a CID in canonical text; not pinned")
+                                          f"{rec[4][:80]!r} is not a CID in canonical text; not pinned")
                         continue
                     if self.__round_held():
                         return None
@@ -2694,15 +2732,17 @@ class EtnyPoXNode:
         with self.__waiting(gives_way):
             return self.__scan_current_states(time.monotonic() + STATES_SCAN_SECONDS)
 
-    def __judge_pin_cache(self, keep, replicated, retention_seconds, files=True):
-        """Judges each entry of the network's pin cache: one that is no CID
+    def __judge_pin_cache(self, keep, replicated, retention_seconds, files=True, among=None):
+        """Judges each entry of the network's pin cache, those of `among`
+        alone where given: one that is no CID
         in canonical text dropped, with no call to Kubo and no removal for
         it; a hash of `keep` (a current trustedzone image, the compose of a
         certified build a held image tree holds) pinned where it is
         not and its entry refreshed once Kubo answered the pin; one of
         `replicated` (a current state; on the mirror what its round named
         too) refreshed where Kubo holds it pinned (Storage.recursive_pins,
-        read once a pass), its pin the replication's; any other older than `retention_seconds` taken out of
+        read once a pass), its pin the replication's; any other older than
+        `retention_seconds` taken out of
         the cache, with its files where `files` (Storage.rm), once Kubo
         unpinned it, or with no unpin where another record of the process
         holds its CID (utils.pin_reasons). One whose unpin made no call or
@@ -2712,7 +2752,7 @@ class EtnyPoXNode:
         retention_hours = retention_seconds / 3600
         now = time.time()
         removed, unpinned, pins = 0, False, None
-        for cid in list(self.ipfs_cache.get_values):
+        for cid in [cid for cid in list(self.ipfs_cache.get_values) if among is None or cid in among]:
             ask_meanwhile()
             if not canonical_cid(cid):
                 logger.warning(f"Dropping {str(cid)[:80]!r} from the pin cache: not a CID in canonical text")
@@ -2775,23 +2815,37 @@ class EtnyPoXNode:
         kept and one past IPFS_PIN_RETENTION_DAYS that nothing else holds
         unpinned: a superseded state, a session body that is the latest no
         more, the result of an order past the scan. A registered image stands
-        in no pin cache. It removes no file, and asks the collection the loop
-        makes (__collect_after_round) where it unpinned. None of it where the
-        retention or the interval is 0, where the round did not read all its
-        roads name (None) or where the last whole scan of the registry's
-        states is older than the interval (__states_current)."""
+        in no pin cache. Where the round did not read all its roads name
+        (None), the current states and the CIDs that left their table
+        (`states_left` of esr_progress, __read_current_states) alone are
+        judged, which the table decides: every other pin stays, and the whole
+        pass is made after the next round that read all. It removes no file,
+        and asks the collection the loop makes (__collect_after_round) where
+        it unpinned. None of it where the retention or the interval is 0 or
+        where the last whole scan of the registry's states is older than the
+        interval (__states_current)."""
         interval = float(config.ipfs_cleanup_interval_minutes_default) * 60
         retention_seconds = float(config.ipfs_pin_retention_days_default) * 24 * 60 * 60
-        if interval <= 0 or retention_seconds <= 0 or time.time() - self.__last_ipfs_cleanup_at < interval:
+        now = time.time()
+        if interval <= 0 or retention_seconds <= 0 or now - self.__last_ipfs_cleanup_at < interval:
             return
-        why = ("the results and the session bodies the network names were not all read" if named is None else
-               None if self.__states_current() else
-               f"no scan of its registry's current states was whole in the last {interval / 60:g} minutes")
-        if why is not None:
-            self.logger.info(f"The pins of this network are not cleaned up after this round: {why}")
+        if not self.__states_current():
+            self.logger.info(f"The pins of this network are not cleaned up after this round: no scan of its registry's "
+                             f"current states was whole in the last {interval / 60:g} minutes")
             return
-        self.__last_ipfs_cleanup_at = time.time()
-        if self.__judge_pin_cache(set(), self.__current_state_cids() | named, retention_seconds, files=False):
+        states = self.__current_state_cids()
+        if named is not None:
+            self.__last_ipfs_cleanup_at = now
+            unpinned = self.__judge_pin_cache(set(), states | named, retention_seconds, files=False)
+        elif now - self.__last_states_cleanup_at < interval:
+            return
+        else:
+            self.__last_states_cleanup_at = now
+            self.logger.info("The results and the session bodies this network names were not all read this round: of its "
+                             "pins the superseded states alone are cleaned up")
+            unpinned = self.__judge_pin_cache(set(), states, retention_seconds, files=False,
+                                              among=states.union(self.esr_progress.get('states_left') or ()))
+        if unpinned:
             _registered_image_gc['due'] = True
 
     def __collect_after_round(self):

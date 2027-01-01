@@ -33,6 +33,7 @@ LOGGER = logging.getLogger("replication-roads")
 TOKEN = "Qm" + "0" * 44
 CID = utils.unixfs_cid(b"an object a request names")
 OLD_CID = utils.unixfs_cid(b"an object recorded eight days ago")
+POX = "0x" + "5A" * 20
 CLIENT = "0x" + "22" * 20
 ENCLAVE = "0x" + "33" * 20
 KEY = b"\x01" * 32
@@ -181,8 +182,9 @@ class Chain:
 
 def cas_session_registry_of(token):
     """(SessionRegistry, w3): one session registered, whose latest body is
-    `token`."""
-    record = (b"\x01" * 32, CLIENT, "session-a", 1, token, "", 0, 0, True)
+    `token`; its record's strings are bytes, as CAS_SESSION_REGISTRY_ABI
+    reads them."""
+    record = (b"\x01" * 32, CLIENT, b"session-a", 1, token.encode(), b"", 0, 0, True)
     functions = SimpleNamespace(record=lambda session_hash: SimpleNamespace(call=lambda: record),
                                 latest=lambda name: SimpleNamespace(call=lambda: b"\x01" * 32))
     registry = SimpleNamespace(address="0x" + "44" * 20, functions=functions)
@@ -243,7 +245,8 @@ def node_on(agent, monkeypatch, tmp_path, base, chain, connected=True, kubo=None
     node._EtnyPoXNode__esr = None
     node._EtnyPoXNode__cas_session_registry = None
     node._EtnyPoXNode__cas_sessreg_last_block = 0
-    node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", rpc_delay=0, logs_chunk_blocks=1000)
+    node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", rpc_delay=0, logs_chunk_blocks=1000,
+                                                        contract_address=POX)
     node._EtnyPoXNode__trustedzones = {}
     node._EtnyPoXNode__replication_only = False
     node.cache_config = SimpleNamespace(base_path=base)
@@ -351,7 +354,40 @@ def test_the_mirror_pins_the_result_of_each_order_that_holds_one_and_reads_each_
     # more.
     monkeypatch.setattr(agent.config, "esr_result_scan_orders", 2)
     assert node._EtnyPoXNode__replicate_protocol_results() == set()
-    assert node._EtnyPoXNode__result_cids == {2: None, 3: None}
+    assert node.esr_progress.get("results_read") == {"pox": POX.lower(), "orders": {"2": None, "3": None}}
+
+
+def test_what_was_read_of_a_result_is_read_by_no_later_start_and_a_result_that_failed_alone_is(agent, monkeypatch,
+                                                                                                 tmp_path):
+    """Each start makes its handle and its caches of the files anew; the
+    results of another PoX's orders are of none of this one's."""
+    base = layout(tmp_path)
+    results = {0: f"v3:0xdead:{CID}", 1: None, 2: "v3:Order 2: Task execution failed", 3: ConnectionError("no answer")}
+
+    def started():
+        node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID))
+        chain = node._EtnyPoXNode__etny
+
+        def order_result(order_id, at):
+            chain.read.append(order_id)
+            if isinstance(results[order_id], Exception):
+                raise results[order_id]
+            return results[order_id]
+        chain._getOrdersCount, chain.order_result = lambda: 4, order_result
+        chain.params = lambda t: SimpleNamespace(fileMaxBytes=t - 1_700_000_000 + 5_000)
+        return node, chain
+    node, chain = started()
+    assert node._EtnyPoXNode__replicate_protocol_results() is None and chain.read == [3, 2, 1, 0]
+    assert node.esr_progress.get("results_read") == {"pox": POX.lower(), "orders": {"2": None, "0": [CID, 5_000]}}
+    results[3] = f"v3:0xbeef:{OLD_CID}"
+    node, chain = started()
+    assert node._EtnyPoXNode__replicate_protocol_results() == {CID, OLD_CID} and chain.read == [3, 1]
+    node, chain = started()
+    assert node._EtnyPoXNode__replicate_protocol_results() == {CID, OLD_CID} and chain.read == [1]
+    node, chain = started()
+    node._EtnyPoXNode__network_config.contract_address = "0x" + "77" * 20
+    assert node._EtnyPoXNode__replicate_protocol_results() == {CID, OLD_CID} and chain.read == [3, 2, 1, 0]
+    assert node.esr_progress.get("results_read")["pox"] == "0x" + "77" * 20
 
 
 def test_a_result_that_is_no_text_names_no_file_and_is_read_once(agent, monkeypatch, tmp_path):
@@ -370,7 +406,7 @@ def test_a_result_that_is_no_text_names_no_file_and_is_read_once(agent, monkeypa
     double._getOrdersCount, double.order_result = lambda: 8, lambda order_id, at: client.order_result(order_id, 1000)
     for _ in range(2):
         assert node._EtnyPoXNode__replicate_protocol_results() == {CID}
-    assert node._EtnyPoXNode__result_cids[7] is None and len(strings.log_queries(chain)) == 2
+    assert node.esr_progress.get("results_read")["orders"]["7"] is None and len(strings.log_queries(chain)) == 2
     assert ("pin/add", CID) in kubo.calls and ("pin/add", OLD_CID) not in kubo.calls
 
 

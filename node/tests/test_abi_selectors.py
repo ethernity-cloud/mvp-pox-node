@@ -388,13 +388,10 @@ def test_no_source_calls_a_function_the_release_removed():
 
 
 @pytest.mark.parametrize("name", list(OTHER_CONTRACTS))
-def test_the_calls_of_the_ethernity_cas_contracts_are_in_their_abis(name):
-    if name in ("VALIDATOR_REGISTRY_ABI", "CAS_KEY_STORE_ABI", "IPFS_ENDPOINTS_ABI"):
-        functions = {e["name"] for e in getattr(cas_resolver, name)}
-    else:
-        text = (NODE / "etny-node.py").read_text(encoding="utf-8")
-        functions = set(re.findall(r'"type":"function","name":"(\w+)"', text))
-    assert set(OTHER_CONTRACTS[name]) <= functions
+def test_the_calls_of_the_ethernity_cas_contracts_are_in_their_abis(agent, name):
+    abi = (getattr(cas_resolver, name) if name in ("VALIDATOR_REGISTRY_ABI", "CAS_KEY_STORE_ABI", "IPFS_ENDPOINTS_ABI")
+           else json.loads(agent.CAS_SESSION_REGISTRY_ABI))
+    assert set(OTHER_CONTRACTS[name]) <= {e["name"] for e in abi}
 
 
 @pytest.mark.parametrize("path, source", [(p, s) for p, s in COPIED_ABIS.items()],

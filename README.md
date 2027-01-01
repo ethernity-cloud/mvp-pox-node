@@ -1403,13 +1403,24 @@ more, for the tree's own blocks) and where the free disk falls under
 pins no state, no result and no session body Kubo does not hold`); a
 registered image is bounded below. After a round, at most once per
 `IPFS_CLEANUP_INTERVAL_MINUTES`, the mirror judges its pins as a node's
-cleanup does, where the round read every result and session body the network
-names and the last whole scan of the current states is no older than that
-interval (`The pins of this network are not cleaned up after this round:
-<why>` otherwise): these and the registered images stay, and a
+cleanup does, where the last whole scan of the current states is no older than
+that interval (`The pins of this network are not cleaned up after this round:
+no scan of its registry's current states was whole in the last <n> minutes`
+otherwise) and the round read every result and session body the network names:
+these and the registered images stay, and a
 superseded state, a session body that is the latest no more and the result of
 an order past the newest 200 are unpinned `IPFS_PIN_RETENTION_DAYS` after
-they were last recorded. What a round, the intake or that pass leaves
+they were last recorded. After a round that did not read them all, the
+superseded states alone are judged so, once an interval (`The results and the
+session bodies this network names were not all read this round: of its pins the
+superseded states alone are cleaned up`): the CIDs that left the table of the
+current states, which `esr_progress.json` names while the pin cache does
+(`states_left`). Every other pin stays until a round read all. What was read of
+a result, its CID and its bound, stands in that file while its order is one of
+the newest 200 (`results_read`), and no later round or start reads it again; a
+session whose record was not read is read again by the next round, the later
+ones by the same round all the same, and one whose name or body CID is no
+UTF-8 text names no body. What a round, the intake or that pass leaves
 unpinned is collected after a round, once an hour at most.
 
 A node replicates too, between its orders: a round begins only while no order,
