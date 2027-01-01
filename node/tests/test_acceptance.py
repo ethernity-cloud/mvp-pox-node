@@ -1484,6 +1484,68 @@ def test_no_hand_over_is_accepted_while_its_trustedzones_test_is_due(agent, monk
 
 # ------------------------- a hand-over that waits for the offer beside a test
 
+def beside_a_test(agent, monkeypatch, tested, images, steps, answer=None):
+    """The images whose integration tests ran: the handle of `tested`, its
+    tests those of `images`, runs each on the net's clock, the task slot
+    taken and then `steps()` steps of 11 s, each a pass of the queue, a block
+    and what the waits of a test ask (__give_way, and with it the tick beside
+    the test over the node's own acceptance); a test that ran to its end
+    answers `answer`."""
+    node, h, net, runs = tested.node, tested.h, tested.h.net, []
+    net.standing.busy = lambda: agent.get_task_running_on() is not None
+    h.acc.clock = net.clock
+    monkeypatch.setattr(agent, "time", SimpleNamespace(
+        monotonic=net.clock, time=lambda: net.chain.time_of(net.chain.head)))
+    for name in ("_order_looks", "_slot_taken_up", "integration_tests_settled"):
+        monkeypatch.setattr(agent, name, {})
+
+    def run_test(image, deadline):
+        node._EtnyPoXNode__take_slot_for_run()
+        runs.append(image)
+        for _ in range(steps()):
+            net.queue.step()
+            net.chain.mine()
+            net.clock.t += 11
+            node._EtnyPoXNode__give_way()
+        return answer
+    for name, value in (("integration_images", images), ("passes_loaded", True),
+                        ("matching", net.matching), ("acceptance", h.acc), ("own_handover", None),
+                        ("matching_hold_reasons", lambda: []), ("verdicts_tick", lambda: None),
+                        ("stopped_on_unsafe_only_platform", lambda: False), ("run_integration_test", run_test),
+                        ("clean_up_integration_test", lambda: None), ("log_runnable_trustedzones", lambda: None)):
+        setattr(node, f"_EtnyPoXNode__{name}", value)
+    return runs
+
+
+@pytest.mark.parametrize("passes", [True, False], ids=["the test passes", "the test fails"])
+def test_the_ticks_beside_the_test_of_its_trustedzone_withdraw_no_acceptance_and_a_failed_test_does(
+        agent, monkeypatch, tmp_path, passes):
+    """The registry certifies a new image of the trustedzone while an
+    acceptance stands inside its claim: the looks of the ticks beside that
+    image's test leave it, and the look after the test's end judges it by
+    the test."""
+    h = Handover(tmp_path)
+    tested = NodeTests(agent, monkeypatch, h, [TRUSTEDZONE])
+    h.announce()
+    h.run(14)
+    assert len(h.accepted()) == 1 and h.file.record["accepted"] is not None
+    looks, look = [], h.acc.look
+    h.acc.look = lambda reasons, leaving: looks.append(agent.get_task_running_on()) or look(reasons, leaving)
+    runs = beside_a_test(agent, monkeypatch, tested, [TRUSTEDZONE], lambda: 18,
+                         (CERTIFIED[1], None, None) if passes else None)
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__admit_capability_record", lambda *args, **kwargs: None)
+    tested.node._EtnyPoXNode__validator_registry_address = lambda: ""
+    tested.latest = CERTIFIED[1]
+    tested.read_registry()
+    assert tested.node._EtnyPoXNode__run_integration_test_if_due(TRUSTEDZONE, own_slot=True) is True
+    # The look before the slot is taken, then one a minute.
+    assert runs == [TRUSTEDZONE] and looks == [None] + ["this network"] * 3
+    assert agent.integration_test_passed == ({TRUSTEDZONE: CERTIFIED[1]} if passes else {})
+    assert "withdrawAcceptance" not in h.net.sent() and h.file.record is not None
+    h.run(6)
+    assert len(withdrawals(h)) == (0 if passes else 1) and (h.file.record is not None) is passes
+
+
 def test_a_test_gives_way_to_a_hand_over_that_waits_for_the_offer_and_the_starts_tests_wait_for_it(
         agent, monkeypatch, tmp_path, caplog):
     """An integration test that took the task slot runs, and the tick beside
@@ -1495,30 +1557,11 @@ def test_a_test_gives_way_to_a_hand_over_that_waits_for_the_offer_and_the_starts
     h = Handover(tmp_path, gflops=200)
     other = "another trustedzone"
     tested = NodeTests(agent, monkeypatch, h, [TRUSTEDZONE])
-    node, net, runs = tested.node, h.net, []
-    net.standing.busy = lambda: agent.get_task_running_on() is not None
-    h.acc.clock = net.clock
-    monkeypatch.setattr(agent, "time", SimpleNamespace(
-        monotonic=net.clock, time=lambda: net.chain.time_of(net.chain.head)))
-    for name in ("_order_looks", "_slot_taken_up", "integration_tests_settled"):
-        monkeypatch.setattr(agent, name, {})
+    node, net = tested.node, h.net
+    runs = beside_a_test(agent, monkeypatch, tested, [TRUSTEDZONE, other],
+                         lambda: 3 if h.file.record is not None else 60)
     # The trustedzone's own test passed and its record stands.
     agent.integration_test_remeasure.clear()
-
-    def run_test(image, deadline):
-        node._EtnyPoXNode__take_slot_for_run()
-        runs.append(image)
-        for _ in range(3 if h.file.record is not None else 60):
-            net.queue.step()
-            net.chain.mine()
-            net.clock.t += 11
-            node._EtnyPoXNode__give_way()
-    for name, value in (("integration_images", [TRUSTEDZONE, other]), ("passes_loaded", True),
-                        ("matching", net.matching), ("acceptance", h.acc), ("own_handover", None),
-                        ("matching_hold_reasons", lambda: []), ("verdicts_tick", lambda: None),
-                        ("stopped_on_unsafe_only_platform", lambda: False), ("run_integration_test", run_test),
-                        ("clean_up_integration_test", lambda: None), ("log_runnable_trustedzones", lambda: None)):
-        setattr(node, f"_EtnyPoXNode__{name}", value)
     offer = net.standing.offer.dp_request_id
     h.announce()
     assert node._EtnyPoXNode__run_integration_test_if_due(other, own_slot=True) is None

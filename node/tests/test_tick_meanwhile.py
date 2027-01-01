@@ -22,7 +22,8 @@ import placement
 import utils
 from placement_net import COMPOSE, TREE as REQUEST_TREE, Net
 from test_enclave_compose_runs import IMAGE, TREE, TREE_COMPOSE, agent  # noqa: F401
-from test_enclave_images_by_id import LAS, SECURELOCK, TREE_A, Docker, compose, node_on, pulls, tree_images
+from test_enclave_images_by_id import (LAS, SECURELOCK, STOCK_REGISTRY, TREE_A, TRUSTEDZONE, Docker, compose, node_on,
+                                       on_docker, pulls, tree_images)
 from test_integration_test_fetches import COMPOSE as COMPOSE_TEXT
 from test_placement_images import Store, images_on
 from test_pull_before_placement import disk, pull  # noqa: F401
@@ -73,38 +74,48 @@ def ticked(node, clock):
     return beats
 
 
+def pulls_lasting(agent, monkeypatch, docker, clock, seconds, each=lambda: None):
+    """The agent's start runs on docker's model `docker`, whose every pull
+    lasts `seconds()` on `clock`, asking as a command's wait does, `each` run
+    at each of its steps; the trustedzone's enclave is created at once."""
+    on_docker(agent, monkeypatch, docker)
+    monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: STOCK_REGISTRY)
+    monkeypatch.setattr(agent, "await_enclave_runtime", lambda name, timeout: (True, 0.0))
+    docker.during_pull = lambda docker, reference: outlast(clock, seconds(), each)
+
+
 @pytest.fixture
 def testing(agent, monkeypatch, tmp_path, looks):
-    """(node, clock, fetches): the node whose integration test fetches its
-    compose at once and its tree in `state.fetch` seconds, starts in
-    `state.start` and waits `state.wait` for its result; `state.each` is run
-    at each step of the fetch of the tree."""
-    node, _, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks)
-    clock = Clock()
+    """The node whose integration test fetches its compose at once and its
+    tree in `state.fetch` seconds, starts its environment as the agent does
+    (__start_enclave_environment) on docker's model `state.docker`, which
+    pulls its three images in `state.start` seconds in all, and waits
+    `state.wait` for its result from the trustedzone's start on, recorded in
+    `state.started`; `state.each` is run at each step of the fetch of the
+    tree and of a pull."""
+    node, _, prepared, removed, _ = giving_node(agent, monkeypatch, tmp_path, looks)
+    clock, docker, started = Clock(), Docker({TREE: tree_images(TREE)}), []
     monkeypatch.setattr(agent, "time", clock)
     state = SimpleNamespace(node=node, clock=clock, fetch=0, start=0, wait=0, each=lambda: None, started=started,
-                            removed=removed, prepared=prepared, deadlines=[])
+                            removed=removed, prepared=prepared, deadlines=[], docker=docker, held=set())
 
     def download_many(hashes, kind, attempts, delay, deadline=None, limit=None):
         if hashes == [TREE_COMPOSE]:
             (tmp_path / TREE_COMPOSE).write_text(COMPOSE_TEXT)
-        else:
+        elif hashes[0] not in state.held:
             try:
                 outlast(clock, state.fetch, state.each)
             except utils.DeadlinePassed as ended:
                 state.deadlines.append(ended)
                 raise
+            state.held.update(hashes)
         return True
-
-    def start(enclave_image_hash, compose, deadline):
-        started.append(clock.t)
-        with node._EtnyPoXNode__waiting(node._EtnyPoXNode__give_way):
-            outlast(clock, state.start)
     node.storage = SimpleNamespace(download_many=download_many)
-    node._EtnyPoXNode__start_enclave_environment = start
-    del node.wait_for_enclave_v2
+    pulls_lasting(agent, monkeypatch, docker, clock, lambda: state.start // 3, lambda: state.each())
+    docker.at_start["etny-trustedzone"] = lambda docker: started.append(clock.t)
+    del node._EtnyPoXNode__start_enclave_environment, node.wait_for_enclave_v2
     node.swift_stream_service.is_object_in_bucket = lambda bucket, name: (
-        clock.t >= started[0] + state.start + state.wait, "not there")
+        clock.t >= started[-1] + state.wait, "not there")
     node._EtnyPoXNode__enclave_failure = lambda: None
     state.run = lambda: node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True)
     return state
@@ -112,11 +123,13 @@ def testing(agent, monkeypatch, tmp_path, looks):
 
 # ------------------------------------------------- the heartbeat of each slot
 
-def test_a_heartbeat_is_asked_in_each_slot_while_a_tests_fetch_start_and_wait_each_outlast_one(agent, testing):
+def test_a_heartbeat_is_asked_in_each_slot_while_a_tests_fetch_the_pulls_of_its_start_and_its_wait_each_outlast_one(
+        agent, testing):
     begun = testing.clock.t
     testing.fetch, testing.start, testing.wait = 1500, 700, 850
     beats = ticked(testing.node, testing.clock)
     assert testing.run() is True and agent.integration_test_passed == {IMAGE: TREE}
+    assert pulls(testing.docker.commands) == [LAS, SECURELOCK, TRUSTEDZONE]
     assert testing.clock.t - begun >= 3000
     slots = {int(at - begun) // SLOT for at in beats}
     assert slots == set(range(int(testing.clock.t - begun) // SLOT + 1))
@@ -153,7 +166,7 @@ def test_the_ticks_go_on_while_an_orders_backstop_runs_the_test(agent, testing, 
 # -------------------------------------------------- the open windows' upkeep
 
 @pytest.mark.parametrize("bound", [True, False], ids=["a bound handle", "a handle being built"])
-def test_an_open_window_is_looked_after_in_the_fetch_the_start_and_the_wait(agent, testing, bound):
+def test_an_open_window_is_looked_after_in_the_fetch_the_pulls_of_the_start_and_the_wait(agent, testing, bound):
     looked = []
     testing.fetch, testing.start, testing.wait = 120, 120, 120
     if bound:
@@ -162,10 +175,12 @@ def test_an_open_window_is_looked_after_in_the_fetch_the_start_and_the_wait(agen
     begun = testing.clock.t
     assert testing.run() is True and looked == []
     agent.integration_test_passed.clear()
-    testing.started.clear()
+    testing.held.clear()
+    for image_id in tree_images(TREE).values():
+        testing.docker.forget(image_id)
     testing.node._EtnyPoXNode__file_windows = [object()]
     begun = testing.clock.t
-    assert testing.run() is True
+    assert testing.run() is True and testing.clock.t - begun >= 360
     gaps = [b - a for a, b in zip([begun] + looked, looked + [testing.clock.t])]
     assert max(gaps) <= agent.ENCLAVE_CONTAINER_POLL_SECONDS + STEP
 
@@ -186,6 +201,27 @@ def test_an_order_that_appears_inside_a_fetch_ends_it_within_a_poll_as_its_deadl
     assert testing.clock.t - begun <= 100 + agent.ENCLAVE_CONTAINER_POLL_SECONDS + STEP
     assert [type(ended) for ended in testing.deadlines] == [utils.WaitGaveWay]
     assert testing.prepared == testing.started == testing.removed == []
+    assert agent.integration_test_retry == {} and agent.integration_test_passed == {}
+    assert f"Integration test of {IMAGE} gives way: order {ORDER} of the node appeared on {OTHER}" in caplog.text
+
+
+def test_an_order_that_appears_inside_a_pull_of_a_tests_start_ends_the_pull_within_a_poll(agent, testing, looks,
+                                                                                         caplog):
+    """The pull that runs is ended and no other made, the registry container
+    removed and no service started; the test counts as no failed run."""
+    caplog.set_level(logging.INFO)
+    testing.start = 600
+    begun = testing.clock.t
+    beats = ticked(testing.node, testing.clock)
+
+    def each():
+        if testing.clock.t - begun >= 300:
+            looks.appeared = ORDER
+    testing.each = each
+    assert testing.run() is None
+    assert testing.clock.t - begun <= 300 + agent.ENCLAVE_CONTAINER_POLL_SECONDS + STEP and len(beats) >= 4
+    assert pulls(testing.docker.commands) == [LAS, SECURELOCK] and testing.docker.registry() is None
+    assert testing.started == [] and testing.docker.ups == []
     assert agent.integration_test_retry == {} and agent.integration_test_passed == {}
     assert f"Integration test of {IMAGE} gives way: order {ORDER} of the node appeared on {OTHER}" in caplog.text
 
@@ -213,18 +249,42 @@ def test_an_acceptance_made_while_a_test_runs_that_falls_due_inside_its_bounds_e
     assert testing.run() is True and len(made) == 1
 
 
-def test_an_order_that_appears_in_a_probes_fetch_ends_the_probe_its_backoff_as_it_stands(agent, monkeypatch, tmp_path,
-                                                                                        caplog):
+def probing(agent, monkeypatch, tmp_path):
+    """(node, events, clock, appeared, beats): test_probe_run's node with the
+    probe of 2 GiB due, an order of the node standing where `appeared` holds
+    it, its start the agent's own."""
     import test_probe_run
-    caplog.set_level(logging.INFO)
+    start = agent.EtnyPoXNode._EtnyPoXNode__start_enclave_environment
     node, events = test_probe_run.run_node(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__start_enclave_environment", start)
     clock, appeared = Clock(), []
     monkeypatch.setattr(agent, "time", clock)
     monkeypatch.setattr(agent, "_order_looks", {OTHER: lambda: appeared[0] if appeared else None})
     monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe",
                         lambda self, size: test_probe_run.probe(2) if size == 2 else None)
-    beats = ticked(node, clock)
+    return node, events, clock, appeared, ticked(node, clock)
+
+
+def test_an_order_that_appears_in_a_pull_of_a_probes_start_ends_the_probe_its_backoff_as_it_stands(
+        agent, monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    node, events, clock, appeared, beats = probing(agent, monkeypatch, tmp_path)
+    docker = Docker({"QmProbe2": tree_images("QmProbe2", SECURELOCK, TRUSTEDZONE)})
+    pulls_lasting(agent, monkeypatch, docker, clock, lambda: 400,
+                  lambda: appeared.append(ORDER) if clock.t - begun > 500 else None)
+    begun = clock.t
+    node._EtnyPoXNode__run_probe_if_due()
+    assert 500 < clock.t - begun <= 520 and len(beats) >= 7
+    assert pulls(docker.commands) == [SECURELOCK, TRUSTEDZONE] and docker.registry() is None and docker.ups == []
+    assert node._EtnyPoXNode__probe_retry == (0, 0.0) and "wait" not in [event[0] for event in events]
+    assert f"The memory probe gives way: order {ORDER} of the node appeared on {OTHER}" in caplog.text
+
+
+def test_an_order_that_appears_in_a_probes_fetch_ends_the_probe_its_backoff_as_it_stands(agent, monkeypatch, tmp_path,
+                                                                                        caplog):
+    caplog.set_level(logging.INFO)
+    node, events, clock, appeared, beats = probing(agent, monkeypatch, tmp_path)
 
     def fetch_tree(self, image_hash, attempts, delay, deadline=None, limit=None):
         outlast(clock, 1000, lambda: appeared.append(ORDER) if clock.t - begun > 500 else None)
