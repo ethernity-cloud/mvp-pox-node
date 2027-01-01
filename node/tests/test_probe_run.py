@@ -29,6 +29,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import requests
 from web3 import exceptions
 
 import bench_record
@@ -444,7 +445,34 @@ def test_the_probe_waits_while_docker_holds_no_registry_image(agent, monkeypatch
     assert "The memory probe waits: docker holds no registry image" in caplog.text
 
 
-def test_a_probe_that_raises_removes_its_environment_and_backs_off(agent, monkeypatch, tmp_path):
+@pytest.mark.parametrize("held, steps", [(False, ["environment down", "bucket deleted", "slot given back"]),
+                                         (True, [])], ids=["the slot taken", "the slot another network's"])
+@pytest.mark.parametrize("raised", [OSError("disk"), utils.DeadlinePassed("a step: the deadline passed")],
+                         ids=["an OSError", "a deadline"])
+def test_a_probe_that_raises_removes_its_environment_before_its_slot_is_given_back_and_nothing_without_it(
+        agent, monkeypatch, tmp_path, held, steps, raised):
+    """The removal through __clean_up_integration_test itself: the
+    environment and the bucket of a run that had taken the slot; where the
+    slot is another network's, its environment and its bucket stand."""
+    node = probe_node(agent, monkeypatch, tmp_path)
+    made = []
+    node.integration_bucket_name = agent.INTEGRATION_BUCKET
+    node.swift_stream_service = SimpleNamespace(delete_bucket=lambda name: made.append("bucket deleted"))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__enclave_environment_down",
+                        lambda self: made.append("environment down"))
+    monkeypatch.setattr(agent, "release_task_slot", lambda name: made.append("slot given back"))
+
+    def run_probe(self, p, claim):
+        self._EtnyPoXNode__run_slot_taken = not held
+        raise raised
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe", run_probe)
+    with pytest.raises(type(raised)):
+        node._EtnyPoXNode__run_probe_own_slot(probe(2), 1024)
+    assert made == steps and not node._EtnyPoXNode__run_slot_taken and not node._EtnyPoXNode__own_slot_run
+
+
+def test_a_probe_that_raises_backs_off_and_removes_nothing_after_its_slot_was_given_back(agent, monkeypatch, tmp_path,
+                                                                                         caplog):
     node = probe_node(agent, monkeypatch, tmp_path)
     removed = []
     monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
@@ -454,7 +482,31 @@ def test_a_probe_that_raises_removes_its_environment_and_backs_off(agent, monkey
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__clean_up_integration_test",
                         lambda self: removed.append(True))
     node._EtnyPoXNode__run_probe_if_due()
-    assert removed == [True] and node._EtnyPoXNode__probe_retry[0] == 1
+    assert removed == [] and node._EtnyPoXNode__probe_retry[0] == 1
+    assert "The memory probe failed: disk" in caplog.messages
+
+
+def test_a_registry_that_gives_no_answer_finds_no_probe_and_admits_no_record(agent, monkeypatch, tmp_path, caplog):
+    """Each read that fails is the answer none, logged: the run goes on with
+    the next size, and no run raises for it."""
+    node = probe_node(agent, monkeypatch, tmp_path)
+    images = {"ecld-probe-amoy-2g": ("QmProbe2", "cert2", "QmCompose2")}
+
+    class Silent(Registry):
+        def defaultReleaseCount(self):
+            raise requests.ConnectionError("no answer")
+    node._EtnyPoXNode__image_registry = SimpleNamespace(caller=lambda: Silent([{2: LISTED}], images))
+    assert node._EtnyPoXNode__find_probe(2) is None
+    assert caplog.messages == ["Probe 2 GiB: the image registry was not read (no answer)"]
+
+    class Half(Registry):
+        def getLatestTrustedZoneImageCertPublicKey(self, name, version):
+            raise requests.ConnectionError("no answer")
+    node._EtnyPoXNode__image_registry = SimpleNamespace(caller=lambda: Half([{2: LISTED}], images))
+    assert node._EtnyPoXNode__find_probe(2) is None and len(caplog.messages) == 2
+    monkeypatch.setattr(agent.bench_record, "bench_record_from", lambda *args: pytest.fail("a record was made"))
+    assert node._EtnyPoXNode__admit_bench_record(probe(2), ("probe", "time"), ADVERTISED) == (
+        None, "the certificate of ecld-nodenithy-amoy was not read on the image registry (no answer)")
 
 
 def test_the_probe_alone_leaves_tests_settled_as_it_stands(agent, monkeypatch, tmp_path):

@@ -6193,9 +6193,9 @@ class EtnyPoXNode:
         claim again after a backoff doubling from
         INTEGRATION_TEST_RETRY_MIN_SECONDS up to
         INTEGRATION_TEST_RETRY_MAX_SECONDS (OD22 A). A run that raises removes
-        its environment and its bucket (__clean_up_integration_test), as an
-        integration test that raises does, and counts as one that admitted
-        none. While docker holds no registry image (held_registry_image) the
+        its environment and its bucket before it gives its slot back, where
+        it had taken it (__run_probe_own_slot), as an integration test that
+        raises does, and the probe counts as one that admitted none. While docker holds no registry image (held_registry_image) the
         probe waits REGISTRY_TEST_WAIT_SECONDS, its backoff left as it is.
         The run of each size fetches its files without the task slot and
         takes the slot then (__take_slot_for_run), giving it back at its
@@ -6235,7 +6235,6 @@ class EtnyPoXNode:
             return
         except Exception as e:
             logger.warning(f"The memory probe failed: {e}")
-            self.__clean_up_integration_test()
             record = None
         if record is not None:
             self.__bench_store.put(record, probe.image_hash, now)
@@ -6253,17 +6252,18 @@ class EtnyPoXNode:
     def __run_probe_own_slot(self, probe, claim):
         """__run_probe of `probe` on the EPC claim `claim` taking the task slot
         itself once its files are fetched, given back at its end; a run that
-        gives way (GaveWay) removes its environment and the integration
-        bucket where it had taken the slot and raises on. GaveWay too, and
-        no run, while the successor of a hand-over the node accepted falls
-        due nearer than the run's bounds (__acceptance_near)."""
+        raises, one that gives way (GaveWay) among them, removes its
+        environment and the integration bucket first where it had taken the
+        slot, and nothing where it had not (__clean_up_integration_test).
+        GaveWay too, and no run, while the successor of a hand-over the node
+        accepted falls due nearer than the run's bounds (__acceptance_near)."""
         if self.__acceptance_near():
             raise GaveWay("the successor of a hand-over the node accepted falls due")
         self.__own_slot_run = True
         self.__own_run_until = time.time() + OWN_RUN_SECONDS
         try:
             return self.__run_probe(probe, claim)
-        except GaveWay:
+        except BaseException:
             if self.__run_slot_taken:
                 self.__clean_up_integration_test()
             raise
@@ -6275,7 +6275,8 @@ class EtnyPoXNode:
         ECImageRegistryV4 default release listing the size, and the image
         the registry holds under the size's name (config probe_image) as
         getLatestTrustedZoneImageCertPublicKey answers it; None when the
-        registry answers neither, a registry before V4 included."""
+        registry answers neither, a registry before V4 included, and where a
+        read of it gives no answer, which is logged."""
         registry = self.__image_registry.caller()
 
         def latest(name):
@@ -6287,6 +6288,9 @@ class EtnyPoXNode:
             return probe_run.find_probe(size, self.__network_config.probe_image, registry.defaultReleaseCount,
                                         registry.probeMrenclave, latest)
         except (exceptions.ContractLogicError, exceptions.BadFunctionCallOutput):
+            return None
+        except Exception as e:
+            self.logger.warning(f"Probe {size} GiB: the image registry was not read ({e})")
             return None
 
     def __run_probe(self, probe, claim):
@@ -6408,13 +6412,16 @@ class EtnyPoXNode:
         chain id and PoX, its statements signed by a seated member of the
         network's registry, under the probe image's certificate and under
         none of the advertised trustedzone's, beside the advertised
-        trustedzone record's GFLOPS; (None, reason) otherwise."""
+        trustedzone record's GFLOPS; (None, reason) otherwise, where the
+        registry gives no answer to the read of that certificate too."""
         image, record = advertised
         try:
             found = tuple(self.__image_registry.caller().getLatestTrustedZoneImageCertPublicKey(image, 'v3'))
             trustedzone_certs = [found[1]] if str(found[1] or '').strip() else []
         except exceptions.ContractLogicError:
             trustedzone_certs = []
+        except Exception as e:
+            return None, f"the certificate of {image} was not read on the image registry ({e})"
         try:
             return bench_record.bench_record_from(
                 objects[0], objects[1], probe.size, self.__address, time.time(), self.__network_config.chain_id,

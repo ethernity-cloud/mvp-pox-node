@@ -1046,7 +1046,11 @@ the agent ticks the node's standing there as below.
   probe holds neither, an order's and a test's file neither),
   started within 900 s and removed by the project's
   label; `probe.<g>.etny` and `probe.time.<g>.etny` read within 4,096 and
-  1,024 bytes. A run that admits no bench record is tried again after the
+  1,024 bytes. A run that raises removes its environment and its bucket
+  before it gives the slot back, and nothing where it had not taken it. A
+  size for which the image registry gives no answer is passed over, and a
+  record is not admitted without the registry's certificate of the
+  advertised trustedzone. A run that admits no bench record is tried again after the
   integration test's backoff; its end changes no integration test's pass.
 - The farm step names no payout: the join sets it, and a node with a named
   wallet joins once that wallet's `approveFarm` names the farm.
