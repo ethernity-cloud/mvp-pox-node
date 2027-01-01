@@ -164,7 +164,7 @@ def test_an_order_closed_by_its_result_while_no_process_ran_has_its_run_ended_an
 def test_an_order_canceled_while_no_process_ran_has_the_window_of_its_rows_opened(started):
     p = started
     row_landed(p)
-    p.net.cancel()
+    p.net.end()
     p.start()
     p.placement.tick()
     state = p.run_file()
@@ -203,7 +203,7 @@ def test_an_order_whose_run_file_holds_its_end_is_not_run_again(started, monkeyp
 def test_an_order_that_ended_waits_for_the_slot_another_network_holds(started, monkeypatch):
     p = started
     row_landed(p)
-    p.net.cancel()
+    p.net.end()
     p.start()
     monkeypatch.setattr(p, "take", lambda: False)
     p.placement.slot.take = p.take

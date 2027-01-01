@@ -5007,13 +5007,17 @@ class EtnyPoXNode:
         `take()` takes: its first read of the chain ends it, and the members'
         window of its files is opened as at any run's end. A run that raises
         is logged and its enclave environment removed. Nothing is run for an
-        order with no run file or with one that holds its end. Whether it is
+        order with no run file or with one that holds its end: its sends the
+        queue still holds, those its run's file names among them, are taken
+        out or off their nonces (order_run.take_off_nonces). Whether it is
         done: False where the slot is not taken."""
         state = take_up_run(self.__network, order_id)
         if state is None:
             state = order_run.read_run(self.order_path(order_id, order_run.RUN_FILE), order_id,
                                        self.__network_config.contract_address)
         if state is None or state['end'] is not None:
+            named = [] if state is None else state['sends']
+            order_run.take_off_nonces(self.__sender, dict.fromkeys(order_run.order_keys(order_id, state) + named))
             return True
         if not take():
             return False

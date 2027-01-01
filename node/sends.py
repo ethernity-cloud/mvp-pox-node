@@ -18,7 +18,8 @@ A send with fee fields of its caller's (an order's capped send) is signed
 at them alone, whatever blocks are full and whatever the base fee: the
 queue moves it to another price by its caller's reprice alone. A caller
 takes a send that is out off its nonce (cancel: a missed window's notice or
-fail that can no longer go): the queue signs a transfer of 0 from the wallet
+fail that can no longer go, an order's capped send while its gas wait holds
+or once the order has ended): the queue signs a transfer of 0 from the wallet
 to itself at that nonce, a tenth above the send's newest bytes at least,
 and follows it alone until the nonce is taken; whichever is mined decides,
 the send's own bytes its outcome, the transfer's its end CANCELLED.

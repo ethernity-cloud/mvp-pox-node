@@ -270,10 +270,11 @@ class Net:
         self.is_session = session
         self.signed = {}
         # The block the order's result was mined in and its text; the block
-        # from which the order is CANCELED, its session closed (cancel).
+        # from which the order is CLOSED or CANCELED with no result of it,
+        # and which of the two (end).
         self.result_block = None
         self.result_text = None
-        self.canceled_at = None
+        self.ended = None
         self.answer()
         self.chain.outcome = self.outcome
         self.chain.included = self.included
@@ -351,16 +352,17 @@ class Net:
             self.session.closed_at = transaction["block"]
 
     def status(self, block):
-        """The order's status at `block`: CANCELED from `canceled_at` on,
+        """The order's status at `block`: what end set from its block on,
         CLOSED from its result's block on, PROCESSING before."""
-        if self.canceled_at is not None and block >= self.canceled_at:
-            return 3
+        if self.ended is not None and block >= self.ended[0]:
+            return self.ended[1]
         return 2 if self.result_block is not None and block >= self.result_block else 1
 
-    def cancel(self):
-        """The order CANCELED in a new block, its session closed with it."""
+    def end(self, status=order_run.CANCELED):
+        """The order ended by another's send in a new block that takes none
+        of the node's, CANCELED or `status`, its session closed with it."""
         self.chain.mine(take=False)
-        self.canceled_at = self.session.closed_at = self.chain.head
+        self.ended, self.session.closed_at = (self.chain.head, status), self.chain.head
 
     def sent(self, name):
         """The transactions of `name` mined with status 1, in their order."""

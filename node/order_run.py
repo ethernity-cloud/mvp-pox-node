@@ -63,6 +63,14 @@ sends.Sends.want `after`). Inside a reserved order's own hand-over window
 holds a send of the order and each takes the network's price whatever the
 order's cap, the sends waiting or out at the first head inside it priced
 anew (_price_in_window); above toBlock the cap and the wait stand again.
+While the gas wait holds, a send of the order out at its capped fields is
+taken off its nonce, which the wallet's later sends wait behind, and is asked
+again once the wait is over (_leave_nonces). From the wait's end on the rows
+and the result take the network's price, those waiting or out priced anew
+then (_price_past_the_wait); the start and the node's own closing, whose wait
+has no end, keep the cap. Once the chain holds the order CLOSED or CANCELED,
+of which the PoX takes none of its sends, those left are taken out of the
+queue or off their nonces (take_off_nonces).
 Once the kept window's toBlock is passed no output row not signed yet is
 signed until transaction.call is read, and then none at or above its count
 of outputs (rows_held). A refusal at its estimate
@@ -205,6 +213,10 @@ ROWS_MEMBERS = ('inputs', 'rows')
 # by key (Run._want); a file of the other members alone reads with none
 # counted.
 ENDS_MEMBER = 'ends'
+# A member a file may hold beside RUN_MEMBERS: the ends of the order's sends
+# the run took off their nonce while its gas wait held them (Run._leave_nonces),
+# by key; a file without it is one with none.
+CANCELS_MEMBER = 'cancels'
 # A member a file's `rows` may hold beside its three, a count no part reads:
 # such a file reads, and the state taken from it leaves the member out
 # (run_of).
@@ -295,6 +307,14 @@ def files_window(files, validators, limit_seconds, done=None):
     for at, size in files:
         done = order_rows.file_done(done, at, size, validators)
     return None if done is None else done + int(limit_seconds)
+
+
+def _wait_end(order_end, session):
+    """The chain's time at which the gas wait of an order's rows and of its
+    result ends (result-fields.json v6.limits.gasWait): the order's end
+    `order_end`, for a `session` its hard deadline HARD_DEADLINE_SECONDS
+    before it."""
+    return int(order_end) - (HARD_DEADLINE_SECONDS if session else 0)
 
 
 def unset_limit(chain_id):
@@ -422,7 +442,8 @@ MEMBER_FORMS = {
 def run_of(data, order_id, pox):
     """The state the bytes `data` of a run file hold of order `order_id` on
     the PoX `pox`; None where they do not read as one: JSON of an object of
-    the members RUN_MEMBERS, WINDOW_MEMBER beside them or not, or of them but
+    the members RUN_MEMBERS, WINDOW_MEMBER and CANCELS_MEMBER each beside
+    them or not, or of them but
     ENDS_MEMBER (then none counted), or but ROWS_MEMBERS and ENDS_MEMBER (then
     None and none counted), each of its form (MEMBER_FORMS), its order
     `order_id` and its PoX `pox`, in any case. Its `rows` is taken without
@@ -436,9 +457,11 @@ def run_of(data, order_id, pox):
         if missing in ({ENDS_MEMBER}, set(ROWS_MEMBERS) | {ENDS_MEMBER}):
             state.update({name: None for name in missing - {ENDS_MEMBER}})
             state[ENDS_MEMBER] = {}
-    if not isinstance(state, dict) or set(state) - {WINDOW_MEMBER} != set(RUN_MEMBERS):
+    if not isinstance(state, dict) or set(state) - {WINDOW_MEMBER, CANCELS_MEMBER} != set(RUN_MEMBERS):
         return None
     if not all(MEMBER_FORMS[name](state[name]) for name in RUN_MEMBERS) or not _window_form(state.get(WINDOW_MEMBER)):
+        return None
+    if not _ends_form(state.get(CANCELS_MEMBER, {})):
         return None
     if state['order'] != int(order_id) or state['pox'] != str(pox).lower():
         return None
@@ -503,6 +526,33 @@ def result_file_pin(path, cid, order_id):
     """The pin of result.txt of the order `order_id`, the file at `path`
     whose bytes give the CID `cid` (order_rows.FilePin)."""
     return order_rows.FilePin(path, cid, f"the result of order {order_id}")
+
+
+def order_keys(order_id, state):
+    """The keys of the sends of the order `order_id` in the wallet's queue:
+    its start's, its result's, its closing's, and those of its output rows
+    below the next position its run's state `state` keeps (`rows`), which
+    names no row's key; no row's where `state` is None or keeps none."""
+    rows = (state or {}).get('rows') or {}
+    return [f"start:{order_id}", f"result:{order_id}", f"close:{order_id}"] + [
+        order_rows.ROW_KEY.format(order=order_id, position=position) for position in range(int(rows.get('next', 0)))]
+
+
+def take_off_nonces(sender, keys):
+    """The sends of `keys`, those of an order that has ended, in the queue of
+    `sender` (sends.Sender): one waiting is taken out (Sender.drop), and one
+    out with its caller's fee fields is taken off its nonce once the base
+    fee stands above them (Sender.cancel, `behind`), its own bytes mined
+    meanwhile where a block takes them; one out without is left to the
+    queue's price. The keys of those taken off their nonce so."""
+    marked = []
+    for key in keys:
+        status = sender.status(key)
+        if status is None or status.state not in (sends.WAITING, sends.OUT):
+            continue
+        if not (status.state == sends.WAITING and sender.drop(key)) and sender.cancel(key, behind=True):
+            marked.append(key)
+    return marked
 
 
 # The runs that tick in the process, each from its first tick to its end
@@ -741,6 +791,9 @@ class Run:
         # Whether the order's sends were priced at the first head inside its
         # own window (_price_in_window).
         self.window_priced = False
+        # Whether the end of the gas wait of its rows and of its result was
+        # taken (_price_past_the_wait).
+        self.past_the_wait = False
         self.rows = None if rows is None else order_rows.Service(self, rows)
 
     @property
@@ -834,6 +887,9 @@ class Run:
             self.rows.tick(now)
         if self.end is None and self.windows is not None:
             self._price_in_window()
+        if self.end is None:
+            self._price_past_the_wait()
+            self._leave_nonces()
         if self.end is None and not closing and self.state['call'] is None:
             self._look_store()
         if (self.end is None and self.state['closing'] is None and self.state['call'] is not None
@@ -885,9 +941,11 @@ class Run:
         and the look at a missed window it succeeds
         (missed_window.MissedWindow.look); the end of the wait for
         transaction.call set anew from them where the order's end is known.
-        CLOSED or CANCELED ends the run, once its result's and its closing's
-        sends are settled and, where neither was read mined, the result the
-        chain holds is read (_read_own_result)."""
+        CLOSED or CANCELED ends the run: the order's sends are taken out of
+        the queue or off their nonces (take_off_nonces: the PoX takes none of
+        them of an order that has ended), and the run ends once its result's
+        and its closing's are settled and, where neither was read mined, the
+        result the chain holds is read (_read_own_result)."""
         if self.read_at is not None and now - self.read_at < READ_SECONDS:
             return
         try:
@@ -914,6 +972,11 @@ class Run:
             self.wait_end = now + deadline - WAIT_BEFORE_DEADLINE_SECONDS - int(head.timestamp)
         if status not in (CLOSED, CANCELED):
             return
+        marked = take_off_nonces(self.sender, order_keys(self.order_id, self.state))
+        if marked:
+            self._say('ended sends', f"Order {self.order_id}: the order is {STATUS_NAMES[status]} on the chain with "
+                                     f"{', '.join(marked)} out at the order's gas price cap: each is taken off its "
+                                     f"nonce once the base fee stands above that price")
         if any(self._state_of(key) in (sends.WAITING, sends.OUT) for key in (self.result_key, self.close_key)):
             self.read_at = None
             return
@@ -1156,8 +1219,10 @@ class Run:
         newest gas table's figure for a plain task or a session request
         (sends.Table; a row's by its `records`) and its fees the order's
         (OrderChain.fees, the network's price inside the order's own
-        window), where no gas wait holds it (none from `gas_end` on, by the chain's
-        time; None: no end), once the run's file names it (_keep: its key,
+        window), where no gas wait holds it: a wait that ends (`gas_end` the
+        order's end, _wait_end; None: it has none) holds nothing from then
+        on, and the send takes the network's price. It is asked once the
+        run's file names it (_keep: its key,
         a row its position, which the service of the rows names), behind
         the send `after` of the order it follows (sends.Sends.want); its
         Status, None where it waits or is not asked (_may_ask). A send the
@@ -1178,16 +1243,18 @@ class Run:
             return status
         if not held and not self._may_ask(key, kind, status):
             return None
-        if gas_end is not None and session:
-            gas_end -= HARD_DEADLINE_SECONDS
-        if not held and self._held(cap, pricing, self._chain_time(self.clock()), gas_end):
+        if gas_end is not None:
+            gas_end = _wait_end(gas_end, session)
+        now = self._chain_time(self.clock())
+        if not held and self._held(cap, pricing, now, gas_end):
             return None
         if not self._keep(None if kind == 'row' else key):
             return None
         self.asked.add(key)
         self.counted.discard(key)
         params = self.params(time.time())
-        fees = self.chain.fees(cap, int(pricing.priorityFeeWei), self._in_window())
+        fees = None if gas_end is not None and now >= gas_end else self.chain.fees(cap, int(pricing.priorityFeeWei),
+                                                                                   self._in_window())
         return self.sender.want(key, call, kind, test, fees=fees,
                                 gas=sends.Table(sends.table_figure(table, kind, session=session, records=records)),
                                 percent=int(params.fullBlockPercent) if params is not None else 0, after=after)
@@ -1195,7 +1262,8 @@ class Run:
     def _may_ask(self, key, kind, status):
         """Whether the send `key` of `kind`, whose Status in the queue is
         `status`, is asked: an end of it this run asked, refused or
-        reverted, is counted once in the state's ends; a key whose sends
+        reverted, is counted once in the state's ends, and one CANCELLED
+        (_leave_nonces) once in its cancels; a key whose sends
         ended so sends.SENDS_OF_ONE_MAX times is asked no more (said once),
         nor a row once the order's rows stop (rows_stop)."""
         ends = self.state[ENDS_MEMBER]
@@ -1203,11 +1271,75 @@ class Run:
                 and key not in self.counted):
             self.counted.add(key)
             ends[key] = ends.get(key, 0) + 1
+        if status is not None and status.state == sends.CANCELLED and key not in self.counted:
+            self.counted.add(key)
+            cancels = self.state.setdefault(CANCELS_MEMBER, {})
+            cancels[key] = min(cancels.get(key, 0) + 1, sends.SENDS_OF_ONE_MAX)
         if ends.get(key, 0) >= sends.SENDS_OF_ONE_MAX:
             self._say(f"ended {key}", f"Order {self.order_id}: its send {key} ended refused or reverted "
                                       f"{sends.SENDS_OF_ONE_MAX} times; it is not sent again")
             return False
         return kind != 'row' or self.rows_stop() is None
+
+    def _leave_nonces(self):
+        """Each send of the order that is out at its capped fields while the
+        gas wait holds its kind (a row and the result until _wait_end, the
+        start and the closing with no end) taken off its nonce
+        (sends.Sender.cancel, `behind`: its own bytes may be mined until the
+        base fee stands above them), so that the wallet's later sends do not
+        wait behind it, and one waiting taken out of the queue
+        (sends.Sender.drop); the run asks it again once the wait is over. A
+        key whose sends ended CANCELLED sends.SENDS_OF_ONE_MAX times in the
+        order is left out at its cap. Said once a key while it stands. A
+        base fee not read takes none off."""
+        keys = [self.start_key, self.result_key, self.close_key] + (self.rows.keys() if self.rows is not None else [])
+        out = [key for key in keys if self._state_of(key) in (sends.WAITING, sends.OUT)]
+        facts = self._order_facts() if out and self.status not in (CLOSED, CANCELED) else None
+        if facts is None or self._in_window():
+            return
+        cap, session, _, pricing = facts
+        if self.chain.fees(cap, int(pricing.priorityFeeWei)) is None:
+            return
+        try:
+            base_fee = self.chain.base_fee()
+        except ReadEnd as e:
+            self._say('gas wait', f"Order {self.order_id}: the gas wait was not read ({e}); next tick")
+            return
+        now, cancels = self._chain_time(self.clock()), self.state.get(CANCELS_MEMBER, {})
+        for key in out:
+            ends = key not in (self.start_key, self.close_key) and self.order_end is not None
+            if not gas_wait_active(base_fee, pricing, cap, now, _wait_end(self.order_end, session) if ends else None):
+                continue
+            if self._state_of(key) == sends.WAITING and self.sender.drop(key):
+                continue
+            if cancels.get(key, 0) < sends.SENDS_OF_ONE_MAX and self.sender.cancel(key, behind=True):
+                self._say(f"nonce {key}", f"Order {self.order_id}: the base fee and the priority fee pass its gas price "
+                                          f"cap of {cap} wei with its send {key} out: it is taken off its nonce and "
+                                          f"asked again once its sends wait no more")
+
+    def _price_past_the_wait(self):
+        """From the end of the gas wait of the order's rows and of its result
+        (_wait_end), which the chain's time has reached, those of them the
+        queue holds waiting or out are priced at the network's price
+        (sends.Sender.reprice), once; one being taken off its nonce is asked
+        again at that price once it is (_want); said once."""
+        if self.past_the_wait or self.order_end is None or self.status in (CLOSED, CANCELED):
+            return
+        now = self._chain_time(self.clock())
+        if now < _wait_end(self.order_end, True):
+            return
+        facts = self._order_facts()
+        if facts is None or now < _wait_end(self.order_end, facts[1]):
+            return
+        self.past_the_wait = True
+        if self.chain.fees(facts[0], int(facts[3].priorityFeeWei)) is None:
+            return
+        keys = [self.result_key] + (self.rows.keys() if self.rows is not None else [])
+        priced = [key for key in keys if self._state_of(key) in (sends.WAITING, sends.OUT)
+                  and self.sender.reprice(key, None)]
+        if priced:
+            self.logger.info(f"Order {self.order_id}: the gas wait of its rows and of its result has ended: its sends "
+                             f"{', '.join(priced)} take the network's price")
 
     def _price_in_window(self):
         """At the first head inside the order's own hand-over window

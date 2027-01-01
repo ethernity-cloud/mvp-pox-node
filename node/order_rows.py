@@ -1582,7 +1582,8 @@ class Service:
         (order_run.Run._post; agent-objects.json result.agent.lastPass): one
         read and not seen landed whose objects are not read or whose pins'
         wait is not over, or that is not asked yet, or whose send is out,
-        mined and not seen landed, or waiting where its last end was no
+        mined and not seen landed, taken off its nonce (CANCELLED) and asked
+        again once the gas wait is over, or waiting where its last end was no
         refusal at its estimate. A row the PoX's estimate refused holds it
         no more, nor any once the session is closed; once the order's rows
         stop (order_run.Run.rows_stop) a row holds it only while its send is
@@ -1602,17 +1603,19 @@ class Service:
                 continue
             if row.objects is None or status is None or key not in run.asked:
                 return True
-            if status.state in (sends.OUT, sends.MINED) or (status.state == sends.WAITING and not row.refused):
+            if (status.state in (sends.OUT, sends.MINED, sends.CANCELLED)
+                    or (status.state == sends.WAITING and not row.refused)):
                 return True
         return False
 
     def out(self, outputs):
         """Whether a send of the order's rows is out, or one of a row below
-        position `outputs` waiting in the queue."""
+        position `outputs` waiting in the queue or taken off its nonce and
+        not asked again yet (order_run.Run._leave_nonces)."""
         run = self.run
         for position in self.pending:
             state = run._state_of(self._key(position))
-            if state == sends.OUT or (state == sends.WAITING and position < int(outputs)):
+            if state == sends.OUT or (state in (sends.WAITING, sends.CANCELLED) and position < int(outputs)):
                 return True
         return False
 

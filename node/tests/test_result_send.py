@@ -11,10 +11,11 @@ release's reads (pox_client.PoxClient), a real queue (sends.Sends) and the
 PoX's estimate and effects as the tests set them: a replica one block
 behind, a result reverted twice past the wait's end, an RPC silent for ten
 minutes, a wallet funded meanwhile, a reverted send; and with test_order_run_tick's
-stand-ins for the pin's wait and the gas wait."""
+stand-ins for the pin's wait, and with rows_net's chain for the gas wait."""
 import logging
 from types import SimpleNamespace
 
+import pytest
 from eth_account import Account
 from eth_utils import keccak
 from web3 import Web3
@@ -27,7 +28,7 @@ import sends
 from chain_stand_in import Chain, Revert, abi_of
 from constants import RPC_REPLICA_LAG_BLOCKS
 from litvm_spec import spec_json
-from test_order_run_tick import Containers, Store, TIME0, finished, run_on, ticks, vector
+from test_order_run_tick import Containers, Store, TIME0, run_on, vector
 
 ACCOUNT = Account.from_key(keccak(b"the result's node"))
 OTHER = "0x" + "0e" * 20
@@ -354,17 +355,25 @@ def test_the_result_waits_at_most_30_s_for_its_pin_which_is_asked_again_once_its
     assert pin.asks == [0, order_rows.PIN_ATTEMPTS * order_rows.PIN_RETRY_SECONDS]
 
 
-def test_the_gas_wait_holds_the_result_until_the_orders_end_and_a_sessions_until_its_hard_deadline():
+@pytest.mark.parametrize("session", [False, True], ids=["a plain task", "a session"])
+def test_the_gas_wait_holds_the_result_until_the_orders_end_and_a_sessions_until_its_hard_deadline(tmp_path, session):
+    """Under a base fee above the order's cap all along, in blocks that take
+    no transaction priced below it: no result is asked up to the wait's end,
+    and from it on the result goes at the network's price, above the cap, and
+    is mined."""
+    import rows_net
+    from test_capped_order_sends import CAP, NETWORK_PRICE, base_fee, capped
     figures = {f["name"]: f.get("seconds") for f in spec_json("session-rows.json")["times"]["figures"]}
     assert figures["hardDeadline"] == order_run.HARD_DEADLINE_SECONDS
-    for session, until in ((False, 600), (True, 600 - order_run.HARD_DEADLINE_SECONDS)):
-        run, chain, store, sender, clock = run_on(order_end=600)
-        sender.statuses["start:7"] = sends.Status(sends.MINED, 4, "0xab", 77, None, None)
-        chain.base, chain.cap, chain.priority = 2 * 10 ** 9, 10 ** 9, 1
-        facts = chain.facts
-        chain.facts = lambda block: (facts(block)[0], session, facts(block)[2])
-        finished(store)
-        store.objects[order_run.START_OBJECT] = vector()["object"].encode()
-        assert ticks(run, clock, until) is None and [k for k, *rest in sender.wanted] == []
-        ticks(run, clock, 5)
-        assert [k for k, *rest in sender.wanted] == ["result:7"], session
+    net = capped(rows_net.Net(tmp_path, session=session))
+    base_fee(net, 10)
+    until = net.chain.time_of(net.chain.head) + 600
+    net.run.order_end = until + (order_run.HARD_DEADLINE_SECONDS if session else 0)
+    net.finish(0)
+    while net.chain.time_of(net.chain.head) < until:
+        assert net.queue.status("result:7") is None and net.chain.handed == []
+        assert net.tick(mine=True) is None
+    net.tick(mine=True)
+    result, = [t for t in net.chain.mined if t["status"] == 1]
+    assert (result["name"], result["price"]) == ("_addResultToOrderV2", NETWORK_PRICE) and NETWORK_PRICE > CAP
+    assert net.chain.time_of(result["block"]) <= until + 2 * net.chain.block_seconds
