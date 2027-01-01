@@ -855,6 +855,103 @@ def test_a_send_of_the_record_out_at_a_restart_is_asked_once_and_settled_by_its_
     assert (h.file.record is None) if kind == acceptance.WITHDRAW else (h.file.record["accepted"] is not None)
 
 
+def unmined(tmp_path, gone):
+    """The node's acceptance asked and its send gone unmined: `gone` "lost",
+    its nonce another transaction's, or "no more in the queue", the process
+    ended before the queue kept it."""
+    h = Handover(tmp_path)
+    h.announce()
+    for _ in range(12):
+        h.acc.look_at = None
+        if h.acc.look(lambda: ()) == "asked":
+            break
+        h.net.chain.mine()
+    if gone == "lost":
+        h.net.queue.step()
+        h.net.chain.outside(NODE)
+        h.net.queue.step()
+        assert h.net.queue.status(f"acceptHandover:{ANNOUNCED}").state == sends.LOST
+    else:
+        h.restart()
+        h.net.matching.read_sets()
+        h.net.standing.tick((), idle=True)
+        assert h.net.queue.status(f"acceptHandover:{ANNOUNCED}") is None
+    assert h.file.record["accepted"] is None and h.accepted() == [] and h.net.standing.offer is not None
+    return h
+
+
+def look(h):
+    h.acc.look_at = None
+    return h.acc.look(lambda: h.holding, h.leaving)
+
+
+GONE = ["lost", "no more in the queue"]
+
+
+@pytest.mark.parametrize("gone", GONE)
+@pytest.mark.parametrize("fails, why", [
+    ("a reason to take no order", "the wallet holds less than MINIMUM_GAS_AT_START"),
+    ("a leave", "it leaves this network"),
+    ("the content", "its challenge is refused (larger than the bound)"),
+    ("the reservation", f"reservation {RESERVATION} is not ACTIVE with a broker"),
+    ("the claim", "its claim is over")], ids=lambda value: value if value.startswith(("a ", "the ")) else "")
+def test_an_acceptance_not_mined_is_not_asked_again_where_a_read_before_a_first_one_fails(tmp_path, caplog, gone, fails,
+                                                                                          why):
+    caplog.set_level(logging.INFO)
+    h = unmined(tmp_path, gone)
+    handed = len(h.asked())
+    if fails == "a reason to take no order":
+        h.holding = REASON
+    elif fails == "a leave":
+        h.leaving = True
+    elif fails == "the content":
+        h.content = (placement.REFUSED, why)
+    elif fails == "the reservation":
+        h.broker.set_state(h.net.chain.head + 1, 2)
+    else:
+        h.net.jump(PARAMS["farmClaimSeconds"] + 100)
+    h.net.chain.mine()
+    assert look(h) == "ended" and h.file.record is None and acceptance._accepted == {}
+    assert said(caplog, f"The node's acceptance of the hand-over of order {ANNOUNCED} (reservation {RESERVATION}) was "
+                        f"not mined and is not asked again: {why}; the node holds nothing for it") == 1
+    h.run(4)
+    assert len(h.asked()) == handed and h.accepted() == []
+
+
+@pytest.mark.parametrize("gone", GONE)
+@pytest.mark.parametrize("waits", ["the image", "the offer not read", "its trustedzone's test"])
+def test_an_acceptance_not_mined_waits_for_what_a_first_one_waits_for_and_is_then_asked_and_mined_once(tmp_path, gone,
+                                                                                                       waits):
+    h = unmined(tmp_path, gone)
+    handed, offer = len(h.asked()), h.acc.offer
+    if waits == "the image":
+        h.content = (placement.WANTED, ("image",))
+    elif waits == "the offer not read":
+        h.acc.offer, h.acc.offer_read = (lambda: None), (lambda: False)
+    else:
+        h.trustedzone, h.acc.untested = "its integration test is due", lambda metadata1: True
+    for _ in range(3):
+        assert look(h) == "held"
+        h.net.queue.step()
+        h.net.chain.mine()
+    assert len(h.asked()) == handed and h.file.record["accepted"] is None
+    h.content, h.trustedzone = (placement.HELD, None), None
+    h.acc.offer, h.acc.offer_read, h.acc.untested = offer, (lambda: True), (lambda metadata1: False)
+    h.run(4)
+    assert len(h.accepted()) == 1 and h.file.record["accepted"] == h.accepted()[0]["block"]
+
+
+def test_an_acceptance_mined_under_another_transaction_of_the_wallet_stands_whatever_reason_stands(tmp_path):
+    """The send lost its nonce to the wallet's acceptance made elsewhere:
+    the chain names the node the acceptor."""
+    h = unmined(tmp_path, "lost")
+    h.broker.write(h.net.chain.head + 1, lambda s: s["windows"][ANNOUNCED].__setitem__("acceptedBy", NODE.lower()))
+    h.net.chain.mine()
+    h.holding = REASON
+    assert look(h) == "held" and h.file.record["accepted"] == h.net.chain.head
+    assert look(h) == "withdrawn"
+
+
 def test_a_refusal_of_the_broker_ends_the_record_and_is_not_asked_again(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)

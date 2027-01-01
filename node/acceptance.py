@@ -68,7 +68,10 @@ its claim is over, its reads fail or its acceptance stands. The acceptance is
 asked of
 the queue under acceptHandover:<order>, the record written first, its test
 that reservationOf names the node the acceptor; one the broker refuses or
-reverts ends the record and is not asked again. Mined, the acceptance
+reverts ends the record and is not asked again, and one the queue lost, or
+holds no more, unmined, is asked again inside its claim once the same reads
+pass at a later head, and ends the record where one fails or the claim is
+over. Mined, the acceptance
 stands as one fact of the process: no network places an order of its own
 whose result deadline is after the due moment (placement_held), on another
 network where others place on the node's offer it is a reason to take no
@@ -845,9 +848,9 @@ class Acceptance:
 
     def _held(self, head, holding, leaving):
         """With a record: its ends; its sends a process started again took up
-        from the queue's file asked once (_want_taken_up); an acceptance
-        asked again where its send
-        is lost or no more in the queue unmined; once mined, the image and
+        from the queue's file asked once (_want_taken_up); an acceptance whose
+        send is lost or no more in the queue unmined judged anew and asked
+        again (_ask_again); once mined, the image and
         the challenge judged and fetched, and while the claim is open the withdrawal where
         its reasons stand (the module's text), one the record names and the
         queue holds no more, or holds lost, asked again there (ended read
@@ -857,15 +860,17 @@ class Acceptance:
             return 'ended'
         record = self.record
         self._want_taken_up(record)
-        key = record['sends'][ACCEPT]
-        if record['accepted'] is None:
-            status = self.sender.status(key)
-            if status is None and self._acceptor_test(record, True)(head.number):
-                self.file.update(accepted=int(head.number))
-            elif status is None or status.state == LOST:
-                self._want(record, ACCEPT)
-            return 'held'
         what = f"the hand-over of order {record['order']} (reservation {record['reservation']})"
+        if record['accepted'] is None:
+            status = self.sender.status(record['sends'][ACCEPT])
+            if status is not None and status.state != LOST:
+                return 'held'
+            named = self._acceptor_test(record, True)(head.number)
+            if named:
+                self.file.update(accepted=int(head.number))
+            elif named is not None:
+                return self._ask_again(head, record, what, holding, leaving)
+            return 'held'
         strings = self.strings.of(record['broker'], record['reservation'], record['version'], head.number)
         state, refusal = self.content(strings)
         reasons = [reason for reason in holding if reason != SLOT_ELSEWHERE]
@@ -884,13 +889,7 @@ class Acceptance:
             status = self.sender.status(record['sends'][WITHDRAW])
             if record.get(WITHDRAW_REFUSED) or (status is not None and status.state != LOST):
                 return 'held'
-        if reasons or leaving:
-            why = 'it leaves this network' if leaving else '; '.join(reasons)
-        elif state == placement.REFUSED:
-            why = refusal
-        else:
-            announcement = dict(record, block=record['announced'], index=0, time=record['announcedAt'])
-            why = self._checks(head, params, announcement, accepted=True)[0]
+        why = self._against(head, params, record, reasons, leaving, state, refusal)[0]
         if why is None:
             return 'held'
         key = f"{WITHDRAW}:{record['order']}"
@@ -900,6 +899,48 @@ class Acceptance:
         self.logger.info(f"The node withdraws its acceptance of {what} inside the claim: {why}; withdrawAcceptance is "
                          f"asked of the queue as {key}{again}")
         return 'withdrawn'
+
+    def _ask_again(self, head, record, what, holding, leaving):
+        """The acceptance of `record` (`what` names its hand-over), which the
+        queue lost or holds no more and the chain does not hold, asked again
+        where the reads before a first one pass at `head` inside its claim.
+        Where a reason of a withdrawal stands (_against), or the claim is
+        over, the record ends; while the image or the challenge is not held,
+        the node's offer is not read or its trustedzone's test is due, the
+        acceptance waits."""
+        params = self.client.view('params', block=head.number, at=record['broker'])
+        strings = self.strings.of(record['broker'], record['reservation'], record['version'], head.number)
+        state, refusal = self.content(strings)
+        if (int(head.timestamp) > record['announcedAt'] + int(params.farmClaimSeconds)
+                or head.number >= record['dueBlock']):
+            why, ready = 'its claim is over', None
+        else:
+            reasons = [reason for reason in holding if reason != SLOT_ELSEWHERE]
+            why, ready = self._against(head, params, record, reasons, leaving, state, refusal)
+        if why is not None:
+            self.end(f"The node's acceptance of {what} was not mined and is not asked again: {why}; the node holds "
+                     f"nothing for it")
+            return 'ended'
+        if state == placement.HELD and ready is not None and not self.untested(strings[0]):
+            self._want(record, ACCEPT)
+        return 'held'
+
+    def _against(self, head, params, record, reasons, leaving, state, refusal):
+        """(why, ready) at `head` inside the claim of the hand-over `record`
+        names: `why` what stands against the node's acceptance of it, a leave,
+        a reason of `reasons` to take no order, its image or its challenge
+        refused (`state` and `refusal`, of `content`) or a read before the
+        send that fails (_checks), None where nothing does; `ready` as
+        _checks answers it."""
+        if leaving:
+            return 'it leaves this network', None
+        if reasons:
+            return '; '.join(reasons), None
+        if state == placement.REFUSED:
+            return refusal, None
+        announcement = dict(record, block=record['announced'], index=0, time=record['announcedAt'])
+        why, _, ready = self._checks(head, params, announcement, accepted=True)
+        return why, ready
 
     def _warn(self, text):
         if text not in self.said:

@@ -853,7 +853,10 @@ the agent ticks the node's standing there as below.
   acceptance, `node/<network>/acceptance.json`, a file of the PoX, is
   written before the send (`acceptHandover:<order>`, its estimate and a
   quarter, the network's price); one the broker refuses or reverts is not
-  asked again. While it stands no network of the process places an order of
+  asked again, and one that left the queue unmined is asked again inside the
+  claim where the same reads pass then, and ends where one fails (`The
+  node's acceptance of ... was not mined and is not asked again: <why>; the
+  node holds nothing for it`). While it stands no network of the process places an order of
   its own whose result deadline is after the successor's due moment, none
   starts an integration test or the memory probe that may still run at that
   moment (its longest steps take 6,000 s together: the pull of the registry
