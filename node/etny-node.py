@@ -6215,14 +6215,20 @@ class EtnyPoXNode:
     def __certified_build_at(self, trustedzone, index):
         """(image tree, compose) of the entry `index` of the image registry's
         list of the certified builds of `trustedzone` (trustedZoneVersionsHash
-        under the version "v3", trustedZoneImageDetails); None where the list
-        ends before it. Raises where the registry gives no answer."""
+        under the version "v3", trustedZoneImageDetails), both read at the
+        number of one header, at or past the newest block a pass of the
+        placement judged requests at (placement.Images.judged); None where
+        the registry reverts at that block: the list ends before it. Raises
+        where the registry gives no answer, an RPC that does not hold the
+        block yet among them."""
+        block = self.__pox_client.at_or_past(placement.images_of(self.__network, self.logger).judged).number
         time.sleep(self.__network_config.rpc_delay / 1000)
         try:
-            tree = self.__image_registry.functions.trustedZoneVersionsHash(trustedzone, 'v3', index).call()
+            tree = self.__image_registry.functions.trustedZoneVersionsHash(trustedzone, 'v3', index).call(
+                block_identifier=block)
         except exceptions.ContractLogicError:
             return None
-        return tree, placement.image_record(self.__image_registry, tree, 'latest',
+        return tree, placement.image_record(self.__image_registry, tree, block,
                                             'trustedZoneImageDetails')['dockerComposeHash']
 
     def __tree_reader(self, tree):

@@ -71,6 +71,9 @@ class Builds:
     def newest_as(self, build, name):
         return self.newer.get(build, build)
 
+    def count(self, name):
+        return 1
+
     def find(self, tree, name, deadline):
         self.finds.append((tree, name))
         build = self.of.get(tree, BUILD)

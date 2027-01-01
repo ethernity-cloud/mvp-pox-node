@@ -106,6 +106,9 @@ class Held:
     def kept_off(self, tree, trustedzone):
         return None
 
+    def judging(self, block):
+        pass
+
     def passed(self, named):
         self.named = set(named)
 

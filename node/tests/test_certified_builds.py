@@ -15,18 +15,23 @@ import logging
 import os
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from web3.exceptions import ContractLogicError
+from web3.exceptions import ContractLogicError, Web3RPCError
 
 import certified_builds
 import placement
+import pox_client
 import utils
 from certified_builds import Build, CertifiedBuilds, NoBuild, NotRead
-from placement_net import COMPOSE
+from placement_net import COMPOSE, Net
+from placement_net import TREE as REQUEST_TREE
+from placement_net import TRUSTEDZONE as REQUESTED
 from test_order_run import (BUILD, BUILD_TEXT, CHALLENGE_TEXT, DEADLINE_PASSED, ORDER, REFUSED, TREE,  # noqa: F401
                             TRUSTEDZONE, agent, order_node, run)
+from test_placement import kind_of, taken
 from test_placement_images import Clock, Store, images_on, settled
 
 LOG = logging.getLogger("test-certified-builds")
@@ -571,36 +576,188 @@ def test_a_network_has_one_object_of_its_builds_and_another_registry_another(tmp
 
 # ---------------------------------------------------------------- the agent
 
-def registry_answers(listing, records):
-    """The image registry whose list of NAME under "v3" is `listing`, which
-    reverts past its end, and whose trustedzone records are `records`."""
-    def versions(name, version, index):
-        assert (name, version) == (NAME, "v3")
+class Chain:
+    """An RPC of replicas whose newest block is `head`, and the image
+    registry on it: `listing` holds the builds certified, each in the block
+    of `blocks` at its index. The replica that answers the header, the list
+    and the record stands `behind[what]` blocks below the head: it answers a
+    block past its own with no answer, the list past its end at a block with
+    a revert, and the record of an image not recorded by then empty. The
+    blocks the registry was asked at are in `asked`."""
 
-        def call():
-            if index >= len(listing):
-                raise ContractLogicError("execution reverted")
-            return listing[index]
+    def __init__(self, head=1000):
+        self.head = head
+        self.listing, self.blocks, self.asked = [], [], []
+        self.behind = {"header": 0, "list": 0, "record": 0}
+        self.functions = SimpleNamespace(trustedZoneVersionsHash=self.versions, trustedZoneImageDetails=self.details)
+
+    def certify(self, build):
+        self.listing.append(build)
+        self.blocks.append(self.head)
+
+    def at(self, what, block):
+        newest = self.head - self.behind[what]
+        block = newest if block == "latest" else block
+        self.asked.append((what, block))
+        if block > newest:
+            raise Web3RPCError("{'code': -32602, 'message': 'Unknown block number'}")
+        return [build for build, certified in zip(self.listing, self.blocks) if certified <= block]
+
+    def versions(self, name, version, index):
+        assert version == "v3"
+
+        def call(block_identifier="latest"):
+            listed = self.at("list", block_identifier)
+            if index >= len(listed):
+                raise ContractLogicError("Reverted 0x", data="0x")
+            return listed[index].tree
         return SimpleNamespace(call=call)
 
-    def details(tree):
-        return SimpleNamespace(abi={"outputs": [{"name": "certPublicKey"}, {"name": "dockerComposeHash"}]},
-                               call=lambda block_identifier: records[tree])
-    return SimpleNamespace(functions=SimpleNamespace(trustedZoneVersionsHash=versions, trustedZoneImageDetails=details))
+    def details(self, tree):
+        def call(block_identifier):
+            composes = {build.tree: build.compose for build in self.at("record", block_identifier)}
+            return ("a certificate", composes[tree]) if tree in composes else ("", "")
+        return SimpleNamespace(abi={"outputs": [{"name": "certPublicKey"}, {"name": "dockerComposeHash"}]}, call=call)
+
+    def header(self):
+        return pox_client.Header(self.head - self.behind["header"], 0)
+
+    def at_or_past(self, number):
+        return pox_client.PoxClient.at_or_past(self, number)
 
 
-def test_the_agent_reads_the_registrys_list_by_index_until_it_reverts(agent):  # noqa: F811
+def registry_node(agent, monkeypatch, chain, images=None):
+    """A handle that reads the image registry of `chain`, the network's
+    images `images`."""
     node = object.__new__(agent.EtnyPoXNode)
+    node.logger = LOG
+    node._EtnyPoXNode__network = "this network"
     node._EtnyPoXNode__network_config = SimpleNamespace(rpc_delay=0)
-    node._EtnyPoXNode__image_registry = registry_answers(["a tree"], {"a tree": ("a certificate", "a compose")})
+    node._EtnyPoXNode__image_registry = node._EtnyPoXNode__pox_client = chain
+    monkeypatch.setattr(placement, "_images", {} if images is None else {"this network": images})
+    return node
+
+
+def test_the_agent_reads_an_entry_and_its_record_at_one_block_at_or_past_the_last_passs_until_it_reverts(
+        agent, monkeypatch):  # noqa: F811
+    chain = Chain()
+    chain.certify(Build("a tree", "a compose"))
+    node = registry_node(agent, monkeypatch, chain)
     at = node._EtnyPoXNode__certified_build_at
     assert at(NAME, 0) == ("a tree", "a compose") and at(NAME, 1) is None
-
-    def away(name, version, index):
-        raise ConnectionError("the RPC gave no answer")
-    node._EtnyPoXNode__image_registry.functions.trustedZoneVersionsHash = away
-    with pytest.raises(ConnectionError):
+    assert chain.asked == [("list", 1000), ("record", 1000), ("list", 1000)]
+    images = placement.images_of("this network", LOG)
+    images.judging(1001)
+    images.judging(900)
+    with pytest.raises(pox_client.NotYet, match="^the head 1000 is below block 1001$"):
         at(NAME, 0)
+    chain.head = 1001
+    assert at(NAME, 1) is None and chain.asked[3:] == [("list", 1001)]
+    chain.behind["list"] = 1
+    with pytest.raises(Web3RPCError):
+        at(NAME, 1)
+
+
+@pytest.fixture
+def requested(agent, monkeypatch, tmp_path, world):  # noqa: F811
+    """The placement's passes over requests of the image (REQUEST_TREE,
+    COMPOSE), whose tree, held, holds the image of `world`'s build "own",
+    the list read by the agent over a Chain whose head is the net's:
+    `certify(name)`, `add()` a request, `look()` a pass and the end of the
+    fetches it asked, IMAGE_AGAIN_SECONDS after the one before."""
+    net, chain, store = Net(tmp_path), Chain(), Store()
+    store.builds, store.trees = world.builds, world.local
+    store.composes = {COMPOSE: ("compose values", None)}
+    world.clock.t = time.monotonic()
+    images = net.held = images_on(store, world.clock)
+    net.placement = net.new_placement()
+    node = registry_node(agent, monkeypatch, chain, images)
+    world.hold("own", tree=REQUEST_TREE)
+    world.builds.attach(node._EtnyPoXNode__certified_build_at,
+                        lambda tree: reader(world.local[tree]) if tree in world.local else None, world.open)
+
+    def certify(name):
+        net.chain.mine()
+        chain.head = net.chain.head
+        build = world.certify(name)
+        chain.certify(build)
+        store.remote[build.compose] = ("the build's values", None)
+        return build
+
+    def add():
+        request_id = net.add()
+        net.chain.mine()
+        return request_id
+
+    def look():
+        chain.head = net.chain.head
+        found = taken(net)
+        if images.thread is not None:
+            images.thread.join(10)
+        world.clock.t += placement.IMAGE_AGAIN_SECONDS
+        return found
+    return SimpleNamespace(net=net, chain=chain, images=images, certify=certify, add=add, look=look)
+
+
+@pytest.mark.parametrize("what", ["header", "list", "record"])
+def test_a_request_judged_while_the_replica_that_answers_is_behind_its_builds_certification_waits_and_is_placed_on(
+        requested, world, what):
+    requested.certify("older")
+    requested.look()
+    build = requested.certify("own")
+    request_id = requested.add()
+    requested.chain.behind[what] = requested.net.chain.head - requested.chain.blocks[1] + 1
+    for _ in range(3):
+        assert requested.look() == [] and kind_of(requested.net, request_id) is None
+    assert [tree for tree, *_ in world.builds.lists.get(REQUESTED, ())] in ([], [world.listing[0].tree])
+    requested.chain.behind[what] = 0
+    requested.look()
+    assert requested.look() == [request_id]
+    assert world.builds.kept(REQUEST_TREE, REQUESTED) == build and world.new().lists == world.builds.lists
+
+
+def test_an_image_refused_for_no_build_of_the_list_is_judged_anew_once_the_list_has_grown_and_not_before(requested,
+                                                                                                        world):
+    requested.certify("older")
+    first = requested.add()
+    requested.look()
+    assert requested.look() == [] and kind_of(requested.net, first) == placement.OUT
+    asked = len(requested.chain.asked)
+    second = requested.add()
+    assert requested.look() == [] and kind_of(requested.net, second) == placement.OUT
+    assert len(requested.chain.asked) == asked
+    requested.certify("own")
+    third = requested.add()
+    world.builds.look(REQUESTED)
+    requested.look()
+    assert requested.look() == [third]
+
+
+def test_a_build_whose_record_names_no_compose_is_read_again_and_holds_back_the_requests_of_its_image_alone(world):
+    bare = world.certify("bare")
+    world.listing[0] = bare._replace(compose="")
+    other = world.certify("other")
+    request, beside = world.hold("bare"), world.hold("other")
+    for builds in (world.builds, world.builds, world.new()):
+        with pytest.raises(NotRead, match=f"^the image registry's record of the certified build {bare.tree} names no "
+                                          f"compose$"):
+            builds.find(request, NAME)
+        assert builds.held(request, NAME) is None and builds.find(beside, NAME) == other
+    world.listing[0] = bare
+    assert builds.find(request, NAME) == builds.held(request, NAME) == bare
+    assert world.new().lists[NAME][0][1] == bare.compose
+
+
+def test_a_build_kept_with_no_compose_by_an_earlier_read_is_not_held(world):
+    build = world.certify("first")
+    request = world.hold("first")
+    world.builds.find(request, NAME)
+    kept = json.loads(Path(world.path).read_text())
+    kept["lists"][NAME][0][1] = kept["found"][request][NAME][1] = ""
+    Path(world.path).write_text(json.dumps(kept))
+    again = world.new()
+    assert again.held(request, NAME) is None and again.kept(request, NAME) is None and again.composes() == set()
+    assert again.find(request, NAME) == build and world.new().held(request, NAME) == build
 
 
 def write_tree(folder, files):

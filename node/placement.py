@@ -394,6 +394,12 @@ class Images:
         # the tree (_room).
         self.unknown = set()
         self.rests = {}
+        # How many builds of the registry's list each image tree refused for
+        # holding none of them was compared with, by the tree and the
+        # trustedzone's name (_certified), and the newest block a pass judged
+        # requests at (judging).
+        self.compared = {}
+        self.judged = 0
         self.fetch_compose = self.read_compose = self.fetch_tree = self.tree_held = None
         self.disk_short = self.unplaced_trees = self.remove_tree = self.pull_images = self.builds = None
 
@@ -439,6 +445,11 @@ class Images:
             self.thread = threading.Thread(target=self._work, name='images', daemon=True)
             self.thread.start()
 
+    def judging(self, block):
+        """A pass judges its requests at `block`: what the image registry
+        lists is read at no block before it from then on."""
+        self.judged = max(self.judged, int(block))
+
     def passed(self, named):
         """A pass over the requests ended: the trees `named` its requests
         name are the ones no fetch's room is made from (_room)."""
@@ -477,7 +488,8 @@ class Images:
         is over (_again, _waits), again where a tree held is no longer (one
         that left while its certified build was not known, once its rest is
         over: _room), or where the registry's list holds a newer build of its
-        digest. An
+        digest, and again where an image was refused because no build of the
+        list was its own and the list has grown since. An
         image not known of which nothing is to be fetched or found
         (_held_now) is held at once. With `ahead`, the image of a hand-over
         the node may accept or holds the acceptance of: it stands before
@@ -497,6 +509,13 @@ class Images:
             if known is not None and known[0] == HELD and not (
                     self._stands(tree) and self.builds.held(tree, trustedzone) == known[1].build):
                 del self.known[image]
+                known = None
+            if known is not None and known[0] == REFUSED and self.builds.count(trustedzone) > self.compared.get(
+                    (tree, trustedzone), math.inf):
+                for refused in [refused for refused, (state, _) in self.known.items()
+                                if state == REFUSED and (refused[0], refused[2]) == (tree, trustedzone)]:
+                    del self.known[refused]
+                del self.compared[tree, trustedzone]
                 known = None
             if known is None:
                 held = self._held_now(*image)
@@ -726,9 +745,13 @@ class Images:
         unknown = "its trustedzone's certified build is not known"
         with self.lock:
             self.unknown.discard((tree, trustedzone))
+            self.compared.pop((tree, trustedzone), None)
         try:
             build = self.builds.find(tree, trustedzone, deadline)
         except NoBuild as none:
+            if none.compared is not None:
+                with self.lock:
+                    self.compared[tree, trustedzone] = none.compared
             return self._refused(tree, str(none))
         except (DeadlinePassed, Exception) as e:
             with self.lock:
@@ -1523,6 +1546,7 @@ class Placement:
         if self.uncovered_offer != offer.dp_request_id:
             self.uncovered, self.uncovered_offer = {}, offer.dp_request_id
         self.file.forget_before(int(head.timestamp) - self.max_age, int(head.timestamp) - LAPSED_SECONDS)
+        self.images.judging(block)
         taken, seen_ids, self.created, self.seconds, self.named = [], set(), {}, {}, {}
         for request_id in range(count - 1, -1, -1):
             created = self._created(request_id)

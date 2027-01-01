@@ -25,8 +25,8 @@ KEYS in another letter case; a manifest holds no `manifests`, an index neither
 `config` nor `layers`, and no document `fsLayers`. Any other tree gives no
 digest and holds no certified build.
 
-What is read is kept (CertifiedBuilds): the list by name, each build's digest
-once its tree was read, and for each request's tree held the build found for
+What is read is kept (CertifiedBuilds): the list by name, a compose once the
+build's record names one, each build's digest once its tree was read, and for each request's tree held the build found for
 it, in one file of the network's folder that names the registry, written
 beside and moved over the earlier one; a later read of a list begins at the
 first index the file does not hold. A build's tree is read from the directory
@@ -75,7 +75,12 @@ Build = namedtuple('Build', 'tree compose')
 
 class NoBuild(Exception):
     """The image tree holds no certified build of the name; the text says
-    why, with no ':'."""
+    why, with no ':'. `compared` is how many builds of the list its image is
+    none of, None for a tree that gives no digest."""
+
+    def __init__(self, text, compared=None):
+        super().__init__(text)
+        self.compared = compared
 
 
 class NotRead(Exception):
@@ -214,7 +219,8 @@ class CertifiedBuilds:
         self.clock = clock
         self.lock = threading.RLock()
         # {name: [[tree, compose, digest], ...]} in the registry's order,
-        # `digest` None before the tree was read and '' for a tree that gives
+        # `compose` '' while the build's record named none, `digest` None
+        # before the tree was read and '' for a tree that gives
         # none; {request's tree: {name: [build's tree, its compose, the
         # digest]}}.
         self.lists, self.found = self._kept()
@@ -225,9 +231,10 @@ class CertifiedBuilds:
 
     def attach(self, listed, reader, open_path):
         """What a handle reads with: `listed(name, index)` answers the
-        registry's entry `index` of `name`, (image tree, compose), None where
-        the list ends before it, and raises where the registry gives no
-        answer; `reader(tree)` the `read` of image_digest over the directory
+        registry's entry `index` of `name`, (image tree, compose), the
+        compose '' where its record names none, None where the list ends
+        before it, both of one block no older than a request whose image is
+        judged by it, and raises where the registry gives no answer; `reader(tree)` the `read` of image_digest over the directory
         the node holds of `tree`, None where it holds none; `open_path(path,
         seconds)` the IPFS path `path` (/ipfs/<cid>/...) as a stream to
         read(n) and close(), ended after `seconds`, FileNotFoundError raised
@@ -245,7 +252,7 @@ class CertifiedBuilds:
             lists = {str(name): [[str(tree), str(compose), None if digest is None else str(digest)]
                                  for tree, compose, digest in builds] for name, builds in kept['lists'].items()}
             found = {str(tree): {str(name): [str(part) for part in build] for name, build in names.items()
-                                 if len(build) == 3} for tree, names in kept['found'].items()}
+                                 if len(build) == 3 and build[1]} for tree, names in kept['found'].items()}
             return lists, found
         except FileNotFoundError:
             return {}, {}
@@ -260,6 +267,11 @@ class CertifiedBuilds:
             write_beside(self.path, json.dumps({'registry': self.registry, 'lists': self.lists, 'found': self.found}))
         except OSError as e:
             self.logger.warning(f"The certified builds are not written to {self.path} ({e})")
+
+    def count(self, name):
+        """How many builds of `name`'s list were read."""
+        with self.lock:
+            return len(self.lists.get(name, ()))
 
     def newest(self, name, digest):
         """The newest build of `name`'s list read to give `digest`; None for
@@ -309,10 +321,19 @@ class CertifiedBuilds:
 
     def grow(self, name):
         """The registry's list of `name` read on from the first index not
-        held to its end; raises what the registry's read raises, what was read
+        held to its end, each entry whose record named no compose read again
+        before; raises what the registry's read raises, what was read
         before it kept."""
-        read = 0
+        with self.lock:
+            bare = [index for index, build in enumerate(self.lists.get(name, ())) if not build[1]]
+        read = named = 0
         try:
+            for index in bare:
+                build = self.listed(name, index)
+                if build is not None and build[1]:
+                    with self.lock:
+                        self.lists[name][index][1] = str(build[1])
+                    named += 1
             while True:
                 with self.lock:
                     index = len(self.lists.get(name, ()))
@@ -325,10 +346,11 @@ class CertifiedBuilds:
                         builds.append([str(build[0]), str(build[1]), None])
                         read += 1
         finally:
-            if read:
+            if read or named:
                 with self.lock:
                     self._keep()
-                    self.logger.info(f"The image registry lists {len(self.lists[name])} certified builds of {name}")
+            if read:
+                self.logger.info(f"The image registry lists {self.count(name)} certified builds of {name}")
 
     def _unread(self, name, tried=(), resting=True):
         """The newest build of `name`'s list whose tree was not read and is
@@ -437,7 +459,7 @@ class CertifiedBuilds:
         where `resting`. What is found is kept. Raises NoBuild where the tree
         gives no digest, or where every build of the list was read and none
         gives the tree's; NotRead while the list or a build of it is not
-        read; utils.DeadlinePassed where `deadline` (time.monotonic()) passes;
+        read, and while the record of the build found names no compose; utils.DeadlinePassed where `deadline` (time.monotonic()) passes;
         and what the read of the tree's directory raises."""
         build = self.held(tree, name)
         if build is not None:
@@ -452,7 +474,7 @@ class CertifiedBuilds:
             self.logger.info(f"The image tree {tree} gives no digest of its etny-trustedzone image ({e})")
             raise NoBuild(none) from None
         build = self.newest(name, digest)
-        if build is None:
+        if build is None or not build.compose:
             try:
                 self.grow(name)
             except Exception as e:
@@ -474,7 +496,9 @@ class CertifiedBuilds:
             if missing or not builds:
                 raise NotRead(f"{missing} of the {len(builds)} certified builds of {name} the image registry lists are "
                               f"not read")
-            raise NoBuild(none)
+            raise NoBuild(none, len(builds))
+        if not build.compose:
+            raise NotRead(f"the image registry's record of the certified build {build.tree} names no compose")
         with self.lock:
             self._forget_absent()
             self.found.setdefault(tree, {})[name] = [build.tree, build.compose, digest]

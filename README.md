@@ -1401,11 +1401,16 @@ of the request's trustedzone (metadata1 field 2) the tree holds
 those of the builds the image registry lists for the name under the version
 `v3` (`trustedZoneVersionsHash`, which holds each image whose certificate was
 set), the newest first; where two builds give one digest, the newest is the
-build. The build's compose (`trustedZoneImageDetails`) is then fetched as the
+build. Each entry and its record are read at the number of one header, at or
+past the newest block a pass judged requests at; an RPC that does not hold
+that block gives no answer, and the list is read on from there later. The
+build's compose (`trustedZoneImageDetails`) is then fetched as the
 request's and held to the compose form. A tree whose image is none of the
 list's, or that gives no digest, makes the request out for good, once every
-build of the list was compared; while the list, a build the tree might hold or
-the build's compose is not read,
+build of the list was compared; the image is judged anew for a later request
+once the list has grown. While the list, a build the tree might hold or
+the build's compose is not read, or the build's record names no compose
+(it is read again each time the list is),
 the request is not now, its image looked at again every 300 s, one line saying
 so (`The image <tree>: its trustedzone's certified build is not known (<why>);
 ...`, `The image <tree>: the compose of its certified build <build> is not
