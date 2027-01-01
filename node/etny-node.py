@@ -3907,7 +3907,8 @@ class EtnyPoXNode:
         is not fetched or the node refuses its content, the registry does not
         start or does not answer (REGISTRY_FAILURE), or a pull fails twice
         (PULL_REFUSED where the registry answers `GET /v2/` once more after
-        the second, within REGISTRY_ASK_SECONDS) or is ended, with the
+        the second, within REGISTRY_ASK_SECONDS, REGISTRY_FAILURE where it
+        does not) or is ended, with the
         failing command's error (a pull's second);
         the references pulled before such a failure are tagged and recorded
         with the IDs read for them first (__keep_pulled and
@@ -3977,11 +3978,13 @@ class EtnyPoXNode:
                     timeout = self.__within(deadline, math.inf)
                     code, output = run_subprocess_status(['docker', 'pull', '--', image], timeout, logger)
                 if code != 0:
-                    refused = code is not None and registry_answers('localhost', 5000, REGISTRY_ASK_SECONDS)
+                    kind = None
+                    if code is not None:
+                        answered = registry_answers('localhost', 5000, REGISTRY_ASK_SECONDS)
+                        kind = PULL_REFUSED if answered else REGISTRY_FAILURE
                     raise EnclaveFailed(environment_failure(
                         'the enclave images were not pulled',
-                        output if code is not None else f"docker pull was ended after {timeout:.0f} s"),
-                        PULL_REFUSED if refused else None)
+                        output if code is not None else f"docker pull was ended after {timeout:.0f} s"), kind)
                 pulled[image] = self.__image_id_read(image)[1]
         except EnclaveFailed:
             if pulled:

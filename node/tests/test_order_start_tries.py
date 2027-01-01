@@ -189,10 +189,23 @@ def registry_without_an_answer(docker):
     docker.silent = 1
 
 
+def registry_silent_after_its_second_failed_pull(docker, times=1):
+    """The registry answers before the pulls of each of the first `times`
+    starts, both pulls of the securelock fail there, and it is silent from
+    the second on."""
+    def pulling(docker, reference):
+        before = sum(pulled == reference for pulled, _ in docker.pull_times)
+        docker.failing_pulls = {SECURELOCK} if before < 2 * times else set()
+        if reference == SECURELOCK and before < 2 * times and before % 2:
+            docker.silent = 1
+    docker.during_pull = pulling
+
+
 @pytest.mark.parametrize("once, tries", [(first_up_exits_1, [[TZ], [TZ], [SL]]),
                                          (first_up_ended_at_its_bound, [[TZ], [TZ], [SL]]),
                                          (registry_not_started, [[TZ], [SL]]),
-                                         (registry_without_an_answer, [[TZ], [SL]])],
+                                         (registry_without_an_answer, [[TZ], [SL]]),
+                                         (registry_silent_after_its_second_failed_pull, [[TZ], [SL]])],
                          ids=lambda v: v.__name__.replace("_", " ") if callable(v) else "")
 def test_a_failure_of_the_registry_or_of_the_first_services_that_does_not_come_again_lets_the_run_go_on(
         agent, monkeypatch, tmp_path, once, tries):
@@ -223,6 +236,23 @@ def test_a_second_failure_of_the_registry_or_of_the_first_services_closes_the_or
     assert order.results == [(ORDER, f"Order {ORDER}: Task execution failed, {why}")]
     assert order.sent() == [f"close:{ORDER}"] and order.docker.tries == tries and order.prepared() == 2
     assert order.left() == [] and len(order.docker.registry_runs) == (2 if tries == [] else 1)
+
+
+@pytest.mark.parametrize("silent, prepared", [(True, 2), (False, 1)],
+                         ids=["a registry silent after it", "a registry that answers after it"])
+def test_a_second_failed_pull_closes_the_order_at_the_first_try_only_where_the_registry_answers(agent, monkeypatch,
+                                                                                               tmp_path, silent,
+                                                                                               prepared):
+    order = Order(agent, monkeypatch, tmp_path)
+    if silent:
+        registry_silent_after_its_second_failed_pull(order.docker, times=2)
+    else:
+        order.docker.failing_pulls = {SECURELOCK}
+    order.run()
+    (_, why), = order.results
+    assert why.startswith(f"Order {ORDER}: Task execution failed, the enclave images were not pulled - ")
+    assert order.sent() == [f"close:{ORDER}"] and order.prepared() == prepared and order.docker.tries == []
+    assert order.left() == [] and len(order.docker.registry_runs) == prepared
 
 
 def test_the_start_object_of_the_first_trys_trustedzone_is_not_in_the_bucket_when_the_second_starts(
