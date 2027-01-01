@@ -29,6 +29,7 @@ from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subp
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
 from utils import container_look, trustedzone_refused, CollectionHold, shown, spooled_pins, asking, WaitGaveWay
 from utils import ask_meanwhile, taken_within, PinAborted
+from utils import held_device_nodes
 import scone_image
 import compose_form
 import pox20
@@ -1021,6 +1022,9 @@ class EtnyPoXNode:
         logger.info(f"Node free memory: %s", self.__free_memory);
         logger.info(f"Node free storage: %s", self.__free_storage);
         logger.info(f"Node geo: %s", self.__node_geo);
+        nodes = held_device_nodes(compose_form.DEVICE_NODES)
+        logger.info("SGX device nodes of this host: %s", ", ".join(nodes) if nodes
+                    else f"none of {', '.join(compose_form.DEVICE_NODES)}")
         logger.info("Trustedzones: %s", ", ".join(
             f"{name} ({requirement})" for name, requirement in self.__trustedzones.items()))
         logger.info("Integration tests: %s", ", ".join(self.__integration_images))
@@ -5145,7 +5149,11 @@ class EtnyPoXNode:
         resolution, or with a resolved address outside the form's pattern
         of a CAS address, the compose's own address stands. A compose whose
         enclaves name no SCONE_CAS_ADDR (an -unsafe trustedzone's) contacts
-        no CAS, and none is resolved for it. The resolution, its chain reads
+        no CAS, and none is resolved for it. Each service is given the device
+        nodes the host holds as the file is written (utils.held_device_nodes
+        over compose_form.DEVICE_NODES): the script the process's start runs
+        (SGX_PROVISION_SCRIPT) or a later load of the driver may bring them.
+        The resolution, its chain reads
         and its probes, takes what is left before `deadline`
         (time.monotonic(), None for none; utils.read_within): where it
         passes, utils.DeadlinePassed is raised and nothing is written."""
@@ -5160,7 +5168,8 @@ class EtnyPoXNode:
             else:
                 self.logger.warning(f"The CAS resolved from chain (validator {resolved['address']}) is no address of "
                                     f"the form; the compose's address stands")
-        text = compose_form.compose_file_text(compose, scone_queues(self.__number_of_cpus), cas_address, probe_size)
+        text = compose_form.compose_file_text(compose, scone_queues(self.__number_of_cpus),
+                                              held_device_nodes(compose_form.DEVICE_NODES), cas_address, probe_size)
         self.order_docker_compose_file = self.order_path(order_id, 'docker-compose.yml')
         self.__compose_limited = probe_size is not None
         os.makedirs(os.path.dirname(self.order_docker_compose_file), exist_ok=True)

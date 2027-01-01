@@ -63,8 +63,10 @@ TREE = "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
 COMPOSE_TEXT = ("services:\n  etny-securelock:\n    image: localhost:5000/etny-securelock\n"
                 "  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n"
                 "networks:\n  ethernity:\n    external: true\n")
+# The SGX device nodes of the node's host (order_node).
+DEVICES = [compose_form.SGX_ENCLAVE, compose_form.SGX_PROVISION]
 # The compose the agent writes for COMPOSE_TEXT on a node of 8 CPUs.
-WRITTEN_COMPOSE = compose_form.compose_file_text(compose_form.compose_values(COMPOSE_TEXT.encode())[0], 16)
+WRITTEN_COMPOSE = compose_form.compose_file_text(compose_form.compose_values(COMPOSE_TEXT.encode())[0], 16, DEVICES)
 CODE_BYTES, INPUT_BYTES = b"the sealed code", b"the sealed input"
 COMPOSE, CODE, INPUT = (utils.unixfs_cid(content) for content in (COMPOSE_TEXT.encode(), CODE_BYTES, INPUT_BYTES))
 # A stored challenge of suite 2 whose line ends in two '=' and the CID a
@@ -309,6 +311,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
             os.chdir(moved_to)
 
     monkeypatch.setattr(agent, "object_store_up", object_store_up)
+    monkeypatch.setattr(agent, "held_device_nodes", lambda paths: [path for path in paths if path in DEVICES])
     monkeypatch.setattr(agent, "remove_enclave_environment",
                         lambda logger, names=(), deadline=None: events.append(("environment removed", tuple(names))))
     monkeypatch.setattr(agent.config, "skip_integration_test", True)

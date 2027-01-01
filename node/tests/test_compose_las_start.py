@@ -31,7 +31,7 @@ LAS_SERVICES = [
 def test_every_las_service_starts_as_the_agents_template_starts_it(las):
     values, refusal = compose_form.compose_values(f"services:\n{las}{TRUSTEDZONE}{NETWORKS}".encode())
     assert refusal is None
-    text = compose_form.compose_file_text(values, 8)
+    text = compose_form.compose_file_text(values, 8, [compose_form.SGX_ENCLAVE, compose_form.SGX_PROVISION])
     block = text.split("  las:\n", 1)[1].split("  etny-trustedzone:\n", 1)[0]
     assert '    entrypoint: "/las_entrypoint.sh"\n    command: "/usr/local/bin/las -a 0.0.0.0"\n' in block
     assert block.count("entrypoint:") == 1 and block.count("command:") == 1

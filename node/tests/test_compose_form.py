@@ -146,7 +146,7 @@ def test_every_service_is_written_with_the_restart_policy():
             "networks:\n  ethernity:\n    external: true\n")
     values, refusal = compose_form.compose_values(text.encode())
     assert refusal is None
-    written = compose_form.compose_file_text(values, 16)
+    written = compose_form.compose_file_text(values, 16, HOST)
     assert written.count("    restart: on-failure:20\n") == 3
     assert "unless-stopped" not in written
 
@@ -179,16 +179,47 @@ def table_case(case_id):
     return next(case for case in TABLE["cases"] if case["id"] == case_id)
 
 
+# A host whose kernel's driver holds both of its nodes.
+HOST = [compose_form.SGX_ENCLAVE, compose_form.SGX_PROVISION]
+
+
+def blocks(text):
+    """{service: the lines of its block} of a file compose_file_text wrote."""
+    found = {}
+    for line in text.split("services:\n", 1)[1].split("networks:\n  ethernity:\n", 1)[0].splitlines():
+        if not line.startswith("   "):
+            found[line.strip(" :")] = block = []
+        else:
+            block.append(line)
+    return found
+
+
+def devices(block):
+    """The items under `devices` of a service's block; None where it has no
+    such key."""
+    if "    devices:" not in block:
+        return None
+    items = []
+    for line in block[block.index("    devices:") + 1:]:
+        if not line.startswith("      - "):
+            break
+        items.append(line)
+    return items
+
+
+def node_line(node):
+    return f'      - "{node}:{node}"'
+
+
 def test_the_agents_file_of_the_trustedzone_templates_style_holds_its_values_and_the_agents_own():
     values, _ = compose_form.compose_values(case_bytes(table_case("style-nodenithy")))
-    text = compose_form.compose_file_text(values, 16, "cas.example:19765")
+    text = compose_form.compose_file_text(values, 16, HOST, "cas.example:19765")
     assert text == (
         "version: '3.2'\n"
         "services:\n"
         "  las:\n"
         "    container_name: las\n"
         "    image: localhost:5000/etny-las:latest\n"
-        "    privileged: true\n"
         '    entrypoint: "/las_entrypoint.sh"\n'
         '    command: "/usr/local/bin/las -a 0.0.0.0"\n'
         "    restart: on-failure:20\n"
@@ -196,6 +227,7 @@ def test_the_agents_file_of_the_trustedzone_templates_style_holds_its_values_and
         "      - ethernity\n"
         "    devices:\n"
         '      - "/dev/sgx_enclave:/dev/sgx_enclave"\n'
+        '      - "/dev/sgx_provision:/dev/sgx_provision"\n'
         "    ports:\n"
         "      - target: 18766\n"
         "        published: 18766\n"
@@ -204,7 +236,6 @@ def test_the_agents_file_of_the_trustedzone_templates_style_holds_its_values_and
         "  etny-trustedzone:\n"
         "    container_name: etny-trustedzone\n"
         "    image: localhost:5000/etny-trustedzone:latest\n"
-        "    privileged: true\n"
         '    entrypoint: ""\n'
         '    command: [ "/usr/local/bin/node", "--jitless", "/etny-trustedzone/trustedzone.js" ]\n'
         "    environment:\n"
@@ -227,9 +258,62 @@ def test_the_agents_file_of_the_trustedzone_templates_style_holds_its_values_and
         "    external: true\n")
 
 
+# The device nodes of a host, and those the las and the enclaves are given
+# on it: the kernel's driver with both nodes and with the enclave's alone,
+# the out-of-tree driver's, a host with that one beside the kernel's, and a
+# host with none.
+HOSTS = {
+    "the kernel's driver": (HOST, HOST, [compose_form.SGX_ENCLAVE]),
+    "no provision node": ([compose_form.SGX_ENCLAVE], [compose_form.SGX_ENCLAVE], [compose_form.SGX_ENCLAVE]),
+    "the out-of-tree driver": ([compose_form.ISGX], [compose_form.ISGX], [compose_form.ISGX]),
+    "every node": (list(compose_form.DEVICE_NODES), HOST, [compose_form.SGX_ENCLAVE]),
+    "none": ([], None, None),
+}
+# Composes of the form whose services hold devices, and composes whose
+# services hold none.
+STYLES = ["style-js-sdk", "style-nodenithy", "style-python-sdk-sorted-crlf", "style-pynithy-indentation",
+          "style-unsafe"]
+
+
+@pytest.mark.parametrize("probe_size", [None, 2], ids=["an order's or a test's file", "the probe's"])
+@pytest.mark.parametrize("host", list(HOSTS))
+@pytest.mark.parametrize("style", STYLES)
+def test_each_service_is_given_the_nodes_its_host_holds_whatever_its_compose_has(style, host, probe_size):
+    held, of_las, of_enclaves = HOSTS[host]
+    values, _ = compose_form.compose_values(case_bytes(table_case(style)))
+    written = blocks(compose_form.compose_file_text(values, 8, held, probe_size=probe_size))
+    assert list(written) == list(values.services)
+    for name, block in written.items():
+        nodes = of_las if name == compose_form.LAS else of_enclaves
+        assert devices(block) == (None if nodes is None else [node_line(node) for node in nodes]), name
+
+
+def test_the_styles_hold_services_with_devices_and_services_without():
+    has = {style: {service.devices for service in compose_form.compose_values(
+        case_bytes(table_case(style)))[0].services.values()} for style in STYLES}
+    assert has["style-js-sdk"] == has["style-nodenithy"] == {True}
+    assert has["style-python-sdk-sorted-crlf"] == has["style-pynithy-indentation"] == has["style-unsafe"] == {False}
+
+
+def test_no_file_the_agent_writes_is_privileged():
+    """Every case of the table the form takes, an order's file and a
+    probe's, on each host."""
+    written = 0
+    for case in TABLE["cases"]:
+        values, refusal = compose_form.compose_values(case_bytes(case))
+        if refusal is not None:
+            continue
+        for held, _, _ in HOSTS.values():
+            for probe_size in (None, 2):
+                text = compose_form.compose_file_text(values, 8, held, "cas.example:18765", probe_size)
+                assert "privileged" not in text, case["id"]
+                written += 1
+    assert written >= 2 * len(HOSTS) * len(STYLES)
+
+
 def test_the_agents_file_writes_its_queue_count_and_its_healthcheck_and_holds_no_dollar():
     values, _ = compose_form.compose_values(case_bytes(table_case("style-js-sdk")))
-    text = compose_form.compose_file_text(values, 8)
+    text = compose_form.compose_file_text(values, 8, HOST)
     assert "$" not in text
     assert text.count('      - "SCONE_QUEUES=8"\n') == 2
     assert '      - "SCONE_CAS_ADDR=cas.ethernity.cloud"\n' in text
@@ -242,7 +326,7 @@ def test_the_agents_file_writes_its_queue_count_and_its_healthcheck_and_holds_no
 
 def test_the_agents_file_of_a_compose_without_las_or_cas_names_neither():
     values, _ = compose_form.compose_values(case_bytes(table_case("style-unsafe")))
-    text = compose_form.compose_file_text(values, 8, "cas.example")
+    text = compose_form.compose_file_text(values, 8, HOST, "cas.example")
     assert "las" not in text.replace("/las_entrypoint.sh", "")
     assert "SCONE_CAS_ADDR" not in text
 
@@ -252,4 +336,4 @@ def test_the_agents_file_of_a_compose_without_las_or_cas_names_neither():
 def test_the_writer_refuses_a_count_or_a_cas_address_outside_their_patterns(queues, cas):
     values, _ = compose_form.compose_values(case_bytes(table_case("style-js-sdk")))
     with pytest.raises(ValueError):
-        compose_form.compose_file_text(values, queues, cas)
+        compose_form.compose_file_text(values, queues, HOST, cas)

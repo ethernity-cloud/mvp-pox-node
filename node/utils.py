@@ -902,6 +902,20 @@ def stale_image_trees(trees, keep, now, retention_seconds, since=0.0):
                   key=last_used.get)
 
 
+def held_device_nodes(paths):
+    """Those of `paths` at which the host holds a character device (os.stat,
+    which follows a link), in their order; a path whose stat raises holds
+    none."""
+    held = []
+    for path in paths:
+        try:
+            if stat.S_ISCHR(os.stat(path).st_mode):
+                held.append(path)
+        except OSError:
+            pass
+    return held
+
+
 def directory_size(path):
     """The bytes of the regular files under `path`; symlinks are not followed."""
     return sum(os.lstat(os.path.join(root, f)).st_size for root, _, files in os.walk(path) for f in files)

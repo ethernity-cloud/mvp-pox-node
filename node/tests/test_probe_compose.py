@@ -86,6 +86,8 @@ networks:
     external: true
 """
 SIZES = (1, 2, 4, 8)
+# The SGX device nodes of the host the files are written for.
+HOST = [compose_form.SGX_ENCLAVE, compose_form.SGX_PROVISION]
 
 
 def nodenithy_checkout():
@@ -156,7 +158,7 @@ def test_the_probes_compose_is_in_the_form_and_holds_no_edmm_setting_and_no_memo
 @pytest.mark.parametrize("size", SIZES)
 def test_the_file_of_the_probe_of_a_size_holds_edmm_off_and_its_memory_limit_for_the_trustedzone_alone(size):
     values, _ = compose_form.compose_values(rendered(PROBE_TEXT, size).encode())
-    text = compose_form.compose_file_text(values, 8, CAS, size)
+    text = compose_form.compose_file_text(values, 8, HOST, CAS, size)
     blocks = sections(text)
     trustedzone, las = blocks[compose_form.TRUSTEDZONE], blocks[compose_form.LAS]
     environment = trustedzone[trustedzone.index("    environment:") + 1:trustedzone.index("    restart: on-failure:20")]
@@ -171,13 +173,14 @@ def test_the_file_of_the_probe_of_a_size_holds_edmm_off_and_its_memory_limit_for
 
 def test_the_file_of_the_published_probe_holds_edmm_off_and_its_memory_limit():
     values, _ = compose_form.compose_values(rendered(published(), 8).encode())
-    trustedzone = sections(compose_form.compose_file_text(values, 8, CAS, 8))[compose_form.TRUSTEDZONE]
+    trustedzone = sections(compose_form.compose_file_text(values, 8, HOST, CAS, 8))[compose_form.TRUSTEDZONE]
     assert '      - "SCONE_EDMM_MODE=disable"' in trustedzone and "          memory: 10G" in trustedzone
 
 
 def test_an_orders_and_a_tests_file_hold_neither():
     values, _ = compose_form.compose_values(rendered(PROBE_TEXT, 2).encode())
-    for text in (compose_form.compose_file_text(values, 8, CAS), compose_form.compose_file_text(values, 8)):
+    for text in (compose_form.compose_file_text(values, 8, HOST, CAS),
+                 compose_form.compose_file_text(values, 8, HOST)):
         assert "EDMM" not in text and "deploy" not in text and "memory" not in text
 
 
@@ -185,7 +188,7 @@ def test_an_orders_and_a_tests_file_hold_neither():
 def test_the_writer_refuses_a_probe_size_that_is_no_whole_number_of_at_least_one(size):
     values, _ = compose_form.compose_values(rendered(PROBE_TEXT, 2).encode())
     with pytest.raises(ValueError, match="is no probe size in GiB"):
-        compose_form.compose_file_text(values, 8, CAS, size)
+        compose_form.compose_file_text(values, 8, HOST, CAS, size)
 
 
 @pytest.mark.parametrize("version, v1", [("1.25.5", True), ("1.29.2", True), ("v2.24.5", False), ("2.0.0", False),

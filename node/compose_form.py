@@ -4,8 +4,10 @@ compose_values is the one function over a compose's bytes: it reads them
 with the agent's own reader (no YAML library), holds what it read to the
 form, and answers the values the agent takes from the compose, or the rule
 that refuses it. compose_file_text writes an order's docker-compose.yml from
-those values, and the memory probe's with EDMM off and the memory limit of
-its size, which no compose of the form holds. The cases of
+those values, each service with the device nodes of the host that
+service_devices gives it and none of them privileged, whatever the compose
+holds of either, and the memory probe's with EDMM off and the memory limit
+of its size, which no compose of the form holds. The cases of
 node/tests/compose_form_cases.json give the answer of compose_values: for
 each rule cases it is the first rule to refuse; for each of the 14 rules
 that refuse at a line, pairs of a case refused at a line and a case the
@@ -52,10 +54,10 @@ of that name's pattern; depends_on the one item `las`, where the compose has
 a las service.
 
 The values the agent takes (ComposeValues): which services the compose has;
-for each, whether it has devices; for las, whether it has ports and a
-healthcheck; for an enclave, whether it has its empty entrypoint, its
-command words, its environment entries in their order, and whether it
-depends on las."""
+for each, whether it has devices, which no file of the agent follows
+(service_devices); for las, whether it has ports and a healthcheck; for an
+enclave, whether it has its empty entrypoint, its command words, its
+environment entries in their order, and whether it depends on las."""
 
 import re
 from collections import OrderedDict, namedtuple
@@ -512,6 +514,12 @@ LAS_ENTRYPOINT = '/las_entrypoint.sh'
 LAS_COMMAND = '/usr/local/bin/las -a 0.0.0.0'
 # The restart policy of every service.
 RESTART_POLICY = 'on-failure:20'
+# The device nodes an SGX host may hold: the enclave's and the provision node
+# of the kernel's driver, and the one node of the out-of-tree driver.
+SGX_ENCLAVE = '/dev/sgx_enclave'
+SGX_PROVISION = '/dev/sgx_provision'
+ISGX = '/dev/isgx'
+DEVICE_NODES = (SGX_ENCLAVE, SGX_PROVISION, ISGX)
 # The memory probe's own file (compose_file_text with a probe's size): the
 # environment entry of its enclave, etny-trustedzone, that starts the
 # enclave with EDMM off, and the GiB its memory limit holds above the size,
@@ -526,13 +534,26 @@ def probe_memory_limit(size):
     return f"{int(size) + PROBE_MEMORY_ABOVE_SIZE_GIB}G"
 
 
-def compose_file_text(values, queues, cas_address=None, probe_size=None):
+def service_devices(name, held):
+    """The device nodes the service `name` is given on a host that holds
+    `held` of DEVICE_NODES: on a host that holds ISGX and no SGX_ENCLAVE,
+    ISGX alone; else SGX_ENCLAVE and, for las, whose quotes need it,
+    SGX_PROVISION, each where it is held."""
+    if ISGX in held and SGX_ENCLAVE not in held:
+        return [ISGX]
+    return [node for node in ((SGX_ENCLAVE, SGX_PROVISION) if name == LAS else (SGX_ENCLAVE,)) if node in held]
+
+
+def compose_file_text(values, queues, devices, cas_address=None, probe_size=None):
     """The text of an order's docker-compose.yml from `values`
-    (ComposeValues): the services of `values` in the order of SERVICES, each
-    with its container name, its image (IMAGE_REFERENCES), privileged, the
-    restart policy RESTART_POLICY, and the network ethernity, and DEVICE
-    where the compose's service has devices; las with the LAS start
-    LAS_ENTRYPOINT and LAS_COMMAND and, where the compose's las has them, LAS_PORT and the healthcheck LAS_HEALTHCHECK
+    (ComposeValues) for a host that holds the device nodes `devices` (those
+    of DEVICE_NODES): the services of `values` in the order of SERVICES, each
+    with its container name, its image (IMAGE_REFERENCES), the restart policy
+    RESTART_POLICY, the network ethernity and, whether or not the compose's
+    service has devices, the nodes service_devices gives it, with no
+    `devices` key where it gives none; no service is privileged; las with
+    the LAS start LAS_ENTRYPOINT and LAS_COMMAND and, where the compose's
+    las has them, LAS_PORT and the healthcheck LAS_HEALTHCHECK
     (LAS_HEALTHCHECK_TEST and LAS_HEALTHCHECK's values); an enclave
     with its empty entrypoint, its command and its environment entries where
     `values` holds them, SCONE_QUEUES at `queues` and SCONE_CAS_ADDR at
@@ -554,8 +575,7 @@ def compose_file_text(values, queues, cas_address=None, probe_size=None):
         raise ValueError(f"{probe_size!r} is no probe size in GiB")
     lines = ["version: '3.2'", "services:"]
     for name, service in values.services.items():
-        lines += [f"  {name}:", f"    container_name: {name}", f"    image: {IMAGE_REFERENCES[name]}",
-                  "    privileged: true"]
+        lines += [f"  {name}:", f"    container_name: {name}", f"    image: {IMAGE_REFERENCES[name]}"]
         if name == LAS:
             lines += [f'    entrypoint: "{LAS_ENTRYPOINT}"', f'    command: "{LAS_COMMAND}"']
         else:
@@ -575,8 +595,9 @@ def compose_file_text(values, queues, cas_address=None, probe_size=None):
                         value = cas_address
                     lines.append(f'      - "{env_name}={value}"')
         lines += [f"    restart: {RESTART_POLICY}", "    networks:", "      - ethernity"]
-        if service.devices:
-            lines += ["    devices:", f'      - "{DEVICE}"']
+        nodes = service_devices(name, devices)
+        if nodes:
+            lines += ["    devices:"] + [f'      - "{node}:{node}"' for node in nodes]
         if service.ports:
             lines += ["    ports:"] + [f"      {'-' if at == 0 else ' '} {key}: {LAS_PORT[key]}"
                                        for at, key in enumerate(('target', 'published', 'protocol', 'mode'))]
