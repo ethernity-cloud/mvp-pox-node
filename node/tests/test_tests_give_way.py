@@ -53,11 +53,13 @@ def looks(agent, monkeypatch):
 
 
 def giving_node(agent, monkeypatch, tmp_path, looks, appear_in=None):
-    """(node, fetches, prepared, removed, started): integration_node with a
+    """(node, fetches, prepared, removed, started): integration_node on a
+    network with no validator set, with a
     record store and a start that is a stand-in recording its slot holder;
     the order appears in the first fetch of `appear_in` (a CID) where
     given."""
     node, fetches, prepared, removed = integration_node(agent, monkeypatch, tmp_path)
+    node._EtnyPoXNode__validator_registry_address = lambda: ""
     node._EtnyPoXNode__record_store = SimpleNamespace(put=lambda image, image_hash, at, record: None)
     download = node.storage.download_many
     pending = [appear_in]
