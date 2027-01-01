@@ -1353,6 +1353,28 @@ def test_a_heartbeat_taken_up_is_raised_after_two_full_blocks_with_its_call(monk
         ("beat", stand.beat()._encode_transaction_data(), 0)}
 
 
+def test_a_heartbeat_taken_up_3000_blocks_after_it_was_signed_reads_64_headers_a_pass_and_the_others_are_handed(
+        monkeypatch, tmp_path):
+    """Two full blocks older than those headers are none of the count; two
+    among the newest raise it."""
+    stand = file_stand(monkeypatch, tmp_path)
+    stand.want("beat:41550", stand.beat(), "beat", percent=90)
+    stand.step()
+    full(stand, 2)
+    stand.chain.mine(3000, take=False)
+    restarted(stand, monkeypatch, tmp_path)
+    stand.want("row:4101:0", stand.row(0), "row", percent=90)
+    stand.chain.requests.clear()
+    stand.step()
+    headers = [params[0] for method, params in stand.chain.requests if method == "eth_getBlockByNumber"]
+    assert len(headers) <= sends.HEADERS_KEPT and len(set(headers)) == len(headers)
+    assert stand.queue.status("row:4101:0").state == sends.OUT
+    assert [price for price, _ in signed(stand, "beat:41550")] == [2_000_000]
+    full(stand, 2)
+    stand.step()
+    assert [price for price, _ in signed(stand, "beat:41550")] == [2_000_000, 4_000_000]
+
+
 def test_an_entry_of_the_queues_file_without_calldata_keeps_its_bytes_until_its_key_is_asked(monkeypatch, tmp_path):
     stand = rising()
     restarted(stand, monkeypatch, tmp_path)

@@ -594,7 +594,8 @@ class Sends:
     def _raise(self, send, head):
         """Signs `send` anew at its nonce, its price doubled up to its
         network's ceiling, once FULL_BLOCKS_TO_RAISE blocks after the one it
-        was last signed at were full (at its percent), and hands the new
+        was last signed at were full (at its percent), counted among the
+        newest HEADERS_KEPT blocks, and hands the new
         bytes; its older bytes stay its own, and whichever is mined ends it.
         Nothing where the price is at the ceiling or the ceiling is 0, or
         where a header was not read. It counts from the block of the send's
@@ -607,9 +608,12 @@ class Sends:
             return False
         if send.fees is not None:
             return False
+        full = 0
         try:
-            full = sum(1 for n in range(send.signed_head + 1, head + 1)
-                       if matching_rules.block_full(*self.header(n)[:2], send.percent))
+            for n in range(max(send.signed_head + 1, head - HEADERS_KEPT + 1), head + 1):
+                full += bool(matching_rules.block_full(*self.header(n)[:2], send.percent))
+                if full >= FULL_BLOCKS_TO_RAISE:
+                    break
         except Exception as e:
             send.note = f"a header was not read ({e})"
             return False

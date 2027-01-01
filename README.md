@@ -582,7 +582,8 @@ and never waits for a receipt.
   a tenth plus `MAX_PRIORITY_FEE_PER_GAS`; a price above `MAX_FEE_PER_GAS`
   makes the send wait), an order's capped fee where its caller gives one. A
   start, a row, a result and a heartbeat in the last quarter of its slot
-  start at the full-block price; a send still out after two full blocks is
+  start at the full-block price; a send still out after two full blocks, of
+  the newest 64 a pass reads, is
   signed again at its nonce at twice its price, up to `MAX_FEE_PER_GAS`
   (128,000,000 wei on the bloxberg testnet pair, 64 times its price; 0
   bounds no price and raises nothing). A send with an order's capped fee
