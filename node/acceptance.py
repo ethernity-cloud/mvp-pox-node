@@ -78,7 +78,9 @@ notice of the placement on the node read) it is withdrawn once
 (withdrawAcceptance under withdrawAcceptance:<order>, its test that the
 node is the acceptor no more) where a reason to take no order arises (the
 slot on another network aside), a leave is asked, the reads before the
-send no longer pass (the node the acceptor aside), or the image of the
+send no longer pass (the node the acceptor aside, and a trustedzone of the
+node's whose integration test is due or runs and has not failed since its
+last pass), or the image of the
 version's metadata1 is refused, and asked again there while those reasons
 stand where the queue holds the withdrawal no more or holds it lost and
 reservationOf names the node the acceptor still, but not one the broker
@@ -336,7 +338,9 @@ class Acceptance:
     broker the PoX names (None for none), `offer()` the offer the standing
     keeps (matching_node.Offer, None for none), `trustedzone(metadata1)` why
     the node does not run the trustedzone a metadata1 names, None where it
-    runs it, and `image(strings)` the state of the image a template's
+    runs it, `untested(metadata1)` whether the one thing it waits for is an
+    integration test that is due or runs and has not failed, and
+    `image(strings)` the state of the image a template's
     strings name ((placement.HELD, None), (placement.REFUSED, why) or
     (placement.WANTED, None), the image asked for). `reading` is
     reservationOf of the last head ended read it at (None for none).
@@ -344,8 +348,8 @@ class Acceptance:
 
     def __init__(self, node, client, sender, file, logger, logs_chunk, network='', farm_accept=False,
                  appoint=frozenset(), accept_reserved=False, broker=None, offer=lambda: None,
-                 trustedzone=lambda metadata1: None, image=lambda strings: (placement.HELD, None),
-                 clock=time.monotonic):
+                 trustedzone=lambda metadata1: None, untested=lambda metadata1: False,
+                 image=lambda strings: (placement.HELD, None), clock=time.monotonic):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
@@ -359,6 +363,7 @@ class Acceptance:
         self.broker = None if broker is None or str(broker).lower() == ZERO_ADDRESS else str(broker).lower()
         self.offer = offer
         self.trustedzone = trustedzone
+        self.untested = untested
         self.image = image
         self.clock = clock
         self.strings = Strings(client)
@@ -632,7 +637,9 @@ class Acceptance:
         all pass), `drop` whether the announcement is asked for no more,
         `ready` {version, strings, gflops, offer, dueBlock, dueAt} where all
         pass. Where the node is the acceptor (`accepted`) its acceptance is
-        no failure. An offer that fits but for its GFLOPS is replaced for
+        no failure, and neither is a trustedzone whose integration test is
+        due or runs and has not failed (`untested`). An offer that fits but
+        for its GFLOPS is replaced for
         the announcement where `narrow`. A read that gives no answer raises
         its pox_client.ReadEnd."""
         view, b, t, node = self.client.view, head.number, int(head.timestamp), self.node
@@ -657,7 +664,7 @@ class Acceptance:
         if refusal:
             return f"the strings of template version {version} are refused: {refusal}", True, None
         refusal = self.trustedzone(strings[0])
-        if refusal is not None:
+        if refusal is not None and not (accepted and self.untested(strings[0])):
             return f"the node does not run its trustedzone ({refusal[1] if isinstance(refusal, tuple) else refusal})", \
                 False, None
         offer = self.offer()

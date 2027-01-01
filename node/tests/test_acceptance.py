@@ -20,7 +20,7 @@ the due moment; a placement held back for its result deadline; the record
 written before the send and read back by a process started again; the
 listing ended once, no announce, a beat; a renewal that waits; the slot on
 another network; a reason inside the claim and past it; an image refused;
-a refusal of the broker; the look's minute; the offer replaced back after
+a trustedzone whose integration test is due, and has failed; a refusal of the broker; the look's minute; the offer replaced back after
 the acceptance's end; while an acceptance stands no pause is sent; the
 claim closed at the due block, at a placement notice and by a successor
 placed; the notice written into the record and said once; the failure
@@ -29,6 +29,7 @@ verdict ended; the end past toBlock, with the order current and after a
 switch, and with the logs behind the head."""
 import importlib.util
 import logging
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -39,6 +40,7 @@ from eth_utils.abi import collapse_if_tuple
 
 import acceptance
 import broker
+import capability
 import matching_rules
 import node_record
 import placement
@@ -1233,6 +1235,104 @@ def test_an_image_refused_inside_the_claim_withdraws_the_acceptance(tmp_path, ca
     h.image = (placement.REFUSED, "its compose is outside the form")
     h.run(8)
     assert "withdrawAcceptance" in h.net.sent() and said(caplog, "its image is refused") == 1
+
+
+# --------------------------------- a trustedzone whose test is due or runs
+
+CERTIFIED = [utils.unixfs_cid(b"the trustedzone image %d" % n) for n in range(2)]
+PROOF = "another-trustedzone-that-needs-dcap"
+
+
+class NodeTests:
+    """The agent's handle beside the net of `h`: the acceptance as the agent
+    binds it (__bind_acceptance), its integration tests those of `images`,
+    each passed on CERTIFIED[0] and kept in the record store's file, and the
+    image registry certifying `latest`."""
+
+    def __init__(self, agent, monkeypatch, h, images):
+        self.agent, self.h, self.images, self.latest = agent, h, images, CERTIFIED[0]
+        for name, value in (("integration_test_passed", {}), ("integration_test_retry", {}),
+                            ("integration_test_remeasure", set()),
+                            ("held_registry_image", lambda pull_seconds=None: "sha256:" + "a" * 64)):
+            monkeypatch.setattr(agent, name, value)
+        self.store = capability.RecordStore(h.folder / "capability.json")
+        for image in images:
+            self.store.put_pass(image, CERTIFIED[0], time.time())
+        self.bind()
+
+    def bind(self):
+        h, node = self.h, object.__new__(self.agent.EtnyPoXNode)
+        node.logger = LOG
+        node.cache_config = SimpleNamespace(acceptance_filepath=h.folder / "acceptance.json",
+                                            keeper_filepath=h.folder / "keeper.json")
+        for name, value in (
+                ("address", NODE), ("pox_client", CLIENT), ("sender", h.net.sender), ("network", "this network"),
+                ("network_config", SimpleNamespace(contract_address=POX, logs_chunk_blocks=9000, farm_accept=True,
+                                                   appoint_accept="", accept_reserved=True)),
+                ("broker", SimpleNamespace(address=BROKER)), ("standing", h.net.standing), ("matching", None),
+                ("placement", SimpleNamespace(placing=None, order=None)), ("file_windows", []),
+                ("acceptance_image", lambda strings: h.image), ("replication_only", False),
+                ("trustedzones", {TRUSTEDZONE: "dcap", PROOF: "dcap"}), ("integration_images", self.images),
+                ("record_store", self.store), ("latest_trustedzone_image", lambda image: (self.latest, "compose")),
+                ("run_integration_test", lambda image, deadline: None)):
+            setattr(node, f"_EtnyPoXNode__{name}", value)
+        self.node = node
+        h.acc, _ = node._EtnyPoXNode__bind_acceptance()
+        h.file = h.acc.file
+        h.net.standing.accepting = h.acc.facts
+        node._EtnyPoXNode__load_passed_integration_tests()
+
+    def started_again(self):
+        """The process started again: its tests read from the store's file."""
+        for state in (self.agent.integration_test_passed, self.agent.integration_test_retry,
+                      self.agent.integration_test_remeasure):
+            state.clear()
+        self.h.net.restart()
+        self.store = capability.RecordStore(self.h.folder / "capability.json")
+        self.bind()
+
+    def read_registry(self):
+        self.node._EtnyPoXNode__mark_stale_integration_tests(self.images)
+
+    def fail_test(self):
+        """One run of the first image's test, which does not pass."""
+        self.node._EtnyPoXNode__run_integration_test_if_due(self.images[0])
+        assert self.agent.integration_test_retry[self.images[0]][0] == 1
+
+
+@pytest.mark.parametrize("images", [[TRUSTEDZONE], [PROOF]], ids=["its own test", "a test of what it needs"])
+@pytest.mark.parametrize("drop", ["a new image read while it stands", "a stored pass stale at a start"])
+def test_an_acceptance_that_stands_waits_for_its_trustedzones_test_and_is_withdrawn_once_the_test_failed(
+        agent, monkeypatch, tmp_path, caplog, images, drop):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    tested = NodeTests(agent, monkeypatch, h, images)
+    h.announce()
+    h.run(14)
+    assert len(h.accepted()) == 1 and h.file.record["accepted"] is not None
+    tested.latest = CERTIFIED[1]
+    if drop == "a new image read while it stands":
+        tested.read_registry()
+    else:
+        tested.started_again()
+    assert agent.integration_test_passed == {}
+    h.run(6)
+    assert "withdrawAcceptance" not in h.net.sent() and h.file.record is not None
+    tested.fail_test()
+    h.run(6)
+    assert len(withdrawals(h)) == 1 and h.file.record is None
+    assert said(caplog, "inside the claim: the node does not run its trustedzone (") == 1
+
+
+def test_no_hand_over_is_accepted_while_its_trustedzones_test_is_due(agent, monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    tested = NodeTests(agent, monkeypatch, h, [TRUSTEDZONE])
+    tested.latest = CERTIFIED[1]
+    tested.read_registry()
+    h.announce()
+    h.run(14)
+    assert h.asked() == [] and said(caplog, "the node does not run its trustedzone (") == 1
 
 
 def test_after_the_acceptance_ended_with_no_order_the_offer_is_replaced_at_the_records_word(tmp_path):

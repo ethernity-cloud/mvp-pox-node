@@ -5700,6 +5700,22 @@ class EtnyPoXNode:
             return placement.NOT_NOW, refusal
         return placement.OUT, refusal
 
+    def __trustedzone_untested(self, image_metadata):
+        """Whether the node does not run the trustedzone a request's image
+        metadata names (__trustedzone_refusal) for want of an integration
+        test alone that is due or runs and has not failed: its own, or one
+        whose image needs what it needs, holds no pass and no failure
+        counted (integration_test_retry). A test's failures are counted
+        until it passes or the image registry certifies another image of its
+        name."""
+        name = self.__requested_trustedzone(image_metadata)
+        if name not in self.__trustedzones or name in self.__runnable_trustedzones():
+            return False
+        proofs = [name] if name in self.__integration_images else [
+            image for image in self.__integration_images if self.__trustedzones[image] == self.__trustedzones[name]]
+        return any(image not in integration_test_passed and integration_test_retry.get(image, (0, 0.0))[0] == 0
+                   for image in proofs)
+
     def __placement_tick(self):
         """The placement's tick (placement.Placement.tick) with the reasons
         the node takes no order; a tick that raises is logged and the next
@@ -5721,7 +5737,8 @@ class EtnyPoXNode:
         nodes of <NETWORK>_APPOINT_ACCEPT (broker.appointing_nodes) and
         <NETWORK>_ACCEPT_RESERVED, the broker the PoX names, the offer the
         standing keeps, the trustedzones the node runs
-        (__placement_trustedzone) and the image a template's strings name
+        (__placement_trustedzone, __trustedzone_untested) and the image a
+        template's strings name
         (__acceptance_image); and the node's place as its acceptor
         (keeper_place.AcceptorPlace) with the offer the standing keeps, held
         back while the placement holds an order or a placement of its own;
@@ -5736,7 +5753,7 @@ class EtnyPoXNode:
             appoint=broker.appointing_nodes(network.appoint_accept), accept_reserved=network.accept_reserved,
             broker=None if self.__broker is None else self.__broker.address,
             offer=lambda: self.__standing.offer, trustedzone=self.__placement_trustedzone,
-            image=self.__acceptance_image)
+            untested=self.__trustedzone_untested, image=self.__acceptance_image)
         busy = lambda: self.__placement.placing is not None or self.__placement.order is not None
         place = keeper_place.AcceptorPlace(
             self.__address, self.__pox_client, self.__sender, held, lambda: self.__standing.offer, busy, self.logger)

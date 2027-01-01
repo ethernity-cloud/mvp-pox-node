@@ -861,7 +861,9 @@ the agent ticks the node's standing there as below.
   notice of the placement on the node was read) it is withdrawn once
   (`withdrawAcceptance`) where a reason to take no order arises (the slot on
   another network aside), a leave is asked, the reads before the send no
-  longer pass or its image is refused, and asked again there where its send
+  longer pass (a trustedzone of the node's whose integration test is due or
+  runs is waited for, and is a reason once that test has failed) or its
+  image is refused, and asked again there where its send
   was neither mined nor refused and is no more in the queue (an agent
   stopped before it was signed); one the broker refused is not asked again,
   after a restart either. An acceptance that stands is looked after to its
