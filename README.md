@@ -822,7 +822,9 @@ the agent ticks the node's standing there as below.
   bond of one offer; the broker's `place` answering `not due`, or, below the
   due block while the PoX holds neither a result nor an outcome of the
   announced order, 2^256 - 1 (the call books something of the reservation no
-  send has booked yet, a pending order's outcome among them); and
+  send has booked yet, a pending order's outcome among them), but where a
+  pending order of it ran on the node itself and holds an outcome for which
+  the broker excludes the node from the reservation as it books it; and
   `remainingHours` covering the successor's hours; and the node holding the
   image the version's strings name, its compose and its image tree, as for a
   placement: one it does not hold yet is fetched, before every image a
@@ -851,7 +853,12 @@ the agent ticks the node's standing there as below.
   notice of the placement on the node was read) it is withdrawn once
   (`withdrawAcceptance`) where a reason to take no order arises (the slot on
   another network aside), a leave is asked, the reads before the send no
-  longer pass or its image is refused; once it is closed the acceptance
+  longer pass or its image is refused, and asked again there where its send
+  was neither mined nor refused and is no more in the queue (an agent
+  stopped before it was signed); one the broker refused is not asked again,
+  after a restart either. An acceptance that stands is looked after to its
+  end whatever `<NETWORK>_FARM_ACCEPT` and `<NETWORK>_ACCEPT_RESERVED` are
+  set to since. Once the claim is closed the acceptance
   stands, and a reason that then holds the offer is said once at WARNING.
   The broker fails the node `HANDOVER_NOT_SERVED`, a failure and a breach of
   its commitment, in a block at or before the window's `toBlock` where it

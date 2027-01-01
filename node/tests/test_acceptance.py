@@ -519,12 +519,16 @@ NO_ORDER = 2**256 - 1
 PENDING = 40
 
 
-def a_pending_orders_outcome(h):
-    """An order pending on the reservation whose settlement outcome the PoX
-    holds from the next block on, which no send has booked."""
+def a_pending_orders_outcome(h, node=APPOINTEE, outcome=1):
+    """An order pending on the reservation, run on `node`, whose settlement
+    outcome `outcome` the PoX holds from the next block on (0: none yet),
+    which no send has booked."""
     block = h.net.chain.head + 1
-    h.broker.write(block, lambda s: (s["orders"].__setitem__(PENDING, APPOINTEE), s["pendingOrders"].append(PENDING)))
-    h.broker.set_outcome(PENDING, 1, block)
+    h.broker.write(block, lambda s: (s["orders"].__setitem__(PENDING, node), s["pendingOrders"].append(PENDING)))
+    h.net.chain.answer(POX, "_getOrder", lambda a, b: {"downer": BROKER, "doRequest": 0, "dpRequest": 0, "status": 2,
+                                                       "dproc": node if int(a[0]) == PENDING else ANNOUNCER})
+    if outcome:
+        h.broker.set_outcome(PENDING, outcome, block)
 
 
 def another_transition(h):
@@ -555,6 +559,52 @@ def test_an_answer_of_no_order_below_the_due_block_is_no_failure_while_the_annou
     h.run(8)
     assert acceptance.WITHDRAW not in h.file.record["sends"] and h.net.queue.status(WITHDRAW_KEY) is None
     assert said(caplog, "the place answers no order") == 0
+
+
+FAILING = [2, 3, 4, 6]
+
+
+@pytest.mark.parametrize("outcome", FAILING)
+def test_no_hand_over_is_accepted_while_a_pending_order_of_the_node_holds_an_outcome_the_broker_fails_it_for(
+        tmp_path, caplog, outcome):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path, results=True, outcomes={})
+    a_pending_orders_outcome(h, NODE, outcome)
+    h.announce()
+    h.run(2)
+    assert place_answer(h) == NO_ORDER
+    h.run(12)
+    assert h.asked() == [] and h.file.record is None and h.acc.awaited == {}
+    assert said(caplog, f"order {PENDING} of the reservation ran on the node and holds outcome {outcome}, for which the "
+                        f"broker excludes the node from it at its booking") == 1
+
+
+@pytest.mark.parametrize("outcome", FAILING)
+def test_a_standing_acceptance_is_withdrawn_inside_its_claim_once_a_pending_order_of_the_node_holds_such_an_outcome(
+        tmp_path, caplog, outcome):
+    caplog.set_level(logging.INFO)
+    h = accepted_net(tmp_path, results=True, outcomes={})
+    a_pending_orders_outcome(h, NODE, outcome)
+    h.run(8)
+    assert "withdrawAcceptance" in h.net.sent() and h.file.record is None
+    assert said(caplog, f"inside the claim: order {PENDING} of the reservation ran on the node and holds outcome "
+                        f"{outcome}") == 1
+
+
+@pytest.mark.parametrize("node, outcome", [(NODE, 1), (NODE, 5), (APPOINTEE, 2), (APPOINTEE, 3), (NODE, 0)],
+                         ids=["validated", "reclaimed", "another node's refunded", "another node's expired",
+                              "none yet"])
+def test_a_pending_order_the_broker_books_with_no_failure_of_the_node_leaves_the_answer_not_due(tmp_path, node,
+                                                                                                outcome):
+    h = Handover(tmp_path, results=True, outcomes={})
+    a_pending_orders_outcome(h, node, outcome)
+    if not outcome:
+        another_transition(h)
+    h.announce()
+    h.run(2)
+    assert place_answer(h) == NO_ORDER
+    h.run(20)
+    assert len(h.accepted()) == 1 and h.net.queue.status(WITHDRAW_KEY) is None
 
 
 @pytest.mark.parametrize("ended", ["its result", "its outcome"])
@@ -796,6 +846,120 @@ def test_a_reason_inside_the_claim_withdraws_the_acceptance(tmp_path, caplog):
     # No pause while the acceptance stood.
     assert "pause" not in sent[sent.index("acceptHandover"):sent.index("withdrawAcceptance")]
     assert said(caplog, "inside the claim: the wallet holds less than MINIMUM_GAS_AT_START") == 1
+
+
+# ------------------------------------------ a withdrawal the record names
+
+def withdrawing(h):
+    """The withdrawal asked at a look, nothing of it signed."""
+    h.holding = REASON
+    h.acc.look_at = None
+    assert h.acc.look(lambda: REASON) == "withdrawn"
+    assert h.net.queue.status(WITHDRAW_KEY).state == sends.WAITING
+
+
+def withdrawals(h, status=1):
+    return [t for t in h.net.chain.mined if t["name"] == "withdrawAcceptance" and t["status"] == status]
+
+
+def test_a_withdrawal_asked_and_not_signed_at_the_processs_end_is_asked_by_the_next_and_mined_once(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = accepted_net(tmp_path)
+    withdrawing(h)
+    h.restart()
+    assert h.net.queue.status(WITHDRAW_KEY) is None and h.file.record["sends"][acceptance.WITHDRAW] == WITHDRAW_KEY
+    h.run(8)
+    assert len(withdrawals(h)) == 1 and h.file.record is None and [RESERVATION, ANNOUNCED] in h.file.refused
+    assert said(caplog, f"asked of the queue as {WITHDRAW_KEY} again, the one asked before not mined and no more in "
+                        f"the queue") == 1
+
+
+def test_a_withdrawal_whose_nonce_another_transaction_took_is_asked_again(tmp_path):
+    h = accepted_net(tmp_path)
+    withdrawing(h)
+    h.net.queue.step()
+    h.net.chain.outside(NODE)
+    h.net.queue.step()
+    assert h.net.queue.status(WITHDRAW_KEY).state == sends.LOST
+    h.run(8)
+    assert len(withdrawals(h)) == 1 and h.file.record is None
+
+
+@pytest.mark.parametrize("logs", ["the void's log is read", "the logs stand behind the head"])
+def test_a_withdrawal_mined_and_gone_from_the_queue_ends_the_record_and_is_not_accepted_by_the_next_process(
+        tmp_path, caplog, logs):
+    caplog.set_level(logging.INFO)
+    h = accepted_net(tmp_path)
+    withdrawing(h)
+    h.net.queue.step()
+    h.net.chain.mine(20)
+    assert len(withdrawals(h)) == 1
+    if logs == "the logs stand behind the head":
+        h.net.chain.log_lag = 40
+    h.restart()
+    h.net.queue.step()
+    h.net.queue.step()
+    assert h.net.queue.status(WITHDRAW_KEY) is None and h.file.record is not None
+    h.acc.look_at = None
+    assert h.acc.look(lambda: REASON) == "ended"
+    assert h.file.record is None and h.file.refused == [[RESERVATION, ANNOUNCED]]
+    assert said(caplog, f"The node's acceptance of the hand-over of order {ANNOUNCED} (reservation {RESERVATION}) is "
+                        f"withdrawn: the node holds nothing for it") == 1
+    h.net.chain.log_lag = 0
+    h.holding = ()
+    h.restart()
+    h.run(12)
+    assert len(h.accepted()) == 1 and h.file.record is None
+
+
+def test_after_the_claim_closed_no_withdrawal_is_asked_again(tmp_path):
+    h = accepted_net(tmp_path)
+    withdrawing(h)
+    h.net.jump(PARAMS["farmClaimSeconds"] + 100)
+    h.net.chain.mine()
+    h.restart()
+    h.run(6)
+    assert withdrawals(h) == [] and h.file.record is not None and h.net.queue.status(WITHDRAW_KEY) is None
+
+
+@pytest.mark.parametrize("end", ["refused", "reverted"])
+def test_a_withdrawal_the_broker_refused_or_reverted_is_not_asked_again_by_the_next_process(tmp_path, caplog, end):
+    caplog.set_level(logging.INFO)
+    h = accepted_net(tmp_path)
+    h.holding = REASON
+    estimates, outcome = h.net.chain.contracts[BROKER.lower()].estimates, h.net.chain.outcome
+    kept = estimates["withdrawAcceptance"]
+    if end == "refused":
+        estimates["withdrawAcceptance"] = Revert("claim closed")
+    else:
+        h.net.chain.outcome = lambda t: 0 if t["name"] == "withdrawAcceptance" else outcome(t)
+    h.run(6)
+    assert h.file.record[acceptance.WITHDRAW_REFUSED] is True and withdrawals(h) == []
+    handed = len([t for t in h.net.chain.handed if t["name"] == "withdrawAcceptance"])
+    estimates["withdrawAcceptance"], h.net.chain.outcome = kept, outcome
+    h.restart()
+    h.run(8)
+    assert h.file.record is not None and withdrawals(h) == [] and h.net.queue.status(WITHDRAW_KEY) is None
+    assert len([t for t in h.net.chain.handed if t["name"] == "withdrawAcceptance"]) == handed
+    assert said(caplog, "The broker refused the node's withdrawal of its acceptance") == 1
+
+
+@pytest.mark.parametrize("setting", ["FARM_ACCEPT false", "ACCEPT_RESERVED false", "a PoX that names no broker"])
+def test_a_record_that_stands_is_looked_after_with_the_settings_turned_off_since(tmp_path, setting):
+    h = accepted_net(tmp_path)
+    h.farm_accept = setting != "FARM_ACCEPT false"
+    h.accept_reserved = setting != "ACCEPT_RESERVED false"
+    h.restart()
+    if setting == "a PoX that names no broker":
+        h.acc.broker = None
+    h.run(3)
+    assert h.file.record is not None and withdrawals(h) == [] and h.acc.found == {}
+    h.holding = REASON
+    h.run(8)
+    assert len(withdrawals(h)) == 1 and h.file.record is None
+    requests = len(h.net.chain.requests)
+    h.acc.look_at = None
+    assert h.acc.look(lambda: ()) is None and len(h.net.chain.requests) == requests
 
 
 def test_a_reason_past_the_claim_cancels_the_offer_and_says_so_at_warning(tmp_path, caplog):

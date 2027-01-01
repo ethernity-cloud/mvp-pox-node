@@ -6,7 +6,8 @@ ends, Acceptance.ended.
 
 The look is made where <NETWORK>_FARM_ACCEPT is true, and only where
 <NETWORK>_ACCEPT_RESERVED is true and the PoX names a broker (else said
-once, nothing read): at each pass of the idle loop and with the minute's
+once, nothing read but for a record that stands, which is looked after to
+its end whatever they are): at each pass of the idle loop and with the minute's
 tick of an order's run, at most once in LOOK_SECONDS, at one head. It reads
 the HandoverRequested logs of the broker the PoX names over the blocks
 after the last one read up to RPC_REPLICA_LAG_BLOCKS below the head, in
@@ -50,7 +51,9 @@ unstated or after the successor's due moment; the bond of one offer; the
 place read by eth_call from the node answering "not due", or, below the due
 block while the PoX holds neither a result nor an outcome of the announced
 order, 2^256 - 1 (the broker's _sync booked something else in the same
-call); remainingHours
+call), but where a pending order of the reservation ran on the node and
+holds an outcome the broker fails its node for (_failed_pending);
+remainingHours
 at least the lesser of the version's orderHours plus 24 and the whole
 hours, rounded up, from the due moment to the reservation's end. With them
 passed the image the version's strings name is held (`image`): one not held
@@ -76,7 +79,11 @@ notice of the placement on the node read) it is withdrawn once
 node is the acceptor no more) where a reason to take no order arises (the
 slot on another network aside), a leave is asked, the reads before the
 send no longer pass (the node the acceptor aside), or the image of the
-version's metadata1 is refused; once it is closed the acceptance stands,
+version's metadata1 is refused, and asked again there while those reasons
+stand where the queue holds the withdrawal no more or holds it lost and
+reservationOf names the node the acceptor still, but not one the broker
+refused or reverted (which the record keeps, WITHDRAW_REFUSED); once it is
+closed the acceptance stands,
 and a reason to take no order then is said once at WARNING: the broker
 fails the node HANDOVER_NOT_SERVED, at or before the window's toBlock,
 where it is not placed on more than three times brokerGraceSeconds and
@@ -100,7 +107,9 @@ Its ends, read at one head of the broker the record names (no view of the
 broker answers a window's acceptor or a node's standing acceptance): the
 node's order of the reservation placed (reservationOf's successor placed,
 or a current order other than the announced one, that is the node's); a
-HandoverAcceptanceVoided log of the node's acceptance; a NodeSwapped log of
+HandoverAcceptanceVoided log of the node's acceptance, or another acceptor or
+none while the announced order is current, which is the node's own withdrawal
+where the record names one the broker did not refuse; a NodeSwapped log of
 the node on the announced order with HANDOVER_NOT_SERVED (the broker's
 failure of the acceptor, a breach of its commitment, said at ERROR); at
 the first head more than RPC_REPLICA_LAG_BLOCKS above the window's toBlock
@@ -149,6 +158,10 @@ from utils import block_ranges, request_cids, shown, write_beside
 HANDOVER_NOT_SERVED = 9
 # A reservation's state ACTIVE (IReservationBroker.State).
 ACTIVE = 1
+# The settlement outcomes of a pending order the broker books with no failure
+# of its node: none yet, validated, reclaimed (ReservationKeepers.sol
+# _outcomeSeen).
+OUTCOMES_UNFAILED = (0, 1, 5)
 ZERO_ADDRESS = '0x' + '00' * 20
 # How often at most the look is made, in seconds; a figure of the agent's own.
 LOOK_SECONDS = 60
@@ -163,7 +176,9 @@ ELSEWHERE = 'the node holds an acceptance of a hand-over on another network'
 # The fields of a record, each an integer but the broker (an address), the
 # offer, the block of the acceptance and the block of a placement notice (an
 # integer or None, the last absent where none was read), the keys of its
-# sends ({kind: key}).
+# sends ({kind: key}) and, once the broker refused or reverted its
+# withdrawal, WITHDRAW_REFUSED true.
+WITHDRAW_REFUSED = 'withdrawRefused'
 INTEGER_FIELDS = ('reservation', 'order', 'fromBlock', 'toBlock', 'version', 'announced', 'announcedAt', 'dueBlock',
                   'dueAt', 'gflops', 'reverts')
 
@@ -248,6 +263,8 @@ def of_form(record):
     if not all(type(record.get(name)) is int for name in INTEGER_FIELDS):
         return False
     if not all(record.get(name) is None or type(record.get(name)) is int for name in ('offer', 'accepted', 'noticed')):
+        return False
+    if record.get(WITHDRAW_REFUSED) not in (None, True):
         return False
     sends = record.get('sends')
     return isinstance(sends, dict) and all(isinstance(k, str) and isinstance(v, str) for k, v in sends.items())
@@ -388,7 +405,9 @@ class Acceptance:
         """At each pass: the record's acceptance and withdrawal looked at in
         the queue (statuses alone): the acceptance mined recorded with its
         block, refused at its estimate or reverted ending the record (not
-        asked again); the withdrawal mined ending the record."""
+        asked again); the withdrawal mined ending the record, one refused or
+        reverted written into it (WITHDRAW_REFUSED), said then and not asked
+        again."""
         record = self.record
         if record is None:
             return
@@ -412,31 +431,34 @@ class Acceptance:
             self.file.refuse(record['reservation'], record['order'])
             self.end(f"The node's acceptance of {what} is withdrawn in block {status.block}: the node holds nothing "
                      f"for it")
-        elif status is not None and status.state in (REFUSED, REVERTED):
-            self._once(f"withdraw {key}", f"The broker refused the node's withdrawal of its acceptance of {what} "
-                                          f"({shown(str(status.reason or status.state))}); the acceptance stands")
+        elif status is not None and status.state in (REFUSED, REVERTED) and not record.get(WITHDRAW_REFUSED):
+            self.file.update(**{WITHDRAW_REFUSED: True})
+            self.logger.info(f"The broker refused the node's withdrawal of its acceptance of {what} "
+                             f"({shown(str(status.reason or status.state))}); the acceptance stands")
 
     # ------------------------------------------------------------- the look
 
     def look(self, holding=tuple, leaving=False):
         """The look of the module's text, at most once in LOOK_SECONDS,
         `holding()` the reasons the node takes no order and `leaving`
-        whether it leaves the network. Returns what it did: None for no
-        look, 'asked', 'withdrawn', 'held', 'ended', 'wait' (a read gave no
-        answer, said) or 'none'."""
+        whether it leaves the network. Where a setting or the PoX keeps the
+        node from accepting, no announcement is read, and a record that
+        stands is looked after to its end all the same. Returns what it
+        did: None for no look, 'asked', 'withdrawn', 'held', 'ended', 'wait'
+        (a read gave no answer, said) or 'none'."""
         if self.appoint is None and 'appoint form' not in self.said:
             self.said.add('appoint form')
             self.logger.error(f"{self._appoint_setting()} is not a list of addresses (0x and 40 hex digits, separated "
                               f"by commas): it names no node, and no appointment is accepted until it is corrected "
                               f"and the agent is started again")
-        if not self.farm_accept:
-            if self.appoint:
-                self._once('appoint farm', f"{self._appoint_setting()} names announcing nodes and FARM_ACCEPT is "
-                                           f"false: the node accepts no hand-over and nothing is read for it")
-            return None
-        if not self.accept_reserved or self.broker is None:
+        accepts = self.farm_accept and self.accept_reserved and self.broker is not None
+        if not self.farm_accept and self.appoint:
+            self._once('appoint farm', f"{self._appoint_setting()} names announcing nodes and FARM_ACCEPT is "
+                                       f"false: the node accepts no hand-over and nothing is read for it")
+        elif self.farm_accept and not accepts:
             self._once('setting', "FARM_ACCEPT is true, and the node accepts hand-overs only with ACCEPT_RESERVED "
                                   "true on a network whose PoX names a reservation broker: nothing is read for it")
+        if not accepts and self.record is None:
             return None
         now = self.clock()
         if self.look_at is not None and now < self.look_at:
@@ -445,11 +467,12 @@ class Acceptance:
         self.tick()
         try:
             head = self.client.header()
-            params = self.client.view('params', block=head.number, at=self.broker)
-            self._announcements(head, params)
+            if accepts:
+                params = self.client.view('params', block=head.number, at=self.broker)
+                self._announcements(head, params)
             if self.record is not None:
                 return self._held(head, list(holding()), leaving)
-            return self._consider(head, params, list(holding()), leaving)
+            return self._consider(head, params, list(holding()), leaving) if accepts else 'none'
         except ReadEnd as e:
             self._once('read', f"The acceptance's look waits: a read gave no answer ({e})")
             return 'wait'
@@ -660,8 +683,10 @@ class Acceptance:
                                               at=broker))
             if answer != NONE:
                 why = "the placement is due already"
+            elif b < due and self._unended(order, b):
+                why = self._failed_pending(rid, b, broker)
             else:
-                why = None if b < due and self._unended(order, b) else "the place answers no order"
+                why = "the place answers no order"
         except Refused as e:
             why = None if e.reason == 'not due' else f"the place answers {shown(str(e.reason))}"
         if why is not None:
@@ -682,6 +707,23 @@ class Acceptance:
         changes its window."""
         return (not int(self.client.view('orderResultAt', order, block=block).at)
                 and not int(self.client.view('settlementOutcome', order, block=block)))
+
+    def _failed_pending(self, reservation, block, broker):
+        """Why a place that answers no order while the broker at `broker` has
+        a booking to make fails the node's acceptance all the same, None
+        where it does not: a pending order of `reservation` (pendingOrdersOf
+        at `block`) ran on the node and holds a settlement outcome the
+        broker fails its node for when it books it
+        (ReservationKeepers.sol _outcomeSeen: every one set but
+        OUTCOMES_UNFAILED), which excludes the node from the reservation."""
+        for order in self.client.view('pendingOrdersOf', reservation, block=block, at=broker):
+            if str(self.client.view('_getOrder', int(order), block=block).dproc).lower() != self.node:
+                continue
+            outcome = int(self.client.view('settlementOutcome', int(order), block=block))
+            if outcome not in OUTCOMES_UNFAILED:
+                return (f"order {order} of the reservation ran on the node and holds outcome {outcome}, for which the "
+                        f"broker excludes the node from it at its booking")
+        return None
 
     def _accept(self, head, a, ready):
         """The record of `a` written, then acceptHandover asked of the queue."""
@@ -739,8 +781,10 @@ class Acceptance:
         asked again where its send
         is lost or no more in the queue unmined; once mined, the image
         judged and fetched, and while the claim is open the withdrawal where
-        its reasons stand (the module's text), once it is closed the line of
-        a reason."""
+        its reasons stand (the module's text), one the record names and the
+        queue holds no more, or holds lost, asked again there (ended read
+        reservationOf naming the node the acceptor at the same head); once it
+        is closed the line of a reason."""
         if self.ended(head) is not None:
             return 'ended'
         record = self.record
@@ -767,8 +811,11 @@ class Acceptance:
                            f"three times the broker's grace and their blocks after a placement notice of the "
                            f"placement on it, whatever its own tests answer")
             return 'held'
-        if WITHDRAW in record['sends']:
-            return 'held'
+        named = WITHDRAW in record['sends']
+        if named:
+            status = self.sender.status(record['sends'][WITHDRAW])
+            if record.get(WITHDRAW_REFUSED) or (status is not None and status.state != LOST):
+                return 'held'
         if reasons or leaving:
             why = 'it leaves this network' if leaving else '; '.join(reasons)
         elif state == placement.REFUSED:
@@ -781,8 +828,9 @@ class Acceptance:
         key = f"{WITHDRAW}:{record['order']}"
         self.file.name(WITHDRAW, key)
         self._want(self.record, WITHDRAW)
+        again = " again, the one asked before not mined and no more in the queue" if named else ""
         self.logger.info(f"The node withdraws its acceptance of {what} inside the claim: {why}; withdrawAcceptance is "
-                         f"asked of the queue as {key}")
+                         f"asked of the queue as {key}{again}")
         return 'withdrawn'
 
     def _warn(self, text):
@@ -797,7 +845,9 @@ class Acceptance:
 
     def ended(self, head):
         """The record's end at `head` (pox_client.Header), its end said and
-        the record taken out (end): 'served', 'failed', 'voided' or 'closed'
+        the record taken out (end): 'served', 'failed', 'withdrawn' (the
+        node's withdrawal the record names, its hand-over not accepted
+        again), 'voided' or 'closed'
         by the reads of the module's text at that head; None where it
         stands. A read that gives no answer raises its
         pox_client.ReadEnd."""
@@ -835,6 +885,11 @@ class Acceptance:
             self.end(f"The broker failed the node's acceptance of {what} as HANDOVER_NOT_SERVED: a failure of the "
                      f"node and a breach of its commitment; the node holds nothing for it", logging.ERROR)
             return 'failed'
+        withdrawn = WITHDRAW in record['sends'] and not record.get(WITHDRAW_REFUSED)
+        if withdrawn and (voided or current):
+            self.file.refuse(rid, order)
+            self.end(f"The node's acceptance of {what} is withdrawn: the node holds nothing for it")
+            return 'withdrawn'
         if voided:
             self.end(f"The node's acceptance of {what} is voided (HandoverAcceptanceVoided): the node holds "
                      f"nothing for it")
