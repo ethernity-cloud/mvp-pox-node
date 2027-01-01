@@ -311,6 +311,46 @@ def test_no_file_the_agent_writes_is_privileged():
     assert written >= 2 * len(HOSTS) * len(STYLES)
 
 
+def keys(block):
+    """The keys of a service's block, in their order."""
+    return [line.split(":", 1)[0].strip() for line in block if not line.startswith("     ")]
+
+
+def test_every_securelock_the_agent_writes_holds_no_capability_and_gains_none_and_no_other_service_has_such_a_line():
+    """Every case of the table the form takes, an order's file and a
+    probe's: the securelock's service has the one network, no capability and
+    no key that gives its container more of the host."""
+    securelocks = 0
+    for case in TABLE["cases"]:
+        values, refusal = compose_form.compose_values(case_bytes(case))
+        if refusal is not None:
+            continue
+        for probe_size in (None, 2):
+            written = blocks(compose_form.compose_file_text(values, 8, HOST, "cas.example:18765", probe_size))
+            for name, block in written.items():
+                if name != compose_form.SECURELOCK:
+                    assert not {"cap_add", "cap_drop", "security_opt"} & set(keys(block)), case["id"]
+                    continue
+                securelocks += 1
+                assert block.count('    cap_drop: [ "ALL" ]') == 1
+                assert block.count('    security_opt: [ "no-new-privileges:true" ]') == 1
+                assert block[block.index("    networks:") + 1:][:2] == ["      - ethernity", "    devices:"]
+                assert set(keys(block)) <= {"container_name", "image", "entrypoint", "command", "environment", "restart",
+                                            "networks", "devices", "cap_drop", "security_opt", "depends_on"}
+    assert securelocks >= 2
+
+
+@pytest.mark.parametrize("line", ['cap_add: [ "NET_RAW" ]', 'cap_drop: [ "CHOWN" ]',
+                                  'security_opt: [ "seccomp:unconfined" ]', "network_mode: host", "pid: host",
+                                  "ipc: host", "userns_mode: host"])
+def test_no_compose_of_the_form_gives_the_securelock_a_right_of_its_own(line):
+    text = ("services:\n  etny-securelock:\n    image: localhost:5000/etny-securelock\n"
+            f"    {line}\n  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n"
+            "networks:\n  ethernity:\n    external: true\n")
+    values, refusal = compose_form.compose_values(text.encode())
+    assert values is None and refusal.rule == "service-key"
+
+
 def test_the_agents_file_writes_its_queue_count_and_its_healthcheck_and_holds_no_dollar():
     values, _ = compose_form.compose_values(case_bytes(table_case("style-js-sdk")))
     text = compose_form.compose_file_text(values, 8, HOST)

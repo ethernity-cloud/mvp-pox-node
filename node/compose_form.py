@@ -520,6 +520,9 @@ SGX_ENCLAVE = '/dev/sgx_enclave'
 SGX_PROVISION = '/dev/sgx_provision'
 ISGX = '/dev/isgx'
 DEVICE_NODES = (SGX_ENCLAVE, SGX_PROVISION, ISGX)
+# The lines of every etny-securelock service, whose image and command are the
+# request's: its container holds no capability and gains none.
+SECURELOCK_RIGHTS = ('    cap_drop: [ "ALL" ]', '    security_opt: [ "no-new-privileges:true" ]')
 # The memory probe's own file (compose_file_text with a probe's size): the
 # environment entry of its enclave, etny-trustedzone, that starts the
 # enclave with EDMM off, and the GiB its memory limit holds above the size,
@@ -551,11 +554,11 @@ def compose_file_text(values, queues, devices, cas_address=None, probe_size=None
     with its container name, its image (IMAGE_REFERENCES), the restart policy
     RESTART_POLICY, the network ethernity and, whether or not the compose's
     service has devices, the nodes service_devices gives it, with no
-    `devices` key where it gives none; no service is privileged; las with
-    the LAS start LAS_ENTRYPOINT and LAS_COMMAND and, where the compose's
-    las has them, LAS_PORT and the healthcheck LAS_HEALTHCHECK
-    (LAS_HEALTHCHECK_TEST and LAS_HEALTHCHECK's values); an enclave
-    with its empty entrypoint, its command and its environment entries where
+    `devices` key where it gives none; no service is privileged, and
+    etny-securelock holds SECURELOCK_RIGHTS; las with the LAS start
+    LAS_ENTRYPOINT and LAS_COMMAND and, where the compose's las has them,
+    LAS_PORT and the healthcheck LAS_HEALTHCHECK (LAS_HEALTHCHECK_TEST and
+    LAS_HEALTHCHECK's values); an enclave with its empty entrypoint, its command and its environment entries where
     `values` holds them, SCONE_QUEUES at `queues` and SCONE_CAS_ADDR at
     `cas_address` where one is given, and depends_on las where `values`
     holds it; the external network ethernity. The file of the memory probe
@@ -598,6 +601,8 @@ def compose_file_text(values, queues, devices, cas_address=None, probe_size=None
         nodes = service_devices(name, devices)
         if nodes:
             lines += ["    devices:"] + [f'      - "{node}:{node}"' for node in nodes]
+        if name == SECURELOCK:
+            lines += SECURELOCK_RIGHTS
         if service.ports:
             lines += ["    ports:"] + [f"      {'-' if at == 0 else ' '} {key}: {LAS_PORT[key]}"
                                        for at, key in enumerate(('target', 'published', 'protocol', 'mode'))]
