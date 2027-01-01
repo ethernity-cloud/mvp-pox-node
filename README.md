@@ -1437,7 +1437,8 @@ nothing is sent (`DO request <id>: no order is placed on it: <why>`), and one
 line says it while it stands (`The image
 <tree>: its images are not pulled (<why>); it is looked at again <every 300 s,
 or in n s>`; for a pull given up for an order, and while the free disk is short,
-`The image <tree>: the node places on no request of it now (<why>); ...`). After a pull the request is judged again at the
+`The image <tree>: the node places on no request of it now (<why>); ...`).
+After a pull the request is judged again at the
 next tick before the send is asked. `_placeOrder` then goes through the
 wallet's queue of sends (section "The wallet's sends"); the order's id
 comes from its receipt's `_orderPlacedEV`, else from the node's last order
