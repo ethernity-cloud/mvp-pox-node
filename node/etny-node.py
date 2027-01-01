@@ -648,6 +648,12 @@ class EtnyPoXNode:
     # The open members' windows of the files of the network's orders
     # (__bind_file_windows), none before the handle is built.
     __file_windows = ()
+    # The thread of the last look at the peers of the node's Kubo
+    # (__start_peers_look), its lock, and the validators' multiaddrs the last
+    # look read, None before one did (__peers_look).
+    __peers_looking = None
+    __peers_look_lock = threading.Lock()
+    __validators_read = None
     # The reservation broker the PoX names (a web3 contract under the
     # broker's ABI), None for none (__bind_pox).
     __broker = None
@@ -2036,21 +2042,18 @@ class EtnyPoXNode:
             self.logger.warning(f"The IPFS garbage collection asked for failed ({e}); it stays asked")
 
     def __maybe_sync_ipfs_peers(self):
-        """Keep Kubo peered with the configured IPFS_SWARM peers and every
-        active validator's IPFS node (Storage.sync_chain_peers) and re-announce
-        the blocks pinned in the last hour, at most once per
+        """Starts a look at the peers of the node's Kubo (__start_peers_look)
+        and re-announces the blocks pinned in the last hour, at most once per
         IPFS_PEER_SYNC_SECONDS, and at most once per order_run.PEERS_SECONDS
         while the placement holds the task slot (a placement or an order of
-        this network) or the members' window of an order's files is open,
-        whose upkeep follows each look (__file_windows_upkeep); at those
-        looks each validator's IPFS node not connected is dialled again
-        (__look_at_validators). At an IPFS_PEER_SYNC_SECONDS of 0 or below
-        no peer is synced and nothing re-announced, and the upkeep of the
-        open windows is made all the same, at most once per
-        order_run.PEERS_SECONDS. The validators' multiaddrs come from the
-        ValidatorIpfsEndpoints contract of this network; a network without one
-        peers with the configured IPFS_SWARM peers only. A chain read that
-        fails leaves the previous peer set in place.
+        this network) or the members' window of an order's files is open; at
+        those looks each validator's IPFS node not connected is dialled again
+        (__look_at_validators). The look is not waited for: the upkeep of the
+        open windows (__file_windows_upkeep), made here each time, takes the
+        validators' multiaddrs the last look read. At an
+        IPFS_PEER_SYNC_SECONDS of 0 or below no look is made and nothing
+        re-announced, and the upkeep of the open windows is made all the
+        same, at most once per order_run.PEERS_SECONDS.
 
         Never raises: peering upkeep must not be able to interrupt order
         processing.
@@ -2068,26 +2071,50 @@ class EtnyPoXNode:
             if (time.time() - last) < interval:
                 return
             self.__last_ipfs_peer_sync_at = time.time()
-            addrs = None
             try:
                 if synced:
-                    # Re-announcing is scheduled on the announce worker and
-                    # does not depend on the chain read below.
+                    # Re-announcing is scheduled on the announce worker.
                     self.storage.reprovide_recent()
-                    net = (self.__network_config.name or "").upper()
-                    registry = (config.validator_registry_addresses.get(net) or "").strip()
-                    endpoints = (config.ipfs_endpoints_addresses.get(net) or "").strip()
-                    addrs = []
-                    if registry and endpoints:
-                        import cas_resolver
-                        addrs = cas_resolver.validator_ipfs_multiaddrs(
-                            self.__w3, registry, endpoints, self.logger)
-                    self.storage.sync_chain_peers(addrs)
-                    if addrs and ((held is not None and held.slot_taken) or windows):
-                        self.__look_at_validators(addrs)
+                    self.__start_peers_look((held is not None and held.slot_taken) or bool(windows))
             finally:
                 if windows:
-                    self.__file_windows_upkeep(addrs)
+                    self.__file_windows_upkeep(self.__validators_read)
+        except Exception as e:
+            self.logger.warning(f"IPFS peer sync skipped: {e}")
+
+    def __start_peers_look(self, dial):
+        """Starts __peers_look(dial) on a daemon thread of its own and
+        returns; starts none while an earlier one of this handle runs."""
+        with self.__peers_look_lock:
+            if self.__peers_looking is not None and self.__peers_looking.is_alive():
+                return
+            look = threading.Thread(target=self.__peers_look, args=(dial,), daemon=True,
+                                    name=f"ipfs-peers-{self.__network_config.name}")
+            look.start()
+            self.__peers_looking = look
+
+    def __peers_look(self, dial):
+        """One look at the peers of the node's Kubo: kept peered with the
+        configured IPFS_SWARM peers and every active validator's IPFS node
+        (Storage.sync_chain_peers) and, where `dial`, each validator's IPFS
+        node not connected dialled again (__look_at_validators). The
+        validators' multiaddrs come from the ValidatorIpfsEndpoints contract
+        of this network, read here and kept in __validators_read; a network
+        without one peers with the configured IPFS_SWARM peers only. A chain
+        read that fails leaves the previous peer set in place. Never
+        raises."""
+        try:
+            net = (self.__network_config.name or "").upper()
+            registry = (config.validator_registry_addresses.get(net) or "").strip()
+            endpoints = (config.ipfs_endpoints_addresses.get(net) or "").strip()
+            addrs = []
+            if registry and endpoints:
+                import cas_resolver
+                addrs = cas_resolver.validator_ipfs_multiaddrs(self.__w3, registry, endpoints, self.logger)
+            self.__validators_read = addrs
+            self.storage.sync_chain_peers(addrs)
+            if addrs and dial:
+                self.__look_at_validators(addrs)
         except Exception as e:
             self.logger.warning(f"IPFS peer sync skipped: {e}")
 
@@ -2599,12 +2626,21 @@ class EtnyPoXNode:
         self.__sender.want(key, join, 'joinFarm', joined)
 
     def __dial_validators(self):
-        """The validators' IPFS nodes read and dialled again
-        (__maybe_sync_ipfs_peers, its interval passed over): the call a
-        fetch of an order's file makes between two tries of Kubo
-        (Storage.fetch_file)."""
+        """The look at the validators' IPFS nodes an order's run asks every
+        order_run.PEERS_SECONDS, on its tick's thread: __maybe_sync_ipfs_peers,
+        its interval passed over, which starts the look that reads and dials
+        them again, waits for none, and makes the open windows' upkeep."""
         self.__last_ipfs_peer_sync_at = 0
         self.__maybe_sync_ipfs_peers()
+
+    def __look_between_tries(self):
+        """The call a fetch of an order's file makes between two tries of
+        Kubo (Storage.fetch_file), on the thread of those tries: a look at
+        the validators' IPFS nodes, which reads and dials them again, started
+        and not waited for (__start_peers_look); none at an
+        IPFS_PEER_SYNC_SECONDS of 0 or below."""
+        if int(config.ipfs_peer_sync_seconds) > 0:
+            self.__start_peers_look(True)
 
     def process_order(self, order_id, metadata=None):
         """Runs order `order_id` (__run_order)."""
@@ -2615,7 +2651,7 @@ class EtnyPoXNode:
         challenge, the code, the input) of `cids` in order, each by
         Storage.fetch_file within the order's `deadline` (time.monotonic())
         and its bound in `limits` (__file_limits), the validators' IPFS nodes
-        dialled between two tries of Kubo (__dial_validators); an input the
+        dialled between two tries of Kubo (__look_between_tries); an input the
         request does not name is not fetched. None once each is fetched;
         otherwise the line the run of order `order_id` ends with, and nothing
         after it is fetched: a fetch whose content the node refuses
@@ -2633,7 +2669,7 @@ class EtnyPoXNode:
             if not cid:
                 continue
             try:
-                self.storage.fetch_file(cid, deadline, limits[field], self.__dial_validators)
+                self.storage.fetch_file(cid, deadline, limits[field], self.__look_between_tries)
             except BoundReached as reached:
                 return f"Refusing order {order_id}: {reached}"
             except OtherBytes:

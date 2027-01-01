@@ -199,9 +199,11 @@ def test_the_idle_loop_looks_at_the_validators_every_60_s_while_the_placement_ho
     node._EtnyPoXNode__placement = SimpleNamespace(slot_taken=False)
     node._EtnyPoXNode__last_ipfs_peer_sync_at = time.time() - 61
     node._EtnyPoXNode__maybe_sync_ipfs_peers()
-    assert synced == []
+    assert synced == [] and node._EtnyPoXNode__peers_looking is None
     node._EtnyPoXNode__placement.slot_taken = True
     node._EtnyPoXNode__maybe_sync_ipfs_peers()
+    look = node._EtnyPoXNode__peers_looking
+    look.join(10)
     assert synced == [[]]
     node._EtnyPoXNode__maybe_sync_ipfs_peers()
-    assert synced == [[]]
+    assert synced == [[]] and node._EtnyPoXNode__peers_looking is look

@@ -4185,7 +4185,8 @@ class Storage:
         answer, an answer the node's disk did not take, no Kubo connected, an
         error of the gateway) is logged at INFO and its source asked again
         FILE_AGAIN_SECONDS later, `dial()` called before each further try of
-        Kubo (the validators' IPFS nodes read and dialled again), until
+        Kubo (which starts a look that reads and dials the validators' IPFS
+        nodes again), until
         `deadline`, where DeadlinePassed is raised. A CID whose swarm pin gave
         no count of the bytes Kubo holds of it (PinUncounted) is not asked of
         Kubo again. Raises ValueError before it forms a path when `cid` is no
@@ -5650,25 +5651,49 @@ class Storage:
         (swarm/peers); raises where Kubo gives no answer."""
         return set(self._peer_conns(set(peer_ids)))
 
+    # A dial of one address of a peer not connected (dial_unconnected) waits
+    # for Kubo at most this long, and the dials of one call together at most
+    # this long, the last one's answer waited for 5 s more (connect_peer).
+    # Chosen values.
+    DIAL_SECONDS = 10
+    DIALS_SECONDS = 120
+    # The peers the last dial_unconnected ended before it dialled any address
+    # of theirs.
+    _not_dialled = frozenset()
+
     def dial_unconnected(self, multiaddrs):
         """(connected, dialled): the peers of `multiaddrs` (full /…/p2p/<id>
         addresses) Kubo holds an open connection to (connected), and those
-        it does not, each dialled again (swarm/connect of its addresses in
-        their order, up to the first that answers; a dial that fails is
-        logged at DEBUG). Raises where swarm/peers gives no answer."""
+        it does not that are dialled again (swarm/connect, DIAL_SECONDS each;
+        a dial that fails is logged at DEBUG). The dials are made in rounds:
+        the first address of each peer in turn, then the second of each that
+        did not answer, and so on, until each answered or has no further
+        address, or DIALS_SECONDS passed; the peers that bound left without a
+        dial are the first of the next call's. One call at a time. Raises
+        where swarm/peers gives no answer."""
         wanted = self._group_by_peer(multiaddrs)
         connected = self.connected(set(wanted))
-        dialled = []
-        for peer_id, addrs in wanted.items():
-            if peer_id in connected:
-                continue
-            dialled.append(peer_id)
-            for addr in addrs:
+        waiting = sorted((peer for peer in wanted if peer not in connected), key=lambda peer: peer not in
+                         self._not_dialled)
+        dialled, tries, ends = [], 0, time.monotonic() + self.DIALS_SECONDS
+        while waiting:
+            unanswered = []
+            for peer_id in waiting:
+                left = ends - time.monotonic()
+                if left < 1:
+                    self._not_dialled = frozenset(waiting) - frozenset(dialled)
+                    return connected, dialled
+                if tries == 0:
+                    dialled.append(peer_id)
+                address = wanted[peer_id][tries]
                 try:
-                    self.connect_peer(addr, timeout=10)
-                    break
+                    self.connect_peer(address, timeout=min(self.DIAL_SECONDS, int(left)))
                 except Exception as e:
-                    self.logger.debug(f"ipfs-peers: swarm/connect {addr}: {e}")
+                    self.logger.debug(f"ipfs-peers: swarm/connect {address}: {e}")
+                    if tries + 1 < len(wanted[peer_id]):
+                        unanswered.append(peer_id)
+            waiting, tries = unanswered, tries + 1
+        self._not_dialled = frozenset()
         return connected, dialled
 
     def _peer_conns(self, peer_ids):

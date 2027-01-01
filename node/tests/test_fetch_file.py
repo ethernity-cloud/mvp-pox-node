@@ -422,8 +422,9 @@ def test_an_order_whose_get_times_out_three_times_and_then_answers_starts(agent,
 
     node.storage = storage(base, kubo)
     dialled = []
-    node._EtnyPoXNode__maybe_sync_ipfs_peers = lambda: dialled.append(node._EtnyPoXNode__last_ipfs_peer_sync_at)
+    monkeypatch.setattr(agent.config, "ipfs_peer_sync_seconds", 300)
+    node._EtnyPoXNode__start_peers_look = dialled.append
     run(node)
     assert results == [] and events[-1][0] == "start"
-    assert asked.count(CODE) == 4 and dialled == [0, 0, 0]
+    assert asked.count(CODE) == 4 and dialled[:3] == [True, True, True]
     assert (base / CODE).read_bytes() == CODE_BYTES

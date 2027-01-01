@@ -132,6 +132,16 @@ def test_a_published_ipfs_multiaddr_is_held_to_the_form_as_it_is_published(caplo
         assert len(lines) == 1 and utils.shown(entry) in lines[0] and holds_none_raw(lines[0])
 
 
+def test_of_one_validators_entry_the_first_eight_of_the_form_are_taken_in_the_order_published(caplog):
+    rule = spec_json("verdict-word.json")["memberRecords"]["sessionFiles"]["rule"]
+    assert "of one member's entry at most the first 8 of that form, in the order published" in rule
+    twelve = [f"/ip4/198.51.100.{n}/tcp/4001/p2p/{PEER}" for n in range(1, 13)]
+    found, lines = published(twelve, caplog)
+    assert found == twelve[:8] and len(found) == cas_resolver.IPFS_MULTIADDRS_TAKEN and lines == []
+    found, lines = published(twelve[:3] + [f"/p2p/{PEER}"] + twelve[3:] + [" "], caplog)
+    assert found == twelve[:8] and len(lines) == 1
+
+
 def test_a_published_ipfs_multiaddr_ends_in_a_peer_id_after_its_last_p2p_and_holds_at_most_256_characters(caplog):
     caplog.set_level(logging.INFO)
     base = "/ip4/198.51.100.7/tcp/4001/p2p/"
