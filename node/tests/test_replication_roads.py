@@ -240,7 +240,6 @@ def node_on(agent, monkeypatch, tmp_path, base, chain, connected=True, kubo=None
     node.logger = LOGGER
     node._EtnyPoXNode__etny = node._EtnyPoXNode__pox_client = chain
     node._EtnyPoXNode__esr = None
-    node._EtnyPoXNode__esr_last_block = 0
     node._EtnyPoXNode__cas_session_registry = None
     node._EtnyPoXNode__cas_sessreg_last_block = 0
     node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", rpc_delay=0, logs_chunk_blocks=1000)

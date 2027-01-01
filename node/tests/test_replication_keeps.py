@@ -15,6 +15,8 @@ fileMaxBytes of the set in force at its order's approval. On
 test_replication_roads' node and Kubo."""
 import json
 import logging
+import os
+import threading
 import time
 from types import SimpleNamespace
 
@@ -140,7 +142,6 @@ def world(agent, monkeypatch, tmp_path):
                                 clock=[0.0])
         node._EtnyPoXNode__esr = found.registry
         node._EtnyPoXNode__w3 = found.registry.w3
-        node._EtnyPoXNode__esr_last_block = int(node.esr_progress.get("esr_last_block") or 0)
         node._EtnyPoXNode__remove_leftover_peerings = lambda: None
         node.storage.local_size = lambda cid, ends, most, known=None: found.held.get(cid, 0)
         monkeypatch.setattr(agent.HardwareInfoProvider, "get_storage_bytes",
@@ -462,18 +463,99 @@ def test_an_esr_progress_without_the_table_is_scanned_from_the_lookback_anew_and
     w = world()
     w.registry.commit(KEYS[0], CIDS[0], 1)
     w.node.esr_progress.add("esr_last_block", w.registry.head + 500)
-    w.node._EtnyPoXNode__esr_last_block = w.registry.head + 500
     w.registry.head += 1000
     w.kubo.pinned.add(CIDS[0])
     old(w, CIDS[0], OLD_CID)
+    w.registry.away = True
     clean_up(agent, monkeypatch, w.node)
     assert asked(w, "pin/rm") == [] and w.node.ipfs_cache.contains(OLD_CID)
-    round_of(w)
-    assert w.registry.scans[0][0] == w.registry.head - 50_000 and cids_of(w) == {CIDS[0]}
-    old(w, CIDS[0])
-    w.node._EtnyPoXNode__last_ipfs_cleanup_at = 0
+    w.registry.away = False
     clean_up(agent, monkeypatch, w.node)
+    assert w.registry.scans[0][0] == w.registry.head - 50_000 and cids_of(w) == {CIDS[0]}
     assert asked(w, "pin/rm") == [OLD_CID] and w.node.ipfs_cache.contains(CIDS[0])
+
+
+# ------------------------------------------ the table the clean-up judges by
+
+def eight_days_without_a_round(w):
+    """A round, then a state of the node's own committed and recorded, and a
+    superseded one beside it, 8 days before the pass that follows."""
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    w.registry.head += 100
+    round_of(w)
+    w.registry.commit(KEYS[0], CIDS[1], 2)
+    w.registry.commit(KEYS[1], CIDS[2], 1)
+    w.registry.head += 5000
+    w.kubo.pinned.update(CIDS[:3])
+    for cid in CIDS[:3]:
+        w.node.ipfs_cache.add(cid)
+
+
+@pytest.mark.parametrize("process", ["the one that made the last round", "one started then"])
+def test_the_pass_of_a_node_whose_last_round_was_8_days_ago_keeps_what_the_registry_names_then(
+        agent, monkeypatch, world, process):
+    w = world()
+    eight_days_without_a_round(w)
+    if process == "one started then":
+        commits, head = w.registry.commits, w.registry.head
+        for name in ("_shared_caches", "_shared_pin_caches"):
+            monkeypatch.setattr(utils, name, {})
+        w = world(kubo=w.kubo)
+        w.registry.commits, w.registry.head = commits, head
+    clean_up(agent, monkeypatch, w.node, days=8)
+    assert asked(w, "pin/rm") == [CIDS[0]] and {CIDS[1], CIDS[2]} <= w.kubo.pinned
+    assert set(w.node.ipfs_cache.get_values) == cids_of(w) == {CIDS[1], CIDS[2]}
+
+
+def aged_tree(w, cid, days):
+    """An image tree of the node's, used last `days` days ago."""
+    path = w.node.cache_config.base_path / cid
+    (path / utils.IMAGE_TREE_REGISTRY / "repository").mkdir(parents=True)
+    os.utime(path, (time.time() - days * DAY,) * 2)
+    return path
+
+
+@pytest.mark.parametrize("fails", ["the head", "a range of the logs", "a pair"])
+def test_a_pass_whose_scan_of_the_registry_is_not_whole_unpins_nothing_and_removes_the_trees_and_collects(
+        agent, monkeypatch, caplog, world, fails):
+    w = world()
+    eight_days_without_a_round(w)
+    collected, tree = [], aged_tree(w, CIDS[6], 3)
+    unnamed = w.node.cache_config.base_path / CIDS[7]
+    unnamed.write_bytes(b"a file the pin cache does not name")
+    monkeypatch.setattr(agent, "collect_garbage", lambda storage, logger: collected.append(storage))
+    if fails == "the head":
+        w.registry.away = True
+    elif fails == "a range of the logs":
+        w.registry.logs_away = w.registry.head
+    else:
+        w.registry.unread = {KEYS[1]}
+    with caplog.at_level(logging.INFO, logger=LOGGER.name):
+        clean_up(agent, monkeypatch, w.node, days=8)
+    assert asked(w, "pin/rm") == [] and set(w.node.ipfs_cache.get_values) == set(CIDS[:3]) and unnamed.exists()
+    assert not tree.exists() and collected == [w.node.storage]
+    assert caplog.messages.count("The current states of this network's registry are not read: this pass removes no pin "
+                                 "and, the image trees aside, no file a CID names") == 1
+    w.registry.away, w.registry.logs_away, w.registry.unread = False, None, set()
+    clean_up(agent, monkeypatch, w.node, days=8)
+    assert asked(w, "pin/rm") == [CIDS[0]] and not unnamed.exists()
+
+
+def test_the_scan_of_a_pass_asks_the_tick_before_each_range_and_pair_and_while_another_scan_runs(agent, monkeypatch,
+                                                                                                 world):
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    w.registry.commit(KEYS[1], CIDS[1], 1)
+    ticks = []
+    monkeypatch.setattr(utils, "ASK_SECONDS", 0.01)
+    lock = threading.Lock()
+    monkeypatch.setattr(agent, "_state_scan_locks", {NET: lock})
+    assert lock.acquire(blocking=False)
+    threading.Timer(0.2, lock.release).start()
+    with utils.asking(lambda: ticks.append(len(w.registry.scans))):
+        assert w.node._EtnyPoXNode__scan_current_states() is True
+    assert ticks.count(0) > 3 and len(w.registry.scans) == 51
+    assert set(range(51)) <= set(ticks) and ticks.count(51) == 2 and not lock.locked()
 
 
 # ------------------------------------------------------ the mirror's pass
@@ -511,6 +593,23 @@ def test_the_mirrors_pass_takes_what_is_current_no_more_and_keeps_a_current_stat
     assert set(w.node.ipfs_cache.get_values) == {CIDS[0], CIDS[2], CID}
     assert {CIDS[0], CIDS[2], CID, image} <= w.kubo.pinned
     assert w.node.storage.removed == [] and agent._registered_image_gc["due"] is True
+
+
+def test_the_mirrors_pass_is_not_made_while_its_last_whole_scan_is_older_than_the_interval(agent, monkeypatch, world):
+    w = world(mirror=True)
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    w.registry.head += 100
+    a_round_of_the_loop(agent, monkeypatch, w)
+    w.registry.commit(KEYS[0], CIDS[1], 2)
+    w.kubo.pinned.add(OLD_CID)
+    old(w, CIDS[0], OLD_CID)
+    w.clock[0], w.registry.away = 3700, True
+    a_round_of_the_loop(agent, monkeypatch, w)
+    assert asked(w, "pin/rm") == []
+    old(w, CIDS[0])
+    w.clock[0], w.registry.away = 4000, False
+    a_round_of_the_loop(agent, monkeypatch, w)
+    assert sorted(asked(w, "pin/rm")) == sorted((CIDS[0], OLD_CID)) and CIDS[1] in w.kubo.pinned
 
 
 def test_the_mirrors_pass_is_made_once_an_interval_and_none_by_a_nodes_replication(agent, monkeypatch, world):

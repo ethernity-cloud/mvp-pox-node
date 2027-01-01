@@ -103,7 +103,6 @@ def registry_of(node, tmp_path, states):
     w3 = Web3(chain)
     node._EtnyPoXNode__esr = pox20.bind(w3, REGISTRY, abi_of("esr"), decode_tuples=True)
     node._EtnyPoXNode__w3 = w3
-    node._EtnyPoXNode__esr_last_block = 0
     node.esr_progress = utils.Cache(1000, str(tmp_path / "esr_progress.json"))
 
 
@@ -134,4 +133,4 @@ def test_a_state_is_read_by_its_names_and_its_cid_is_its_pointers_of_each_kind(a
     node._EtnyPoXNode__scan_current_states()
     table = node.esr_progress.get("current_states")
     assert {(state["cid"], state["version"]) for state in table.values()} == {(cid, n + 1) for n, cid in enumerate(cids)}
-    assert node._EtnyPoXNode__esr_last_block == node.esr_progress.get("esr_last_block") == 100
+    assert node.esr_progress.get("esr_last_block") == 100

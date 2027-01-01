@@ -569,6 +569,11 @@ _esr_replication_lock = threading.Lock()
 _esr_replication_started = set()  # network names whose replication thread is running
 _esr_replication_slots = [0]      # monotonically increasing stagger counter
 
+# The lock of each network's scan of its Enclave State Registry, which the
+# replication's round and the clean-up pass of the network's handles make on
+# one table (EtnyPoXNode.__scan_current_states): {network name: lock}.
+_state_scan_locks = {}
+
 
 def _esr_replication_stagger_slot(step_seconds=8):
     """Return an increasing per-launch delay so replication handles for the
@@ -923,7 +928,6 @@ class EtnyPoXNode:
         # Enclave State Registry: wired when this network has a deployment;
         # without one, state replication is skipped.
         self.__esr = None
-        self.__esr_last_block = 0
         try:
             # Network names are lowercase at runtime ("bloxberg_testnet") and
             # the config keys uppercase, so the lookup is case-insensitive.
@@ -1066,11 +1070,10 @@ class EtnyPoXNode:
                                                         self.cache_config.ipfs_cache_filepath, logger)
         # The replication's progress (per network), one object for every handle
         # of the network in this process: the last block scanned of the
-        # registry's commits and the table of its current states
-        # (__scan_current_states), which the clean-up pass reads, the pins
-        # that failed and the registered images.
+        # registry's commits, the table of its current states and the time of
+        # the last scan that read each (__scan_current_states), which the
+        # clean-up pass reads, the pins that failed and the registered images.
         self.esr_progress = Cache.shared(10_000_000, self.cache_config.esr_progress_filepath)
-        self.__esr_last_block = int(self.esr_progress.get('esr_last_block') or 0)
 
         self.storage = Storage(self.__ipfs_swarm, self.__ipfs_timeout, self.__ipfs_connect_url, self.__ipfs_gateway_url,
                                self.ipfs_cache, self.ipfs_version_cache, logger, self.cache_config.base_path, self.__kubo_url,
@@ -1190,14 +1193,20 @@ class EtnyPoXNode:
         read, and one that answers a version below the table's keeps the
         table's entry. The table is written before the last block scanned,
         which stays where it stood while a pair was not read: the next scan
-        reads it again. A scan that fails leaves both as they are."""
+        reads it again. A scan that fails leaves both as they are. Whether
+        the scan was whole, each range and each pair of it read: its time
+        stands then beside the table (`states_scanned_at`, time.time()). One
+        scan of a network runs at a time (_state_scan_locks), and what the
+        thread's waits ask (utils.asking) is asked while it waits for its
+        turn, before each range and before each pair."""
+        lock = _state_scan_locks.setdefault(self.__network_config.name, threading.Lock())
+        taken_within(lock, math.inf)
         try:
             table = self.esr_progress.get('current_states')
-            if table is None and self.__esr_last_block:
-                self.esr_progress.add('esr_last_block', 0)
-                self.__esr_last_block = 0
+            last_block = 0 if table is None else int(self.esr_progress.get('esr_last_block') or 0)
+            scanned_at = time.time()
             latest_block = self.__w3.eth.block_number
-            from_block = max(0, self.__esr_last_block - RPC_REPLICA_LAG_BLOCKS if self.__esr_last_block
+            from_block = max(0, last_block - RPC_REPLICA_LAG_BLOCKS if last_block
                              else latest_block - config.esr_scan_lookback_blocks)
             newest = {}
             for log in self.__esr_state_committed_logs(from_block, latest_block):
@@ -1207,6 +1216,7 @@ class EtnyPoXNode:
             states, unread = dict(table or {}), False
             for (enclave, key), version in newest.items():
                 key_text = key.hex() if hasattr(key, 'hex') else str(key)
+                ask_meanwhile()
                 try:
                     time.sleep(self.__network_config.rpc_delay / 1000)
                     state = self.__esr.functions.getState(enclave, key).call()
@@ -1221,7 +1231,7 @@ class EtnyPoXNode:
                     continue
                 if 0 < int(state.version) < states.get(f"{enclave}/{key_text}", {}).get('version', 0):
                     continue
-                cid =order_rows.cid_of_pointer(int(state.kind), bytes(state.digest))
+                cid = order_rows.cid_of_pointer(int(state.kind), bytes(state.digest))
                 if int(state.version) and self.__esr_record_cid(enclave, key_text,
                                                                 cid or f"a pointer of kind {state.kind}"):
                     states[f"{enclave}/{key_text}"] = {'cid': cid, 'version': int(state.version)}
@@ -1232,17 +1242,34 @@ class EtnyPoXNode:
                 self.esr_progress.add('current_states', states)
             if not unread:
                 self.esr_progress.add('esr_last_block', latest_block)
-                self.__esr_last_block = latest_block
+                self.esr_progress.add('states_scanned_at', scanned_at)
+            return not unread
         except Exception as e:
             self.logger.warning(f"ESR state scan failed: {e}")
+            return False
+        finally:
+            lock.release()
+
+    def __states_current(self):
+        """Whether the table of the current states is one the clean-up judges
+        pins by: the last whole scan of the registry is no older than
+        IPFS_CLEANUP_INTERVAL_MINUTES, nor later than the clock. True on a
+        network without a registry."""
+        if self.__esr is None:
+            return True
+        scanned_at = self.esr_progress.get('states_scanned_at')
+        return (self.esr_progress.get('current_states') is not None and scanned_at is not None
+                and 0 <= time.time() - scanned_at <= float(config.ipfs_cleanup_interval_minutes_default) * 60)
 
     def __esr_state_committed_logs(self, from_block, to_block):
         """StateCommitted logs for [from_block, to_block], read one range of
         the network's logs_chunk_blocks at a time (utils.block_ranges): an
         RPC bounds the range of one eth_getLogs (the LiteForge RPC at 3000
-        blocks) and times out on a wide one (-32002)."""
+        blocks) and times out on a wide one (-32002); what the thread's
+        waits ask (utils.asking) is asked before each."""
         out = []
         for start, stop in block_ranges(from_block, to_block, self.__network_config.logs_chunk_blocks):
+            ask_meanwhile()
             out.extend(self.__esr.events.StateCommitted().get_logs(
                 from_block=start, to_block=stop))
         return out
@@ -2380,18 +2407,20 @@ class EtnyPoXNode:
         what a removal, a replacement, a fetch or a write left is removed
         once an hour old (__remove_leftovers), whatever IPFS_PIN_RETENTION_DAYS
         and IMAGE_TREE_RETENTION_DAYS say. While
-        IPFS_PIN_RETENTION_DAYS is enabled: the hashes to keep are read (the
-        latest trustedzone images, of the image registry, and the current
-        states, of the table the replication's scan keeps,
-        __current_state_cids: while that table is not written yet the pass
-        ends here); the stale image trees
-        are removed (__remove_stale_image_trees), then the entries under the base
-        path the pin cache does not name, by their age
-        (__remove_unnamed_entries); then each entry of the pin cache is
-        judged (__judge_pin_cache): one older than the retention is unpinned,
-        but where another record of the process holds its pin
+        IPFS_PIN_RETENTION_DAYS is enabled: the latest trustedzone images to
+        keep are read of the image registry and the stale image trees are
+        removed (__remove_stale_image_trees); then, with the current states
+        kept too, the entries under the base path the pin cache does not
+        name, by their age (__remove_unnamed_entries), and each entry of the
+        pin cache is judged (__judge_pin_cache): one older than the retention
+        is unpinned, but where another record of the process holds its pin
         (utils.pin_reasons), and its files and its entry removed
-        (Storage.rm). Kubo's garbage collection runs last. The
+        (Storage.rm). The states are those of the table the scans of the
+        registry keep (__current_state_cids); where the last whole scan is
+        older than the pass's interval (__states_current) the pass makes one
+        itself (__scan_current_states), and where that is not whole neither
+        the unnamed entries nor the pin cache's are looked at. Kubo's garbage
+        collection runs last. The
         pass runs in one batch of the pin cache (ListCacheWithTimestamp.batch):
         what it removes from and records in the cache asks for no write, and
         the pass's end asks for one; a write another thread asks for
@@ -2463,18 +2492,19 @@ class EtnyPoXNode:
                 self.__last_ipfs_cleanup_at = time.time()
                 return
 
-        # The current states of the registry, each the object its latest
-        # commit names for some enclave/key (the table the replication's scan
-        # keeps): a superseded one ages out like any other pin.
-        states = self.__current_state_cids()
-        if states is None:
-            logger.info("The current states of this network are not read yet: nothing is unpinned this round")
-            self.__last_ipfs_cleanup_at = time.time()
-            return
-
         self.__remove_stale_image_trees(keep_trees)
-        self.__remove_unnamed_entries(set(keep_hashes) | keep_trees | states, retention_seconds)
-        self.__judge_pin_cache(set(keep_hashes), states, retention_seconds)
+        # The current states of the registry, each the object its latest
+        # commit names for some enclave/key (the table the replication's
+        # scans keep, brought up to the registry here where the last whole
+        # one is older than the pass's interval): a superseded one ages out
+        # like any other pin.
+        if self.__states_current() or self.__scan_current_states():
+            states = self.__current_state_cids()
+            self.__remove_unnamed_entries(set(keep_hashes) | keep_trees | states, retention_seconds)
+            self.__judge_pin_cache(set(keep_hashes), states, retention_seconds)
+        else:
+            logger.info("The current states of this network's registry are not read: this pass removes no pin and, the "
+                        "image trees aside, no file a CID names")
 
         # Unpinning removes pins only; the blocks are reclaimed by Kubo's
         # garbage collection, run here as part of the same throttled pass
@@ -2571,18 +2601,17 @@ class EtnyPoXNode:
         result of an order past the scan. A registered image stands in no pin
         cache. It removes no file, and asks the collection the loop makes
         (__collect_after_round) where it unpinned. None of it where the
-        retention or the interval is 0, or before the registry's states are
-        read."""
+        retention or the interval is 0, or where the last whole scan of the
+        registry's states is older than the interval (__states_current)."""
         interval = float(config.ipfs_cleanup_interval_minutes_default) * 60
         retention_seconds = float(config.ipfs_pin_retention_days_default) * 24 * 60 * 60
         if interval <= 0 or retention_seconds <= 0 or time.time() - self.__last_ipfs_cleanup_at < interval:
             return
-        states = self.__current_state_cids()
-        if states is None:
+        if not self.__states_current():
             return
         self.__last_ipfs_cleanup_at = time.time()
         with self.ipfs_cache.batch():
-            if self.__judge_pin_cache(set(), states, retention_seconds, files=False):
+            if self.__judge_pin_cache(set(), self.__current_state_cids(), retention_seconds, files=False):
                 _registered_image_gc['due'] = True
 
     def __collect_after_round(self):
