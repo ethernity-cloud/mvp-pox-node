@@ -450,12 +450,13 @@ def test_the_stores_calls_hold_the_deadline_of_the_thread_that_waits_for_them(mo
 
 
 def test_each_reading_of_an_enclaves_start_asks(monkeypatch):
+    """Three waits of 30 s between four readings, one ask in each."""
     asks, slept = [], []
-    with utils.asking(lambda: asks.append(1)):
+    with utils.asking(lambda: asks.append(len(slept))):
         up, _ = utils.await_enclave_runtime(
             "etny-trustedzone", 90, states=lambda names: {names[0]: {"Status": "running"}},
-            log_tail=lambda name, lines: "", sleep=slept.append, now=lambda: float(len(asks) * 30))
-    assert up is False and len(asks) == 3 and len(slept) == 3
+            log_tail=lambda name, lines: "", sleep=slept.append, now=lambda: float(len(slept) * 30))
+    assert up is False and asks == [0, 1, 2] and len(slept) == 3
 
 
 def test_the_state_of_the_registry_image_is_read_by_what_its_own_docker_commands_ask(agent, monkeypatch, tmp_path):

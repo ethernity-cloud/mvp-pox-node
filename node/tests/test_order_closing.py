@@ -122,12 +122,14 @@ def test_nothing_is_sent_on_an_order_the_chain_holds_closed(agent, monkeypatch, 
 def test_the_nodes_own_closing_makes_the_open_windows_upkeep_and_the_look_at_the_validators_nodes(agent, monkeypatch,
                                                                                                   tmp_path):
     """Three ticks of a closing whose chain does not answer the first two,
-    PEERS_SECONDS at 0: the upkeep and the look at each."""
+    PEERS_SECONDS at 0: the upkeep and the look at each. The chain answers
+    after 20 reads without them."""
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
-    upkept, looks, header = [], [], Chain.header
+    upkept, looks, unanswered, header = [], [], [], Chain.header
 
     def closing_header(chain, block="latest"):
-        if results and len(upkept) < 2:
+        if results and len(upkept) < 2 and len(unanswered) < 20:
+            unanswered.append(block)
             raise pox_client.NoAnswer("the RPC: Connection refused")
         return header(chain, block)
     no_tree(node, base)
