@@ -262,7 +262,8 @@ def test_a_tests_wait_and_its_clean_up_ask_the_heartbeat_and_end_at_their_bounds
     node, _ = tested
     node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True)
     assert silence.calls == [("stat_object", True), ("bucket_exists", True)] and failed_once(agent)
-    assert f"Integration test of {IMAGE} produced no result: this platform does not run it." in caplog.messages
+    assert (f"Integration test of {IMAGE} produced no result: the object store gave no answer whether its enclave wrote "
+            f"context_test.etny at the end of its wait.") in caplog.messages
     assert [m for m in caplog.messages if m.startswith("Unable to clean container: ")]
 
 
