@@ -715,7 +715,9 @@ the agent ticks the node's standing there as below.
   look's head. A send of the two that the queue holds no more, mined and gone
   from it between two ticks or before the agent was started again, is counted
   mined where the chain holds what it carried at the newest block: the
-  allowance, the window recorded on the reservation. The window is the broker's own centred window
+  allowance, the window recorded on the reservation; the answer then names
+  that block as the one the announcement is mined by (`by block <n>`).
+  The window is the broker's own centred window
   (`ReservationSlots.centredWindow`) of the first daily slot of the
   template's `handoverTimeOfDay` whose window opens at least
   `handoverNoticeSeconds` ahead of the block that mines the send, as the
@@ -965,7 +967,11 @@ the agent ticks the node's standing there as below.
   each is above 0, each on the state the one before left; its answer
   states each amount in token weis, as the reading its send was decided
   on showed it, and an amount being unbonded whose time has not come,
-  with that time. `--unbond` is refused while the node holds an offer (the
+  with that time. A send of either command mined and gone from the queue
+  between two looks is read by the PoX's log of it, `BondUnbonding` and
+  `BondWithdrawn` of the node and `Withdrawn` of the payee, from the block
+  its reading was made at, and the amount stated is the log's; where no
+  such log stands it ended `unknown`. `--unbond` is refused while the node holds an offer (the
   leave cancels it, a BOOKED one after its order) or where the running
   agent took no `--leave`; else it sends `unbond` of the whole bonded
   amount, and its answer states when `--withdraw` takes it and that

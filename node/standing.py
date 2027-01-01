@@ -81,7 +81,7 @@ import sends
 from constants import CU_REMEASURE_MARGIN_SECONDS, RPC_REPLICA_LAG_BLOCKS
 from offer_shape import OFFER_RESOURCE_MAX
 from pox_client import ReadEnd, Refused
-from utils import GFLOPS_PER_CU, shown, write_beside
+from utils import GFLOPS_PER_CU, block_ranges, shown, write_beside
 
 # The states of a DP request (offerOf's status).
 AVAILABLE = 0
@@ -131,6 +131,10 @@ COMMANDS = (LEAVE, WITHDRAW, UNBOND, HANDOVER)
 # the kinds of the hand-over's sends.
 MONEY_COMMANDS = (WITHDRAW, UNBOND)
 MONEY_SENDS = ('unbond', 'withdrawBond', 'withdrawFor')
+# The PoX's log of what each of them moved (pox_client.PoxClient.money_moved):
+# the first two of the node, which the node's own send alone emits, the third
+# of the payee, which a withdrawFor of any wallet emits.
+MONEY_LOGS = {'unbond': 'BondUnbonding', 'withdrawBond': 'BondWithdrawn', 'withdrawFor': 'Withdrawn'}
 ASKED_COMMANDS = MONEY_COMMANDS + (HANDOVER,)
 HANDOVER_SENDS = ('handoverApprove', 'requestHandover')
 # How often a command reads its request file for the running agent's
@@ -232,10 +236,12 @@ Withdrawal = namedtuple('Withdrawal', 'node above idle short refused')
 # sends mined, and what the request names (a --handover's appointee). A
 # money command's send is {key, send, to, payee, amount}: its key in the
 # queue, its kind, whom a withdrawFor pays ('node' or 'payout', None for
-# another kind) and that address, and the amount the reading it was decided
-# on showed; a hand-over's {key, send, amount} for the token's approve of
+# another kind) and that address, the amount the reading it was decided
+# on showed, and while it is out the number of that reading's head (`head`);
+# a hand-over's {key, send, amount} for the token's approve of
 # the deposit, {key, send, window} for requestHandover (handover_window and
-# what the answer states); one mined carries its block too.
+# what the answer states); one mined carries its block too, and `by` where
+# that is the block of a read that found it mined (Standing._count_out).
 Asked = namedtuple('Asked', 'command out sent request', defaults=({},))
 # What the tip of an offer is computed from (offer_tip): the operator's tip
 # in token weis per CU-hour (<NETWORK>_TIP_PER_CU_HOUR_WEI), the gas of the
@@ -595,7 +601,7 @@ def handover_step(r, held):
     asked, h = held.command, r.handover
     announced = [entry for entry in asked.sent if entry.get('send') == 'requestHandover']
     if announced:
-        window = dict(announced[-1]['window'], block=announced[-1].get('block'))
+        window = dict(announced[-1]['window'], block=announced[-1].get('block'), by=bool(announced[-1].get('by')))
         return Step('answer', ({'announced': window, 'sent': list(asked.sent)},))
     if h is None:
         return Step('answer', ({'refused': 'none'},))
@@ -941,13 +947,14 @@ class Standing:
     `accepting()` what the node's acceptance of a hand-over asks of the
     standing (Accepting, None for none); `handover_file` the records of the
     node's own announced hand-overs (own_handover.HandoverFile, None: none
-    is kept), into which each window a --handover announced is written.
+    is kept), into which each window a --handover announced is written;
+    `logs_chunk` the most blocks of one eth_getLogs (logs_chunk_blocks).
     `clock` is time.monotonic in the agent."""
 
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
                  clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple,
                  request_folder=None, keep_percent=10, broker=None, accept_reserved=False, withdraw_above=0,
-                 accepting=lambda: None, handover_file=None):
+                 accepting=lambda: None, handover_file=None, logs_chunk=9000):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -969,6 +976,7 @@ class Standing:
         self.withdraw_above = int(withdraw_above)
         self.accepting = accepting
         self.handover_file = handover_file
+        self.logs_chunk = int(logs_chunk)
         self.logger = logger
         self.clock = clock
         self.out = None
@@ -1008,8 +1016,8 @@ class Standing:
         it is waiting or out, but a requestHandover the queue holds waiting
         at the time of a look, which is taken out and asked anew on the
         look's head; a command's send that ended unmined ends the command,
-        answered, but a hand-over's send the queue holds no more, which the
-        chain's state decides, _landed); else, at its time, a look: the node's own
+        answered; one the queue holds no more is mined where the chain holds
+        what it did, _landed); else, at its time, a look: the node's own
         withdrawal standing.json names out that this process did not ask
         (_withdrawal_held), the money command whose request stands (_asked),
         whose send its file names out the look waits for while the queue
@@ -1033,7 +1041,7 @@ class Standing:
                     return 'sent'
             else:
                 out = self.out
-                if status is None and out.step.kind in HANDOVER_SENDS:
+                if status is None and out.step.kind in MONEY_SENDS + HANDOVER_SENDS:
                     try:
                         status = self._landed()
                     except ReadEnd as e:
@@ -1506,7 +1514,7 @@ class Standing:
             self.file.update(block=block, tips=int(self.file['tips']) + 1,
                              tipSlot=rules.slot_of(int(out.reading.head.timestamp), self.matching.slot_seconds))
         elif kind in MONEY_SENDS + HANDOVER_SENDS:
-            self._count_out(int(status.block or 0))
+            self._count_out(status)
         elif kind == 'commit':
             self.file.update(block=block, commitRefused=None)
         elif kind == WITHDRAWAL:
@@ -1598,7 +1606,7 @@ class Standing:
         """Whether the send the command's request file names out, which a
         handle or a process started again has not followed, is waiting or
         out in the queue; mined, or held by the queue no more with the chain
-        holding what a hand-over's send carried (_landed), it is counted
+        holding what it did (_landed), it is counted
         (_count_out); ended or not
         held, it is taken out of the file and the state decides again. The
         Asked is read again."""
@@ -1608,24 +1616,27 @@ class Standing:
         if status is None:
             status = self._landed()
         if status is not None and status.state == sends.MINED:
-            self._count_out(int(status.block or 0))
+            self._count_out(status)
         else:
             write_into(self._path(self.asked.command), out=None)
         self.asked = self._asked()
         return False
 
     def _landed(self):
-        """The Status MINED, with no receipt and the newest header's block,
-        of the hand-over's send the command's request file names out where
-        the queue holds it no more and the chain holds at that header what
-        it carried: of requestHandover the window of its blocks recorded on
-        the reservation, of its approve the allowance of the data owner. The
+        """The Status MINED of the command's send its request file names out
+        where the queue holds it no more and the chain holds what it did:
+        of a money command's the PoX's log (_money_landed); with no receipt
+        and the newest header's block, of requestHandover the window of its
+        blocks recorded on the reservation at that header, of its approve
+        the allowance of the data owner. The
         queue keeps a mined send RPC_REPLICA_LAG_BLOCKS blocks, fewer than
         pass between two ticks of an order's run on some chains. None where
         the chain does not hold it, or the file names another send; a read
         that gives no answer raises its ReadEnd."""
         record = read_request(self._path(self.asked.command))
         out = None if record is None else record.get('out')
+        if isinstance(out, dict) and out.get('send') in MONEY_LOGS:
+            return self._money_landed(out)
         if not isinstance(out, dict) or out.get('send') not in HANDOVER_SENDS:
             return None
         window = out.get('window') or {}
@@ -1641,6 +1652,27 @@ class Standing:
         else:
             holds = int(self.client.view('allowance', self.node, owner, block=block)) >= int(out['amount'])
         return sends.Status(sends.MINED, None, None, int(block), None, None) if holds else None
+
+    def _money_landed(self, out):
+        """_landed of the money command's send `out`: the PoX's logs of what
+        it moves (MONEY_LOGS), of the node or of the withdrawFor's payee,
+        from the block after the head it was asked on (`head`) to the newest
+        header. Where one stands the amount the logs name becomes the send's
+        in the request file, whatever was asked (another wallet's withdrawFor
+        pays the payee as well), and the Status holds the last one's block.
+        None where none stands, or the file names no head."""
+        if type(out.get('head')) is not int:
+            return None
+        seen = self.sender.last_mined(self.pox.address)
+        newest = (self.client.at_or_past(seen) if seen else self.client.header()).number
+        moved = [found for first, last in block_ranges(out['head'] + 1, newest, self.logs_chunk)
+                 for found in self.client.money_moved(MONEY_LOGS[out['send']], out.get('payee') or self.node, first, last)]
+        if not moved:
+            return None
+        write_into(self._path(self.asked.command),
+                   out=dict(out, amount=sum(int(args['amount']) for args, _, _ in moved)))
+        block = moved[-1][1]
+        return sends.Status(sends.MINED, None, None, block, {'blockNumber': block, 'status': 1}, None)
 
     def _money_key(self, step, r):
         """The key of a money command's send: its kind, a withdrawFor's payee
@@ -1661,8 +1693,9 @@ class Standing:
 
     def _put_out(self, step, r):
         """Writes the command's send of `step` into its request file as out,
-        before it is asked of the queue: a money command's with whom it pays
-        and the amount, a hand-over's approve with the deposit and the data
+        before it is asked of the queue: a money command's with whom it pays,
+        the amount and the number of the reading's head (`head`), a
+        hand-over's approve with the deposit and the data
         owner it approves, its
         requestHandover with the window; the first of a request is said."""
         if step.kind in HANDOVER_SENDS:
@@ -1672,22 +1705,25 @@ class Standing:
         else:
             to = step.args[0] if step.kind == 'withdrawFor' else None
             entry = {'key': self._money_key(step, r), 'send': step.kind, 'to': to,
-                     'payee': None if to is None else self._payee(step, r), 'amount': int(step.args[-1])}
+                     'payee': None if to is None else self._payee(step, r), 'amount': int(step.args[-1]),
+                     'head': int(r.head.number)}
         write_into(self._path(self.asked.command), out=entry)
         if not self.asked.sent:
             self.logger.info(f"A --{self.asked.command} request is taken: its sends go one at a time, each on "
                              f"the state the one before left")
 
-    def _count_out(self, block):
-        """The command's send out, mined in `block`: a money command's
+    def _count_out(self, status):
+        """The command's send out, mined (`status`): a money command's
         counted in standing.json (commands), its block the newest, a
         requestHandover's window kept as a record of the node's own
         hand-over (own_handover.record_of, where handover_file is given),
-        and moved to its request file's sends with its block."""
+        and moved to its request file's sends with its block, said as the
+        block it is mined by (`by`) where no receipt was read."""
+        block = int(status.block or 0)
         record = read_request(self._path(self.asked.command))
         out = None if record is None else record.get('out')
         money = not isinstance(out, dict) or out.get('send') in MONEY_SENDS
-        self.file.update(block=max(int(self.file['block']), int(block)),
+        self.file.update(block=max(int(self.file['block']), block),
                          commands=int(self.file['commands']) + (1 if money else 0))
         if not isinstance(out, dict):
             return
@@ -1695,8 +1731,9 @@ class Standing:
             kept = own_handover.record_of(out.get('window'), block)
             if kept is not None:
                 self.handover_file.add(kept)
-        write_into(self._path(self.asked.command), sent=list(record.get('sent', [])) + [dict(out, block=int(block))],
-                   out=None)
+        sent = {name: value for name, value in out.items() if name != 'head'}
+        sent.update({'block': block} if status.receipt is not None else {'block': block, 'by': True})
+        write_into(self._path(self.asked.command), sent=list(record.get('sent', [])) + [sent], out=None)
 
     def _answer(self, answer):
         """Writes the command's answer into its request file and says it,
@@ -1876,15 +1913,21 @@ def utc(t):
     return time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(int(t)))
 
 
+def mined_text(entry):
+    """The block a command's send is mined in, or by, where it was read from
+    the chain's state with no receipt (`by`: the block of that read)."""
+    return f"{'by' if entry.get('by') else 'in'} block {entry['block']}"
+
+
 def sent_text(entry):
     """What a money command's send mined (Asked's sent entry) did."""
-    amount, block = entry['amount'], entry['block']
+    amount, block = entry['amount'], f"{'by ' if entry.get('by') else ''}block {entry['block']}"
     if entry['send'] == 'unbond':
-        return f"unbond moved {amount} of the bonded amount to the amount being unbonded (block {block})"
+        return f"unbond moved {amount} of the bonded amount to the amount being unbonded ({block})"
     if entry['send'] == 'withdrawBond':
-        return f"withdrawBond credited the {amount} unbonded to the node's ledger balance (block {block})"
+        return f"withdrawBond credited the {amount} unbonded to the node's ledger balance ({block})"
     whom = "the node's wallet" if entry['to'] == 'node' else "the payout address"
-    return f"withdrawFor paid {amount} to {whom} {entry['payee']} (block {block})"
+    return f"withdrawFor paid {amount} to {whom} {entry['payee']} ({block})"
 
 
 def open_text(reservation, suspension):
@@ -1933,7 +1976,7 @@ def handover_text(network, answer):
     window = answer.get('announced')
     if window is not None:
         whom = f"appointee {window['appointee']}" if window['appointee'] != ZERO_ADDRESS else "no appointee"
-        return (f"the hand-over of order {window['order']} is announced on {network} in block {window['block']}: "
+        return (f"the hand-over of order {window['order']} is announced on {network} {mined_text(window)}: "
                 f"blocks {window['fromBlock']} to {window['toBlock']}, projected to {utc(window['fromTime'])} and "
                 f"{utc(window['toTime'])}, about the slot {utc(window['slot'])}; {whom}; {deposit_text(window)}"
                 + (f"; {open_text(window['reservation'], window['suspension'])}" if window['open'] else ""))

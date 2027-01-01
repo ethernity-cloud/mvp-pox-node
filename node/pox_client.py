@@ -364,6 +364,13 @@ class PoxClient:
         the own blocks `first` to `last`, in one eth_getLogs."""
         return self._logs('pox', 'OrderRejected', (), (int(first), int(last)))
 
+    def money_moved(self, event, account, first, last):
+        """(args, block, log index) of the PoX's logs of `event`
+        (BondUnbonding or BondWithdrawn of a node, Withdrawn of an account:
+        args amount among others) whose indexed address is `account`, over
+        the own blocks `first` to `last`, in one eth_getLogs."""
+        return self._logs('pox', event, (int(account, 16),), (int(first), int(last)), placed=True)
+
     def input_rows(self, order_id, block, at):
         """The args (orderId, position, previousBlock, previousHead, row) of
         the PoX's InputRow logs of order `order_id` in own block `block`,

@@ -390,7 +390,9 @@ def test_a_send_mined_and_gone_from_the_queue_between_two_ticks_is_read_on_the_c
     assert (found["announced"]["fromBlock"], found["announced"]["toBlock"]) == (window["fromBlock"], window["toBlock"])
     mined = next(t["block"] for t in net.chain.mined if t["name"] == "requestHandover")
     assert mined <= record["announced"] == found["announced"]["block"] <= net.chain.head
-    assert "is announced on bloxberg_testnet_pox20 in block" in text(found)
+    # The block is the one of the read that found it, not the send's own.
+    assert found["announced"]["by"] is True
+    assert f"is announced on bloxberg_testnet_pox20 by block {found['announced']['block']}: " in text(found)
 
 
 def test_a_read_of_what_a_send_gone_from_the_queue_carried_that_gives_no_answer_is_made_again(tmp_path):

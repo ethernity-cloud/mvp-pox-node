@@ -5240,7 +5240,7 @@ class EtnyPoXNode:
             broker=self.__broker, accept_reserved=network.accept_reserved,
             withdraw_above=network.withdraw_above_wei,
             accepting=lambda: None if self.__acceptance is None else self.__acceptance.facts(),
-            handover_file=self.__own_handover.file)
+            handover_file=self.__own_handover.file, logs_chunk=network.logs_chunk_blocks)
 
     def __bind_own_handover(self):
         """The void of the acceptance of the node's own announced hand-overs

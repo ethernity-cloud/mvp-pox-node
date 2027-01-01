@@ -20,6 +20,8 @@ from web3 import Web3
 
 import sends
 import standing
+from constants import RPC_REPLICA_LAG_BLOCKS
+from pox_client import NoAnswer
 from chain_stand_in import Revert, abi_of
 from standing_net import BOND_PER_OFFER, NODE, POX, START, W3, Net
 from test_matching_node import params
@@ -338,6 +340,151 @@ def test_an_unbond_while_an_offer_stands_is_refused_and_goes_once_the_leave_canc
     assert net.sent()[4:] == ["_cancelDPRequest", "unbond"]
 
 
+# ------------------------------- a send gone from the queue between two looks
+
+def fast_minute(net):
+    """A tick of an order's run on a chain whose blocks pass faster than the
+    run ticks: the send asked is mined and gone from the queue before the
+    next tick."""
+    found = net.standing.requests_tick(lambda: ())
+    for _ in range(3):
+        net.queue.step()
+        net.chain.mine(RPC_REPLICA_LAG_BLOCKS + 1)
+    net.queue.step()
+    net.clock.t += 60
+    return found
+
+
+def fast_answer(net, command, ticks=10):
+    for _ in range(ticks):
+        fast_minute(net)
+        assert net.queue.sends == {}
+        found = answer_of(net, command)
+        if found is not None:
+            return found
+    raise AssertionError(f"--{command} is not answered: {net.sent()}")
+
+
+def mined_blocks(net, *names):
+    return [t["block"] for t in net.chain.mined if t["name"] in names]
+
+
+def test_a_withdraws_sends_gone_from_the_queue_are_read_by_the_poxs_logs_and_each_counted_once(tmp_path):
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, unbonding=UNBONDING, withdrawable_at=START, ledger=LEDGER,
+              payout=PAYOUT, payout_ledger=PAYOUT_LEDGER)
+    net.run(3)
+    ask(net, standing.WITHDRAW)
+    found = fast_answer(net, standing.WITHDRAW)
+    assert net.sent() == ["withdrawBond", "withdrawFor", "withdrawFor"] and "ended" not in found
+    blocks = mined_blocks(net, "withdrawBond", "withdrawFor")
+    assert [(e["send"], e["amount"], e["block"]) for e in found["sent"]] == [
+        ("withdrawBond", UNBONDING, blocks[0]), ("withdrawFor", LEDGER + UNBONDING, blocks[1]),
+        ("withdrawFor", PAYOUT_LEDGER, blocks[2])]
+    assert not any("by" in entry or "head" in entry for entry in found["sent"])
+    assert standing.StandingFile(tmp_path / "standing.json", POX).state["commands"] == 3
+    assert f"(block {blocks[2]})" in standing.answer_text(standing.WITHDRAW, NETWORK, found)
+
+
+def test_an_unbond_gone_from_the_queue_is_read_by_the_poxs_log_and_sent_once(tmp_path, leaves):
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, post_bond=False, unbond_seconds=WEEK)
+    net.run(3)
+    leave_taken(net)
+    ask(net, standing.UNBOND)
+    found = fast_answer(net, standing.UNBOND)
+    assert net.sent() == ["unbond"] and len(net.handed("unbond")) == 1
+    (block,) = mined_blocks(net, "unbond")
+    assert [(e["send"], e["amount"], e["block"]) for e in found["sent"]] == [("unbond", BOND_PER_OFFER, block)]
+    assert found["unbonding"] == BOND_PER_OFFER and "ended" not in found
+
+
+def test_the_amount_said_of_a_withdraw_gone_from_the_queue_is_the_logs_and_not_the_one_asked(tmp_path):
+    """Another verdict credits the payee between the reading and the block:
+    the send moves the whole balance."""
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, ledger=LEDGER)
+    net.run(3)
+    ask(net, standing.WITHDRAW)
+    net.standing.requests_tick(lambda: ())
+    net.at("credit", to="node", amount=5)
+    net.chain.mine()
+    found = fast_answer(net, standing.WITHDRAW)
+    assert [(e["send"], e["amount"]) for e in found["sent"]] == [("withdrawFor", LEDGER + 5)]
+    assert net.sent() == ["withdrawFor"]
+
+
+def test_a_withdraw_another_wallets_send_paid_is_counted_by_that_sends_log(tmp_path):
+    """The payee's balance is taken whole by another wallet's withdrawFor,
+    and the node's own send is gone from the queue unmined: the payee is
+    paid, and the amount is that log's."""
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, ledger=LEDGER)
+    net.run(3)
+    ask(net, standing.WITHDRAW)
+    net.standing.requests_tick(lambda: ())
+    key = f"withdrawFor:{NODE.lower()}:0"
+    assert net.queue.drop(key)
+    net.at("debit", to="node")
+    net.chain.mine()
+    net.chain.emit(POX, "Withdrawn", net.chain.head, account=NODE, amount=LEDGER - 1)
+    net.chain.emit(POX, "Withdrawn", net.chain.head, account=PAYOUT, amount=99)
+    block = net.chain.head
+    found = fast_answer(net, standing.WITHDRAW)
+    assert [(e["key"], e["amount"], e["block"]) for e in found["sent"]] == [(key, LEDGER - 1, block)]
+    assert net.sent() == [] and "ended" not in found
+
+
+@pytest.mark.parametrize("command", [standing.WITHDRAW, standing.UNBOND])
+def test_logs_of_a_money_send_that_are_not_read_are_read_again_and_a_send_with_none_ends_unknown(
+        tmp_path, leaves, command, monkeypatch):
+    """A read of the logs that gives no answer is made again; a send that
+    left the queue and no log names ends the command as unknown."""
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, post_bond=False, unbond_seconds=WEEK, ledger=LEDGER)
+    net.run(3)
+    if command == standing.UNBOND:
+        leave_taken(net)
+    ask(net, command)
+    fast_minute(net)
+    name = "withdrawFor" if command == standing.WITHDRAW else "unbond"
+    assert net.sent() == [name] and net.queue.sends == {}
+    read = net.standing.client.money_moved
+
+    def no_answer(*args):
+        raise NoAnswer("no answer")
+    monkeypatch.setattr(net.standing.client, "money_moved", no_answer)
+    for _ in range(2):
+        assert fast_minute(net) == "wait" and answer_of(net, command) is None
+    monkeypatch.setattr(net.standing.client, "money_moved", read)
+    found = fast_answer(net, command)
+    assert [e["send"] for e in found["sent"]] == [name] and net.sent() == [name]
+
+
+def test_a_money_send_dropped_from_the_queue_that_no_log_names_ends_its_command_unknown(tmp_path):
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, ledger=LEDGER)
+    net.run(3)
+    ask(net, standing.WITHDRAW)
+    net.standing.requests_tick(lambda: ())
+    assert net.queue.drop(f"withdrawFor:{NODE.lower()}:0")
+    net.chain.mine(3)
+    net.clock.t += 60
+    net.standing.requests_tick(lambda: ())
+    found = answer_of(net, standing.WITHDRAW)
+    assert found["ended"]["state"] == "unknown" and found["sent"] == [] and net.sent() == []
+
+
+@pytest.mark.parametrize("command", [standing.WITHDRAW, standing.UNBOND])
+def test_a_process_started_again_past_the_queues_keep_reads_the_money_send_by_its_log(tmp_path, leaves, command):
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, post_bond=False, unbond_seconds=WEEK, ledger=LEDGER)
+    net.run(3)
+    if command == standing.UNBOND:
+        leave_taken(net)
+    ask(net, command)
+    fast_minute(net)
+    assert net.queue.sends == {}
+    net.restart()
+    found = fast_answer(net, command)
+    name = "withdrawFor" if command == standing.WITHDRAW else "unbond"
+    assert [e["send"] for e in found["sent"]] == [name] and net.sent() == [name]
+    assert found["sent"][0]["block"] == mined_blocks(net, name)[0]
+
+
 # -------------------------------------------------------------- the table
 
 def test_a_money_command_is_decided_before_every_other_step_on_the_state():
@@ -379,6 +526,8 @@ def test_the_answers_texts():
         "withdrawn on bloxberg_testnet_pox20: withdrawBond credited the 5 unbonded to the node's ledger balance "
         f"(block 1010); withdrawFor paid 8 to the node's wallet {NODE} (block 1012); withdrawFor paid 7 to the "
         f"payout address {PAYOUT} (block 1014)")
+    assert standing.sent_text(dict(sent[0], by=True)) == (
+        "withdrawBond credited the 5 unbonded to the node's ledger balance (by block 1010)")
     assert standing.answer_text(standing.WITHDRAW, NETWORK, {"sent": sent[1:2], "unbonding": 3,
                                                              "withdrawableAt": 1_800_000_000}) == (
         f"withdrawn on bloxberg_testnet_pox20: withdrawFor paid 8 to the node's wallet {NODE} (block 1012); 3 of the "

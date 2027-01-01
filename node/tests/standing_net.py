@@ -6,7 +6,7 @@ PoX or of a broker, a broker's requestHandover, which pulls `deposit` of the
 node's tokens, announce, pause, beat) and the test's events (a draw of the bond, a drop,
 the validators' cancel, a ban, a new record, an order, a credit or a debit
 of a ledger balance) leave at a block, a mined withdrawFor's receipt
-holding the PoX's Withdrawn log of what it moved; with the wallet's real
+holding the PoX's log of what it moved; with the wallet's real
 queue of sends (sends.Sends), the release's PoX reads (pox_client.PoxClient),
 the node's matching standing (matching_node.MatchingNode on a
 ChainAdapter) and a standing.Standing over standing.json and
@@ -379,19 +379,30 @@ class Net:
             s["orders"].append(dict(id=e["id"], placedAt=self.chain.time_of(at), outcome=e["outcome"]))
 
     def _included(self, transaction):
-        """A withdrawFor mined with status 1: the PoX's Withdrawn log of its
-        payee and the balance it moved in its receipt, none for a balance of
-        0 (Ethernity20Extension2.sol withdrawFor)."""
-        if transaction["status"] != 1 or transaction["name"] != "withdrawFor":
+        """A money send mined with status 1: the PoX's log of what it moved in
+        its receipt (Ethernity20Extension2.sol): BondUnbonding of an unbond,
+        BondWithdrawn of a withdrawBond, and Withdrawn of a withdrawFor's
+        payee and the balance it moved, none for a balance of 0."""
+        name, at = transaction["name"], transaction["block"]
+        if transaction["status"] != 1 or name not in ("unbond", "withdrawBond", "withdrawFor"):
             return
         data = bytes.fromhex(transaction["data"][2:])
-        (payee,) = decode(["address"], data[4:])
-        before = self.state(transaction["block"] - 1)
-        amount = (before["ledger"] if payee.lower() == NODE.lower()
-                  else before["payout_ledger"] if payee.lower() == before["payout"].lower() else 0)
-        if amount:
-            log = self.chain.emit(POX, "Withdrawn", transaction["block"], account=payee, amount=amount)
-            self.chain.receipt_logs[transaction["hash"]] = [log]
+        before = self.state(at - 1)
+        if name == "unbond":
+            (amount,) = decode(["uint256"], data[4:])
+            log = self.chain.emit(POX, "BondUnbonding", at, node=NODE, amount=amount,
+                                  unbonding=before["unbonding"] + amount,
+                                  withdrawableAt=self.chain.time_of(at) + self.unbond_seconds)
+        elif name == "withdrawBond":
+            log = self.chain.emit(POX, "BondWithdrawn", at, node=NODE, amount=before["unbonding"])
+        else:
+            (payee,) = decode(["address"], data[4:])
+            amount = (before["ledger"] if payee.lower() == NODE.lower()
+                      else before["payout_ledger"] if payee.lower() == before["payout"].lower() else 0)
+            if not amount:
+                return
+            log = self.chain.emit(POX, "Withdrawn", at, account=payee, amount=amount)
+        self.chain.receipt_logs[transaction["hash"]] = [log]
 
     def _answers(self):
         chain = self.chain

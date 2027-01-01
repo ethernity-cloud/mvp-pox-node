@@ -228,8 +228,10 @@ EVENTS = {
     config.abi_filepath: ["DORequestData(uint256,string,string,string,string)", "OrderRejected(uint256,uint256)",
                           "_orderPlacedEV(uint256,uint256,uint256)", "InputRow(uint256,uint32,uint64,bytes32,bytes)",
                           "OutputRow(uint256,uint32,uint64,bytes32,bytes,bytes)", "OrderResult(uint256,string)",
-                          # The node's own withdrawal's receipt (standing.Standing).
-                          "Withdrawn(address,uint256)"],
+                          # The node's own withdrawal's receipt, and the sends of
+                          # its money commands (standing.Standing).
+                          "Withdrawn(address,uint256)", "BondUnbonding(address,uint256,uint256,uint40)",
+                          "BondWithdrawn(address,uint256)"],
     config.broker_abi_filepath: ["TemplateLogged(uint256,uint16,bytes32,string,string,string)",
                                  # The credit of a keeper's send (missed_window.MissedWindow).
                                  "KeeperRefunded(uint256,address,uint256)",
