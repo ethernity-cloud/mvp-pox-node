@@ -44,13 +44,23 @@ def shown_rpc_url(url):
     return "(not a URL)"
 
 
+# The fewest characters of a text of an RPC URL the log's filter replaces
+# (RpcUrls): a shorter one, a path of two letters or a value that is no URL,
+# stands in other words of a line too. No provider's key is that short.
+RPC_TEXT_MIN_CHARS = 8
+
+
 class RpcUrls(logging.Filter):
     """The filter of the agent's logger that keeps the RPC URLs of the
-    process's networks (add; parse_networks) out of every record: in its
-    text, and in that of an exception logged with it, each URL, as it is set
-    and as the RPC's client names it (without its user, its characters
-    quoted), and its path and its query, which a failed request's text names
-    apart from its host, stand as shown_rpc_url shows the URL."""
+    process's networks (add; parse_networks) out of every record, its text and
+    that of an exception logged with it. Each URL, as it is set and as the
+    RPC's client names it (its characters quoted, its host in lower case, with
+    its user and without), stands as shown_rpc_url shows it. Its path and its
+    query, which a failed request's text names apart from its host and which
+    the URLs of two networks may share, stand as texts that name no host; its
+    user (`<user>:<word>@`) is taken out. A text of fewer than
+    RPC_TEXT_MIN_CHARS characters is left. A text cut to a length is filtered
+    before the cut (shown): a part of a path is none of these."""
 
     def __init__(self):
         super().__init__()
@@ -62,23 +72,29 @@ class RpcUrls(logging.Filter):
         on."""
         shown = shown_rpc_url(url)
         for text in {str(url), requote_uri(str(url))}:
-            forms = {text, text.rstrip('/')}
+            forms = {}
             try:
                 parts = urlsplit(text)
             except ValueError:
                 parts = None
-            if parts is not None and (parts.path.strip('/') or parts.query):
+            if parts is not None and parts.scheme and parts.netloc:
+                user, at, host = parts.netloc.rpartition('@')
                 target = (parts.path or '/') + (f"?{parts.query}" if parts.query else '')
-                host = parts.netloc.rpartition('@')[2]
-                forms |= {f"{parts.scheme}://{host}{target}", f"{host}{target}", target, parts.query,
-                          parts.path.rstrip('/')}
-            self.texts.update({form: shown for form in forms if form and form != shown})
+                forms[user + at] = ''
+                if parts.path.strip('/') or parts.query:
+                    forms.update({target: "(an RPC URL's path)", parts.path.rstrip('/'): "(an RPC URL's path)",
+                                  parts.query: "(an RPC URL's query)"})
+                    forms.update({f"{name}{target}": shown for name in (host, host.lower())})
+                forms.update({f"{parts.scheme}://{who}{name}{target}": shown
+                              for who in ('', user + at) for name in (host, host.lower())})
+            forms.update({text: shown, text.rstrip('/'): shown})
+            self.texts.update({form: instead for form, instead in forms.items()
+                               if len(form) >= RPC_TEXT_MIN_CHARS and form != instead})
         if self.texts:
             self.pattern = re.compile('|'.join(re.escape(form) for form in sorted(self.texts, key=len, reverse=True)))
 
     def shown(self, text):
-        """`text` with each of the URLs' texts as shown_rpc_url shows its
-        URL."""
+        """`text` with each of the URLs' texts replaced."""
         return text if self.pattern is None else self.pattern.sub(lambda found: self.texts[found.group(0)], text)
 
     def filter(self, record):

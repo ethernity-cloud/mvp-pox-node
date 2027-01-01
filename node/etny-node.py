@@ -334,6 +334,13 @@ def tried_again_after(tries):
     return min(TRIED_AGAIN_SECONDS * 2 ** min(tries - 1, 32), TRIED_AGAIN_MAX_SECONDS)
 
 
+def cut(error, most):
+    """The first `most` characters of the text of `error` for a line of the
+    log, the RPC URLs taken out of it before the cut (config.RpcUrls): the
+    logger's filter knows no part of one."""
+    return config.rpc_urls.shown(str(error))[:most]
+
+
 class GaveWay(Exception):
     """An integration test or a memory probe that takes the task slot itself
     gave way before or during its run: str() says to what, the slot another
@@ -1662,7 +1669,7 @@ class EtnyPoXNode:
                         lg = events[bytes(raw['topics'][0])].process_log(raw)
                     except Exception as e:
                         self.logger.info(f"[image-registry] a registration in block {raw.get('blockNumber')} "
-                                         f"does not decode ({str(e)[:120]}); skipped")
+                                         f"does not decode ({cut(e, 120)}); skipped")
                         continue
                     args = lg['args']
                     ipfs_hash = str(args['ipfsHash'])
@@ -1749,7 +1756,7 @@ class EtnyPoXNode:
                 self.__registered_image_attempt(ipfs_hash)
             self.__collect_garbage_if_due()
         except Exception as e:
-            self.logger.warning(f"[image-registry] {ipfs_hash}: {str(e)[:300]}")
+            self.logger.warning(f"[image-registry] {ipfs_hash}: {cut(e, 300)}")
         finally:
             _registered_image_lock.release()
 
@@ -1839,7 +1846,7 @@ class EtnyPoXNode:
         except scone_image.CannotVerify as e:
             _registered_image_gc['due'] = True
             self.__record_registered_image(ipfs_hash, unverifiable=str(e)[:200], unverifiable_under=limits)
-            self.logger.info(f"[image-registry] {ipfs_hash} cannot be read by this agent ({str(e)[:200]})")
+            self.logger.info(f"[image-registry] {ipfs_hash} cannot be read by this agent ({cut(e, 200)})")
         except Exception as e:
             if not judged:
                 _registered_image_gc['due'] = True
@@ -1887,7 +1894,7 @@ class EtnyPoXNode:
         attempts = entry.get('attempts', 0) + 1
         delay = tried_again_after(attempts)
         self.__record_registered_image(ipfs_hash, attempts=attempts, next_at=time.time() + delay)
-        self.logger.warning(f"[image-registry] {ipfs_hash} not judged or pinned ({str(error)[:300]}); "
+        self.logger.warning(f"[image-registry] {ipfs_hash} not judged or pinned ({cut(error, 300)}); "
                             f"tried again in {delay}s")
 
     def __registered_image_refusal(self, ipfs_hash, entry):
@@ -2003,7 +2010,7 @@ class EtnyPoXNode:
                 error = e
         if error is not None:
             self.logger.info(f"[image-registry] publisher {shown(multiaddr)} not reachable in {PUBLISHER_DIALS} dials "
-                             f"({str(error)[:200]})")
+                             f"({cut(error, 200)})")
             return None, False
         try:
             peer_id = multiaddr.rsplit('/p2p/', 1)[1]
@@ -2014,7 +2021,7 @@ class EtnyPoXNode:
             return self.storage.peering_add(multiaddr), True
         except Exception as e:
             self.logger.info(f"[image-registry] publisher {shown(multiaddr)} connected but not peered "
-                             f"({str(e)[:200]})")
+                             f"({cut(e, 200)})")
             return None, True
 
     def __unpeer_publisher(self, peer_id):
@@ -2053,7 +2060,7 @@ class EtnyPoXNode:
         try:
             collected = self.storage.collect_garbage()
         except Exception as e:
-            self.logger.warning(f"[image-registry] garbage collection failed ({str(e)[:200]})")
+            self.logger.warning(f"[image-registry] garbage collection failed ({cut(e, 200)})")
             return
         if collected:
             _registered_image_gc.update(at=time.time(), due=False)
