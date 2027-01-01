@@ -494,7 +494,8 @@ class Acceptance:
         {reservation, order, fromBlock, toBlock, farm, appointed, block,
         index, time}; an appointment of the node by another announcing node
         said once; those past farmClaimSeconds, refused or of the node's own
-        order dropped."""
+        order dropped, one whose reads passed and whose claim is over said
+        (`awaited`)."""
         last = head.number - RPC_REPLICA_LAG_BLOCKS
         farm = str(self.client.view('farmOf', self.node, block=head.number, at=self.broker)).lower()
         logs = []
@@ -527,10 +528,14 @@ class Acceptance:
             self.found[key] = {'reservation': key[0], 'order': key[1], 'fromBlock': int(args['fromBlock']),
                                'toBlock': int(args['toBlock']), 'farm': of, 'appointed': appointed, 'block': block,
                                'index': index, 'time': int(self.client.header(block).timestamp)}
-        for key in [k for k, a in self.found.items() if int(head.timestamp) > a['time'] + int(params.farmClaimSeconds)
-                    or k in refused]:
+        for key, a in list(self.found.items()):
+            until = a['time'] + int(params.farmClaimSeconds)
+            if int(head.timestamp) <= until and key not in refused:
+                continue
             del self.found[key]
-            self.awaited.pop(key, None)
+            if self.awaited.pop(key, None) is not None and key not in refused:
+                self.logger.info(f"The hand-over of order {key[1]} (reservation {key[0]}) is not accepted: its claim "
+                                 f"ended at {standing.utc(until)}")
         if self.bound is not None and self.bound[:2] not in self.found:
             self.bound, self.narrowed = None, True
 
@@ -560,17 +565,18 @@ class Acceptance:
                 if drop:
                     del self.found[key]
                 continue
-            if not self._image_held(key, a, ready, head) or waits:
+            if not self._image_held(key, a, ready, head, a['time'] + int(params.farmClaimSeconds)) or waits:
                 continue
             self._accept(head, a, ready)
             return 'asked'
         return 'none'
 
-    def _image_held(self, key, a, ready, head):
+    def _image_held(self, key, a, ready, head, until):
         """Whether the image the strings of the window's template version
         name is held (`image`), which an acceptance waits for: a refused one
         drops the announcement `a`, found as `key`; any other is asked for
-        and looked at again at the next look. Each said once."""
+        and looked at again at the next look, until the claim's end `until`.
+        Each said once."""
         strings = self.strings.of(self.broker, a['reservation'], ready['version'], head.number)
         self.awaited[key] = request_cids((None,) + tuple(strings))[0].tree
         state, why = self.image(strings)
@@ -582,7 +588,8 @@ class Acceptance:
             self._once(f"{key} image refused", f"{what}: its image is refused ({why})")
         else:
             self._once(f"{key} image", f"{what} at block {head.number}: its image is not held yet; it is fetched, and "
-                                       f"the hand-over is accepted once the node holds it")
+                                       f"the hand-over is accepted once the node holds it, until its claim ends at "
+                                       f"{standing.utc(until)}")
         return False
 
     def _version(self, a, head, broker):

@@ -3,7 +3,7 @@ gasWaitActive, bounded as trustedzone.js.tmpl bounds it): a row, commit or
 result waits while the base fee plus the pricing's priority fee is above the
 order's cap, never without a base fee, under a cap of 0, inside the own
 handover window or past the order's end; the fee fields of a relay outside
-the wait are the cap bounded by the operator's ceiling (E22), a ceiling of 0
+the wait are the cap bounded by the operator's ceiling, a ceiling of 0
 bounding nothing: a row and a result of an order on rows_net's chain are
 signed at them (order_run.OrderChain.fees). The pricing's
 params() is read by its field's name, priorityFeeWei."""

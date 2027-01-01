@@ -426,7 +426,7 @@ def test_an_acceptance_a_networks_file_holds_stands_from_the_process_start_on(ag
 
 
 # transaction.call as a run's state keeps it, one output and no result.txt.
-CALL ={"cover": [1, 0, "0x" + "11" * 32, "0x" + "00" * 32], "kind": 0, "digest": "0x" + "00" * 32}
+CALL = {"cover": [1, 0, "0x" + "11" * 32, "0x" + "00" * 32], "kind": 0, "digest": "0x" + "00" * 32}
 
 
 def placement_names(tmp_path, network, order_id):

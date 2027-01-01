@@ -11,7 +11,10 @@ from pathlib import Path
 TASKS = Path(__file__).resolve().parents[2] / "roles" / "validate_config_file" / "tasks" / "main.yml"
 # What holds the config file's content or the key: the file read, the map of
 # its lines and the output of the key's check.
-SECRETS = ("config_file_name", "config_file_output", "config_file_map", "PRIVATE_KEY")
+SECRETS = ("config_file_name", "config_file_output", "config_file_map", "PRIVATE_KEY", "ethkey_info")
+# The tasks that read of the check's output its exit code, and the address it
+# derived.
+READERS = ("Fail if no address was derived from the private key", "Extract public address from ethkey info")
 
 
 def tasks():
@@ -23,10 +26,14 @@ def tasks():
 
 def test_each_task_that_holds_the_config_file_or_the_key_is_kept_out_of_the_log():
     holding = [name for name, lines in tasks() if any(
-        secret in line for line in lines for secret in SECRETS) and "  fail:" not in lines]
+        secret in line for line in lines for secret in SECRETS) and name not in READERS]
     assert holding == ["Get config file", "Create map from string", "Get ethkey info with error handling"]
     for name, lines in tasks():
         assert ("  no_log: true" in lines) == (name in holding), name
+    # The two readers take the check's exit code and its output's address line.
+    readers = {name: [line for line in lines if "ethkey_info" in line] for name, lines in tasks() if name in READERS}
+    assert sorted(readers) == sorted(READERS) and all(len(named) == 1 for named in readers.values())
+    assert readers[READERS[0]] == ["  when: ethkey_info.rc | default(1) != 0"]
 
 
 def test_a_key_whose_check_did_not_pass_ends_the_play_with_one_sentence_that_holds_no_value():

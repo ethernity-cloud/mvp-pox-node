@@ -237,9 +237,11 @@ ENCLAVE_PULL_RETRY_SECONDS = 2
 # (utils.run_ended_at).
 PLACEMENT_PULL_SECONDS = 600
 PLACEMENT_PULL_CLOSING_SECONDS = 2 * DOCKER_CHANGE_SECONDS + 3 * DOCKER_INSPECT_SECONDS
-# The longest one integration test, or the memory probe of one size, holds
-# the idle loop that runs it, in seconds: the pull of the registry image, its
-# fetches, its start and its wait at their bounds (__acceptance_near).
+# The longest steps of one integration test, or of the memory probe of one
+# size, together, in seconds: the pull of the registry image, its fetches, its
+# start and its wait at their bounds (__acceptance_near). Its reads of the
+# image registry and of a validator's seat and the removals of its environment
+# and its bucket stand in no term of it.
 OWN_RUN_SECONDS = REGISTRY_PULL_SECONDS + ORDER_FETCH_SECONDS + ORDER_START_SECONDS + INTEGRATION_TEST_SECONDS
 # The registry image the agent holds, shared by the network threads, one
 # docker serving them all (held_registry_image, under registry_image_lock):

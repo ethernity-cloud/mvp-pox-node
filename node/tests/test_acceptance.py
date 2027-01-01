@@ -44,6 +44,7 @@ import node_record
 import placement
 import pox_client
 import sends
+import standing
 import utils
 from broker_net import ASSIGNED, RESERVATION, Broker
 from chain_stand_in import Revert, abi_of
@@ -423,11 +424,30 @@ def test_the_acceptance_waits_for_the_image_of_the_windows_version_and_is_asked_
     h.announce()
     h.run(16)
     assert h.asked() == [] and h.file.record is None and len(asked) > 1 and set(asked) == {STRINGS}
-    assert said(caplog, "its image is not held yet; it is fetched, and the hand-over is accepted once the node holds "
-                        "it") == 1
+    (announcement,) = h.acc.found.values()
+    until = standing.utc(announcement["time"] + PARAMS["farmClaimSeconds"])
+    assert said(caplog, f"its image is not held yet; it is fetched, and the hand-over is accepted once the node holds "
+                        f"it, until its claim ends at {until}") == 1
     h.image = (placement.HELD, None)
     h.run(3)
     assert len(h.accepted()) == 1
+    h.net.jump(PARAMS["farmClaimSeconds"])
+    h.run(3)
+    assert said(caplog, "its claim ended at") == 0
+
+
+def test_an_announcement_whose_claim_ends_while_its_image_is_awaited_is_said_once(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    h.image = (placement.WANTED, None)
+    h.announce()
+    h.run(12)
+    (announcement,) = h.acc.found.values()
+    h.net.jump(PARAMS["farmClaimSeconds"])
+    h.run(4)
+    assert said(caplog, f"The hand-over of order {ANNOUNCED} (reservation {RESERVATION}) is not accepted: its claim "
+                        f"ended at {standing.utc(announcement['time'] + PARAMS['farmClaimSeconds'])}") == 1
+    assert h.acc.found == {} and h.asked() == []
 
 
 def test_the_image_is_asked_while_the_appointees_time_runs_and_the_acceptance_at_the_first_look_after_it(tmp_path):
