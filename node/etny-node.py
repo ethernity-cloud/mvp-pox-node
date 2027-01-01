@@ -6072,9 +6072,11 @@ class EtnyPoXNode:
         integration test or memory probe that runs takes the
         task slot itself (__own_slot_run), raises GaveWay naming an order of
         the node that appeared on a network of the process
-        (order_appeared), or the successor of a hand-over the node accepted
+        (order_appeared), the successor of a hand-over the node accepted
         since the run began that falls due before its bounds
-        (OWN_RUN_SECONDS) are over; where it is about to take the slot
+        (OWN_RUN_SECONDS) are over, or an announced hand-over that waits for
+        the node's offer (acceptance.offer_awaited), which the standing
+        replaces while no task runs; where it is about to take the slot
         (`taking`), also
         where a network's orders were not read: no slot is taken, and nothing
         of an order's enclaves removed, on a read that failed, and the next
@@ -6086,6 +6088,11 @@ class EtnyPoXNode:
         due = acceptance.earliest_due()
         if due is not None and self.__own_run_until is not None and due < self.__own_run_until:
             raise GaveWay(f"the successor of a hand-over the node accepted falls due at {standing.utc(due)}")
+        awaited = acceptance.offer_awaited()
+        if awaited is not None:
+            network, order = awaited
+            raise GaveWay(f"the hand-over of order {order} on {network} waits for the node's offer to state the "
+                          f"order's GFLOPS")
         appeared = order_appeared(self.logger)
         if appeared is None:
             return
@@ -6100,9 +6107,12 @@ class EtnyPoXNode:
     def __own_runs_wait(self):
         """Whether no integration test and no memory probe that takes the task
         slot itself is started now: for ORDERS_UNREAD_WAIT_SECONDS after one
-        gave way to orders not read (__give_way), and while an acceptance of
-        a hand-over falls due near (__acceptance_near)."""
-        return time.monotonic() < self.__orders_unread_until or self.__acceptance_near()
+        gave way to orders not read (__give_way), while an announced
+        hand-over waits for the node's offer (acceptance.offer_awaited), and
+        while an acceptance of a hand-over falls due near
+        (__acceptance_near)."""
+        return (time.monotonic() < self.__orders_unread_until or acceptance.offer_awaited() is not None
+                or self.__acceptance_near())
 
     def __acceptance_near(self):
         """Whether an acceptance of a hand-over stands on a network of the

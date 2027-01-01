@@ -79,6 +79,7 @@ TURN = 13
 def process(monkeypatch):
     monkeypatch.setattr(acceptance, "_orders", {})
     monkeypatch.setattr(acceptance, "_accepted", {})
+    monkeypatch.setattr(acceptance, "_offer_awaited", {})
 
 
 class Round:

@@ -78,6 +78,7 @@ def process(monkeypatch):
     """The process's orders and acceptances: none before the test."""
     monkeypatch.setattr(acceptance, "_orders", {})
     monkeypatch.setattr(acceptance, "_accepted", {})
+    monkeypatch.setattr(acceptance, "_offer_awaited", {})
 
 
 def gflops_of(word):
@@ -736,6 +737,12 @@ def add_entry():
     return next(e for e in ABIS["pox"] if e.get("name") == "addDPRequestV2")
 
 
+def added_gflops(h):
+    """The GFLOPS of each offer the node added."""
+    return [decode([collapse_if_tuple(i) for i in add_entry()["inputs"]], bytes.fromhex(t["data"][10:]))[0][6]
+            for t in h.net.chain.mined if t["name"] == "addDPRequestV2" and t["status"] == 1]
+
+
 def test_a_record_that_ends_before_to_block_is_not_asked(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)
@@ -1376,6 +1383,87 @@ def test_no_hand_over_is_accepted_while_its_trustedzones_test_is_due(agent, monk
     h.announce()
     h.run(14)
     assert h.asked() == [] and said(caplog, "the node does not run its trustedzone (") == 1
+
+
+# ------------------------- a hand-over that waits for the offer beside a test
+
+def test_a_test_gives_way_to_a_hand_over_that_waits_for_the_offer_and_the_starts_tests_wait_for_it(
+        agent, monkeypatch, tmp_path, caplog):
+    """An integration test that took the task slot runs, and the tick beside
+    it finds an announced hand-over of an order of fewer GFLOPS than the
+    node's offer states. The standing replaces no offer while a task runs:
+    the test gives way, no test of the start runs until the offer states the
+    order's GFLOPS, and the hand-over is accepted."""
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path, gflops=200)
+    other = "another trustedzone"
+    tested = NodeTests(agent, monkeypatch, h, [TRUSTEDZONE])
+    node, net, runs = tested.node, h.net, []
+    net.standing.busy = lambda: agent.get_task_running_on() is not None
+    h.acc.clock = net.clock
+    monkeypatch.setattr(agent, "time", SimpleNamespace(
+        monotonic=net.clock, time=lambda: net.chain.time_of(net.chain.head)))
+    for name in ("_order_looks", "_slot_taken_up", "integration_tests_settled"):
+        monkeypatch.setattr(agent, name, {})
+    # The trustedzone's own test passed and its record stands.
+    agent.integration_test_remeasure.clear()
+
+    def run_test(image, deadline):
+        node._EtnyPoXNode__take_slot_for_run()
+        runs.append(image)
+        for _ in range(3 if h.file.record is not None else 60):
+            net.queue.step()
+            net.chain.mine()
+            net.clock.t += 11
+            node._EtnyPoXNode__give_way()
+    for name, value in (("integration_images", [TRUSTEDZONE, other]), ("passes_loaded", True),
+                        ("matching", net.matching), ("acceptance", h.acc), ("own_handover", None),
+                        ("matching_hold_reasons", lambda: []), ("verdicts_tick", lambda: None),
+                        ("stopped_on_unsafe_only_platform", lambda: False), ("run_integration_test", run_test),
+                        ("clean_up_integration_test", lambda: None), ("log_runnable_trustedzones", lambda: None)):
+        setattr(node, f"_EtnyPoXNode__{name}", value)
+    offer = net.standing.offer.dp_request_id
+    h.announce()
+    assert node._EtnyPoXNode__run_integration_test_if_due(other, own_slot=True) is None
+    assert runs == [other] and agent.get_task_running_on() is None and other not in agent.integration_test_retry
+    assert (f"Integration test of {other} gives way: the hand-over of order {ANNOUNCED} on this network waits for the "
+            f"node's offer to state the order's GFLOPS; it runs again once what held it back has ended, counted as no "
+            f"failure") in caplog.messages
+    assert added_gflops(h) == [250] and net.standing.offer.dp_request_id == offer and h.asked() == []
+    # The start's tests wait for the offer, and run once it states them.
+    for _ in range(60):
+        assert node._EtnyPoXNode__run_start_integration_tests() is (acceptance.offer_awaited() is None)
+        if acceptance.offer_awaited() is None:
+            break
+        assert runs == [other]
+        h.tick()
+    assert added_gflops(h) == [250, 200] and runs == [other, other]
+    h.run(14)
+    assert len(h.accepted()) == 1
+
+
+@pytest.mark.parametrize("end", ["the offer states them, its image not held", "its claim is over",
+                                 "a handle built anew"])
+def test_a_hand_over_waits_for_the_offer_until_the_offer_states_its_gflops_or_its_claim_is_over(tmp_path, end):
+    h = Handover(tmp_path, gflops=200)
+    h.content = (placement.WANTED, ("image",))
+    if end != "the offer states them, its image not held":
+        h.net.busy = True
+    h.announce()
+    for _ in range(20):
+        h.tick()
+        if acceptance.offer_awaited() is not None:
+            break
+    assert acceptance.offer_awaited() == ("this network", ANNOUNCED) and h.acc.bound[:2] == (RESERVATION, ANNOUNCED)
+    if end == "its claim is over":
+        h.net.jump(3600)
+    elif end == "a handle built anew":
+        h.new_acceptance()
+        assert acceptance.offer_awaited() is None
+        return
+    h.run(20)
+    assert acceptance.offer_awaited() is None and h.asked() == []
+    assert (h.acc.bound is None) is (end == "its claim is over")
 
 
 # ------------------------------------------- an offer no look has read yet

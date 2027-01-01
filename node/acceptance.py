@@ -190,11 +190,13 @@ INTEGER_FIELDS = ('reservation', 'order', 'fromBlock', 'toBlock', 'version', 'an
 
 # The process's orders and acceptances, one fact of the process for every
 # network: the result deadline of the order each network's placement holds
-# (None while it is not stated), and the successor's due moment of each
-# network's standing acceptance.
+# (None while it is not stated), the successor's due moment of each
+# network's standing acceptance, and the announced order of each network whose
+# hand-over waits for the node's offer to state its GFLOPS.
 _lock = threading.Lock()
 _orders = {}
 _accepted = {}
+_offer_awaited = {}
 
 
 def hold_order(network):
@@ -255,6 +257,23 @@ def accepted_elsewhere(network):
     `network`."""
     with _lock:
         return any(n != network for n in _accepted)
+
+
+def await_offer(network, order):
+    """The hand-over of `order` on `network` waits for the node's offer to
+    state the order's GFLOPS; none of that network does where None."""
+    with _lock:
+        if order is None:
+            _offer_awaited.pop(network, None)
+        else:
+            _offer_awaited[network] = int(order)
+
+
+def offer_awaited():
+    """(network, order) of a hand-over of the process that waits for the
+    node's offer (await_offer), None for none."""
+    with _lock:
+        return next(iter(_offer_awaited.items()), None)
 
 
 def due_block(from_block, params):
@@ -392,6 +411,7 @@ class Acceptance:
         # the one of `bound`, {(reservation, order): tree}.
         self.awaited = {}
         self.bound = None
+        await_offer(self.network, None)
         self.said = set()
         # Whether an acceptance, or an announcement the offer was narrowed
         # for, ended in the process: the offer states the word's GFLOPS
@@ -552,6 +572,7 @@ class Acceptance:
                                  f"ended at {standing.utc(until)}")
         if self.bound is not None and self.bound[:2] not in self.found:
             self.bound, self.narrowed = None, True
+            await_offer(self.network, None)
 
     def _consider(self, head, params, holding, leaving):
         """With no record: the first announcement found whose claim admits
@@ -559,7 +580,8 @@ class Acceptance:
         holds (_content_held) is accepted. The reads are made and the two
         asked for while another appointee's time runs too, and while the
         offer states more GFLOPS than the announced order: the offer is
-        replaced for it (`bound`) once that time is over. The image tree of
+        replaced for it (`bound`) once that time is over, and no test or
+        probe of the process runs until it is (await_offer). The image tree of
         each announcement whose reads pass, the offer's GFLOPS aside, is kept
         (`awaited`) until its claim is over or its reads fail, of the one the
         offer is replaced for until its claim is over."""
@@ -585,11 +607,14 @@ class Acceptance:
                     del self.found[key]
                 continue
             held = self._content_held(key, a, ready, head, a['time'] + int(params.farmClaimSeconds))
+            if why is None and self.bound is not None and self.bound[:2] == key:
+                await_offer(self.network, None)
             if why is not None and key in self.found:
                 if waits:
                     why += " once the appointee's time is over"
                 else:
                     self.bound, self.narrowed = (*key, ready['gflops']), False
+                    await_offer(self.network, key[1])
                 self._once(f"{key} {why}", f"{what}: {why}")
             elif held and not waits:
                 self._accept(head, a, ready)
@@ -777,6 +802,7 @@ class Acceptance:
                   'sends': {ACCEPT: key}, 'reverts': 0}
         self.file.put(record)
         self.bound, self.narrowed = None, False
+        await_offer(self.network, None)
         del self.found[(a['reservation'], a['order'])]
         self.awaited.pop((a['reservation'], a['order']), None)
         stand(self.network, record)

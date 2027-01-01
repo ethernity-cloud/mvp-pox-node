@@ -179,6 +179,34 @@ def test_a_probe_that_gives_way_to_orders_not_read_is_tried_again_a_minute_later
     assert node._EtnyPoXNode__own_runs_wait() is False
 
 
+def test_a_probe_gives_way_to_a_hand_over_that_waits_for_the_offer_and_is_not_started_before_it_ends(
+        agent, monkeypatch, tmp_path, looks, caplog):
+    import test_probe_run
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(agent.acceptance, "_offer_awaited", {})
+    node = test_probe_run.probe_node(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe", lambda self, size: test_probe_run.probe(size))
+    steps = []
+
+    def run_probe(self, probe, claim):
+        self._EtnyPoXNode__take_slot_for_run()
+        steps.append(agent.get_task_running_on())
+        agent.acceptance.await_offer(OTHER, ORDER)
+        self._EtnyPoXNode__give_way()
+        steps.append("went on")
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe", run_probe)
+    assert node._EtnyPoXNode__own_runs_wait() is False
+    node._EtnyPoXNode__run_probe_if_due()
+    assert steps == [node._EtnyPoXNode__network] and node._EtnyPoXNode__probe_retry == (0, 0.0)
+    assert (f"The memory probe gives way: the hand-over of order {ORDER} on {OTHER} waits for the node's offer to "
+            f"state the order's GFLOPS; it runs again once what held it back has ended, its backoff as it "
+            f"stands") in caplog.messages
+    assert node._EtnyPoXNode__own_runs_wait() is True
+    agent.acceptance.await_offer(OTHER, None)
+    assert node._EtnyPoXNode__own_runs_wait() is False
+
+
 def test_a_look_that_raises_once_the_slot_is_taken_ends_no_test(agent, monkeypatch, tmp_path, looks):
     node, fetches, prepared, removed, started = giving_node(agent, monkeypatch, tmp_path, looks)
     start = node._EtnyPoXNode__start_enclave_environment
