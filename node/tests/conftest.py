@@ -3,6 +3,7 @@ import socket
 import subprocess
 import sys
 import types
+import uuid
 
 import pytest
 
@@ -159,6 +160,18 @@ def no_tree_hold_known(monkeypatch):
     utils = sys.modules.get("utils")
     if utils is not None:
         monkeypatch.setattr(utils, "_tree_holds_known", {"holds": []})
+
+
+@pytest.fixture(autouse=True)
+def own_store_root(monkeypatch, tmp_path_factory):
+    """Each test that runs with store_access loaded has a file of the object
+    store's root credential of its own (store_access.STORE_ROOT_FILE), under
+    pytest's temporary folder and not there yet: no test reads or writes the
+    one of the machine's user."""
+    store_access = sys.modules.get("store_access")
+    if store_access is not None:
+        monkeypatch.setattr(store_access, "STORE_ROOT_FILE", os.path.join(
+            str(tmp_path_factory.getbasetemp()), f"store-root-{uuid.uuid4().hex}", "store-root.json"))
 
 
 @pytest.fixture(autouse=True)

@@ -348,9 +348,14 @@ holds at once, in bodies of the largest size (503 past it);
 connection; `IPFS_INTAKE_BODY_BYTES_PER_SECOND` (65536) the least rate of a
 body (408 below it). The agent's own arguments
 are `-k`/`--privatekey`, `-n`/`--network`, `-c`/`--cpu`, `-m`/`--memory`,
-`-s`/`--storage`, `-b`/`--bandwidth`, `-t`/`--duration`, `-e`/`--endpoint`,
-`-u`/`--access_key` and `-p`/`--secret_key`; `-c`, `-m`, `-s`, `-b` and
-`-t` are read and used by nothing.
+`-s`/`--storage`, `-b`/`--bandwidth`, `-t`/`--duration` and
+`-e`/`--endpoint` (the object store's address, `localhost:9000`); `-c`, `-m`,
+`-s`, `-b` and `-t` are read and used by nothing. The object store's login
+is no setting: the agent draws it itself (section "The object store").
+`-u`/`--access_key` and `-p`/`--secret_key` are options the agent does not
+define: an agent started with them goes on without them, and the warning
+`Ignored unrecognized arguments: ...` names `--access_key` and
+`--secret_key` alone, neither short form and no value.
 
 The agent's version is `VERSION` in `node/version.py`. The agent reads no
 `.env` file.
@@ -434,6 +439,24 @@ An order's files are kept under `node/<network>/orders/<order id>/` whatever the
 The enclave's objects are read once `transaction.call` is (`order_run.Run`): `transaction.call` within 256 bytes by its grammar (`v3:<order>:<outputs>:<inputs>:0x<output head>:0x<input head>:<kind>:<digest>`, plain decimals, the counts at most 4,294,967,295, lower-case hex, the kind 0, 2 or 3 and the digest 64 hex digits, the kind 0 with a digest of zeros alone) and its order; `transaction.txt` within 8,194 bytes (`TRANSACTION_TEXT_MAX_BYTES`) by the strict reading of `utils.result_transaction` (0x and the lower-case hex of one legacy transaction calling `_addResultToOrder(uint256,string)` for this order, this network's PoX and chain; the cases are `node/tests/result_transaction_cases.json`); and, where the call names a pointer (kind 2 or 3), `result.txt` copied into the order's folder in pieces within `fileMaxBytes` of the parameter set in force at the order's approval, whose bytes give the pointer's CID (a CIDv1 of codec raw or dag-pb, as Kubo's add with raw leaves and chunks of 262,144 bytes names them). An object not in the bucket, past its bound, not read or whose bytes give another CID is read again at every tick until the wait ends; a call outside its grammar or of another order and a `transaction.txt` the strict reading refuses close the order at once (`Order <id>: Task execution failed, its transaction.txt ...`, the text naming the rule and nothing of the file, `utils.RESULT_TRANSACTION_REFUSALS`). The stored result is `v3:`, the transaction and, where there is a pointer, a colon and its CID; one above the PoX's 2,768 bytes closes the order. Its send: the pin of `result.txt` and its announcement are asked first (`Storage.pin_file_deferred`, 10 attempts 30 s apart, asked again while the pin cache does not record it once they are over) and waited for at most 30 s; `result.txt` is on disk before the run's file names the result, and an agent started again that finds the result named and the file missing or short reads it again from the order's bucket before its pin is asked, or, where the bucket holds none, posts the result with one line (`Order <id>: the node does not hold its result.txt (<cid>): ...; its result is posted and its file is not served`); once the result is posted, a `result.txt` whose pin is not recorded and which this process has not looked for so, the store having given no answer or the process having started after the post, is looked for in the same way at the looks of the members' window of the order's files, which counts the bytes read; a start not recorded is sent before it; then `_addResultToOrderV2(orderId, stored, cover)`, the cover `transaction.call`'s, is asked of the wallet's queue under the key `result:<order>`, its gas limit the gas table's `gResult` (`gResultSession` for a session request) and the estimate, held by the order's gas wait alone (none from the order's end on, from 120 s before it for a session request, nor from the order's termination on where that is earlier), and asked again at every tick, past the wait's end too, until the PoX holds a result, three sends at most where each before ended refused or reverted. A refusal at its estimate or a revert ends nothing by itself: the send goes again at the next tick, and the node closes the order only once `sessionOf`, read at a block at least 8 blocks past the last receipt of the order's own sends, contradicts the call (a start of another task wallet, or a session whose cover is not the call's with no send of the order still out). A `transaction.call` read with no start object of the grammar and no start recorded, and a start refused at its estimate where `sessionOf` holds no start and `orderTerminatedAt` is not 0, read the same way, close the order too. Every own closing carries the cover `sessionOf` answers and goes only while the order is PROCESSING: on an order an expiry ended nothing is sent. Every other object the agent reads from an integration test's bucket is read the same way, its size first and its body in pieces, up to a bound of its own on every network, each at least the widest the released trustedzones write: `context_test.etny` 128 bytes, `capability.etny` 4,096 and `capability.time.etny` 1,024; one past its bound, or not read, is taken as one not written.
 
 A backstop's re-run of an integration test that the order's deadline ends, or does not let begin, leaves the test's failure count and its retry time as they stood.
+
+## The object store
+
+The enclaves of a run and the agent hand each other their objects through a
+MinIO container of the node's own, `etny-swift-stream`, which
+`node/docker/docker-compose-swift-stream.yml` describes and which listens on
+the node's loopback address and on the `ethernity` network of its containers.
+Its root is the agent's alone. The agent draws the root's login once, the
+access key `ecldroot` and 12 hex digits, the secret 40 hex digits, and keeps it
+in `~/opt/etny/store-root.json` of its own user (mode 0600, its directory made
+with mode 0700 where it does not stand); a file there of another form is
+replaced, which one line says. The compose holds no login: it takes the two
+values and the form of its container from `ECLD_STORE_ROOT_USER`,
+`ECLD_STORE_ROOT_PASSWORD` and `ECLD_STORE_FORM`, which have no default and
+which the agent sets in the environment of that one compose run alone, so
+docker-compose refuses a run of the file by hand before it makes anything. The
+store ends an upload in parts that was begun and never ended once it is two
+hours old, at a turn it makes every hour, the first six hours after its start.
 
 ## Fetches from IPFS
 

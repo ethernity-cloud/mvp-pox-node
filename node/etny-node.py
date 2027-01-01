@@ -878,8 +878,6 @@ class EtnyPoXNode:
         self.__bandwidth = None
         self.__duration = None
         self.__endpoint = None
-        self.__access_key = None
-        self.__secret_key = None
         self.__network = None
         self.__ipfs_swarm = None
         self.__ipfs_connect_url = None
@@ -1105,9 +1103,7 @@ class EtnyPoXNode:
             self.swift_stream_service = None
         else:
             logger.info(f"Initializing swift-stream service")
-            self.swift_stream_service = SwiftStreamService(logger, self.__endpoint,
-                                                           self.__access_key,
-                                                           self.__secret_key)
+            self.swift_stream_service = SwiftStreamService(logger, self.__endpoint)
 
         # The network's pin cache, one object for every handle of the
         # network in this process (the order-processing and the replication

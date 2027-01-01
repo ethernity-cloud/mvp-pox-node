@@ -59,7 +59,7 @@ def test_the_object_stores_compose_is_named_by_its_absolute_path_beside_the_agen
     assert Path(swift_stream_service.SWIFT_STREAM_COMPOSE).is_file()
     ran = []
     monkeypatch.setattr(swift_stream_service, "run_subprocess_status",
-                        lambda args, timeout, logger: ran.append((list(args), timeout)) or (0, ""))
+                        lambda args, timeout, logger, env: ran.append((list(args), timeout)) or (0, ""))
     swift_stream_service.object_store_up(logging.getLogger("roads"), 30)
     assert ran == [(["docker-compose", "-f", swift_stream_service.SWIFT_STREAM_COMPOSE, "up", "-d", "swift-stream"],
                     30)]

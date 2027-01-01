@@ -12,9 +12,21 @@ services:
       - "9000"
     ports:
       - "127.0.0.1:9000:9000"
+    # The three ECLD_STORE_ variables of this file are the agent's
+    # (node/store_access.py compose_environment): without one of them
+    # docker-compose refuses the file and starts nothing.
+    # MINIO_API_STALE_UPLOADS_EXPIRY is the age at which the store removes an
+    # upload in parts that was begun and not ended,
+    # MINIO_API_STALE_UPLOADS_CLEANUP_INTERVAL how often it looks for one.
     environment:
-      MINIO_ROOT_USER: swiftstreamadmin
-      MINIO_ROOT_PASSWORD: swiftstreamadmin
+      - "MINIO_ROOT_USER=${ECLD_STORE_ROOT_USER:?ECLD_STORE_ROOT_USER is not set, the node agent sets it when it starts the object store}"
+      - "MINIO_ROOT_PASSWORD=${ECLD_STORE_ROOT_PASSWORD:?ECLD_STORE_ROOT_PASSWORD is not set, the node agent sets it when it starts the object store}"
+      - "MINIO_API_STALE_UPLOADS_EXPIRY=2h"
+      - "MINIO_API_STALE_UPLOADS_CLEANUP_INTERVAL=1h"
+    # The form of the container, which the agent reads before it runs this
+    # file (node/swift_stream_service.py object_store_up).
+    labels:
+      - "cloud.ethernity.store.form=${ECLD_STORE_FORM:?ECLD_STORE_FORM is not set, the node agent sets it when it starts the object store}"
     healthcheck:
       test: [ "CMD", "curl", "-f", "http://localhost:9000/minio/health/live" ]
       interval: 30s

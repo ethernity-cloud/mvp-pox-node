@@ -5,9 +5,10 @@ whose commands are recorded and not run: no docker, no chain. An order's
 docker-compose.yml (compose_form.compose_file_text) gives SCONE_QUEUES as
 a number: 16 for a node of 8 CPUs. Every docker-compose run on it is an `up` with
 `--pull never --no-build` that gets the variables of
-utils.ENCLAVE_COMPOSE_ENVIRONMENT the process sets and no other; the
-object store's compose and the docker commands run in the process's own
-environment, which the agent leaves as it is; every command has a time
+utils.ENCLAVE_COMPOSE_ENVIRONMENT the process sets and no other, none of the
+three the object store's compose takes among them; the docker commands run in
+the process's own environment, which the agent leaves as it is; every command
+has a time
 limit above 0 and at most its bound. What these tests show is the same on
 Windows and on POSIX."""
 import contextlib
@@ -21,8 +22,11 @@ from types import SimpleNamespace
 import pytest
 
 import compose_form
+import store_access
 from utils import ENCLAVE_COMPOSE_ENVIRONMENT
 
+# The variables the object store's compose takes.
+STORE_VARIABLES = (store_access.ROOT_USER_VARIABLE, store_access.ROOT_PASSWORD_VARIABLE, store_access.FORM_VARIABLE)
 NODE = Path(__file__).resolve().parents[1]
 IMAGE = "etny-pynithy"
 # CIDs in canonical text, the only strings the agent fetches
@@ -118,6 +122,8 @@ def recorded_node(agent, monkeypatch, tmp_path):
     monkeypatch.setattr(agent.config, "enclave_start_stagger_seconds", 90.0)
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("ETNY_TEST_KEPT", "kept")
+    for name in STORE_VARIABLES:
+        monkeypatch.setenv(name, "set in the process")
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
     node.cache_config = SimpleNamespace(base_path=tmp_path,
@@ -151,6 +157,7 @@ def assert_the_enclave_runs_alone_carry(agent, calls, compose_file, queues, envi
     for args, env in runs:
         assert env is not None, args
         assert "ETNY_TEST_KEPT" not in env and "ETNY_SCONE_QUEUES" not in env, args
+        assert not set(STORE_VARIABLES) & set(env), args
         assert changed_names(env, listed) == [], args
     text = Path(compose_file).read_text()
     assert text.count(f'      - "SCONE_QUEUES={queues}"\n') == 2 and "$" not in text

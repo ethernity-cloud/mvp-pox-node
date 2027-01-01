@@ -30,6 +30,7 @@ from web3 import Web3
 
 import order_run
 import sends
+import store_access
 import swift_stream_service
 import utils
 from test_order_run import CHALLENGE_TEXT, ORDER, TRUSTEDZONE, order_node, run
@@ -211,7 +212,7 @@ def store_at(port):
     """store_over the service's own client (_connect_client) of the store at
     `port` of 127.0.0.1."""
     store = store_over(None)
-    store.endpoint, store.access_key, store.secret_key = f"127.0.0.1:{port}", "user", "password"
+    store.endpoint, store.root = f"127.0.0.1:{port}", store_access.store_root(store.logger)
     store._connect_client()
     return store
 

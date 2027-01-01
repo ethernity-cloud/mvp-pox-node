@@ -922,7 +922,7 @@ def add_network_override_arguments(parser: argparse.ArgumentParser, network_name
 
                 # Construct command-line argument name
                 arg_name = f"--{network_suffix.lower()}_{field.name.lower()}"
-                
+
                 # Determine the argument type based on the field type
 
                 if field.name in MATCHING_SETTINGS:
@@ -1040,7 +1040,7 @@ def parse_arguments(network_names: list) -> argparse.ArgumentParser:
     parser.add_argument(
         "-k",
         "--privatekey",
-        help="Etherem DP privatekey (AE6AE8E5CCBFB04590405997EE2D52D2B330726137B875053C36D94E974D162F)",
+        help="The private key of the node's wallet (64 hex digits)",
         required=True
     )
     parser.add_argument(
@@ -1090,22 +1090,6 @@ def parse_arguments(network_names: list) -> argparse.ArgumentParser:
         type=str,
         required=False,
         default="localhost:9000"
-    )
-    parser.add_argument(
-        "-u",
-        "--access_key",
-        help="Access key (aka user ID) of your account in S3 service.",
-        type=str,
-        default="swiftstreamadmin",
-        required=False
-    )
-    parser.add_argument(
-        "-p",
-        "--secret_key",
-        help="Secret Key (aka password) of your account in S3 service.",
-        type=str,
-        default="swiftstreamadmin",
-        required=False
     )
     parser.add_argument(
         "-n",
@@ -1186,7 +1170,7 @@ parser = parse_arguments(list(NETWORKS.keys()))
 
 arguments = {
     str: [
-       'privatekey', 'endpoint', 'access_key', 'secret_key', 'network',  'ipfs_connect_url', 'ipfs_gateway_url', 'ipfs_swarm', 'kubo_url', 'kubo_version'
+       'privatekey', 'endpoint', 'network',  'ipfs_connect_url', 'ipfs_gateway_url', 'ipfs_swarm', 'kubo_url', 'kubo_version'
     ],
     int: ['cpu', 'memory', 'storage', 'bandwidth', 'duration', 'ipfs_timeout'],
 }

@@ -11,6 +11,8 @@ import os
 import threading
 import time
 
+import store_access
+
 # The object store's compose, node/docker/docker-compose-swift-stream.yml
 # beside this file: the file `../docker/docker-compose-swift-stream.yml`
 # names from a network's base path node/<network>, the working directory
@@ -31,11 +33,14 @@ OBJECT_STORE_START_SECONDS = 120
 
 
 def object_store_up(logger, timeout=OBJECT_STORE_UP_SECONDS):
-    """`docker-compose -f SWIFT_STREAM_COMPOSE up -d swift-stream`, ended
-    after `timeout` seconds (utils.run_subprocess_status); an exit code
+    """`docker-compose -f SWIFT_STREAM_COMPOSE up -d swift-stream`, in the
+    environment of the store's compose (store_access.compose_environment),
+    ended after `timeout` seconds (utils.run_subprocess_status); an exit code
     other than 0, and an end at `timeout`, are logged and decide nothing."""
+    root = store_access.store_root(logger)
     code, _ = run_subprocess_status(['docker-compose', '-f', SWIFT_STREAM_COMPOSE, 'up', '-d', 'swift-stream'],
-                                    timeout, logger)
+                                    timeout, logger, env=store_access.compose_environment(
+                                        root, store_access.store_form(SWIFT_STREAM_COMPOSE, root)))
     if code is None:
         logger.warning(f"The object store's compose up was not started or was ended after {timeout} s")
     elif code != 0:
@@ -167,11 +172,12 @@ def _bodiless(method, response):
 
 
 class SwiftStreamService:
+    """The agent's calls of the object store at `endpoint`, each the store's
+    root's (store_access.store_root)."""
 
-    def __init__(self, logger, endpoint: str, access_key: str, secret_key: str):
+    def __init__(self, logger, endpoint: str):
         self.endpoint = endpoint
-        self.access_key = access_key
-        self.secret_key = secret_key
+        self.root = store_access.store_root(logger)
         self.logger = logger
 
         object_store_up(self.logger)
@@ -216,8 +222,8 @@ class SwiftStreamService:
     def _connect_client(self):
         self.client = Minio(
             endpoint=self.endpoint,
-            access_key=self.access_key,
-            secret_key=self.secret_key,
+            access_key=self.root.access,
+            secret_key=self.root.secret,
             secure=False,
             http_client=_StorePool(self)
         )
