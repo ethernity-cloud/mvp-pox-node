@@ -95,14 +95,17 @@ def test_the_chain_of_a_signature_is_0_or_the_networks():
 
 
 class Body:
-    """An object's body as minio's get_object answers it: `data` given in
-    pieces of `amt` bytes at most; `asked` records each amt."""
+    """The answer to a get as minio's get_object gives it: the headers of a
+    right one, whose length is `named`, and the body `data` given in pieces
+    of `amt` bytes at most; `asked` records each amt."""
 
-    def __init__(self, data):
+    def __init__(self, data, named):
         self.data = data
+        self.headers = {"ETag": '"etag"', "Content-Length": str(named)}
         self.asked = []
 
-    def stream(self, amt):
+    def stream(self, amt, decode_content):
+        assert decode_content is False
         self.asked.append(amt)
         for at in range(0, len(self.data), amt):
             yield self.data[at:at + amt]
@@ -116,14 +119,15 @@ class Body:
 
 class SizedClient:
     """A MinIO client stand-in of one object whose stat states `size` and
-    whose body is `data`; each call is recorded."""
+    whose get answers `data`, naming `named` bytes (the length of `data`
+    where None); each call is recorded."""
 
-    def __init__(self, size, data):
-        self.size, self.body, self.calls = size, Body(data), []
+    def __init__(self, size, data, named=None):
+        self.size, self.body, self.calls = size, Body(data, len(data) if named is None else named), []
 
     def stat_object(self, bucket, name):
         self.calls.append("stat_object")
-        return SimpleNamespace(size=self.size)
+        return SimpleNamespace(size=self.size, etag="etag")
 
     def get_object(self, bucket, name):
         self.calls.append("get_object")
@@ -136,18 +140,29 @@ def test_an_object_whose_size_is_past_its_bound_is_not_asked_for():
     assert client.calls == ["stat_object"]
 
 
-def test_a_body_longer_than_its_size_ends_at_the_first_piece_past_the_bound_and_leaves_no_file(tmp_path):
-    data = b"y" * (3 * swift_stream_service.OBJECT_READ_BYTES)
-    client = SizedClient(10, data)
+def test_a_body_whose_answer_names_a_length_past_the_bound_is_not_read_and_leaves_no_file(tmp_path):
+    client = SizedClient(10, b"y" * 11)
     path = tmp_path / "result.txt"
-    assert store_over(client).read_object(BUCKET, "o", 10, str(path)) == (False, "holds more than 10 bytes")
+    path.write_bytes(b"an earlier read's")
+    assert store_over(client).read_object(BUCKET, "o", 10, str(path)) == (False, "holds 11 bytes, more than 10")
+    assert not path.exists() and client.body.asked == []
+
+
+def test_a_body_is_held_to_the_length_its_own_answer_names_and_not_to_the_stats():
+    assert store_over(SizedClient(10, b"z" * 4)).read_object(BUCKET, "o", 10) == (True, b"z" * 4)
+
+
+@pytest.mark.parametrize("given", [4, 3 * swift_stream_service.OBJECT_READ_BYTES], ids=["shorter", "longer"])
+def test_a_body_of_another_length_than_its_answer_names_is_no_answer_of_the_store_and_leaves_no_file(tmp_path, given):
+    """The body of a connection that ended early, which urllib3 below 2
+    gives with no error, is read as no answer: neither the object nor one
+    that is not there. What follows a longer one is not read."""
+    client = SizedClient(10, b"z" * given, named=10)
+    path = tmp_path / "result.txt"
+    with pytest.raises(swift_stream_service.StoreUnanswered, match=" names 10 bytes and its body gave "):
+        store_over(client).read_object(BUCKET, "o", 20, str(path))
     assert not path.exists()
-    assert client.body.asked == [swift_stream_service.OBJECT_READ_BYTES]
-
-
-def test_a_body_shorter_than_its_size_is_not_read():
-    assert store_over(SizedClient(10, b"z" * 4)).read_object(BUCKET, "o", 10) == (
-        False, "holds 4 bytes, not the 10 its size states")
+    assert client.calls == ["stat_object", "get_object"]
 
 
 def test_a_body_is_copied_to_its_file_in_pieces(tmp_path):

@@ -1,10 +1,11 @@
 from minio import Minio
 from minio.error import S3Error
 import urllib3
-from urllib3.exceptions import ConnectTimeoutError, NewConnectionError, ProtocolError
+from urllib3.exceptions import ConnectTimeoutError, HTTPError, NewConnectionError, ProtocolError
 from urllib3.util import Retry, Timeout
 from utils import DeadlinePassed, run_subprocess_bounded, run_subprocess_status, taken_within, time_left, waited, \
     waits_ask
+from xml.etree import ElementTree
 import contextlib
 import functools
 import math
@@ -214,11 +215,21 @@ def _store_containers(until):
     return standing
 
 
+def no_answer(status):
+    """Whether an answer of `status` is the store's not having answered:
+    499, and 500 and above, with a body or without. A store that ends
+    answers so what it may have done (a put answered 499 is often stored),
+    one that starts what it does not do yet; its refusal of a login is 403,
+    an object or a bucket that is not there 404."""
+    return status == 499 or status >= 500
+
+
 # The time-out of a connection and of a read, and the retries, of each
 # request of the store's client: the values minio 7.2.13 and 7.2.20 give the
-# pool they make where none is given (Minio.__init__).
+# pool they make where none is given (Minio.__init__), the statuses tried
+# again no_answer's.
 STORE_REQUEST_SECONDS = 300
-STORE_RETRIES = Retry(total=5, backoff_factor=0.2, status_forcelist=[500, 502, 503, 504])
+STORE_RETRIES = Retry(total=5, backoff_factor=0.2, status_forcelist=[499, *range(500, 600)])
 # How long the construction of a SwiftStreamService waits for the store's
 # first answer, its restarts of the store's container included: a chosen
 # value.
@@ -228,42 +239,78 @@ OBJECT_READ_BYTES = 1024 * 1024
 # The most restarts of the store one call of SwiftStreamService makes
 # (restart_etny_swift_stream_and_reconnect, one_call).
 STORE_RESTARTS_PER_CALL = 3
+# How long one restart of the store takes at most in a call of a thread that
+# holds no deadline, a chosen value: the container's start, the wait after it
+# and the store's first answer.
+STORE_REPAIR_SECONDS = 60
 # The wait before a request the store did not take is sent again while a
-# deadline holds (_StorePool), a chosen value.
+# deadline holds (_StorePool), and before a put it did not answer is made
+# again (_stored), a chosen value.
 STORE_RETRY_WAIT_SECONDS = 1
-# The statuses of an answer with no body that _StorePool takes for a request
-# the store did not take: the statuses minio's own pool tries again
-# (STORE_RETRIES).
-STORE_UNTAKEN_STATUSES = (500, 502, 503, 504)
+# How long a request the store does not take is sent again under a deadline
+# before the call that made it sees to the store's container (_StorePool,
+# _repaired), a chosen value.
+STORE_UNTAKEN_SECONDS = 10
+# How many puts of an object, each answered by no answer of the store, one
+# call of a thread that holds no deadline makes (_stored), a chosen value.
+STORE_PUTS = 3
 # The parts an upload of the store's client sends at once: one, so that every
 # request of a call is made in the thread that made the call (minio's
 # put_object sends the parts of an object above one part from a pool of its
 # own threads where this is above 1).
 STORE_PARALLEL_UPLOADS = 1
+# The S3 error codes of an object or a bucket that is not there; of a store
+# that refuses the login of the request, which for the root's is a store that
+# stands under another root; and of an upload in parts one of whose requests
+# was answered and not done: a part without its ETag at the upload's end, and
+# an end made again after one that was stored.
+ABSENT = ('NoSuchKey', 'NoSuchBucket')
+ROOT_REFUSALS = ('AccessDenied', 'InvalidAccessKeyId', 'SignatureDoesNotMatch')
+UPLOAD_NOT_DONE = ('InvalidPart', 'NoSuchUpload')
 
 
 class StoreUnanswered(Exception):
-    """The store did not answer a request."""
+    """The store did not answer a request: no connection was had, its answer
+    is none (no_answer), or what it answered is not what a right answer
+    carries (an object's without its ETag, a body of another length than it
+    names)."""
+
+
+class StoreUntaken(StoreUnanswered):
+    """The store did not take a request of a thread that holds a deadline
+    for STORE_UNTAKEN_SECONDS, each try refused or reset before an answer or
+    answered by none (no_answer)."""
+
+
+class StoreRefused(Exception):
+    """The store refused the agent's root (ROOT_REFUSALS)."""
 
 
 class StoreDeadlinePassed(Exception):
-    """Raised by _StorePool for a request of a thread whose deadline has
-    passed (SwiftStreamService.within). An Exception, which the client's
-    code passes on as it passes any failure of a request; the service's call
-    that made the request raises utils.DeadlinePassed from it (one_call)."""
+    """Raised for a request of a thread whose deadline has passed
+    (SwiftStreamService.within), by _StorePool and _repaired. An Exception,
+    which the client's code passes on as it passes any failure of a request;
+    the service's call that made the request raises utils.DeadlinePassed
+    from it (one_call)."""
 
 
 class StoreNotReached(StoreDeadlinePassed):
     """The store did not take a request up to the deadline: each try was
-    refused or reset before an answer, or answered a status of
-    STORE_UNTAKEN_STATUSES with no body."""
+    refused or reset before an answer, or answered by none (no_answer)."""
+
+
+# What a call of the store's client raises where the store did not answer: a
+# connection that was not had or that ended before its answer's body did, and
+# a body that is none of the documents the client reads from it (an answer of
+# status 200 with an empty body).
+UNANSWERED = (StoreUnanswered, HTTPError, ElementTree.ParseError)
 
 
 def one_call(method):
     """`method` of SwiftStreamService as one call of the service: the
-    outermost call standing in a thread starts its count of the store's
-    restarts at 0, and the calls it makes, its retries of itself among them,
-    count into it. An exception the call raises while the thread's deadline
+    outermost call standing in a thread starts its counts of the store's
+    restarts and of the puts not answered at 0, and the calls it makes count
+    into them. An exception the call raises while the thread's deadline
     (SwiftStreamService.within) has passed, a StoreDeadlinePassed among
     them, is raised as utils.DeadlinePassed from it, in the thread that made
     the call. Where the waits of that thread ask something (utils.asking),
@@ -281,7 +328,7 @@ def one_call(method):
                     return call(self, *args, **kwargs)
             return waited(made)
         if depth == 0:
-            calls.restarts = 0
+            calls.restarts = calls.unstored = 0
         calls.depth = depth + 1
         try:
             return method(self, *args, **kwargs)
@@ -297,18 +344,21 @@ def one_call(method):
 
 
 class _StorePool(urllib3.PoolManager):
-    """The pool of the store's client: minio's own time-outs and retries
-    while the thread that sends a request holds no deadline
-    (SwiftStreamService.within). While it holds one, each try of a request
-    waits for its connection and for each read at most what is left of it;
-    a request the store did not take (a connection refused or reset before
-    an answer, a status of STORE_UNTAKEN_STATUSES with no body) is sent again
-    STORE_RETRY_WAIT_SECONDS later for as long as the deadline lets it, or
-    raised as StoreUnanswered where the thread asks once
-    (SwiftStreamService.try_connect_minio), every other answer is the
-    request's; none is sent once the deadline has passed. The end there is raised as StoreNotReached where the store did
-    not take the request, StoreDeadlinePassed otherwise: Exceptions, never
-    a BaseException inside the client's code."""
+    """The pool of the store's client. An answer that is none (no_answer) is
+    never the request's: it is sent again, or raised as StoreUnanswered.
+
+    While the thread that sends a request holds no deadline
+    (SwiftStreamService.within), minio's own time-outs and STORE_RETRIES
+    hold. While it holds one, each try of a request waits for its connection
+    and for each read at most what is left of it; a request the store did
+    not take (a connection refused or reset before an answer, or no_answer's
+    status) is sent again STORE_RETRY_WAIT_SECONDS later, for
+    STORE_UNTAKEN_SECONDS, after which StoreUntaken is raised, or not at all
+    where the thread asks once (SwiftStreamService.try_connect_minio:
+    StoreUnanswered), and none is sent once the deadline has passed. The end
+    there is raised as StoreNotReached where the store did not take the
+    request, StoreDeadlinePassed otherwise: Exceptions, never a
+    BaseException inside the client's code."""
 
     def __init__(self, service):
         super().__init__(timeout=Timeout(connect=STORE_REQUEST_SECONDS, read=STORE_REQUEST_SECONDS), maxsize=10,
@@ -318,9 +368,15 @@ class _StorePool(urllib3.PoolManager):
     def urlopen(self, method, url, redirect=True, **kw):
         deadline = self.service.deadline
         if deadline is None:
-            return super().urlopen(method, url, redirect=redirect, **kw)
-        untaken = None
+            response = super().urlopen(method, url, redirect=redirect, **kw)
+            if not no_answer(response.status):
+                return response
+            raise StoreUnanswered(f"the object store answered status {_passed_over(response)}")
+        begun, untaken = time.monotonic(), None
         while True:
+            if untaken is not None and begun + STORE_UNTAKEN_SECONDS <= time.monotonic() < deadline:
+                raise StoreUntaken(f"the object store did not take a request within {STORE_UNTAKEN_SECONDS} s "
+                                   f"({untaken})")
             left = deadline - time.monotonic()
             if left <= 0:
                 if untaken is not None:
@@ -333,20 +389,43 @@ class _StorePool(urllib3.PoolManager):
             except (NewConnectionError, ConnectTimeoutError, ProtocolError) as error:
                 untaken = repr(error)
             else:
-                if response.status not in STORE_UNTAKEN_STATUSES or not _bodiless(method, response):
+                if not no_answer(response.status):
                     return response
-                untaken = f"status {response.status} with no body"
-                response.drain_conn()
-                response.release_conn()
+                untaken = f"status {_passed_over(response)}"
             if self.service.asks_once:
                 raise StoreUnanswered(f"the object store did not take a request ({untaken})")
             time.sleep(max(0.0, min(STORE_RETRY_WAIT_SECONDS, deadline - time.monotonic())))
 
 
-def _bodiless(method, response):
-    """Whether `response`, the answer to a request of `method`, holds no
-    body: the answer to a HEAD, or one whose Content-Length is 0."""
-    return method == 'HEAD' or response.headers.get('Content-Length') == '0'
+def _passed_over(response):
+    """The status of `response`, whose body is read to its end, its
+    connection free for the next request."""
+    response.drain_conn()
+    response.release_conn()
+    return response.status
+
+
+def _not_stored(put):
+    """Why the put of an object that `put()`, a call of the store's client,
+    makes is one the store did not answer, whatever it stored; None where
+    the answer carries the object's ETag. An ending store answers 200 with
+    an empty body and no ETag what it did not do, and every right answer
+    carries the ETag. Of an upload in parts, one begun or ended so gives the
+    client no document to read, a part answered so is refused at the
+    upload's end, and an end made again after one that was stored finds no
+    upload (UPLOAD_NOT_DONE). A client that reads the header by its name
+    raises KeyError where it is not there."""
+    try:
+        etag = put().etag
+    except KeyError as missing:
+        return f"its answer carries no {missing}"
+    except ElementTree.ParseError as error:
+        return f"its answer holds no document ({error})"
+    except S3Error as error:
+        if error.code not in UPLOAD_NOT_DONE:
+            raise
+        return f"the upload in parts was not done ({error.code})"
+    return None if etag else "its answer carries no ETag"
 
 
 class SwiftStreamService:
@@ -415,13 +494,16 @@ class SwiftStreamService:
         """Whether the store answers its root's list of buckets to a client
         made anew. While the thread holds a deadline (within) the list is
         asked for once: a store that does not take the request is the
-        answer."""
+        answer. Raises StoreRefused where the store refuses the root."""
         calls = self._calls()
         calls.once = True
         try:
             self._connect_client()
             self.client.list_buckets()
             return True
+        except S3Error as error:
+            self._refused(error)
+            return False
         except Exception:
             return False
         finally:
@@ -430,7 +512,8 @@ class SwiftStreamService:
     def _calls(self):
         """The state of the calls of the service in this thread
         (threading.local): `depth`, how many calls of the service stand,
-        `restarts`, the restarts the outermost of them made, `deadline`, the
+        `restarts`, the restarts the outermost of them made, `unstored`, how
+        many puts of it the store did not answer (_stored), `deadline`, the
         thread's (within), and `once`, whether a request the store does not
         take is sent once (try_connect_minio)."""
         return self.__dict__.setdefault('_call_state', threading.local())
@@ -442,12 +525,13 @@ class SwiftStreamService:
         return getattr(self._calls(), 'once', False)
 
     def restart_etny_swift_stream_and_reconnect(self):
-        """Restarts the store's container and connects again; True once a
-        connection answers. Every method retries an S3 error by calling this
-        and then itself again, so the restarts of one call of the service
-        (one_call: its retries and the calls it makes included) are at most
-        STORE_RESTARTS_PER_CALL; past the cap this returns False at once and
-        the caller returns its error."""
+        """Starts the store's container and connects again; True once a
+        connection answers. Every method whose request the store did not
+        answer calls this and then makes its requests again (_told), so the
+        restarts of one call of the service (one_call: the calls it makes
+        included) are at most STORE_RESTARTS_PER_CALL; past the cap this
+        returns False at once. Raises StoreRefused where the store refuses
+        the root (try_connect_minio)."""
         calls = self._calls()
         if getattr(calls, 'restarts', 0) >= STORE_RESTARTS_PER_CALL:
             return False
@@ -472,27 +556,118 @@ class SwiftStreamService:
 
         return False
 
+    @staticmethod
+    def _refused(error):
+        """Raises StoreRefused where the S3 error `error` is the store's
+        refusal of the root (ROOT_REFUSALS)."""
+        if error.code in ROOT_REFUSALS:
+            raise StoreRefused(f"the object store refused the agent's root ({error.code}): the store there stands "
+                               f"under another root") from error
+
+    def _told(self, what, call, tells=True):
+        """`call()`, the requests of the method `what`, made again where the
+        store did not answer one of them (UNANSWERED) and its container was
+        seen to (_repaired). Where that does not help, where the store
+        refuses the root, which no start of it mends, and at any other S3
+        error: (False, a text that names `what` and the error) where
+        `tells`, the error raised otherwise. Any other exception of the
+        client is raised."""
+        try:
+            while True:
+                try:
+                    return call()
+                except S3Error as error:
+                    self._refused(error)
+                    raise
+                except UNANSWERED as error:
+                    if not self._repaired(error):
+                        raise
+        except (S3Error, StoreRefused, *UNANSWERED) as error:
+            if not tells:
+                raise
+            return False, f"{what} failed: {error}"
+
+    def _repaired(self, error):
+        """Whether a call whose request the store did not answer (`error`)
+        makes its requests again: once the store's container is started and
+        the store answers (restart_etny_swift_stream_and_reconnect), within
+        STORE_REPAIR_SECONDS where the thread holds no deadline. Where it
+        holds one, a store that does not answer so is asked on to the
+        deadline while it takes no request (StoreUntaken), and the deadline,
+        once it has passed, is raised as StoreNotReached where the store
+        took no request or its start was not over, StoreDeadlinePassed
+        otherwise."""
+        calls, deadline = self._calls(), self.deadline
+        if deadline is None:
+            try:
+                with self.within(time.monotonic() + STORE_REPAIR_SECONDS):
+                    return self.restart_etny_swift_stream_and_reconnect()
+            except DeadlinePassed:
+                return False
+        if time.monotonic() >= deadline:
+            kind = StoreNotReached if isinstance(error, StoreUntaken) else StoreDeadlinePassed
+            raise kind(f"the deadline passed ({error})") from error
+        if calls.restarts >= STORE_RESTARTS_PER_CALL:
+            return isinstance(error, StoreUntaken)
+        try:
+            if not self.restart_etny_swift_stream_and_reconnect():
+                calls.restarts = STORE_RESTARTS_PER_CALL
+        except DeadlinePassed as passed:
+            raise StoreNotReached(f"the object store did not answer up to the deadline ({error})") from passed
+        return True
+
+    def _stat(self, bucket_name, object_name):
+        """The store's stat of the object `object_name` of `bucket_name`;
+        None where it answers that the object or the bucket is not there
+        (ABSENT). One whose answer carries no ETag is the store's not having
+        answered (StoreUnanswered): neither there nor absent, and of no
+        size."""
+        try:
+            stat = self.client.stat_object(bucket_name, object_name)
+            etag = stat.etag
+        except S3Error as error:
+            if error.code in ABSENT:
+                return None
+            raise
+        except KeyError as missing:
+            raise StoreUnanswered(f"the object store's answer to a stat carries no {missing}") from None
+        if not etag:
+            raise StoreUnanswered("the object store's answer to a stat carries no ETag")
+        return stat
+
+    def _stored(self, put, said):
+        """(True, `said`) once the store answered the put of an object
+        `put()` makes (_not_stored), made again STORE_RETRY_WAIT_SECONDS
+        after each it did not; (False, why) where the next would begin past
+        the thread's deadline, or where it holds none after STORE_PUTS."""
+        calls, deadline = self._calls(), self.deadline
+        while True:
+            why = _not_stored(put)
+            if why is None:
+                return True, said
+            calls.unstored += 1
+            over = calls.unstored >= STORE_PUTS if deadline is None \
+                else time.monotonic() + STORE_RETRY_WAIT_SECONDS >= deadline
+            if over:
+                return False, f"the object store did not answer the put of an object: {why}"
+            time.sleep(STORE_RETRY_WAIT_SECONDS)
+
     @one_call
     def create_bucket(self, bucket_name: str) -> (bool, str):
         """(True, text) where this call made the bucket `bucket_name`: the
         store answered that none of the name exists and make_bucket
         answered, so the bucket holds no object at that moment; (False,
-        text) where one of the name exists, and where an S3 error stands
-        past the restarts' cap (restart_etny_swift_stream_and_reconnect).
-        Any other exception of the client is raised."""
+        text) where one of the name exists, and where the store did not
+        answer, refused the root or answered an S3 error (_told). Any other
+        exception of the client is raised."""
         self._left("creation of a bucket")
-        try:
-            if not self.client.bucket_exists(bucket_name):
-                self.client.make_bucket(bucket_name)
-            else:
-                return False, f"Bucket, {bucket_name} already exists!"
-        except S3Error as err:
-            if self.restart_etny_swift_stream_and_reconnect():
-                return self.create_bucket(bucket_name)
-            else:
-                return False, f"create_bucket failed: {err}"
 
-        return True, f"Bucket, {bucket_name} successfully created!"
+        def create():
+            if self.client.bucket_exists(bucket_name):
+                return False, f"Bucket, {bucket_name} already exists!"
+            self.client.make_bucket(bucket_name)
+            return True, f"Bucket, {bucket_name} successfully created!"
+        return self._told("create_bucket", create)
 
     @one_call
     def delete_bucket(self, bucket_name: str) -> (bool, str):
@@ -507,212 +682,212 @@ class SwiftStreamService:
         suspended only by its version ID, a removal by name adding a delete
         marker; the bucket's versioning state
         is neither read nor changed. (True, text) where the store answers
-        that no bucket of the name exists, before the removal or after it
-        (bucket_exists read back); (False, text) where an object or the
-        bucket was not removed,
-        or the bucket still exists. An S3 error restarts the store and the
-        removal is made again (restart_etny_swift_stream_and_reconnect), or
-        answers False past the restarts' cap. Any other exception of the
-        client is raised. The deadline the thread holds (within) is read
-        before the bucket is asked about and before each object's removal."""
+        that no bucket of the name exists, before the removal, at a request
+        of it or after it (bucket_exists read back); (False, text) where an
+        object or the bucket was not removed, or the bucket still exists,
+        and where the store did not answer, refused the root or answered
+        another S3 error (_told). Any other exception of the client is
+        raised. The deadline the thread holds (within) is read before the
+        bucket is asked about and before each object's removal."""
         self._left("removal of a bucket")
-        try:
-            if not self.client.bucket_exists(bucket_name):
-                return True, f"Bucket, {bucket_name} does not exist"
-            for entry in self.client.list_objects(bucket_name, recursive=True, include_version=True):
-                status, msg = self.delete_file(bucket_name, entry.object_name, entry.version_id)
-                if not status:
-                    return False, f"delete_bucket failed: {msg}"
-            self.client.remove_bucket(bucket_name)
-            if self.client.bucket_exists(bucket_name):
-                return False, f"delete_bucket failed: {bucket_name} exists after its removal"
-        except S3Error as err:
-            if self.restart_etny_swift_stream_and_reconnect():
-                return self.delete_bucket(bucket_name)
-            else:
-                return False, f"delete_bucket failed: {err}"
 
-        return True, f"Bucket, {bucket_name} successfully deleted!"
+        def remove():
+            try:
+                if not self.client.bucket_exists(bucket_name):
+                    return True, f"Bucket, {bucket_name} does not exist"
+                for entry in self.client.list_objects(bucket_name, recursive=True, include_version=True):
+                    status, msg = self.delete_file(bucket_name, entry.object_name, entry.version_id)
+                    if not status:
+                        return False, f"delete_bucket failed: {msg}"
+                self.client.remove_bucket(bucket_name)
+                if self.client.bucket_exists(bucket_name):
+                    return False, f"delete_bucket failed: {bucket_name} exists after its removal"
+            except S3Error as error:
+                if error.code != 'NoSuchBucket':
+                    raise
+            return True, f"Bucket, {bucket_name} successfully deleted!"
+        return self._told("delete_bucket", remove)
 
     @one_call
     def delete_file(self, bucket_name: str, file_name: str, version_id: str = None) -> (bool, str):
         """Removes the object `file_name` of `bucket_name`, its version
-        `version_id` where that is not None."""
+        `version_id` where that is not None: (True, text) where the store
+        answered it, (False, text) where it did not answer, refused the root
+        or answered an S3 error (_told)."""
         self._left("removal of an object")
-        try:
-            self.client.remove_object(bucket_name, file_name, version_id=version_id)
-        except S3Error as err:
-            if self.restart_etny_swift_stream_and_reconnect():
-                return self.delete_file(bucket_name, file_name, version_id)
-            else:
-                return False, f"delete_file failed: {err}"
 
-        return True, f"File, {file_name} successfully deleted!"
+        def remove():
+            self.client.remove_object(bucket_name, file_name, version_id=version_id)
+            return True, f"File, {file_name} successfully deleted!"
+        return self._told("delete_file", remove)
 
     @one_call
     def upload_file(self, bucket_name: str, file_name: str, file_path: str) -> (bool, str):
         """Uploads the file `file_path` as the object `file_name` into the
         bucket `bucket_name` where the store answers that the bucket exists;
-        it makes no bucket. (True, text) once uploaded; (False, text) where
-        no bucket of the name exists, and where an S3 error stands past the
-        restarts' cap (restart_etny_swift_stream_and_reconnect). Any other
-        exception of the client is raised."""
+        it makes no bucket. (True, text) once the store answered the object
+        put (_stored); (False, text) where no bucket of the name exists, and
+        where the store did not answer, refused the root or answered an S3
+        error (_told). Any other exception of the client is raised."""
         self._left("upload")
-        try:
+
+        def upload():
             if not self.client.bucket_exists(bucket_name):
                 return False, f"upload_file failed: no bucket {bucket_name}"
-            self.client.fput_object(bucket_name, file_name, file_path, num_parallel_uploads=STORE_PARALLEL_UPLOADS)
-        except S3Error as err:
-            if self.restart_etny_swift_stream_and_reconnect():
-                return self.upload_file(bucket_name, file_name, file_path)
-            else:
-                return False, f"upload_file failed: {err}"
-
-        return True, f"{file_path} is successfully uploaded to bucket {bucket_name}."
+            return self._stored(
+                lambda: self.client.fput_object(bucket_name, file_name, file_path,
+                                                num_parallel_uploads=STORE_PARALLEL_UPLOADS),
+                f"{file_path} is successfully uploaded to bucket {bucket_name}.")
+        return self._told("upload_file", upload)
 
     @one_call
     def read_object(self, bucket_name: str, file_name: str, max_bytes: int, path: str = None):
         """The object `file_name` of `bucket_name`, read only where it holds
-        at most `max_bytes` bytes (None where the caller has none), the one read of an
-        object's body the service makes: its size is read first
-        (stat_object) and a larger one is not asked for; its body is then
-        read in pieces of at most OBJECT_READ_BYTES and counted, and the read
-        ends at the first piece past `max_bytes`. (True, the bytes) where `path` is None; where
-        it is a path, each piece is written to that file and (True, the count
-        of bytes) answered, the file removed where the read does not end
-        whole. (False, why) otherwise, `why` a text with no ':' that follows
-        the object's name: an object or bucket not there, a size or a body
-        past the bound, a body shorter than its size. Any other S3 error
-        past the restarts' cap (restart_etny_swift_stream_and_reconnect),
-        which says nothing of the object, and any other exception of the
-        client is raised."""
+        at most `max_bytes` bytes (None where the caller has none), the one
+        read of an object's body the service makes: its size is read first
+        (_stat) and a larger one is not asked for; its body is then read
+        (_body) and held to the length its own answer names. (True, the
+        bytes) where `path` is None; where it is a path, the body is written
+        to that file and (True, the count of bytes) answered, and no file
+        stands there after a read that does not end whole. (False, why)
+        where the object or the bucket is not there or the object is past
+        the bound, `why` a text with no ':' that follows the object's name.
+        Where the store did not answer (_told), a stat or a body whose
+        answer carries no ETag and a body of another length than its answer
+        names among them, and where it refused the root or answered another
+        S3 error, none of which says anything of the object, that is raised,
+        as any other exception of the client is."""
         self._left("read of an object")
-        response = None
+        bound = math.inf if max_bytes is None else max_bytes
+
+        def read():
+            stat = self._stat(bucket_name, file_name)
+            if stat is None:
+                return False, "is not in the bucket"
+            if stat.size > bound:
+                return False, f"holds {stat.size} bytes, more than {max_bytes}"
+            return self._body(bucket_name, file_name, bound, path)
+        whole = False
         try:
-            bound = math.inf if max_bytes is None else max_bytes
-            size = self.client.stat_object(bucket_name, file_name).size
-            if size > bound:
-                return False, f"holds {size} bytes, more than {max_bytes}"
+            whole, what = self._told("read_object", read, tells=False)
+            return whole, what
+        finally:
+            if path is not None and not whole and os.path.exists(path):
+                os.remove(path)
+
+    def _body(self, bucket_name, file_name, bound, path):
+        """(True, the bytes) of the object's body, or, written to the file
+        `path` where that is not None, (True, their count), read in pieces
+        of at most OBJECT_READ_BYTES as the store holds them, with no
+        content coding of it undone. Its answer names the body's length,
+        which the bytes read are counted against: past `bound` it is not
+        read, and (False, why) is the answer, as for an object that is not
+        there. An answer without the object's ETag or without a length, and
+        a body of another length than it names, which a connection that ends
+        early leaves with no error under urllib3 below 2, raise
+        StoreUnanswered."""
+        try:
             response = self.client.get_object(bucket_name, file_name)
+        except S3Error as error:
+            if error.code in ABSENT:
+                return False, "is not in the bucket"
+            raise
+        try:
+            length = str(response.headers.get('Content-Length') or '')
+            if not response.headers.get('ETag') or not length.isascii() or not length.isdigit():
+                raise StoreUnanswered("the object store's answer to a get carries no ETag or no length")
+            if int(length) > bound:
+                return False, f"holds {int(length)} bytes, more than {bound}"
             count, pieces = 0, []
             with (open(path, 'wb') if path is not None else contextlib.nullcontext()) as sink:
-                for piece in response.stream(amt=OBJECT_READ_BYTES):
+                for piece in response.stream(amt=OBJECT_READ_BYTES, decode_content=False):
                     count += len(piece)
-                    if count > bound:
+                    if count > int(length):
                         break
                     if sink is None:
                         pieces.append(piece)
                     else:
                         sink.write(piece)
-            if count > bound or count != size:
-                if path is not None:
-                    os.remove(path)
-                return False, (f"holds more than {max_bytes} bytes" if count > bound
-                               else f"holds {count} bytes, not the {size} its size states")
+            if count != int(length):
+                raise StoreUnanswered(f"the object store's answer to a get names {int(length)} bytes and its body "
+                                      f"gave {count}")
             return True, (b''.join(pieces) if path is None else count)
-        except S3Error as err:
-            if path is not None and os.path.exists(path):
-                os.remove(path)
-            if getattr(err, 'code', '') in ('NoSuchKey', 'NoSuchBucket'):
-                return False, "is not in the bucket"
-            if self.restart_etny_swift_stream_and_reconnect():
-                return self.read_object(bucket_name, file_name, max_bytes, path)
-            raise
-        except Exception:
-            if path is not None and os.path.exists(path):
-                os.remove(path)
-            raise
         finally:
-            if response is not None:
-                response.close()
-                response.release_conn()
+            response.close()
+            response.release_conn()
 
     @one_call
     def put_file_content(self, bucket_name: str, object_name: str, object_path: str,
                          object_data: object = None) -> (bool, str):
+        """Puts the whole of `object_data` (an io.BytesIO), or of the file
+        `object_path` where that is None, as the object `object_name` into
+        `bucket_name`: (True, text) once the store answered the object put
+        (_stored), (False, text) where it did not answer, refused the root
+        or answered an S3 error (_told). Any other exception of the client
+        is raised."""
         self._left("upload")
-        try:
-            if object_data is not None:
-                self.client.put_object(bucket_name,
-                                       object_name,
-                                       object_data,
-                                       len(object_data.getbuffer()),
-                                       num_parallel_uploads=STORE_PARALLEL_UPLOADS)
-            else:
-                object_stat = os.stat(object_path)
-                with open(object_path, 'rb') as file_data:
-                    self.client.put_object(bucket_name,
-                                           object_name,
-                                           file_data,
-                                           object_stat.st_size,
-                                           num_parallel_uploads=STORE_PARALLEL_UPLOADS)
-        except S3Error as err:
-            if self.restart_etny_swift_stream_and_reconnect():
-                return self.put_file_content(bucket_name, object_name, object_path, object_data)
-            else:
-                return False, err
 
-        return True, f"{object_name} is successfully uploaded to bucket {bucket_name}."
+        def put(data, size):
+            data.seek(0)
+            return self.client.put_object(bucket_name, object_name, data, size,
+                                          num_parallel_uploads=STORE_PARALLEL_UPLOADS)
+
+        def put_whole():
+            if object_data is not None:
+                return put(object_data, len(object_data.getbuffer()))
+            with open(object_path, 'rb') as file_data:
+                return put(file_data, os.fstat(file_data.fileno()).st_size)
+        return self._told("put_file_content", lambda: self._stored(
+            put_whole, f"{object_name} is successfully uploaded to bucket {bucket_name}."))
 
     @one_call
     def object_size(self, bucket_name: str, object_name: str):
         """The size of the object `object_name` of `bucket_name` as the store
-        states it (stat_object); None where the store answers that the
-        object or the bucket is not there. Any other S3 error restarts the
-        store and the read is made again
-        (restart_etny_swift_stream_and_reconnect), and past the restarts' cap
-        it is raised, as any other exception of the client is."""
+        states it (_stat); None where the store answers that the object or
+        the bucket is not there. A store that did not answer (_told), one
+        that refused the root and any other S3 error are raised, as any
+        other exception of the client is."""
         self._left("read of an object's size")
-        try:
-            return int(self.client.stat_object(bucket_name, object_name).size)
-        except S3Error as err:
-            if getattr(err, 'code', '') in ('NoSuchKey', 'NoSuchBucket'):
-                return None
-            if self.restart_etny_swift_stream_and_reconnect():
-                return self.object_size(bucket_name, object_name)
-            raise
+
+        def size():
+            stat = self._stat(bucket_name, object_name)
+            return None if stat is None else int(stat.size)
+        return self._told("object_size", size, tells=False)
 
     @one_call
     def object_names(self, bucket_name: str, prefix: str, limit: int):
         """The names of the objects of `bucket_name` that begin with
         `prefix`, at most `limit`, in the store's order (ascending), from its
         listing (list_objects, recursive); none where the store answers that
-        no bucket of the name exists. Any other S3 error restarts the store
-        and the listing is made again (restart_etny_swift_stream_and_reconnect),
-        and past the restarts' cap it is raised, as any other exception of
-        the client is."""
+        no bucket of the name exists. An answer whose body is no listing is
+        the store's not having answered (UNANSWERED): that (_told), a store
+        that refused the root and any other S3 error are raised, as any
+        other exception of the client is."""
         self._left("listing of a bucket")
-        names = []
-        try:
-            for entry in self.client.list_objects(bucket_name, prefix=prefix, recursive=True):
-                if len(names) >= limit:
-                    break
-                names.append(entry.object_name)
-        except S3Error as err:
-            if getattr(err, 'code', '') == 'NoSuchBucket':
+
+        def listed():
+            names = []
+            try:
+                for entry in self.client.list_objects(bucket_name, prefix=prefix, recursive=True):
+                    if len(names) >= limit:
+                        break
+                    names.append(entry.object_name)
+            except S3Error as error:
+                if error.code != 'NoSuchBucket':
+                    raise
                 return []
-            if self.restart_etny_swift_stream_and_reconnect():
-                return self.object_names(bucket_name, prefix, limit)
-            raise
-        return names
+            return names
+        return self._told("object_names", listed, tells=False)
 
     @one_call
     def is_object_in_bucket(self, bucket_name: str, object_name: str) -> (bool, str):
         """(True, a text) where the store holds the object `object_name` of
         `bucket_name`, (False, a text) where it answers that the object or
-        the bucket is not there. Any other S3 error restarts the store and
-        the look is made again (restart_etny_swift_stream_and_reconnect), and
-        past the restarts' cap it is raised, as any other exception of the
-        client is."""
-        try:
-            self.client.stat_object(bucket_name, object_name)
-            return True, f"{object_name} exists in {bucket_name}."
-        except S3Error as err:
-            # NoSuchKey is the object missing, NoSuchBucket the bucket: neither
-            # is a service fault, so neither restarts MinIO.
-            if err.code in ("NoSuchKey", "NoSuchBucket"):
+        the bucket is not there (_stat). A store that did not answer (_told),
+        one that refused the root and any other S3 error are raised, as any
+        other exception of the client is."""
+        def look():
+            if self._stat(bucket_name, object_name) is None:
                 return False, f"{object_name} does not exist in {bucket_name}."
-
-            if self.restart_etny_swift_stream_and_reconnect():
-                return self.is_object_in_bucket(bucket_name, object_name)
-            raise
+            return True, f"{object_name} exists in {bucket_name}."
+        return self._told("is_object_in_bucket", look, tells=False)

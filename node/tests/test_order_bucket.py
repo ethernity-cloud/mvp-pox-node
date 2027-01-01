@@ -77,12 +77,15 @@ def s3_error(code):
 
 
 class Response:
-    """An object's body as minio's get_object answers it."""
+    """The answer to a get as minio's get_object gives it: the object's body
+    and the headers of a right one, or the `headers` given."""
 
-    def __init__(self, data):
+    def __init__(self, data, headers=None):
         self.data = data
+        self.headers = {"ETag": '"etag"', "Content-Length": str(len(data))} if headers is None else headers
 
-    def stream(self, amt):
+    def stream(self, amt, decode_content):
+        assert decode_content is False
         yield self.data
 
     def close(self):
@@ -109,7 +112,11 @@ class Client:
     removes one (the version ID 'null' an object, as the node's MinIO image
     removes an object of a bucket never versioned), and a bucket that holds
     one is not removed. The parts an
-    upload sends at once are appended to `parallel_uploads`."""
+    upload sends at once are appended to `parallel_uploads`. Of a put, a
+    stat and a get whose (method, name) is in `ending`, {(method, name): how
+    many}, the next so many are answered as an ending store answers them: no
+    ETag, a size of 0, an empty body, whether or not the object stands, and a
+    put stores nothing."""
 
     def __init__(self, buckets=None):
         self.buckets = buckets if buckets is not None else {}
@@ -118,6 +125,13 @@ class Client:
         self.calls = []
         self.versions = {}
         self.parallel_uploads = []
+        self.ending = {}
+
+    def _ends(self, method, name):
+        """Whether the store answers this call as an ending one."""
+        left = self.ending.get((method, name), 0)
+        self.ending[(method, name)] = left - 1
+        return left > 0
 
     def _call(self, method, bucket, name=None):
         self.calls.append((method, bucket, name))
@@ -176,21 +190,31 @@ class Client:
     def fput_object(self, bucket, name, path, num_parallel_uploads=3):
         self._call("fput_object", bucket, name)
         self.parallel_uploads.append(num_parallel_uploads)
+        if self._ends("fput_object", name):
+            return SimpleNamespace(etag="")
         self._objects(bucket)[name] = Path(path).read_bytes()
+        return SimpleNamespace(etag="etag")
 
     def put_object(self, bucket, name, data, length, num_parallel_uploads=3):
         self._call("put_object", bucket, name)
         self.parallel_uploads.append(num_parallel_uploads)
+        if self._ends("put_object", name):
+            return SimpleNamespace(etag="")
         self._objects(bucket)[name] = data.read(length)
+        return SimpleNamespace(etag="etag")
 
     def stat_object(self, bucket, name):
         self._call("stat_object", bucket, name)
+        if self._ends("stat_object", name):
+            return SimpleNamespace(object_name=name, size=0, etag="")
         if name not in self._objects(bucket):
             raise s3_error("NoSuchKey")
-        return SimpleNamespace(object_name=name, size=len(self._objects(bucket)[name]))
+        return SimpleNamespace(object_name=name, size=len(self._objects(bucket)[name]), etag="etag")
 
     def get_object(self, bucket, name):
         self._call("get_object", bucket, name)
+        if self._ends("get_object", name):
+            return Response(b"", {"Content-Length": "0"})
         objects = self._objects(bucket)
         if name not in objects:
             raise s3_error("NoSuchKey")
@@ -484,6 +508,35 @@ def test_a_transaction_txt_the_store_does_not_answer_by_the_end_of_the_wait_clos
     node, events, results = bucket_node(agent, monkeypatch, tmp_path, client, wait_over=True)
     run(node)
     assert results == [(ORDER, missing("its transaction.txt was not read"))]
+
+
+@pytest.mark.parametrize("name", ["transaction.call", "transaction.txt", "result.txt"])
+@pytest.mark.parametrize("method", ["stat_object", "get_object"])
+def test_an_object_of_the_enclave_read_from_an_ending_store_closes_no_order_and_is_read_again(
+        agent, monkeypatch, tmp_path, method, name):
+    """Three reads of the object in turn are answered without an ETag, a
+    size of 0 and an empty body: none is taken as the object, and none as one
+    that is not there."""
+    client = Client()
+    client.ending[(method, name)] = 3
+    node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
+    run(node)
+    assert taken(node, results, written_by_the_enclave())
+    assert not [key for key, *_ in node._EtnyPoXNode__sender.wanted if key.startswith("close:")]
+    assert client.calls.count((method, BUCKET, name)) >= 4
+
+
+def test_what_an_ending_store_answers_to_the_preparations_puts_is_put_again_before_any_enclave_starts(
+        agent, monkeypatch, tmp_path):
+    client = Client()
+    client.ending.update({("fput_object", name): 2 for name in ("payload.etny", "input.txt", ".env")})
+    monkeypatch.setattr(swift_stream_service, "STORE_RETRY_WAIT_SECONDS", 0)
+    node, events, results = bucket_node(agent, monkeypatch, tmp_path, client)
+    start, staged = node._EtnyPoXNode__start_enclave_environment, []
+    node._EtnyPoXNode__start_enclave_environment = lambda *args, **rest: (
+        staged.append(sorted(client.buckets[BUCKET])), start(*args, **rest))
+    run(node)
+    assert staged == [[".env", "input.txt", "payload.etny"]] and taken(node, results, written_by_the_enclave())
 
 
 def test_the_buckets_removal_removes_every_object_listed_recursively_and_reads_the_bucket_back():

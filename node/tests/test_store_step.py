@@ -267,13 +267,14 @@ def test_an_object_staged_for_the_run_that_does_not_read_back_as_put_fails_the_s
     upload, counts = order.client.fput_object, []
 
     def fput_object(bucket, put, path, **rest):
-        upload(bucket, put, path, **rest)
+        answer = upload(bucket, put, path, **rest)
         if put == name:
             counts.append(len(order.client.buckets[bucket][put]))
             if found == "nothing":
                 del order.client.buckets[bucket][put]
             else:
                 order.client.buckets[bucket][put] += b"."
+        return answer
     order.client.fput_object = fput_object
     order.run()
     assert order.results == [(ORDER, CLOSED)] and order.docker.tries == [] and len(counts) == 2
@@ -302,6 +303,21 @@ def test_a_read_back_the_store_does_not_answer_fails_the_step(agent, monkeypatch
     order.run()
     assert order.results == [(ORDER, CLOSED)] and order.docker.tries == []
     assert agent._store_users_unmade[0] == "S3Error, InternalError"
+
+
+@pytest.mark.parametrize("name", STAGED)
+def test_a_read_back_answered_as_by_an_ending_store_is_asked_again_and_never_the_object(agent, monkeypatch, tmp_path,
+                                                                                        name):
+    order = Steps(agent, monkeypatch, tmp_path)
+    order.client.ending[("stat_object", name)] = 1
+    order.run()
+    assert order.posted() and agent._store_users_unmade is None
+    (tmp_path / "next").mkdir()
+    order = Steps(agent, monkeypatch, tmp_path / "next")
+    order.client.ending[("stat_object", name)] = 100
+    order.run()
+    assert order.results == [(ORDER, CLOSED)] and order.docker.tries == []
+    assert agent._store_users_unmade[0] == "StoreUnanswered"
 
 
 @pytest.mark.parametrize("bucket", ["etny-*-v3", "etny-?-v3", "Etny-v3"])

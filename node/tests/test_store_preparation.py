@@ -13,8 +13,7 @@ STORE_PREPARATION_RETRY_SECONDS have passed; an Ok releases it. An
 integration test's preparation reads every answer, and a test whose bucket
 is not prepared fails and starts no enclave. An upload makes no bucket.
 The store's restarts are at most STORE_RESTARTS_PER_CALL for one call of
-the service, the calls it makes and its retries of itself included, and
-each call counts its own.
+the service, the calls it makes included, and each call counts its own.
 
 A deadline is the thread's that holds it, and an upload sends its parts
 from that thread; past it the store's pool raises an Exception and the
@@ -199,9 +198,13 @@ def restarting_store(monkeypatch, client):
     return store, started
 
 
+def no_answer():
+    return swift_stream_service.StoreUnanswered("the object store answered status 503")
+
+
 def test_the_restarts_of_one_call_are_bounded_and_each_call_counts_its_own(monkeypatch):
     client = Client({BUCKET: {}})
-    client.failing[("bucket_exists", BUCKET)] = "InternalError"
+    client.failing[("bucket_exists", BUCKET)] = no_answer()
     store, started = restarting_store(monkeypatch, client)
     assert store.delete_bucket(BUCKET)[0] is False
     assert len(started) == swift_stream_service.STORE_RESTARTS_PER_CALL
@@ -211,23 +214,32 @@ def test_the_restarts_of_one_call_are_bounded_and_each_call_counts_its_own(monke
 
 def test_the_calls_one_call_makes_count_into_its_restarts(monkeypatch):
     client = Client({BUCKET: {"a": b"1"}})
-    client.failing[("remove_object", "a")] = "InternalError"
+    client.failing[("remove_object", "a")] = no_answer()
     store, started = restarting_store(monkeypatch, client)
     assert store.delete_bucket(BUCKET)[0] is False
     assert len(started) == swift_stream_service.STORE_RESTARTS_PER_CALL
 
 
-def test_a_look_at_an_object_says_it_is_there_or_not_and_raises_an_s3_error_past_its_restarts(monkeypatch):
+def test_a_look_at_an_object_says_it_is_there_or_not_and_raises_no_answer_past_its_restarts(monkeypatch):
     client = Client({BUCKET: {"a": b"1"}})
     store, started = restarting_store(monkeypatch, client)
     assert store.is_object_in_bucket(BUCKET, "a")[0] is True
     assert store.is_object_in_bucket(BUCKET, "b")[0] is False
     assert store.is_object_in_bucket("another bucket", "a")[0] is False
     assert started == []
-    client.failing[("stat_object", "a")] = "InternalError"
-    with pytest.raises(swift_stream_service.S3Error):
+    client.failing[("stat_object", "a")] = no_answer()
+    with pytest.raises(swift_stream_service.StoreUnanswered):
         store.is_object_in_bucket(BUCKET, "a")
     assert len(started) == swift_stream_service.STORE_RESTARTS_PER_CALL
+
+
+def test_an_s3_error_of_the_store_restarts_nothing(monkeypatch):
+    client = Client({BUCKET: {"a": b"1"}})
+    store, started = restarting_store(monkeypatch, client)
+    client.failing.update({("stat_object", "a"): "MethodNotAllowed", ("bucket_exists", BUCKET): "InvalidRequest"})
+    with pytest.raises(swift_stream_service.S3Error):
+        store.is_object_in_bucket(BUCKET, "a")
+    assert store.delete_bucket(BUCKET)[0] is False and started == []
 
 
 # ------------------------------------------------- the deadline of a thread
@@ -243,7 +255,7 @@ def test_an_orders_uploads_send_their_parts_from_the_thread_that_holds_the_deadl
 def test_a_deadline_is_the_threads_that_holds_it(monkeypatch):
     asked = []
     monkeypatch.setattr(swift_stream_service.urllib3.PoolManager, "urlopen",
-                        lambda pool, method, url, redirect=True, **kw: asked.append(kw) or "answered")
+                        lambda pool, method, url, redirect=True, **kw: asked.append(kw) or Answer(200))
     service = object.__new__(swift_stream_service.SwiftStreamService)
     pool = swift_stream_service._StorePool(service)
     seen = {}
@@ -325,12 +337,34 @@ def test_a_request_the_store_did_not_take_is_sent_again_while_the_deadline_lets_
     assert all(kw["retries"] is False for kw in asked)
 
 
-def test_an_answer_with_a_body_is_the_requests_whatever_its_status(monkeypatch):
-    error = Answer(503, {"Content-Length": "220"})
-    pool, service, asked, waits, clock = pool_over(monkeypatch, [error])
+@pytest.mark.parametrize("status", [499, 500, 501, 503, 507])
+@pytest.mark.parametrize("length", ["0", "220"])
+def test_an_answer_of_499_or_of_500_and_above_is_never_the_requests_with_a_body_or_without(monkeypatch, status, length):
+    passed_over = [Answer(status, {"Content-Length": length}) for _ in range(2)]
+    pool, service, asked, waits, clock = pool_over(monkeypatch, passed_over[:1])
     with service.within(clock[0] + 60):
-        assert pool.urlopen("GET", "http://127.0.0.1:9000/b") is error
-    assert waits == []
+        assert pool.urlopen("GET", "http://127.0.0.1:9000/b").status == 200
+    assert waits == [swift_stream_service.STORE_RETRY_WAIT_SECONDS] and passed_over[0].released
+    with pytest.raises(swift_stream_service.StoreUnanswered, match=f"^the object store answered status {status}$"):
+        pool_over(monkeypatch, [passed_over[1]])[0].urlopen("POST", "http://127.0.0.1:9000/b")
+    assert passed_over[1].released
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 409, 412])
+def test_any_other_answer_of_the_store_is_the_requests(monkeypatch, status):
+    pool, service, asked, waits, clock = pool_over(monkeypatch, [Answer(status), Answer(status)])
+    with service.within(clock[0] + 60):
+        assert pool.urlopen("GET", "http://127.0.0.1:9000/b").status == status
+    assert pool.urlopen("GET", "http://127.0.0.1:9000/b").status == status
+    assert waits == [] and len(asked) == 2
+
+
+def test_a_request_the_store_takes_none_of_for_10_s_under_a_deadline_is_untaken(monkeypatch):
+    pool, service, asked, waits, clock = pool_over(monkeypatch, [refused() for _ in range(100)])
+    with service.within(clock[0] + 60):
+        with pytest.raises(swift_stream_service.StoreUntaken):
+            pool.urlopen("GET", "http://127.0.0.1:9000/b")
+    assert clock[0] == 1_000.0 + swift_stream_service.STORE_UNTAKEN_SECONDS == 1_010.0
 
 
 def test_a_store_that_takes_nothing_up_to_the_deadline_ends_as_not_reached(monkeypatch):

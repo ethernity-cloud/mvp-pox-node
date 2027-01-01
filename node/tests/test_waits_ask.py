@@ -268,7 +268,7 @@ def test_a_tests_wait_and_its_clean_up_ask_the_heartbeat_and_end_at_their_bounds
 
 def test_a_tests_object_that_is_not_read_within_its_bound_is_no_result(agent, tested, silence, caplog):
     node, answers = tested
-    answers.update(stat_object=[SimpleNamespace(size=4)] * 2, bucket_exists=[False])
+    answers.update(stat_object=[SimpleNamespace(size=4, etag="etag")] * 2, bucket_exists=[False])
     node._EtnyPoXNode__run_integration_test_if_due(IMAGE, own_slot=True)
     assert silence.calls == [("get_object", True)] and failed_once(agent)
     assert [m for m in caplog.messages if m.startswith(
@@ -434,7 +434,8 @@ def test_the_stores_calls_hold_the_deadline_of_the_thread_that_waits_for_them(mo
     monkeypatch.setattr(utils, "ASK_SECONDS", 0.005)
     seen, here = [], threading.current_thread()
     store = store_over(SimpleNamespace(
-        stat_object=lambda *args: seen.append((store.deadline, threading.current_thread() is here))))
+        stat_object=lambda *args: seen.append((store.deadline, threading.current_thread() is here))
+        or SimpleNamespace(size=0, etag="etag")))
     later = time.monotonic() + 1000
     store.is_object_in_bucket("bucket", "object")
     with utils.asking(lambda: None), store.within(later):

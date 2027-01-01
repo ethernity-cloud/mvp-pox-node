@@ -646,7 +646,7 @@ def test_object_size_answers_the_stores_size_and_none_for_an_object_not_there():
 
     def stat(bucket, name):
         if name == "there":
-            return SimpleNamespace(size=12)
+            return SimpleNamespace(size=12, etag="etag")
         raise S3Error(code="NoSuchKey", message="the stand-in's error", resource=None, request_id=None,
                       host_id=None, response=None)
     service.client = SimpleNamespace(stat_object=stat)

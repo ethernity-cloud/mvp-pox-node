@@ -5335,9 +5335,8 @@ class EtnyPoXNode:
         integration test and of the memory probe for their objects. True
         once a look saw it; False where the last look of the wait found it
         not there, None where the store gave that look no answer: an
-        exception of the client's, an S3 error past the store's restarts
-        among them, or the wait's end, with which a look ends too
-        (SwiftStreamService.within). An enclave container that will not
+        exception of SwiftStreamService.is_object_in_bucket, or the wait's
+        end, with which a look ends too (SwiftStreamService.within). An enclave container that will not
         finish the task ends the wait (EnclaveFailed), the object looked for
         once more first, and None answered where the store gives that look no
         answer. Every ENCLAVE_CONTAINER_POLL_SECONDS, before the containers
@@ -5407,10 +5406,10 @@ class EtnyPoXNode:
         bytes (None where the network has none); where `path` is given, the object is written
         to that file and (True, its count of bytes) answered. (False, why)
         otherwise, `why` a text with no ':' that quotes nothing of the
-        object: read_object's (not in the bucket, a size or a body past the
-        bound, a body short of its size) or OBJECT_NOT_READ where the client
-        raises, an S3 error past the store's restarts among them, the
-        exception logged at debug. utils.DeadlinePassed is raised on."""
+        object: read_object's (not in the bucket, past the bound) or
+        OBJECT_NOT_READ where it raises, as where the store did not answer,
+        the exception logged at debug. utils.DeadlinePassed is raised
+        on."""
         try:
             return self.swift_stream_service.read_object(bucket_name, name, max_bytes, path)
         except Exception as e:

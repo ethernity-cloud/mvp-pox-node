@@ -481,6 +481,20 @@ container started again meanwhile, is built again. The data directory,
 `node/docker/etny-swift-stream-data`, is never removed. The first start of a
 process also removes every user of the store.
 
+The agent takes an answer of the store as one only where it is right and whole
+(`node/swift_stream_service.py`). An answer of status 499, or of 500 and above,
+is none, with a body or without; nor is a stat or a get of an object whose
+answer carries no `ETag`, a body of another length than its own answer names,
+or a listing whose body is none: such a read says nothing of the object, neither
+that it is there nor that it is not, and is made again. A put whose answer
+carries no `ETag` is made again within its call's bound, a put in parts from its
+beginning; where a call has no bound of its own, twice, and its caller is told
+that the object was not put. Where no connection was had, and where the store
+did not answer, the agent runs `docker start etny-swift-stream`, waits for the
+root's answer and makes the call again, at most three times a call. A store that
+refuses the root (status 403) is not started for it: it is said to stand under
+another root.
+
 Each enclave that uses the store has a user of its own there, made for its run
 alone: the trustedzone and the securelock of an order on the order's bucket,
 the trustedzone of an integration test and of a probe on
