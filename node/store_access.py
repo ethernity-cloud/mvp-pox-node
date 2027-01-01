@@ -5,8 +5,10 @@ The store's root is the agent's alone: one credential it draws once and keeps
 in STORE_ROOT_FILE (store_root), handed to the store's own compose run
 (compose_environment) and to no other process the agent starts. The calls of
 this module are the root's, by the store's admin calls (_admin): its list of
-users, which shows that the store answers its root (await_root), and the
-removal of every user of the store and of the policies made for them (sweep).
+users, which shows that the store answers its root (await_root), the removal
+of every user of the store and of the policies made for them (sweep), and the
+users of a run, one for each of its enclaves that uses the store, each with a
+policy of its own on the run's bucket (create_users).
 
 No text of this module shows a value of a login, a user's access key among
 them: an error is said as its class and the code of the store's answer
@@ -17,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import tempfile
 import threading
 import time
 from collections import namedtuple
@@ -28,6 +31,7 @@ from minio.minioadmin import MinioAdmin
 from urllib3.exceptions import ConnectTimeoutError, HTTPError, NewConnectionError, ProtocolError
 from urllib3.util import Timeout
 
+from compose_form import SECURELOCK, TRUSTEDZONE
 from utils import DeadlinePassed, ask_meanwhile, enclave_compose_env, time_left, waited, write_beside
 
 # The file of the store's root credential, outside the agent's checkout, a
@@ -56,6 +60,14 @@ ROOT_ASK_SECONDS = 1
 # The first letters of the name of each policy the agent makes: this and the
 # access key of its user.
 POLICY_PREFIX = 'ecld-'
+# The kinds of a run of enclaves, each of whose enclaves named in KIND_USERS
+# is given a user of the store.
+ORDER_RUN = 'order'
+INTEGRATION_TEST_RUN = 'integration test'
+PROBE_RUN = 'probe'
+# The names of buckets a user's policy is made for, in full: none holds a
+# character a policy reads as a pattern (`*`, `?`).
+BUCKET_NAME = re.compile(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]')
 
 _root_lock = threading.Lock()
 # The store's address, host:port (use_endpoint).
@@ -258,3 +270,135 @@ def _remove(removal, name):
     except MinioAdminException as error:
         if error._code != '404':
             raise
+
+
+# --------------------------------------------------- the users and their policies
+
+def _statement(actions, resources):
+    return {'Effect': 'Allow', 'Action': actions, 'Resource': resources}
+
+
+def _document(*statements):
+    """A policy's document: `statements`, and no admin call of the store."""
+    return {'Version': '2012-10-17', 'Statement': [*statements, {'Effect': 'Deny', 'Action': ['admin:*']}]}
+
+
+def _of(bucket, *names):
+    """The resources of the objects `names` of `bucket`."""
+    return [f'arn:aws:s3:::{bucket}/{name}' for name in names]
+
+
+# The store's calls that answer where a bucket stands and what it lists, and
+# those and its open uploads.
+BUCKET_READS = ['s3:GetBucketLocation', 's3:ListBucket']
+BUCKET_READS_OF_AN_ORDER = [*BUCKET_READS, 's3:ListBucketMultipartUploads']
+
+
+def trustedzone_policy(bucket):
+    """The policy of an order's trustedzone on the order's bucket `bucket`:
+    it reads every object of it and puts those the trustedzones of both
+    stacks write."""
+    return _document(
+        _statement(BUCKET_READS_OF_AN_ORDER, [f'arn:aws:s3:::{bucket}']),
+        _statement(['s3:GetObject'], _of(bucket, '*')),
+        _statement(['s3:PutObject', 's3:ListMultipartUploadParts'], _of(
+            bucket, 'session.wallet.proof', 'task.securelock', 'task.clock.securelock', 'session.config.securelock',
+            'session.control.securelock', 'payload.etny.securelock', 'payload.securelock', 'input.txt.securelock',
+            'input.securelock', 'session.input.*.securelock', 'state.*.enc', 'session.output.*.proof',
+            'session.output.*.bin', 'session.output.*.commits', 'transaction.txt', 'transaction.call', 'result.txt')))
+
+
+def securelock_policy(bucket):
+    """The policy of an order's securelock on the order's bucket `bucket`: it
+    reads every object of it and puts those the securelocks of both stacks
+    write, the ones that pass a part's size in parts it may list and end."""
+    return _document(
+        _statement(BUCKET_READS_OF_AN_ORDER, [f'arn:aws:s3:::{bucket}']),
+        _statement(['s3:GetObject'], _of(bucket, '*')),
+        _statement(['s3:PutObject'], _of(
+            bucket, 'securelock.ready.securelock', 'securelock.ready', 'securelock.heartbeat.securelock',
+            'securelock.heartbeat', 'run.started.securelock', 'run.started', 'session.ready.securelock',
+            'session.ready', 'result_code.txt.securelock', 'result_code.trustedzone', 'state.want.*')),
+        _statement(['s3:PutObject', 's3:ListMultipartUploadParts', 's3:AbortMultipartUpload'], _of(
+            bucket, 'session.output.*.securelock', 'session.output.?', 'session.output.??', 'session.output.???',
+            'session.output.????', 'result.txt.securelock', 'result.trustedzone')))
+
+
+def _integration_policy(bucket, *names):
+    """The policy of an enclave whose bucket is the integration bucket
+    `bucket`: it reads every object of it and puts `names`."""
+    return _document(_statement(BUCKET_READS, [f'arn:aws:s3:::{bucket}']),
+                     _statement(['s3:GetObject'], _of(bucket, '*')),
+                     _statement(['s3:PutObject'], _of(bucket, *names)))
+
+
+def integration_test_policy(bucket):
+    """The policy of an integration test's trustedzone on `bucket`."""
+    return _integration_policy(bucket, 'capability.etny', 'capability.time.etny', 'context_test.etny')
+
+
+def probe_policy(bucket):
+    """The policy of a memory probe's enclave on `bucket`."""
+    return _integration_policy(bucket, 'probe.*.etny')
+
+
+# {kind of run: {the service of its compose that is given a user: (the first
+# letters of the user's access key, its policy)}}.
+KIND_USERS = {
+    ORDER_RUN: {TRUSTEDZONE: ('ecldtz', trustedzone_policy), SECURELOCK: ('ecldsl', securelock_policy)},
+    INTEGRATION_TEST_RUN: {TRUSTEDZONE: ('ecldit', integration_test_policy)},
+    PROBE_RUN: {TRUSTEDZONE: ('ecldpb', probe_policy)},
+}
+
+
+class AccessFailed(Exception):
+    """A step of the store's users or of their files failed; str() names the
+    step and the class of its failure (shown), and no value of a login."""
+
+
+def _step(what, call, *args):
+    """What `call(*args)` returns; AccessFailed naming `what` where it
+    raises."""
+    try:
+        return call(*args)
+    except Exception as error:
+        raise AccessFailed(f"{what} ({shown(error)})") from None
+
+
+def create_users(logger, kind, bucket, deadline=None):
+    """{service: Credential}: a user of the store drawn and made for each
+    service of a run of `kind` (KIND_USERS) on its bucket `bucket`: the
+    service's letters and 14 hex digits, a secret of 40, its policy made
+    first under POLICY_PREFIX and its access key, then the user, then the
+    policy set on it, each call by `deadline` (time.monotonic(), None for
+    none; utils.DeadlinePassed past it). AccessFailed names the call that
+    did not answer, or a bucket whose name is not of BUCKET_NAME, for which
+    nothing is made."""
+    if BUCKET_NAME.fullmatch(bucket) is None:
+        raise AccessFailed("the bucket's name is not one a user's policy is made for")
+    return waited(lambda: _created(_step("the object store's root", _admin, logger, deadline), kind, bucket))
+
+
+def _created(admin, kind, bucket):
+    """create_users' calls."""
+    made = {}
+    for service, (letters, policy) in KIND_USERS[kind].items():
+        user = Credential(letters + secrets.token_hex(7), secrets.token_hex(20))
+        name = POLICY_PREFIX + user.access
+        _step(f"the policy of {service}'s user", _policy_add, admin, name, policy(bucket))
+        _step(f"{service}'s user", admin.user_add, user.access, user.secret)
+        _step(f"the policy set on {service}'s user", admin.policy_set, name, user.access)
+        made[service] = user
+    return made
+
+
+def _policy_add(admin, name, document):
+    """Makes the policy `name` of `document`, which minio's admin client
+    takes from a file."""
+    handle, path = tempfile.mkstemp(suffix='.json')
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as file:
+            json.dump(document, file)
+        admin.policy_add(name, path)
+    finally:
+        os.remove(path)
