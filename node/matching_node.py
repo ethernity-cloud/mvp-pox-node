@@ -17,8 +17,9 @@ import matching_rules as rules
 import sends
 
 # The node's offer as the agent's tick passes it: its DP request id, whether
-# it is AVAILABLE, and its tip in the PoX.
-Offer = namedtuple('Offer', 'dp_request_id available tip')
+# it is AVAILABLE, its tip in the PoX, and, where it is to be announced, the
+# template bits its announce names (tzMask).
+Offer = namedtuple('Offer', 'dp_request_id available tip mask', defaults=(0,))
 # The matching settings of one network (config.NetworkConfig) the standing
 # reads.
 Settings = namedtuple('Settings', 'minimum_score_hold beat_gas_allowance')
@@ -143,7 +144,6 @@ class MatchingNode:
         self.sets = []
         self.slot_seconds = None
         self.offset = None
-        self.tz_mask = 0
         self.beat_slot = None
         self.beat_key = None
         # (slot, ends) of the heartbeat's sends that ended, and the clock's
@@ -194,19 +194,12 @@ class MatchingNode:
     def now(self):
         return self.chain.block(self.chain.head_number())['timestamp']
 
-    def start(self, trustedzones=()):
-        """Reads the deployment's slot length, the node's offset in it, the
-        template bits of the node's trustedzones (its announce's tzMask) and
+    def start(self):
+        """Reads the deployment's slot length, the node's offset in it and
         the parameter sets."""
         self.slot_seconds = self.chain.slot_seconds()
         self.offset = rules.beat_offset(self.address, self.slot_seconds)
-        self.set_trustedzones(trustedzones)
         self.read_sets()
-
-    def set_trustedzones(self, names):
-        """tzMask (7.3): the bits of the registered templates among the
-        trustedzones the node runs."""
-        self.tz_mask = self.template_mask(names)
 
     def template_mask(self, names):
         """The bits of the templates PoxMatching registers (templateOf)
@@ -348,19 +341,17 @@ class MatchingNode:
 
     # ------------------------------------------------- announce and pause
 
-    def announce(self, offer, urgent=False, percent=0, mask=None):
+    def announce(self, offer, urgent=False, percent=0):
         """(key, sends.Status) of the announce of the offer's DP request
-        with the tzMask `mask` (tz_mask where None), under
-        `announce:<dp request>`: its test, an open period of that request at
-        the block."""
+        with its tzMask (Offer.mask), under `announce:<dp request>`: its
+        test, an open period of that request at the block."""
         dp = int(offer.dp_request_id)
 
         def opened(block):
             period = self.own_period(block)
             return period is not None and period.to == 0 and int(period.dp_request_id) == dp
         key = f"announce:{dp}"
-        mask = self.tz_mask if mask is None else mask
-        return key, self.chain.want(key, self.chain.function('announce', dp, int(mask)), 'announce', opened,
+        return key, self.chain.want(key, self.chain.function('announce', dp, int(offer.mask)), 'announce', opened,
                                     urgent=urgent, percent=percent)
 
     def pause(self, ordinal):

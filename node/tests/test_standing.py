@@ -219,6 +219,35 @@ def test_the_offer_serves_a_template_from_the_look_after_its_trustedzones_test_p
     assert served == [MASK if busy or pending else MASK | 1 << 5]
 
 
+def test_an_offer_is_announced_from_the_first_pass_of_a_trustedzone_it_serves_with_the_templates_that_passed(tmp_path,
+                                                                                                            caplog):
+    """A node started over its offer with no pass of an integration test
+    kept: no announce goes out, and one line says so, until a trustedzone of
+    the offer passed; the announce, sent by the heartbeat or by the
+    standing, names that trustedzone's template alone of the two the offer
+    serves."""
+    caplog.set_level(logging.INFO)
+    both = MASK | 1 << 5
+    offers = {7: dict(status=standing.AVAILABLE, resources=WORD, tip=0, templates=both)}
+    net = Net(tmp_path, bond=BOND_PER_OFFER, offers=offers)
+    running = []
+    net.template_bits["another trustedzone"] = 5
+    net.standing.names = lambda: set(running)
+    net.tests_pending = True
+    for _ in range(4):
+        net.run(4)
+        net.jump(SLOT)
+    assert net.sent("announce") == [] and net.standing.announcing is None
+    assert net.state(net.chain.head)["period"] is None
+    line = (f"Offer 7 is not announced: the node runs no trustedzone of its templates {both}; one runs once its "
+            f"integration test passed")
+    assert [r.getMessage() for r in caplog.records].count(line) == 1
+    running.append(NAMES[0])
+    stands(net)
+    assert net.sent() == ["announce"]
+    assert net.state(net.chain.head)["period"]["mask"] == MASK
+
+
 def test_a_second_available_offer_is_cancelled(tmp_path):
     resources = WORD
     offers = {7: dict(status=standing.AVAILABLE, resources=resources, tip=0, templates=MASK),
@@ -901,7 +930,7 @@ HELD = standing.Held(7, None, MASK, standing.TipFacts(0, 0, 0, 0), (), True, ())
 
 
 def test_decide_gives_one_step_in_the_order_of_the_table():
-    assert standing.decide(reading(), HELD)[0] == standing.Step("announce", (7,))
+    assert standing.decide(reading(), HELD)[0] == standing.Step("announce", (7, MASK))
     bare = reading(bond=reading().bond._replace(amount=0), allowance=0, tokens=10**21)
     assert standing.decide(bare, HELD)[0] == standing.Step("approve", (BOND_PER_OFFER,))
     assert standing.decide(bare._replace(allowance=BOND_PER_OFFER), HELD)[0] == standing.Step("bond",
@@ -918,7 +947,7 @@ def test_decide_gives_one_step_in_the_order_of_the_table():
     # cancel of the validators under the same record and templates adds
     # nothing.
     holding = HELD._replace(holding=("x",))
-    assert standing.decide(reading(), holding)[0] == standing.Step("announce", (7,))
+    assert standing.decide(reading(), holding)[0] == standing.Step("announce", (7, MASK))
     claims = reading(params=params(effectAt=0, claims=True))
     assert standing.decide(claims, holding)[0] == standing.Step("cancel", (7,))
     import matching

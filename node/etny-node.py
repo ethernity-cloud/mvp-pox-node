@@ -5381,13 +5381,12 @@ class EtnyPoXNode:
         self.__matching = matching_node.MatchingNode(chain, self.__address, settings, self.logger)
 
     def __start_matching(self):
-        """Starts matching on a network that has it: the slot length, the
-        template bits of the runnable trustedzones and the parameter sets
-        (MatchingNode.start), tried ten times three seconds apart; past that
-        the handle raises."""
+        """Starts matching on a network that has it: the slot length and the
+        parameter sets (MatchingNode.start), tried ten times three seconds
+        apart; past that the handle raises."""
         if self.__matching is None:
             return
-        answered, _ = retry(self.__matching.start, sorted(self.__runnable_trustedzones()), attempts=10, delay=3)
+        answered, _ = retry(self.__matching.start, attempts=10, delay=3)
         if not answered:
             raise Exception("PoX 2.0 matching: the slot and the parameter sets were not read on the RPC")
 

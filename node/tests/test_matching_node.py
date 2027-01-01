@@ -195,8 +195,8 @@ def node_on(chain, settings=SETTINGS, address=ME):
     return matching_node.MatchingNode(chain, address, settings, LOG)
 
 
-def offer(dp=7, available=True, tip=10**17):
-    return matching_node.Offer(dp, available, tip)
+def offer(dp=7, available=True, tip=10**17, mask=1):
+    return matching_node.Offer(dp, available, tip, mask)
 
 
 # -------------------------------------------------------- the heartbeat
@@ -231,16 +231,23 @@ def beat_node(**chain_state):
     for k, v in chain_state.items():
         setattr(chain, k, v)
     node = node_on(chain)
-    node.start(["ecld-nodenithy-matching"])
+    node.start()
     return chain, node
 
 
-def test_the_announce_names_the_template_bits_of_the_nodes_trustedzones():
+def test_the_template_bits_of_names_are_those_of_the_registered_ones():
     chain, node = beat_node()
-    assert node.tz_mask == 1
+    assert node.template_mask(["ecld-nodenithy-matching"]) == 1
     chain.template = lambda key: (3, 1) if key == matching.keccak(b"etny-pynithy-testnet") else None
-    node.set_trustedzones(["etny-pynithy-testnet", "unregistered"])
-    assert node.tz_mask == 1 << 3
+    assert node.template_mask(["etny-pynithy-testnet", "unregistered"]) == 1 << 3
+
+
+@pytest.mark.parametrize("mask", [1, 1 << 3, 1 | 1 << 3])
+def test_the_heartbeats_announce_names_the_template_bits_the_offer_is_announced_with(mask):
+    chain, node = beat_node(counts=False)
+    chain.leave(ME, matching.END_BUSY)
+    assert node.heartbeat_tick(offer(mask=mask), False) == 'announce'
+    assert chain.sent[0][:2] == ('announce', (7, mask))
 
 
 def test_a_counted_slot_and_a_ban_send_nothing():

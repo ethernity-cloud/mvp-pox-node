@@ -675,7 +675,9 @@ the agent ticks the node's standing there as below.
   of the node's trustedzones (read every hour) is cancelled, added and
   announced again, once the integration tests of the node's start have
   run; and `announce` where no period is open on it,
-  after a pause not before `minPauseSeconds`. An offer the validators
+  after a pause not before `minPauseSeconds`, naming the offer's templates
+  whose trustedzones have passed their integration test on the node, and
+  not before one of them has (one line says so). An offer the validators
   cancelled is not added again under the same record and templates (one
   line says so); after a drop (`dropNode`) the node posts its bond, adds and
   announces again. `node/<network>/standing.json`, a file of the PoX,

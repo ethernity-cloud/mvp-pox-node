@@ -172,7 +172,7 @@ class Net:
         self.matching = matching_node.MatchingNode(
             matching_node.ChainAdapter(W3, MATCHING_CONTRACT, POX_SENDS, NODE, self.sender), NODE,
             matching_node.Settings(True, 690000), LOG)
-        self.matching.start(NAMES)
+        self.matching.start()
         self.standing = self.new_standing()
 
     def new_standing(self):
@@ -203,7 +203,7 @@ class Net:
         self.matching = matching_node.MatchingNode(
             matching_node.ChainAdapter(W3, MATCHING_CONTRACT, POX_SENDS, NODE, self.sender), NODE,
             matching_node.Settings(True, 690000), LOG)
-        self.matching.start(NAMES)
+        self.matching.start()
         self.standing = self.new_standing()
 
     def record_tick(self, renew=False):

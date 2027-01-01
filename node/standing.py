@@ -350,7 +350,9 @@ def standing_step(r, held, lines):
     task slot taken on another network is no reason that holds the offer,
     the AVAILABLE offer's open listing is ended by setOfferTip at its own
     tip ('unlist') before any hold, and no tip change and no announce is
-    sent."""
+    sent. An announce names the templates of the offer whose trustedzones the
+    node runs (held.templates), and is not sent while it would name none:
+    the mask of an open period is replaced by another announce alone."""
     accepting = held.accepting
     stands = accepting is not None and accepting.stands
     if stands:
@@ -409,7 +411,12 @@ def standing_step(r, held, lines):
             lines.append(Line('announce', f"Offer {offer_id} is announced once {r.params.minPauseSeconds} s have "
                                           f"passed since the pause at {paused_at}"))
             return None
-        return Step('announce', (offer_id,))
+        mask = int(offer.templates) & int(held.templates)
+        if not mask:
+            lines.append(Line('announce', f"Offer {offer_id} is not announced: the node runs no trustedzone of its "
+                                          f"templates {offer.templates}; one runs once its integration test passed"))
+            return None
+        return Step('announce', (offer_id, mask))
     return None
 
 
@@ -1090,8 +1097,8 @@ class Standing:
             del self.said[topic]
         for line in lines:
             self._say(line.topic, line.text, line.every)
-        self.announcing = (matching_node.Offer(step.args[0], True, 0) if step is not None and step.kind == 'announce'
-                           else None)
+        self.announcing = (matching_node.Offer(step.args[0], True, 0, step.args[1])
+                           if step is not None and step.kind == 'announce' else None)
         self.pause_held = 'hold' in topics
         if step is None:
             return 'idle'
@@ -1411,10 +1418,8 @@ class Standing:
         send carries: the amount moved to the amount being unbonded, nothing
         being unbonded, the payee's ledger balance below the amount."""
         if step.kind == 'announce':
-            offer_id = step.args[0]
-            templates = next(int(o.templates) for i, o in r.offers if i == offer_id)
-            return self.matching.announce(matching_node.Offer(offer_id, True, 0), percent=r.params.fullBlockPercent,
-                                          mask=templates & self.held(r).templates)
+            return self.matching.announce(matching_node.Offer(step.args[0], True, 0, step.args[1]),
+                                          percent=r.params.fullBlockPercent)
         if step.kind == 'pause':
             return self.matching.pause(step.args[0])
         node, view = self.node, self.client.view
