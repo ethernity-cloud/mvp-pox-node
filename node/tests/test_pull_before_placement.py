@@ -3,8 +3,9 @@ __placement_pull, placement.Images.pull, Placement._ask_placement): docker
 holds an image for every reference of the request's compose, its ID read and
 recorded, before the placement's send is asked, and the order's start then
 finds them by their IDs and pulls nothing. A reference docker refuses twice
-while the registry answers and the free disk is not short refuses the image,
-its requests out for good; every other end leaves the image to be asked for
+while the registry answers and the free disk is not short refuses the image
+at the second pull that ends so, 300 s after the first, its requests out for
+good; every other end leaves the image to be asked for
 again, and at each of them no send is asked, the slot is free and
 placement.json names no placement. The pull ends within
 PLACEMENT_PULL_SECONDS, removes a registry container a process left behind,
@@ -24,7 +25,7 @@ from placement_net import COMPOSE, POX, TREE, Net
 from test_enclave_images_by_id import (LAS, SECURELOCK, STOCK_REGISTRY, TREE_A, TREE_B, TREE_C, TRUSTEDZONE, Docker,
                                        agent, compose, node_on, on_docker, pulls, ran, run_order, tree_images)
 from test_placement import kind_of
-from test_placement_images import Store, images_on
+from test_placement_images import Clock, Store, images_on, settled
 from test_placement_orders import handed, placed
 
 SHORT = "the disk holds less than 10 GB free (ESR_MIN_FREE_STORAGE_GB)"
@@ -155,7 +156,7 @@ ENDS = {
     disk_short_after_the_second_pull: "the enclave images were not pulled",
     disk_short_before_the_pull: SHORT,
     tree_not_fetched: "the image tree was not fetched",
-    tree_whose_fetch_ends_at_the_bound: "its enclave images were not pulled within 600 s",
+    tree_whose_fetch_ends_at_the_bound: "its enclave images were not pulled within 315 s",
     no_registry_image: "the docker registry did not start - docker holds no registry image",
     registry_that_does_not_start: "the docker registry did not start",
     registry_that_does_not_answer: "the docker registry did not start - it did not answer GET /v2/ within 30 s",
@@ -165,13 +166,21 @@ ENDS = {
 }
 
 
+# The state the pull answers at each of these ends, AGAIN where none is named.
+STATES = {
+    disk_short_before_the_pull: placement.PUT_OFF,
+    tree_whose_fetch_ends_at_the_bound: placement.BOUND,
+    pull_ended_at_its_bound: placement.BOUND,
+}
+
+
 @pytest.mark.parametrize("end", list(ENDS), ids=lambda f: f.__name__.replace("_", " "))
 def test_every_other_end_of_the_pull_leaves_the_image_to_be_asked_for_again(agent, monkeypatch, tmp_path, disk, end):
     docker = Docker({TREE_A: tree_images(TREE_A)})
     node = node_on(agent, monkeypatch, tmp_path, docker)
     end(agent, docker, node, disk)
     state, why = pull(node)
-    assert state == placement.AGAIN and why.startswith(ENDS[end])
+    assert state == STATES.get(end, placement.AGAIN) and why.startswith(ENDS[end])
     assert agent._registered_image_gc["due"] is ("disk_short" in end.__name__)
     if end is disk_short_before_the_pull:
         assert pulls(docker.commands) == [] and docker.registry_runs == []
@@ -221,7 +230,7 @@ def test_the_pull_ends_within_its_bound_and_no_command_runs_past_it(agent, monke
     def during(docker, reference):
         clock[0] = begun + left
     docker.during_pull = during
-    assert pull(node) == (placement.AGAIN, "its enclave images were not pulled within 600 s")
+    assert pull(node) == (placement.BOUND, "its enclave images were not pulled within 315 s")
     assert pulls(docker.commands) == [LAS] and docker.registry() is None
     assert all(limit <= left for command, limit in docker.limits if command[:3] != ["docker", "rm", "-f"])
     after = docker.commands[docker.commands.index(["docker", "pull", "--", LAS]) + 1:]
@@ -284,20 +293,27 @@ def test_a_pull_that_does_not_end_with_the_images_asks_no_send_and_the_image_is_
     assert net.placement.order["request"] == request_id
 
 
-def test_an_image_docker_refuses_takes_its_requests_out_for_good(tmp_path, caplog):
+def test_an_image_docker_refuses_in_two_pulls_300_s_apart_takes_its_requests_out_for_good(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     why = "the enclave images were not pulled - Error response from daemon  unexpected EOF"
-    net, store, request_id = placing(tmp_path, (placement.REFUSED, why))
+    net, store, request_id = placing(tmp_path, (placement.REFUSED, why), (placement.REFUSED, why))
+    clock = net.held.clock = Clock()
     net.tick()
     assert net.placement.placing is None and net.slot.holder is None and net.queue.sends == {}
     assert f"DO request {request_id}: no order is placed on it: docker does not hold its images ({why})" in \
         caplog.messages
-    net.tick()
+    net.ticks(3)
+    assert len(store.pulls) == 1 and kind_of(net, request_id) is None
+    clock.t += placement.IMAGE_AGAIN_SECONDS
+    net.held.state(TREE, COMPOSE)
+    settled(net.held, TREE)
+    net.ticks(2)
+    assert len(store.pulls) == 2 and net.placement.placing is None and net.slot.holder is None
     assert kind_of(net, request_id) == placement.OUT and net.placement.file.out[request_id][1] == why
     another = net.add()
     net.chain.mine()
     net.ticks(3)
-    assert kind_of(net, another) == placement.OUT and handed(net, "_placeOrder") == set() and len(store.pulls) == 1
+    assert kind_of(net, another) == placement.OUT and handed(net, "_placeOrder") == set() and len(store.pulls) == 2
 
 
 def test_a_process_ended_in_the_pull_pulls_again_before_the_send_is_asked(tmp_path):

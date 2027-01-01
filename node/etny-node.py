@@ -295,11 +295,12 @@ misnamed_image_trees_lock = threading.Lock()
 # The kinds of a failure of an environment's start its callers tell apart
 # (EnclaveFailed.kind): its deadline passed; the registry container was not
 # started or gave no answer; `docker pull` of a reference failed twice while
-# the registry answers; `docker-compose up` exited other than 0 or was ended
-# at its bound.
+# the registry answers; `docker pull` of one was ended at its time limit;
+# `docker-compose up` exited other than 0 or was ended at its bound.
 DEADLINE_FAILURE = 'deadline'
 REGISTRY_FAILURE = 'registry'
 PULL_REFUSED = 'pull refused'
+PULL_ENDED = 'pull ended'
 UP_FAILURE = 'up'
 
 
@@ -308,7 +309,7 @@ class EnclaveFailed(Exception):
     environment did not start; str() is the reason (utils.enclave_failure,
     utils.environment_failure), `kind` what of a start failed where a caller
     tells it apart (DEADLINE_FAILURE, REGISTRY_FAILURE, PULL_REFUSED,
-    UP_FAILURE), None for any other."""
+    PULL_ENDED, UP_FAILURE), None for any other."""
 
     def __init__(self, reason, kind=None):
         super().__init__(reason)
@@ -4214,7 +4215,7 @@ class EtnyPoXNode:
         start or does not answer (REGISTRY_FAILURE), or a pull fails twice
         (PULL_REFUSED where the registry answers `GET /v2/` once more after
         the second, within REGISTRY_ASK_SECONDS, REGISTRY_FAILURE where it
-        does not) or is ended, with the
+        does not) or is ended (PULL_ENDED), with the
         failing command's error (a pull's second);
         the references pulled before such a failure are tagged and recorded
         with the IDs read for them first (__keep_pulled and
@@ -4297,7 +4298,7 @@ class EtnyPoXNode:
                     with self.__waiting(asks):
                         code, output = run_subprocess_status(['docker', 'pull', '--', image], timeout, logger)
                 if code != 0:
-                    kind = None
+                    kind = PULL_ENDED
                     if code is not None:
                         answered = registry_answers('localhost', 5000, REGISTRY_ASK_SECONDS)
                         kind = PULL_REFUSED if answered else REGISTRY_FAILURE
@@ -5447,9 +5448,13 @@ class EtnyPoXNode:
 
     def __placement_fetch_tree(self, cid, deadline):
         """Fetches the image tree `cid` (__fetch_image_tree) within `deadline`
-        and an order's bound in bytes; whether it was fetched."""
-        return self.__fetch_image_tree(cid, attempts=5, delay=3, deadline=deadline,
-                                       limit=self.__image_limits()['tree'])
+        and an order's bound in bytes; whether it was fetched. Kubo's
+        collection is held off meanwhile (utils.hold_collection): one asked
+        for, as by the tree removed for this one's room, stays asked until
+        the tree is pinned."""
+        with hold_collection():
+            return self.__fetch_image_tree(cid, attempts=5, delay=3, deadline=deadline,
+                                           limit=self.__image_limits()['tree'])
 
     def __placement_tree_held(self, cid):
         """Whether the image tree `cid` is held: the agent's file of the trees
@@ -5472,16 +5477,19 @@ class EtnyPoXNode:
         record dropped (__drop_enclave_images): the order's start then finds
         them by their IDs. Otherwise (placement.REFUSED, why) where docker
         refused a reference twice while the registry answers and the free
-        disk is not short (__disk_short), and (placement.AGAIN, why) for any
-        other end: the disk short, the tree not fetched, no registry image,
-        a registry that does not start, does not answer or is still listed
-        after its removal, a pull ended at its bound, an ID not read, the
-        bound of the whole (PLACEMENT_PULL_SECONDS), or an order of the node
-        that appeared meanwhile (__pull_gives_way, asked between the pull's
-        commands and while one runs), which ends the pull within a poll. It
-        changes neither the
+        disk is not short (__disk_short); (placement.BOUND, why) where a
+        pull, or the whole, was ended at its bound (PLACEMENT_PULL_SECONDS
+        less PLACEMENT_PULL_CLOSING_SECONDS); (placement.PUT_OFF, why) where
+        no pull is made, the disk short, and where an order of the node
+        appeared meanwhile (__pull_gives_way, asked between the pull's
+        commands and while one runs), which ends the pull within a poll; and
+        (placement.AGAIN, why) for any other end: the tree not fetched, no
+        registry image, a registry that does not start, does not answer or is
+        still listed after its removal, the disk short after a refusal, an ID
+        not read. It changes neither the
         process's working directory nor anything of the order's folder."""
-        deadline = time.monotonic() + PLACEMENT_PULL_SECONDS - PLACEMENT_PULL_CLOSING_SECONDS
+        seconds = PLACEMENT_PULL_SECONDS - PLACEMENT_PULL_CLOSING_SECONDS
+        deadline = time.monotonic() + seconds
         base_path = str(self.cache_config.base_path)
         images = [compose_form.IMAGE_REFERENCES[name] for name in compose.services]
         ids = enclave_image_ids(base_path, tree)
@@ -5489,16 +5497,18 @@ class EtnyPoXNode:
             return placement.HELD, False
         short = self.__disk_short()
         if short is not None:
-            return placement.AGAIN, short
+            return placement.PUT_OFF, short
         self.logger.info(f"The enclave images of {tree} are pulled before the node places on a request of it")
         run_subprocess_status(['docker', 'rm', '-f', '-v', REGISTRY_CONTAINER], DOCKER_CHANGE_SECONDS, self.logger)
         try:
             pulled = self.__pull_enclave_images(images, tree, deadline, bounded=True, asks=self.__pull_gives_way)
         except GaveWay as way:
-            return placement.AGAIN, f"the pull of its enclave images gave way: {way}"
+            return placement.PUT_OFF, f"the pull of its enclave images gave way: {way}"
         except EnclaveFailed as failed:
             if failed.kind == DEADLINE_FAILURE:
-                return placement.AGAIN, f"its enclave images were not pulled within {PLACEMENT_PULL_SECONDS} s"
+                return placement.BOUND, f"its enclave images were not pulled within {seconds} s"
+            if failed.kind == PULL_ENDED:
+                return placement.BOUND, str(failed)
             refused = failed.kind == PULL_REFUSED and self.__disk_short() is None
             return (placement.REFUSED if refused else placement.AGAIN), str(failed)
         self.__drop_enclave_images(record_enclave_image_tree(base_path, tree, config.enclave_image_trees_kept, pulled),
@@ -5521,14 +5531,15 @@ class EtnyPoXNode:
     def __disk_short(self):
         """Why the node fetches no image tree of a request and pulls no
         image before a placement, None where it does: the free disk, the
-        lesser of that of the network's folder's filesystem and of `/`,
-        under ESR_MIN_FREE_STORAGE_GB, as the registered images' replication
-        reads its floor (__registered_image_attempt); a collection of Kubo's
-        is asked then (_registered_image_gc). An order's own image is
-        fetched whatever the free disk (__fetch_order_image)."""
+        least of that of the network's folder's filesystem, of `/` and of
+        docker's own data directory's (docker_data_free), under
+        ESR_MIN_FREE_STORAGE_GB, as the registered images' replication
+        reads its floor of the first two (__registered_image_attempt); a
+        collection of Kubo's is asked then (_registered_image_gc). An order's
+        own image is fetched whatever the free disk (__fetch_order_image)."""
         floor = config.esr_min_free_storage_gb
         _, free = HardwareInfoProvider.get_storage_bytes(self.cache_config.base_path)
-        if min(free // 1024 ** 3, HardwareInfoProvider.get_free_storage()) >= floor:
+        if min(free // 1024 ** 3, HardwareInfoProvider.get_free_storage(), docker_data_free()) >= floor:
             return None
         _registered_image_gc['due'] = True
         return f"the disk holds less than {floor:g} GB free (ESR_MIN_FREE_STORAGE_GB)"
@@ -7761,6 +7772,37 @@ def terminate_stale_enclave_containers(orders_dirs=(), keep=None):
         logger.warning(f"Startup enclave-container cleanup skipped: {e}")
 
 
+# Docker's own data directory (`docker info`'s DockerRootDir), read once at
+# the process's start (read_docker_data_dir); None before that and where
+# docker gave none.
+_docker_data_dir = None
+
+
+def read_docker_data_dir(logger):
+    """Reads docker's own data directory once: `docker info --format
+    {{.DockerRootDir}}`, for at most DOCKER_INSPECT_SECONDS, sets
+    _docker_data_dir from the answer, None where docker gives no answer or
+    the process reads no filesystem there, which one line says."""
+    global _docker_data_dir
+    code, output = run_subprocess_bounded(['docker', 'info', '--format', '{{.DockerRootDir}}'], DOCKER_INSPECT_SECONDS)
+    _docker_data_dir = output.strip() or None if code == 0 else None
+    if docker_data_free() == math.inf:
+        _docker_data_dir = None
+        logger.warning("Docker's data directory was not read: the free disk is that of the network's folder and of / "
+                       "before an image is fetched or pulled for a placement")
+
+
+def docker_data_free():
+    """The whole GiB free on the filesystem of docker's own data directory
+    (_docker_data_dir), math.inf where none was read or it is not read
+    now."""
+    try:
+        return math.inf if _docker_data_dir is None else (
+            HardwareInfoProvider.get_storage_bytes(_docker_data_dir)[1] // 1024 ** 3)
+    except OSError:
+        return math.inf
+
+
 def read_compose_up(logger):
     """Reads the node's docker-compose once: `docker-compose version
     --short` and `docker-compose up --help`, each for at most
@@ -8084,6 +8126,9 @@ if __name__ == '__main__':
 
         # The options of every enclave compose's `up` on this node.
         read_compose_up(config.logger)
+
+        # The filesystem the images docker pulls are written to.
+        read_docker_data_dir(config.logger)
 
         # The first check of the registry image, pulled where docker holds
         # none: no order is placed and no integration test started while

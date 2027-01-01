@@ -211,6 +211,102 @@ def test_a_tree_held_that_is_no_longer_is_asked_for_again():
     assert settled(images, TREE)[0] == placement.HELD and store.fetched.count(("tree", TREE)) == 2
 
 
+# ------------------------------------------------- the pulls before a placement
+
+def pulling(caplog, *pulled):
+    """(images, store, clock) of an image held whose pulls end as `pulled`
+    in turn, then with docker holding it."""
+    caplog.set_level(logging.INFO)
+    store, clock = Store(), Clock()
+    store.composes[COMPOSE] = ("compose values", None)
+    store.trees.add(TREE)
+    store.pulled = list(pulled)
+    return images_on(store, clock), store, clock
+
+
+def wait_after(images, clock):
+    """What the image waits after a pull that did not end with docker
+    holding it, in seconds: it is asked for at no look before, and its tree
+    held once it is over."""
+    state, at = images.known[(TREE, COMPOSE)]
+    assert state == placement.AGAIN
+    seconds = at - clock.t
+    clock.t = at - 1
+    assert images.state(TREE, COMPOSE) == (placement.WANTED, None) and images.known[(TREE, COMPOSE)][0] == state
+    clock.t = at
+    images.state(TREE, COMPOSE)
+    assert settled(images, TREE) == (placement.HELD, "compose values")
+    return seconds
+
+
+ENDED = (placement.BOUND, "docker pull was ended after 315 s")
+AWAY = (placement.PUT_OFF, "the pull of its enclave images gave way: order 7 of the node appeared")
+
+
+def test_pulls_that_each_end_at_their_bound_wait_twice_as_long_each_time_up_to_four_hours(caplog):
+    images, store, clock = pulling(caplog, *[ENDED] * 8)
+    waits = []
+    for _ in range(8):
+        assert images.pull(TREE, COMPOSE) == (placement.AGAIN, ENDED[1])
+        waits.append(wait_after(images, clock))
+    assert waits == [300, 600, 1200, 2400, 4800, 9600, 14400, 14400] and len(store.pulls) == 8
+    said = [m for m in caplog.messages if "its images are not pulled" in m]
+    assert said == [f"The image {TREE}: its images are not pulled ({ENDED[1]}); it is looked at again in "
+                    f"{seconds:.0f} s" for seconds in waits[:7]]
+    assert not [m for m in caplog.messages if "is held" in m]
+
+
+@pytest.mark.parametrize("between, waits", [
+    ((placement.AGAIN, "the docker registry did not start"), [300, 600, 300, 300, 600]),
+    (AWAY, [300, 600, 300, 1200, 2400])], ids=["ended otherwise", "given up for an order that appeared"])
+def test_a_pull_between_two_that_end_at_their_bound(caplog, between, waits):
+    images, store, clock = pulling(caplog, ENDED, ENDED, between, ENDED, ENDED)
+    for seconds in waits:
+        assert images.pull(TREE, COMPOSE)[0] == placement.AGAIN and wait_after(images, clock) == seconds
+    assert images.pull(TREE, COMPOSE) == (placement.HELD, False) and images.unpulled == {}
+
+
+def test_docker_refusing_an_image_is_final_at_the_second_pull_that_ends_so_300_s_after_the_first(caplog):
+    why = "the enclave images were not pulled - unexpected EOF"
+    images, store, clock = pulling(caplog, *[(placement.REFUSED, why)] * 3)
+    assert images.pull(TREE, COMPOSE) == (placement.AGAIN, why)
+    # A pull less than 300 s after the first leaves it to be asked for again.
+    images.known[(TREE, COMPOSE)] = (placement.HELD, "compose values")
+    clock.t += placement.IMAGE_AGAIN_SECONDS - 1
+    assert images.pull(TREE, COMPOSE) == (placement.AGAIN, why)
+    assert wait_after(images, clock) == placement.IMAGE_AGAIN_SECONDS
+    assert images.pull(TREE, COMPOSE) == (placement.REFUSED, why)
+    assert images.state(TREE, COMPOSE) == (placement.REFUSED, why) and len(store.pulls) == 3
+    assert [m for m in caplog.messages if TREE in m] == [
+        f"The image {TREE}: its images are not pulled ({why}); it is looked at again every 300 s",
+        f"The image {TREE} is refused: {why}"]
+
+
+def test_a_pull_docker_takes_between_two_it_refuses_leaves_the_second_the_first(caplog):
+    refused = (placement.REFUSED, "the enclave images were not pulled - unexpected EOF")
+    images, store, clock = pulling(caplog, refused, (placement.HELD, True), refused)
+    assert images.pull(TREE, COMPOSE)[0] == placement.AGAIN and wait_after(images, clock) == 300
+    assert images.pull(TREE, COMPOSE) == (placement.HELD, True)
+    clock.t += placement.IMAGE_AGAIN_SECONDS
+    assert images.pull(TREE, COMPOSE)[0] == placement.AGAIN
+    # What a pull that failed again says stands anew after one that did not.
+    assert len([m for m in caplog.messages if "its images are not pulled" in m]) == 2
+
+
+def test_the_image_of_a_hand_over_is_held_while_its_requests_wait_for_a_further_pull(caplog):
+    images, store, clock = pulling(caplog, ENDED)
+    images.pull(TREE, COMPOSE)
+    for _ in range(2):
+        assert images.state(TREE, COMPOSE, ahead=True) == (placement.HELD, "compose values")
+        assert images.state(TREE, COMPOSE) == (placement.WANTED, None)
+        assert images.pull(TREE, COMPOSE) == (placement.AGAIN, "its image is not held") and len(store.pulls) == 1
+        clock.t += placement.IMAGE_AGAIN_SECONDS - 1
+    # Its tree gone, it is asked for before every request's image.
+    store.trees.discard(TREE)
+    assert images.state(TREE, COMPOSE, ahead=True) == (placement.WANTED, None)
+    assert settled(images, TREE) == (placement.HELD, "compose values") and store.fetched == [("tree", TREE)]
+
+
 def test_the_images_of_a_network_are_one_in_the_process():
     assert placement.images_of("a network", LOG) is placement.images_of("a network", LOG)
     assert placement.images_of("a network", LOG) is not placement.images_of("another network", LOG)

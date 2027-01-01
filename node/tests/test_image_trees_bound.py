@@ -1,8 +1,10 @@
 """The image trees that stand for requests the node has not placed on
 (placement.Images._room, passed; placement.IMAGE_TREES_UNPLACED_MAX) and the
 free disk they are fetched under: no tree is fetched while the free disk of
-the network's folder or of `/` is under ESR_MIN_FREE_STORAGE_GB, a collection
-of Kubo's asked, but for the image of an order the node holds; a request
+the network's folder, of `/` or of docker's own data directory is under
+ESR_MIN_FREE_STORAGE_GB, a collection
+of Kubo's asked, but for the image of an order the node holds; Kubo's
+collection is held off while a tree is fetched; a request
 names its tree and has it fetched only at a pass whose eth_call takes its
 placement (placement.Placement._judge); with five
 standing a sixth is fetched only once one that no such request
@@ -27,6 +29,7 @@ import placement
 import pox_client
 import utils
 from placement_net import COMPOSE as TREE_COMPOSE, STRINGS, Net
+from test_ipfs_bounds import collecting_storage
 from test_order_run import agent
 from test_placement import kind_of, taken
 from test_placement_images import Clock, Store, images_on, settled
@@ -293,6 +296,29 @@ def test_trees_whose_use_is_not_read_do_not_leave_and_nothing_is_fetched():
     assert store.removed == [] and store.fetched == []
 
 
+def test_a_tree_taken_into_use_while_another_is_removed_does_not_leave():
+    store, images, _ = standing_images(6)
+    images.passed([])
+    remove = store.remove_tree
+
+    def removing(cid):
+        remove(cid)
+        store.in_use.add(TREES[1])
+    images.remove_tree = removing
+    images.state(TREES[6], "compose")
+    assert settled(images, TREES[6], "compose")[0] == placement.HELD
+    assert store.removed == [TREES[0]] and TREES[1] in store.trees
+
+
+def test_a_tree_that_stands_after_its_removal_is_not_chosen_again():
+    store, images, _ = standing_images(6)
+    images.passed([])
+    asked = []
+    images.remove_tree = asked.append
+    images.state(TREES[6], "compose")
+    assert settled(images, TREES[6], "compose")[0] == placement.HELD and asked == TREES[:2]
+
+
 def test_a_tree_that_leaves_is_not_held_from_its_choice_on():
     store, images, _ = standing_images()
     images.passed(TREES[1:5])
@@ -502,6 +528,37 @@ def test_the_floor_is_the_lesser_of_the_two_filesystems_and_asks_a_collection(ag
     assert agent._registered_image_gc["due"] is short
 
 
+DOCKER_DATA = "/srv/docker"
+
+
+@pytest.mark.parametrize("answer, free, short", [
+    ((0, DOCKER_DATA + "\n"), 9.9, True), ((0, DOCKER_DATA + "\n"), 10, False), ((None, ""), 0, False),
+    ((1, ""), 0, False), ((0, "\n"), 0, False), ((0, DOCKER_DATA + "\n"), None, False)],
+    ids=["short", "at the floor", "docker ended at its bound", "docker refuses", "no directory", "not read"])
+def test_the_floor_reads_the_filesystem_of_dockers_own_data_directory_asked_once_at_the_start(
+        agent, monkeypatch, tmp_path, caplog, answer, free, short):
+    node = tree_node(agent, monkeypatch, tmp_path)
+    disks(agent, monkeypatch, 100, 100)
+    monkeypatch.setattr(agent, "_docker_data_dir", None)
+    asked = []
+    monkeypatch.setattr(agent, "run_subprocess_bounded", lambda args, timeout: asked.append((args, timeout)) or answer)
+
+    def free_of(path):
+        if str(path) != DOCKER_DATA:
+            return 10 ** 13, 100 * 1024 ** 3
+        if free is None:
+            raise FileNotFoundError(path)
+        return 10 ** 13, int(free * 1024 ** 3)
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_storage_bytes", staticmethod(free_of))
+    agent.read_docker_data_dir(LOG)
+    read = answer == (0, DOCKER_DATA + "\n") and free is not None
+    assert agent._docker_data_dir == (DOCKER_DATA if read else None)
+    for _ in range(2):
+        assert node._EtnyPoXNode__disk_short() == (SHORT if short else None)
+    assert asked == [(["docker", "info", "--format", "{{.DockerRootDir}}"], agent.DOCKER_INSPECT_SECONDS)]
+    assert len([m for m in caplog.messages if "data directory was not read" in m]) == (0 if read else 1)
+
+
 def test_the_image_of_an_order_the_node_holds_is_fetched_whatever_the_free_disk(agent, monkeypatch, tmp_path):
     from test_order_run import COMPOSE, COMPOSE_TEXT, ORDER, TREE, registry_of
     node = tree_node(agent, monkeypatch, tmp_path)
@@ -551,6 +608,27 @@ def test_a_collection_asked_is_made_in_the_idle_loop_once_an_hour_at_most_and_ag
     monkeypatch.delenv("IPFS_PERIODIC_GC")
     collect()
     assert len(made) == 3 and agent._registered_image_gc["due"] is False
+
+
+def test_a_collection_asked_during_the_fetch_of_a_requests_tree_is_not_made_and_stays_asked(agent, monkeypatch,
+                                                                                            tmp_path):
+    node = tree_node(agent, monkeypatch, tmp_path)
+    monkeypatch.delenv("IPFS_PERIODIC_GC", raising=False)
+    node.storage, calls, _ = collecting_storage()
+    collect, held = node._EtnyPoXNode__collect_asked_garbage, []
+    agent._registered_image_gc["due"] = True
+
+    def download_many(hashes, **bounds):
+        collect()
+        held.append((utils.collection_held(), agent._registered_image_gc["due"], list(calls)))
+        (tmp_path / TREES[5] / utils.IMAGE_TREE_REGISTRY).mkdir(parents=True)
+        return True
+    node.storage.download_many = download_many
+    assert node._EtnyPoXNode__placement_fetch_tree(TREES[5], time.monotonic() + 60) is True
+    assert held == [(True, True, [])] and not utils.collection_held()
+    node._EtnyPoXNode__collection_tried_at = None
+    collect()
+    assert calls[-1][0] == "repo/gc" and agent._registered_image_gc["due"] is False
 
 
 # ------------------------------------------------------- the placement's trees

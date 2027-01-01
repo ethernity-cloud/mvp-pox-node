@@ -291,10 +291,19 @@ HELD = 'held'
 WANTED = 'wanted'
 REFUSED = 'refused'
 AGAIN = 'again'
+# What the pull of an image's docker images (Images.attach) ends with beside
+# HELD, REFUSED and AGAIN: ended at its bound; and not made, or given up for
+# an order of the node that appeared.
+BOUND = 'bound'
+PUT_OFF = 'put off'
 # How long after a fetch of an image that ended without it (no answer, its
 # deadline), or that was not made (Images._room), the image is asked for
 # again, in seconds; a chosen value.
 IMAGE_AGAIN_SECONDS = 300
+# The longest wait after pulls of an image that each ended at its bound
+# (Images.pull), which begins at IMAGE_AGAIN_SECONDS and doubles, in seconds:
+# a chosen value.
+PULL_AGAIN_MAX_SECONDS = 4 * 3600
 # The most image trees that stand fetched for requests the node holds no
 # placement and no order of (Images._room), a chosen value: five extracted
 # trees of ORDER_TREE_MAX_BYTES are 10 GiB of directories.
@@ -330,6 +339,11 @@ class Images:
         # The clock at the last ask of each tree ahead of the requests'
         # (state).
         self.ahead = {}
+        # The images whose last pull did not end with docker holding them,
+        # {image: [the clock at the first pull docker refused, None for none;
+        # the wait after the last one that ended at its bound, 0 where the
+        # last ended otherwise]} (_not_pulled).
+        self.unpulled = {}
         # The image trees whose securelock's container did not start for an
         # order of the node, {tree: the order} (ran_without_securelock).
         self.without_securelock = {}
@@ -351,7 +365,8 @@ class Images:
         the others gives no answer; `remove_tree(cid)` removes one;
         `pull_images(tree, values)` has docker hold an image for every
         reference of the compose values `values`: (HELD, whether anything was
-        pulled), (REFUSED, why) or (AGAIN, why)."""
+        pulled), (REFUSED, why) where docker refuses one, (BOUND, why),
+        (PUT_OFF, why) or, for any other end, (AGAIN, why)."""
         with self.lock:
             self.fetch_compose, self.read_compose = fetch_compose, read_compose
             self.fetch_tree, self.tree_held = fetch_tree, tree_held
@@ -376,15 +391,17 @@ class Images:
     def state(self, tree, compose, ahead=False):
         """(state, what) of the image (tree, compose): (HELD, the compose's
         ComposeValues), (REFUSED, why), else (WANTED, None), the image asked
-        for where it is not: first, again IMAGE_AGAIN_SECONDS after a fetch
-        that ended without it or was not made, again where a tree held is no
-        longer. An
+        for where it is not: first, again once the wait after a fetch that
+        ended without it or was not made, or after a pull that did not end
+        with docker holding its images, is over (_again, _waits), again where
+        a tree held is no longer. An
         image not known whose compose is stored and in the form and whose
         tree is held is held at once. With `ahead`, the image of a hand-over
         the node may accept or holds the acceptance of: it stands before
         every request's among the images asked for, is asked at once at its
         first such ask, and its tree is fetched whatever trees stand for
-        requests (_room)."""
+        requests (_room); one whose tree and compose are held is held
+        while the requests of it wait for a further pull (_not_pulled)."""
         image = (tree, compose)
         with self.lock:
             first = ahead and not self._is_ahead(tree)
@@ -402,6 +419,10 @@ class Images:
                     known = self.known[image] = (HELD, read[0])
             if known is not None and known[0] in (HELD, REFUSED):
                 return known
+            if ahead and known is not None and known[0] == AGAIN and image in self.unpulled:
+                read = self.read_compose(compose)
+                if read is not None and read[1] is None and self._stands(tree):
+                    return HELD, read[0]
             if known is None or (known[0] == AGAIN and (first or self.clock() >= known[1])):
                 self.known[image] = (WANTED, None)
                 self.wanted.append(image)
@@ -434,22 +455,44 @@ class Images:
         under the task slot it holds: (HELD, whether anything was pulled)
         where docker holds an image for every reference of its compose
         (pull_images), else (REFUSED, why), the image refused from here on,
-        or (AGAIN, why), the image asked for again IMAGE_AGAIN_SECONDS
-        later; (AGAIN, why) too for an image that is not held."""
+        or (AGAIN, why), the image asked for again later (_not_pulled);
+        (AGAIN, why) too for an image that is not held."""
         state, values = self.state(tree, compose)
         if state == REFUSED:
             return state, values
         if state != HELD:
             return AGAIN, "its image is not held"
+        image = (tree, compose)
         try:
             state, what = self.pull_images(tree, values)
         except Exception as e:
             state, what = AGAIN, f"its pull raised {e!r}"
-        if state != HELD:
-            with self.lock:
-                self.known[(tree, compose)] = (self._refused(tree, what) if state == REFUSED
-                                               else self._waits(tree, what, "its images are not pulled"))
+        with self.lock:
+            if state != HELD:
+                self.known[image] = self._not_pulled(image, state, what)
+                return self.known[image][0], what
+            if self.unpulled.pop(image, None) is not None:
+                self.said.pop(tree, None)
         return state, what
+
+    def _not_pulled(self, image, state, why):
+        """The state of `image` after a pull that ended `state`, not HELD,
+        for `why`: refused at a pull docker refuses IMAGE_AGAIN_SECONDS or
+        more after the first it refused since docker held the image's; else
+        asked for again IMAGE_AGAIN_SECONDS later, and after each further
+        pull in turn that ended at its bound (BOUND) twice as long after it
+        as after the one before, to PULL_AGAIN_MAX_SECONDS. One put off
+        (PUT_OFF) changes neither."""
+        kept = self.unpulled.setdefault(image, [None, 0])
+        if state == REFUSED:
+            if kept[0] is not None and self.clock() >= kept[0] + IMAGE_AGAIN_SECONDS:
+                return self._refused(image[0], why)
+            kept[0] = self.clock() if kept[0] is None else kept[0]
+        if state == BOUND:
+            kept[1] = min(2 * kept[1], PULL_AGAIN_MAX_SECONDS) or IMAGE_AGAIN_SECONDS
+        elif state != PUT_OFF:
+            kept[1] = 0
+        return self._waits(image[0], why, "its images are not pulled", kept[1] if state == BOUND else None)
 
     def _work(self):
         """Fetches the images asked for, the oldest first, until none is."""
@@ -466,7 +509,9 @@ class Images:
     def _fetch(self, tree, compose):
         """The image's state after one fetch of it: the compose fetched where
         no stored file gives its CID, read through the form, then the tree
-        fetched where it is not held and there is room for it (_room)."""
+        fetched where it is not held and there is room for it (_room). What
+        was said of an image whose last pull did not end with docker holding
+        its images stands, and no line calls it held."""
         deadline = self.clock() + ORDER_FETCH_SECONDS
         field = 'compose'
         try:
@@ -496,8 +541,9 @@ class Images:
             return self._again(tree, str(passed))
         except Exception as e:
             return self._again(tree, f"its fetch raised {e!r}")
-        self.said.pop(tree, None)
-        self.logger.info(f"The image {tree} is held: the requests of it are placed")
+        if (tree, compose) not in self.unpulled:
+            self.said.pop(tree, None)
+            self.logger.info(f"The image {tree} is held: the requests of it are placed")
         return HELD, values
 
     def _room(self, tree):
@@ -506,7 +552,8 @@ class Images:
         (disk_short), and while IMAGE_TREES_UNPLACED_MAX trees stand for
         requests the node has not placed on (unplaced_trees) that requests
         of the last pass name. A tree none of them names leaves for it, the
-        oldest first: forgotten here, then removed (remove_tree). Before the
+        oldest first: forgotten here, then removed (remove_tree), those that
+        stand read again after each. Before the
         first pass ended no tree leaves, and the image is asked for again at
         its next ask. A tree asked ahead of the requests' (state) is fetched
         whatever trees stand, the disk's floor alone asked, and leaves for
@@ -517,8 +564,11 @@ class Images:
         with self.lock:
             if self._is_ahead(tree):
                 return None
-        standing = self.unplaced_trees()
-        while len(standing) >= IMAGE_TREES_UNPLACED_MAX:
+        left = set()
+        while True:
+            standing = [held for held in self.unplaced_trees() if held not in left]
+            if len(standing) < IMAGE_TREES_UNPLACED_MAX:
+                return None
             with self.lock:
                 if self.named is None:
                     return AGAIN, self.clock()
@@ -529,23 +579,24 @@ class Images:
             if self.leaving is None:
                 return self._waits(tree, f"{len(standing)} image trees stand for requests the node has not placed on "
                                          f"and each is named by one it judges")
+            left.add(self.leaving)
             try:
                 self.remove_tree(self.leaving)
             finally:
-                standing.remove(self.leaving)
                 with self.lock:
                     self.leaving = None
-        return None
 
-    def _waits(self, tree, why, what="it is not fetched now"):
+    def _waits(self, tree, why, what="it is not fetched now", seconds=None):
         """The state of an image not asked of the network now, or whose
-        images docker does not hold: `what` and `why` said once while they
-        stand."""
-        text = f"The image {tree}: {what} ({why}); it is looked at again every {IMAGE_AGAIN_SECONDS} s"
+        images docker does not hold, asked for again every
+        IMAGE_AGAIN_SECONDS, or in `seconds` where given: `what`, `why` and
+        that time said once while they stand."""
+        when = f"every {IMAGE_AGAIN_SECONDS} s" if seconds is None else f"in {seconds} s"
+        text = f"The image {tree}: {what} ({why}); it is looked at again {when}"
         if self.said.get(tree) != text:
             self.said[tree] = text
             self.logger.info(text)
-        return AGAIN, self.clock() + IMAGE_AGAIN_SECONDS
+        return AGAIN, self.clock() + (IMAGE_AGAIN_SECONDS if seconds is None else seconds)
 
     def _refused(self, tree, why):
         self.logger.info(f"The image {tree} is refused: {why}")

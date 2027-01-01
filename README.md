@@ -1142,7 +1142,9 @@ and a compose or tree whose content the node refuses or that passes its
 bound, make the request out for good; an image whose fetch ended without
 it is fetched again 300 s later, the next image fetched meanwhile. No image
 tree is fetched while the free disk is under `ESR_MIN_FREE_STORAGE_GB` (10),
-the lesser of that of the network's folder's filesystem and of `/`: the
+the least of that of the network's folder's filesystem, of `/` and of the
+filesystem of docker's own data directory (`docker info`, asked once at the
+agent's start; where docker gives none, of the first two): the
 image is looked at again every 300 s, a collection of Kubo's is asked, and
 one line says so; the image of an order the node holds is fetched whatever
 the free disk. At most five image trees of a network stand for requests the
@@ -1159,7 +1161,8 @@ fetched, said once. A request whose reads gave no answer at a pass names
 what it named before. The image of a hand-over the node may accept is
 fetched before every request's, whatever trees stand, the free disk's floor
 alone asked (section "PoX 2.0 matching"). The collection asked runs in the idle loop, at most once
-an hour, unless `IPFS_PERIODIC_GC` is 0. A request whose image is held is
+an hour and not while the tree of a request's image is fetched, unless
+`IPFS_PERIODIC_GC` is 0. A request whose image is held is
 taken up before a newer one whose image is not. The line a node needs is
 therefore one that fetches an image tree by
 its size ahead of the placement, and, within the start time-out after an
@@ -1173,8 +1176,10 @@ placement is written to `placement.json`, and a node pulls a request's
 images before it places: docker is made to hold an image for each reference
 of the request's compose, pulled from its image tree by a local registry as
 an order's start pulls them, and their IDs are recorded, so that the
-order's start pulls nothing. The pull takes 10 minutes at most
-(`PLACEMENT_PULL_SECONDS`, a chosen value) on the idle loop's thread, which
+order's start pulls nothing. The pull takes at most 10 minutes
+(`PLACEMENT_PULL_SECONDS`, a chosen value: 315 s for its pulls and the rest
+for what closes it), and the ends of commands that take no SIGTERM, on the
+idle loop's thread, which
 makes no other pass meanwhile but the slot's heartbeat and the upkeep of the
 open members' windows, and is not made under
 `ESR_MIN_FREE_STORAGE_GB`. An order of the node that appears on any network
@@ -1182,11 +1187,18 @@ of the process meanwhile ends the pull within 10 s (`the pull of its enclave
 images gave way: order <id> of the node appeared on <network>`): the
 placement is given up, and an order another party placed on the node's offer
 runs at the same tick. An image one of whose references docker refuses
-twice, the registry answering and the disk not short, makes its requests out
-for good; any other pull that does not end with every image makes them not
-now, tried again 300 s later at the soonest: the slot is given back and
+twice in a pull, the registry answering and the disk not short, makes its
+requests out for good at the second pull that ends so, 300 s or more after
+the first; any other pull that does not end with every image makes them not
+now, tried again 300 s later at the soonest, and after pulls that each ended
+at the 315 s, `its enclave images were not pulled within 315 s`, twice as long
+each time, up to 4 hours (`PULL_AGAIN_MAX_SECONDS`, a chosen value); the
+image of a hand-over the node may accept counts as held meanwhile. The slot is
+given back and
 nothing is sent (`DO request <id>: no order is placed on it: docker does not
-hold its images (<why>)`). After a pull the request is judged again at the
+hold its images (<why>)`), and one line says it while it stands (`The image
+<tree>: its images are not pulled (<why>); it is looked at again <every 300 s,
+or in n s>`). After a pull the request is judged again at the
 next tick before the send is asked. `_placeOrder` then goes through the
 wallet's queue of sends (section "The wallet's sends"); the order's id
 comes from its receipt's `_orderPlacedEV`, else from the node's last order

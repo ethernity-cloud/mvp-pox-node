@@ -381,7 +381,7 @@ def test_an_order_another_party_places_during_the_pull_ends_it_within_one_poll(a
     node, docker, clock, beats = pulling(agent, monkeypatch, tmp_path, 60, each)
     begun = clock.t
     state, why = pull(node)
-    assert (state, why) == (placement.AGAIN,
+    assert (state, why) == (placement.PUT_OFF,
                             f"the pull of its enclave images gave way: order {ORDER} of the node appeared on {OTHER}")
     assert clock.t - at[0] <= agent.ENCLAVE_CONTAINER_POLL_SECONDS + STEP
     # The pull that ran is ended and not run again, the registry removed, the
@@ -429,7 +429,7 @@ def placing(tmp_path, during):
 def the_broker_places(net, reserved):
     net.order = net.at("broker", request=reserved)
     net.chain.mine()
-    return placement.AGAIN, f"the pull of its enclave images gave way: order {net.order} of the node appeared"
+    return placement.PUT_OFF, f"the pull of its enclave images gave way: order {net.order} of the node appeared"
 
 
 def test_the_order_that_ended_the_pull_is_run_in_the_same_tick(tmp_path, caplog):
