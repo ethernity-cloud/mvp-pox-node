@@ -359,7 +359,7 @@ def handle_of(agent, p, tmp_path):
     node._EtnyPoXNode__replication_only = False
     node._EtnyPoXNode__matching = None
     node._EtnyPoXNode__pox_client = p.net.client
-    node.swift_stream_service = None
+    node.swift_stream_service = store_over(Client())
     node._EtnyPoXNode__network_config = SimpleNamespace(name=NETWORK, chain_id=31337)
     node._EtnyPoXNode__file_windows = node._EtnyPoXNode__bind_file_windows()
     p.node = node

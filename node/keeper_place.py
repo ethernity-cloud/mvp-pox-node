@@ -91,7 +91,8 @@ nothing):
   or a current order other than at the first sight, three sends in all at
   most where it reverts;
 - each once the version's metadata1 is of a request's form, its trustedzone
-  one the node runs and its image held (`image`; wanted: the next look;
+  one the node runs and its image and its stored challenge held (`content`;
+  wanted: the next look, what is waited for said once; one of them
   refused, as strings refused: said once, the following ends and the
   reservation is followed no more under that version in the process);
 - "broker's grace" and 2^256 - 1: nothing, the next look;
@@ -164,6 +165,15 @@ WAIT = (GRACE, NOT_DUE)
 NOTHING = 'nothing to place'
 NOT_ACCEPTOR = 'not the acceptor'
 STRINGS = 'strings do not match the template'
+
+
+def lacking_text(names):
+    """How a line names what of a template's content the node does not hold,
+    `names` the one or two of 'image' and 'challenge' a content's WANTED
+    state answers (acceptance.Acceptance's `content`): (the subject with its
+    verb, the pronoun with its verb, the pronoun)."""
+    subject = ' and '.join(f"its {name}" for name in names)
+    return (f"{subject} is", "it is", "it") if len(names) == 1 else (f"{subject} are", "they are", "them")
 
 
 def credit_text(client, broker, node, status):
@@ -505,12 +515,12 @@ class ReservationLook:
     standing's kept offer where it is AVAILABLE and accepts reserved orders
     (its id, None for none), `busy()` whether the node holds an order or a
     placement of its own, `accepting()` whether the record of an acceptance
-    stands, `trustedzone(metadata1)` and `image(strings)` as
+    stands, `trustedzone(metadata1)` and `content(strings)` as
     acceptance.Acceptance takes them. `clock` is time.monotonic in the
     agent."""
 
     def __init__(self, node, client, sender, file, logger, broker, accept_reserved, offer, busy, accepting,
-                 trustedzone, image, clock):
+                 trustedzone, content, clock):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
@@ -522,7 +532,7 @@ class ReservationLook:
         self.busy = busy
         self.accepting = accepting
         self.trustedzone = trustedzone
-        self.image = image
+        self.content = content
         self.clock = clock
         self.strings = Strings(client)
         self.cursor = 0
@@ -533,8 +543,8 @@ class ReservationLook:
         self.counted = set()
         self.told = set()
         # The reservations whose following ended at this look, and the
-        # (reservation, version) whose strings or image were refused, which
-        # are followed no more in the process.
+        # (reservation, version) whose strings, image or challenge were
+        # refused, which are followed no more in the process.
         self.ended = set()
         self.refused = set()
 
@@ -697,12 +707,13 @@ class ReservationLook:
                 self.refused.add((rid, follow['version']))
                 return self._end(rid, f"Reservation {rid}: its template's strings are not taken "
                                       f"({refused[1] if isinstance(refused, tuple) else refused})")
-            state, why = self.image(strings)
+            state, what = self.content(strings)
             if state == placement.REFUSED:
                 self.refused.add((rid, follow['version']))
-                return self._end(rid, f"Reservation {rid}: its image is refused ({why}); the node follows it no more")
+                return self._end(rid, f"Reservation {rid}: {what}; the node follows it no more")
             if state != placement.HELD:
-                self._once(f"image {rid}", f"Reservation {rid}: its image is fetched before the node's place")
+                self._once(f"content {rid} {what}", f"Reservation {rid}: {lacking_text(what)[0]} fetched before the "
+                                                    f"node's place")
                 return None
         broker = self.client.contract_at('broker', self.broker)
         test = self._unnoticed(rid, offer, strings) if notice else self._placed(rid, follow)

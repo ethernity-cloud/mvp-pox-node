@@ -82,7 +82,7 @@ class Keeper:
                              **values)
         self.accepting = False
         self.holding = ()
-        self.image = (placement.HELD, None)
+        self.content = (placement.HELD, None)
         self.force = True
         self.new_look()
 
@@ -91,7 +91,7 @@ class Keeper:
         self.look = keeper_place.ReservationLook(
             NODE, net.client, net.sender, keeper_place.KeeperFile(self.folder / "keeper.json", POX), LOG, BROKER, True,
             lambda: OFFER, lambda: net.placement.order is not None or net.placement.placing is not None,
-            lambda: self.accepting, lambda m1: None, lambda strings: self.image, net.clock)
+            lambda: self.accepting, lambda m1: None, lambda strings: self.content, net.clock)
 
     def restart(self):
         self.net.restart()
@@ -445,15 +445,22 @@ def test_an_answer_of_no_order_is_not_followed(tmp_path):
     assert k.look.file.follows == {} and k.handed() == []
 
 
-def test_the_image_wanted_holds_the_place_and_refused_ends_the_following(tmp_path, caplog):
+@pytest.mark.parametrize("lacking, waits", [(("image",), "its image is fetched"),
+                                            (("challenge",), "its challenge is fetched"),
+                                            (("image", "challenge"), "its image and its challenge are fetched")])
+def test_the_image_or_the_challenge_wanted_holds_the_place_and_refused_ends_the_following(tmp_path, caplog, lacking,
+                                                                                          waits):
     caplog.set_level(logging.INFO)
     k = Keeper(tmp_path)
-    k.image = (placement.WANTED, None)
+    k.content = (placement.WANTED, lacking)
     k.to_head(TURN + 12)
     assert k.handed() == [] and RESERVATION in k.look.file.follows
-    k.image = (placement.REFUSED, "its compose is outside the form")
+    assert said(caplog, f"Reservation {RESERVATION}: {waits} before the node's place") == 1
+    refused = f"its {lacking[-1]} is refused (it is outside the form)"
+    k.content = (placement.REFUSED, refused)
     k.tick()
-    assert k.look.file.follows == {} and said(caplog, "its image is refused (its compose is outside the form)") == 1
+    assert k.look.file.follows == {} and said(
+        caplog, f"Reservation {RESERVATION}: {refused}; the node follows it no more") == 1
 
 
 @pytest.mark.parametrize("hold", ["accepting", "holding", "order"])

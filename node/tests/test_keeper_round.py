@@ -155,7 +155,7 @@ class Round:
             ACCEPTOR.address, CLIENT, self.sender,
             acceptance.AcceptanceFile(self.folder_b / "acceptance.json", POX), LOG, 9000, network="the acceptor's",
             farm_accept=not self.keeper, accept_reserved=True, broker=OWNER, offer=lambda: OFFER,
-            image=lambda strings: (placement.HELD, None), clock=self.clock)
+            content=lambda strings: (placement.HELD, None), clock=self.clock)
         self.place = keeper_place.AcceptorPlace(ACCEPTOR.address, CLIENT, self.sender, self.acceptance,
                                                 lambda: OFFER, lambda: self.run is not None, LOG)
         self.look = keeper_place.ReservationLook(

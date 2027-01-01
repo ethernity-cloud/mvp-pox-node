@@ -5737,9 +5737,9 @@ class EtnyPoXNode:
         nodes of <NETWORK>_APPOINT_ACCEPT (broker.appointing_nodes) and
         <NETWORK>_ACCEPT_RESERVED, the broker the PoX names, the offer the
         standing keeps, the trustedzones the node runs
-        (__placement_trustedzone, __trustedzone_untested) and the image a
-        template's strings name
-        (__acceptance_image); and the node's place as its acceptor
+        (__placement_trustedzone, __trustedzone_untested) and the image and
+        the challenge a template's strings name
+        (__acceptance_content); and the node's place as its acceptor
         (keeper_place.AcceptorPlace) with the offer the standing keeps, held
         back while the placement holds an order or a placement of its own;
         beside them the node's place on a reservation in which it holds no
@@ -5753,7 +5753,7 @@ class EtnyPoXNode:
             appoint=broker.appointing_nodes(network.appoint_accept), accept_reserved=network.accept_reserved,
             broker=None if self.__broker is None else self.__broker.address,
             offer=lambda: self.__standing.offer, trustedzone=self.__placement_trustedzone,
-            untested=self.__trustedzone_untested, image=self.__acceptance_image)
+            untested=self.__trustedzone_untested, content=self.__acceptance_content)
         busy = lambda: self.__placement.placing is not None or self.__placement.order is not None
         place = keeper_place.AcceptorPlace(
             self.__address, self.__pox_client, self.__sender, held, lambda: self.__standing.offer, busy, self.logger)
@@ -5762,20 +5762,38 @@ class EtnyPoXNode:
             keeper_place.KeeperFile(self.cache_config.keeper_filepath, network.contract_address), self.logger,
             None if self.__broker is None else self.__broker.address, network.accept_reserved,
             lambda: self.__standing.reserved_offer, busy, lambda: held.record is not None,
-            self.__placement_trustedzone, self.__acceptance_image, time.monotonic)
+            self.__placement_trustedzone, self.__acceptance_content, time.monotonic)
         return held, place
 
-    def __acceptance_image(self, strings):
-        """The state of the image the template strings `strings` name, as
-        the placement judges a request's image: refused where the strings are
-        not of a request's form, the image registry's record of its tree holds
+    def __acceptance_content(self, strings):
+        """The state of what the node holds of the template strings `strings`
+        before it accepts a hand-over or places on a reservation, as the
+        placement holds a request's: the image they name (__template_image)
+        and the stored challenge (placement.Challenges.state of metadata1
+        field 4), each asked for where it is not held, whatever the other's
+        state. (REFUSED, which is refused and why) where either is or the
+        strings are not of a request's form, (HELD, None) where both are
+        held, else (WANTED, those of 'image' and 'challenge' that are
+        not)."""
+        cids, refusal = request_cids((None,) + tuple(strings))
+        if refusal:
+            return placement.REFUSED, f"its strings are refused ({refusal})"
+        states = (('image', self.__template_image(cids)),
+                  ('challenge', placement.challenges_of(self.__network, self.logger).state(cids.challenge)))
+        for what, (state, why) in states:
+            if state == placement.REFUSED:
+                return state, f"its {what} is refused ({why})"
+        lacking = tuple(what for what, (state, _) in states if state != placement.HELD)
+        return (placement.WANTED, lacking) if lacking else (placement.HELD, None)
+
+    def __template_image(self, cids):
+        """The state of the image the strings of the CIDs `cids`
+        (utils.RequestCids) name, as the placement judges a request's image:
+        refused where the image registry's record of its tree holds
         no certificate or names another compose than metadata1 field 3, else
         placement.Images.state of the network's images (the image asked for
         ahead of every request's while it is not held); wanted while the
         registry gives no answer."""
-        cids, refusal = request_cids((None,) + tuple(strings))
-        if refusal:
-            return placement.REFUSED, refusal
         try:
             record = placement.image_record(self.__image_registry, cids.tree, 'latest')
         except Exception as e:

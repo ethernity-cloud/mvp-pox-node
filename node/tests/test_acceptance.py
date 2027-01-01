@@ -109,7 +109,7 @@ class Handover:
         net.chain.answer(POX, "orderTerms", lambda a, b: {"pricePerCuHourWei": 0, "gflops": self.gflops,
                                                           "chainFeeWei": 0, "gasPriceCapWei": 0, "gasAllocated": 0,
                                                           "tokenPerPol": 0})
-        self.image = (placement.HELD, None)
+        self.content = (placement.HELD, None)
         self.trustedzone = None
         self.holding, self.leaving = (), False
         self.accept_reserved = accept_reserved
@@ -123,7 +123,7 @@ class Handover:
                                          farm_accept=self.farm_accept, appoint=self.appoint,
                                          accept_reserved=self.accept_reserved, broker=BROKER,
                                          offer=lambda: net.standing.offer, trustedzone=lambda m1: self.trustedzone,
-                                         image=lambda strings: self.image, clock=net.clock)
+                                         content=lambda strings: self.content, clock=net.clock)
         net.standing.accepting = self.acc.facts
 
     def restart(self):
@@ -421,8 +421,8 @@ def test_the_acceptance_waits_for_the_image_of_the_windows_version_and_is_asked_
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)
     asked = []
-    h.image = (placement.WANTED, None)
-    h.acc.image = lambda strings: asked.append(tuple(strings)) or h.image
+    h.content = (placement.WANTED, ("image",))
+    h.acc.content = lambda strings: asked.append(tuple(strings)) or h.content
     h.announce()
     h.run(16)
     assert h.asked() == [] and h.file.record is None and len(asked) > 1 and set(asked) == {STRINGS}
@@ -430,7 +430,7 @@ def test_the_acceptance_waits_for_the_image_of_the_windows_version_and_is_asked_
     until = standing.utc(announcement["time"] + PARAMS["farmClaimSeconds"])
     assert said(caplog, f"its image is not held yet; it is fetched, and the hand-over is accepted once the node holds "
                         f"it, until its claim ends at {until}") == 1
-    h.image = (placement.HELD, None)
+    h.content = (placement.HELD, None)
     h.run(3)
     assert len(h.accepted()) == 1
     h.net.jump(PARAMS["farmClaimSeconds"])
@@ -441,7 +441,7 @@ def test_the_acceptance_waits_for_the_image_of_the_windows_version_and_is_asked_
 def test_an_announcement_whose_claim_ends_while_its_image_is_awaited_is_said_once(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)
-    h.image = (placement.WANTED, None)
+    h.content = (placement.WANTED, ("image",))
     h.announce()
     h.run(12)
     (announcement,) = h.acc.found.values()
@@ -455,13 +455,13 @@ def test_an_announcement_whose_claim_ends_while_its_image_is_awaited_is_said_onc
 def test_the_image_is_asked_while_the_appointees_time_runs_and_the_acceptance_at_the_first_look_after_it(tmp_path):
     h = Handover(tmp_path)
     asked = []
-    h.image = (placement.WANTED, None)
-    h.acc.image = lambda strings: asked.append(tuple(strings)) or h.image
+    h.content = (placement.WANTED, ("image",))
+    h.acc.content = lambda strings: asked.append(tuple(strings)) or h.content
     h.announce(appointed=APPOINTEE)
     h.run(12)
     assert len(asked) >= 2 and set(asked) == {STRINGS}
     assert h.acc.awaited == {(RESERVATION, ANNOUNCED): CIDS[0]}
-    h.image = (placement.HELD, None)
+    h.content = (placement.HELD, None)
     h.run(4)
     assert h.asked() == [] and h.acc.awaited == {(RESERVATION, ANNOUNCED): CIDS[0]}
     h.net.jump(600)
@@ -475,7 +475,7 @@ def test_the_image_is_asked_while_the_appointees_time_runs_and_the_acceptance_at
 def test_the_tree_of_an_announcement_is_in_use_until_its_claim_passes_its_reads_fail_or_its_image_is_refused(tmp_path,
                                                                                                              end):
     h = Handover(tmp_path)
-    h.image = (placement.WANTED, None)
+    h.content = (placement.WANTED, ("image",))
     h.announce()
     h.run(12)
     assert list(h.acc.awaited.values()) == [CIDS[0]]
@@ -484,7 +484,7 @@ def test_the_tree_of_an_announcement_is_in_use_until_its_claim_passes_its_reads_
     elif end == "its reads fail":
         h.broker.set_state(h.net.chain.head + 1, 2)
     else:
-        h.image = (placement.REFUSED, "its compose is outside the form")
+        h.content = (placement.REFUSED, "its image is refused (its compose is outside the form)")
     h.run(2)
     assert h.acc.awaited == {} and h.asked() == []
 
@@ -506,12 +506,12 @@ def test_the_offer_is_narrowed_for_an_announcement_only_once_the_appointees_time
 def test_a_hand_over_whose_image_is_refused_is_dropped(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)
-    h.image = (placement.REFUSED, "its compose is outside the form")
+    h.content = (placement.REFUSED, "its image is refused (its compose is outside the form)")
     h.announce()
     h.run(14)
     assert h.acc.found == {} and said(caplog, f"The hand-over of order {ANNOUNCED} (reservation {RESERVATION}) is not "
                                               f"accepted: its image is refused (its compose is outside the form)") == 1
-    h.image = (placement.HELD, None)
+    h.content = (placement.HELD, None)
     h.run(6)
     assert h.asked() == []
 
@@ -1232,7 +1232,7 @@ def test_a_hold_and_the_add_after_it_while_the_record_stands_state_the_announced
 def test_an_image_refused_inside_the_claim_withdraws_the_acceptance(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = accepted_net(tmp_path)
-    h.image = (placement.REFUSED, "its compose is outside the form")
+    h.content = (placement.REFUSED, "its image is refused (its compose is outside the form)")
     h.run(8)
     assert "withdrawAcceptance" in h.net.sent() and said(caplog, "its image is refused") == 1
 
@@ -1247,9 +1247,12 @@ class NodeTests:
     """The agent's handle beside the net of `h`: the acceptance as the agent
     binds it (__bind_acceptance), its integration tests those of `images`,
     each passed on CERTIFIED[0] and kept in the record store's file, and the
-    image registry certifying `latest`."""
+    image registry certifying `latest`; the content of a template's strings
+    `h`'s, or the handle's own where a `registry` is given, over that image
+    registry."""
 
-    def __init__(self, agent, monkeypatch, h, images):
+    def __init__(self, agent, monkeypatch, h, images, registry=None):
+        self.registry = registry
         self.agent, self.h, self.images, self.latest = agent, h, images, CERTIFIED[0]
         for name, value in (("integration_test_passed", {}), ("integration_test_retry", {}),
                             ("integration_test_remeasure", set()),
@@ -1271,11 +1274,13 @@ class NodeTests:
                                                    appoint_accept="", accept_reserved=True)),
                 ("broker", SimpleNamespace(address=BROKER)), ("standing", h.net.standing), ("matching", None),
                 ("placement", SimpleNamespace(placing=None, order=None)), ("file_windows", []),
-                ("acceptance_image", lambda strings: h.image), ("replication_only", False),
+                ("image_registry", self.registry), ("replication_only", False),
                 ("trustedzones", {TRUSTEDZONE: "dcap", PROOF: "dcap"}), ("integration_images", self.images),
                 ("record_store", self.store), ("latest_trustedzone_image", lambda image: (self.latest, "compose")),
                 ("run_integration_test", lambda image, deadline: None)):
             setattr(node, f"_EtnyPoXNode__{name}", value)
+        if self.registry is None:
+            node._EtnyPoXNode__acceptance_content = lambda strings: h.content
         self.node = node
         h.acc, _ = node._EtnyPoXNode__bind_acceptance()
         h.file = h.acc.file

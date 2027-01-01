@@ -834,11 +834,14 @@ the agent ticks the node's standing there as below.
   pending order of it ran on the node itself and holds an outcome for which
   the broker excludes the node from the reservation as it books it; and
   `remainingHours` covering the successor's hours; and the node holding the
-  image the version's strings name, its compose and its image tree, as for a
-  placement: one it does not hold yet is fetched, before every image a
+  image the version's strings name, its compose and its image tree, and their
+  stored challenge, as for a placement: what it does not hold yet is
+  fetched, each beside the other, the image before every image a
   request waits for, and the acceptance waits for
-  it inside the claim, a refused one ends the look at that hand-over. The
-  reads are made and the image asked for from the first look that finds the
+  it inside the claim (`its image and its challenge are not held yet; they
+  are fetched, ...`), one of them refused ends the look at that hand-over
+  (`its challenge is refused (<why>)`). The
+  reads are made and the two asked for from the first look that finds the
   announcement, while another appointee's time runs too; the image tree of an
   announcement whose reads pass leaves for no other until its claim is
   over or its reads fail. The record of the
@@ -855,15 +858,16 @@ the agent ticks the node's standing there as below.
   listing is ended once by `setOfferTip` at its own tip and it is announced
   no more (the heartbeat goes as a beat), no renewal or replacement cancels
   it, and the task slot taken on another network holds it back no more; the
-  image of the window's version is judged again at each look, and fetched
-  again where it is held no longer. While the claim is open (within `farmClaimSeconds` of the
+  image and the challenge of the window's version are judged again at each
+  look, and fetched again where they are held no longer. While the claim is open (within `farmClaimSeconds` of the
   announcement, before the successor's due block and while no placement
   notice of the placement on the node was read) it is withdrawn once
   (`withdrawAcceptance`) where a reason to take no order arises (the slot on
   another network aside), a leave is asked, the reads before the send no
   longer pass (a trustedzone of the node's whose integration test is due or
   runs is waited for, and is a reason once that test has failed) or its
-  image is refused, and asked again there where its send
+  image or its challenge is refused (one that is not held withdraws none),
+  and asked again there where its send
   was neither mined nor refused and is no more in the queue (an agent
   stopped before it was signed); one the broker refused is not asked again,
   after a restart either. An acceptance that stands is looked after to its
@@ -935,7 +939,8 @@ the agent ticks the node's standing there as below.
   answers an order, the place of the order from that look's block
   (`keeperPlace:<id>:<the first sight's block>`, three sends at most where
   it reverts); each four blocks later for each offer `rankedOffers` names
-  before the node's and once the version's image is held, its estimate and
+  before the node's and once the version's image and its stored challenge are
+  held, its estimate and
   a quarter, the network's price, and the order it places runs as an order
   another party placed. The send that records the notice is credited
   nothing; where a placement of a wallet other than the assigned broker,

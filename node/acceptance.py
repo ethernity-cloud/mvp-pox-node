@@ -56,9 +56,10 @@ holds an outcome the broker fails its node for (_failed_pending);
 remainingHours
 at least the lesser of the version's orderHours plus 24 and the whole
 hours, rounded up, from the due moment to the reservation's end. With them
-passed the image the version's strings name is held (`image`): one not held
-is asked for and the acceptance waits for it, a refused one drops the
-announcement. The reads are made and the image is asked for from the first
+passed the image the version's strings name and their stored challenge are
+held (`content`): what of them is not is asked for and the acceptance waits
+for it, one of them refused drops the announcement. The reads are made and
+the two are asked for from the first
 look that finds the announcement, another appointee's time included, and the
 image tree of each announcement whose reads pass is in use (`awaited`) until
 its claim is over, its reads fail or its acceptance stands. The acceptance is
@@ -80,8 +81,8 @@ node is the acceptor no more) where a reason to take no order arises (the
 slot on another network aside), a leave is asked, the reads before the
 send no longer pass (the node the acceptor aside, and a trustedzone of the
 node's whose integration test is due or runs and has not failed since its
-last pass), or the image of the
-version's metadata1 is refused, and asked again there while those reasons
+last pass), or the image or the challenge of the
+version's metadata1 is refused (one that is not held withdraws none), and asked again there while those reasons
 stand where the queue holds the withdrawal no more or holds it lost and
 reservationOf names the node the acceptor still, but not one the broker
 refused or reverted (which the record keeps, WITHDRAW_REFUSED); once it is
@@ -90,8 +91,8 @@ and a reason to take no order then is said once at WARNING: the broker
 fails the node HANDOVER_NOT_SERVED, at or before the window's toBlock,
 where it is not placed on more than three times brokerGraceSeconds and
 their blocks after a placement notice of the placement on it, whatever its
-own tests answer. From the acceptance on the image is judged and fetched
-at each look (`image`).
+own tests answer. From the acceptance on the image and the challenge are
+judged and fetched at each look (`content`).
 
 The record names the broker the acceptance was made on, the reservation,
 the announced order, the window's blocks (fromBlock, toBlock) and its
@@ -150,7 +151,7 @@ from web3 import Web3
 import placement
 import standing
 from constants import RPC_REPLICA_LAG_BLOCKS
-from keeper_place import NONE, Strings
+from keeper_place import NONE, Strings, lacking_text
 from matching_rules import SLOT_ELSEWHERE
 from pox_client import ReadEnd, Refused
 from sends import LOST, MINED, OUT, REFUSED, REVERTED, WAITING
@@ -340,16 +341,18 @@ class Acceptance:
     the node does not run the trustedzone a metadata1 names, None where it
     runs it, `untested(metadata1)` whether the one thing it waits for is an
     integration test that is due or runs and has not failed, and
-    `image(strings)` the state of the image a template's
-    strings name ((placement.HELD, None), (placement.REFUSED, why) or
-    (placement.WANTED, None), the image asked for). `reading` is
+    `content(strings)` the state of the image and the stored challenge a
+    template's strings name: (placement.HELD, None) where the node holds
+    both, (placement.REFUSED, which is refused and why) or
+    (placement.WANTED, those of 'image' and 'challenge' it does not hold),
+    each asked for. `reading` is
     reservationOf of the last head ended read it at (None for none).
     `clock` is time.monotonic in the agent."""
 
     def __init__(self, node, client, sender, file, logger, logs_chunk, network='', farm_accept=False,
                  appoint=frozenset(), accept_reserved=False, broker=None, offer=lambda: None,
                  trustedzone=lambda metadata1: None, untested=lambda metadata1: False,
-                 image=lambda strings: (placement.HELD, None), clock=time.monotonic):
+                 content=lambda strings: (placement.HELD, None), clock=time.monotonic):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
@@ -364,7 +367,7 @@ class Acceptance:
         self.offer = offer
         self.trustedzone = trustedzone
         self.untested = untested
-        self.image = image
+        self.content = content
         self.clock = clock
         self.strings = Strings(client)
         self.reading = None
@@ -546,9 +549,9 @@ class Acceptance:
 
     def _consider(self, head, params, holding, leaving):
         """With no record: the first announcement found whose claim admits
-        the node, whose reads pass and whose image the node holds
-        (_image_held) is accepted. The reads are made and the image asked
-        for while another appointee's time runs too, the offer not narrowed
+        the node, whose reads pass and whose image and challenge the node
+        holds (_content_held) is accepted. The reads are made and the two
+        asked for while another appointee's time runs too, the offer not narrowed
         then; the image tree of each announcement whose reads pass is kept
         (`awaited`) until its claim is over or its reads fail."""
         if not self.found:
@@ -570,31 +573,33 @@ class Acceptance:
                 if drop:
                     del self.found[key]
                 continue
-            if not self._image_held(key, a, ready, head, a['time'] + int(params.farmClaimSeconds)) or waits:
+            if not self._content_held(key, a, ready, head, a['time'] + int(params.farmClaimSeconds)) or waits:
                 continue
             self._accept(head, a, ready)
             return 'asked'
         return 'none'
 
-    def _image_held(self, key, a, ready, head, until):
-        """Whether the image the strings of the window's template version
-        name is held (`image`), which an acceptance waits for: a refused one
-        drops the announcement `a`, found as `key`; any other is asked for
-        and looked at again at the next look, until the claim's end `until`.
-        Each said once."""
+    def _content_held(self, key, a, ready, head, until):
+        """Whether the image and the stored challenge the strings of the
+        window's template version name are held (`content`), which an
+        acceptance waits for: one of them refused drops the announcement
+        `a`, found as `key`; what is not held is asked for and looked at
+        again at the next look, until the claim's end `until`. Each said
+        once."""
         strings = self.strings.of(self.broker, a['reservation'], ready['version'], head.number)
         self.awaited[key] = request_cids((None,) + tuple(strings))[0].tree
-        state, why = self.image(strings)
+        state, what = self.content(strings)
         if state == placement.HELD:
             return True
-        what = f"The hand-over of order {a['order']} (reservation {a['reservation']}) is not accepted"
+        said = f"The hand-over of order {a['order']} (reservation {a['reservation']}) is not accepted"
         if state == placement.REFUSED:
             del self.found[key], self.awaited[key]
-            self._once(f"{key} image refused", f"{what}: its image is refused ({why})")
+            self._once(f"{key} content refused", f"{said}: {what}")
         else:
-            self._once(f"{key} image", f"{what} at block {head.number}: its image is not held yet; it is fetched, and "
-                                       f"the hand-over is accepted once the node holds it, until its claim ends at "
-                                       f"{standing.utc(until)}")
+            subject, pronoun, them = lacking_text(what)
+            self._once(f"{key} content {what}", f"{said} at block {head.number}: {subject} not held yet; {pronoun} "
+                                                f"fetched, and the hand-over is accepted once the node holds {them}, "
+                                                f"until its claim ends at {standing.utc(until)}")
         return False
 
     def _version(self, a, head, broker):
@@ -799,8 +804,8 @@ class Acceptance:
         """With a record: its ends; its sends a process started again took up
         from the queue's file asked once (_want_taken_up); an acceptance
         asked again where its send
-        is lost or no more in the queue unmined; once mined, the image
-        judged and fetched, and while the claim is open the withdrawal where
+        is lost or no more in the queue unmined; once mined, the image and
+        the challenge judged and fetched, and while the claim is open the withdrawal where
         its reasons stand (the module's text), one the record names and the
         queue holds no more, or holds lost, asked again there (ended read
         reservationOf naming the node the acceptor at the same head); once it
@@ -819,7 +824,7 @@ class Acceptance:
             return 'held'
         what = f"the hand-over of order {record['order']} (reservation {record['reservation']})"
         strings = self.strings.of(record['broker'], record['reservation'], record['version'], head.number)
-        state, refusal = self.image(strings)
+        state, refusal = self.content(strings)
         reasons = [reason for reason in holding if reason != SLOT_ELSEWHERE]
         params = self.client.view('params', block=head.number, at=record['broker'])
         if (int(head.timestamp) > record['announcedAt'] + int(params.farmClaimSeconds)
@@ -839,7 +844,7 @@ class Acceptance:
         if reasons or leaving:
             why = 'it leaves this network' if leaving else '; '.join(reasons)
         elif state == placement.REFUSED:
-            why = f"its image is refused ({refusal})"
+            why = refusal
         else:
             announcement = dict(record, block=record['announced'], index=0, time=record['announcedAt'])
             why = self._checks(head, params, announcement, accepted=True)[0]
