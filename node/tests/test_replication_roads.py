@@ -198,7 +198,8 @@ def esr_of(token):
     kind, digest = order_rows.cid_pointer(token) or (0, bytes(32))
     state = SimpleNamespace(kind=kind, digest=digest, version=1, committedBlock=90)
     functions = SimpleNamespace(getState=lambda enclave, key: SimpleNamespace(call=lambda: state))
-    committed = SimpleNamespace(get_logs=lambda from_block, to_block: [{"args": {"enclave": ENCLAVE, "key": KEY}}])
+    committed = SimpleNamespace(get_logs=lambda from_block, to_block: [
+        {"args": {"enclave": ENCLAVE, "key": KEY, "version": 1}}])
     registry = SimpleNamespace(functions=functions, events=SimpleNamespace(StateCommitted=lambda: committed))
     return registry, SimpleNamespace(eth=SimpleNamespace(block_number=100))
 

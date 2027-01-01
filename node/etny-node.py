@@ -54,7 +54,7 @@ import verdicts
 import acceptance
 import keeper_place
 import own_handover
-from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, SESSION_MESSAGE_MAX_BYTES,INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN
+from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, SESSION_MESSAGE_MAX_BYTES,INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN, RPC_REPLICA_LAG_BLOCKS
 from models import *
 from error_messages import errorMessages
 from swift_stream_service import SwiftStreamService, object_store_up, OBJECT_STORE_UP_SECONDS, StoreNotReached
@@ -1183,21 +1183,29 @@ class EtnyPoXNode:
         a pair of version 0, or whose record names no CID
         (__esr_record_cid), leaves the table. The first scan, and the first
         of an esr_progress without the table, reaches back
-        esr_scan_lookback_blocks. The table is written before the last block
-        scanned, which stays where it stood while a pair was not read: the
-        next scan reads it again. A scan that fails leaves both as they
-        are."""
+        esr_scan_lookback_blocks. The head, the logs and each getState may
+        be answers of replicas at different blocks: a scan begins
+        RPC_REPLICA_LAG_BLOCKS below the last block scanned, a pair whose
+        getState answers a version below the newest its events name is not
+        read, and one that answers a version below the table's keeps the
+        table's entry. The table is written before the last block scanned,
+        which stays where it stood while a pair was not read: the next scan
+        reads it again. A scan that fails leaves both as they are."""
         try:
             table = self.esr_progress.get('current_states')
             if table is None and self.__esr_last_block:
                 self.esr_progress.add('esr_last_block', 0)
                 self.__esr_last_block = 0
             latest_block = self.__w3.eth.block_number
-            from_block = self.__esr_last_block or max(0, latest_block - config.esr_scan_lookback_blocks)
-            logs = self.__esr_state_committed_logs(from_block, latest_block)
+            from_block = max(0, self.__esr_last_block - RPC_REPLICA_LAG_BLOCKS if self.__esr_last_block
+                             else latest_block - config.esr_scan_lookback_blocks)
+            newest = {}
+            for log in self.__esr_state_committed_logs(from_block, latest_block):
+                pair = log['args']['enclave'], log['args']['key']
+                newest[pair] = max(int(log['args']['version']), newest.get(pair, 0))
 
             states, unread = dict(table or {}), False
-            for enclave, key in {(l['args']['enclave'], l['args']['key']) for l in logs}:
+            for (enclave, key), version in newest.items():
                 key_text = key.hex() if hasattr(key, 'hex') else str(key)
                 try:
                     time.sleep(self.__network_config.rpc_delay / 1000)
@@ -1206,7 +1214,14 @@ class EtnyPoXNode:
                     unread = True
                     self.logger.debug(f"ESR getState failed for {enclave}/{key_text}: {e}")
                     continue
-                cid = order_rows.cid_of_pointer(int(state.kind), bytes(state.digest))
+                if int(state.version) < version:
+                    unread = True
+                    self.logger.debug(f"ESR getState of {enclave}/{key_text} answers version {state.version}, its "
+                                      f"events {version}; it is read again")
+                    continue
+                if 0 < int(state.version) < states.get(f"{enclave}/{key_text}", {}).get('version', 0):
+                    continue
+                cid =order_rows.cid_of_pointer(int(state.kind), bytes(state.digest))
                 if int(state.version) and self.__esr_record_cid(enclave, key_text,
                                                                 cid or f"a pointer of kind {state.kind}"):
                     states[f"{enclave}/{key_text}"] = {'cid': cid, 'version': int(state.version)}
