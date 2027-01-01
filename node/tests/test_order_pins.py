@@ -233,6 +233,69 @@ def test_the_frame_of_a_landed_row_the_store_gives_no_answer_for_is_read_again_a
     assert [pin.cid for pin in net.run.rows.unpinned] == [CID]
 
 
+SPOOLED = b"the answer of step 2"
+
+
+def three_rows_landed(p, tmp_path):
+    """The Pinning `p` whose process started again after three rows landed,
+    no pin recorded: row 0's stored object held in the order's folder alone,
+    row 1's state object, and row 2's stored object in the spool alone."""
+    net = p.net
+    net.node.spooled = p.storage.spooled_files
+    net.queue.take_up(str(tmp_path / "sends_31337.json"))
+    net.stage(0, data=ANSWER)
+    stage_records(net, 1, order_rows.NO_ACK, [record(0)])
+    net.stage(2, data=SPOOLED)
+    p.until(lambda: len(net.session.outputs) == 3)
+    os.remove(p.file(2))
+    os.remove(p.spool / CID)
+
+
+def unread_line(what):
+    return (f"Order {ORDER}: the frames of 1 of its output rows (the first row 0) were not read (connection refused): "
+            f"the pins of their stored objects {what}; the pins of 2 other objects of its rows, whose files the node "
+            f"holds, are asked")
+
+
+def no_answer(name, bound, path=None):
+    raise ConnectionError("connection refused")
+
+
+def test_a_frame_not_read_after_a_restart_keeps_back_its_rows_stored_object_alone(tmp_path, monkeypatch, caplog):
+    p = Pinning(tmp_path, monkeypatch)
+    net = p.net
+    three_rows_landed(p, tmp_path)
+    started_again(p, tmp_path)
+    store = net.run.store
+    net.run.store = no_answer
+    for _ in range(2):
+        net.tick()
+    assert sorted(pin.cid for pin in net.run.rows.unpinned) == sorted([record(0)["cid"], utils.unixfs_cid(SPOOLED)])
+    assert [m for m in caplog.messages if "the frames of" in m] == [unread_line("wait for them")]
+    net.run.store = store
+    net.tick()
+    assert sorted(pin.cid for pin in net.run.rows.unpinned) == sorted(
+        [CID, record(0)["cid"], utils.unixfs_cid(SPOOLED)]) and net.run.rows.earlier_taken
+
+
+def test_a_run_that_ends_while_the_store_gives_no_answer_leaves_its_window_the_state_objects_and_the_spools_files(
+        tmp_path, monkeypatch, caplog):
+    p = Pinning(tmp_path, monkeypatch)
+    net = p.net
+    three_rows_landed(p, tmp_path)
+    net.finish(3)
+    p.until(lambda: getattr(net.queue.status(f"result:{ORDER}"), "tx_hash", None) is not None)
+    started_again(p, tmp_path)
+    net.chain.mine()
+    net.queue.step()
+    net.run.window_limit = lambda: 600
+    net.run.store = no_answer
+    end = net.run.tick()
+    assert end is not None and end.kind == order_run.POSTED
+    assert sorted(pin.cid for pin in net.run.rows.unpinned) == sorted([record(0)["cid"], utils.unixfs_cid(SPOOLED)])
+    assert [m for m in caplog.messages if "the frames of" in m] == [unread_line("are not asked")]
+
+
 def test_a_run_that_ended_before_its_rows_were_read_leaves_their_pins_not_recorded_to_the_window(tmp_path, monkeypatch):
     """The result's send is mined while no process runs: the next one's
     first look at the chain ends the run, whose file names the members'

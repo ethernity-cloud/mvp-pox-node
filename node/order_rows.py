@@ -1955,7 +1955,8 @@ class Service:
 
     def _take_earlier(self, landed=None, unread=False):
         """The objects of the order's rows below position `landed` (None:
-        of every row; where `unread`, of those alone from the first frame
+        of every row, at the run's end; where `unread`, of those alone from
+        the first frame
         read on whose objects this process did not read) whose bytes the node holds,
         into `unpinned`, each file once: each file
         of ROWS_FOLDER (ROW_FILE) whose bytes give the CID of its object, a
@@ -1965,9 +1966,11 @@ class Service:
         whose CID none of those gives. They are the rows of a run a process
         started again took up, landed before it, which it reads no more. One
         whose pin is recorded leaves the list at the next look (_rows).
-        Whether it was done: False where the store gives no answer, said
-        once."""
-        run, taken = self.run, []
+        Whether it was done: False where the store gives no answer for a
+        frame, after which no other is read: the stored objects of the
+        frames not read are left out, every other object is taken, and one
+        line says so."""
+        run, taken, left, silent = self.run, [], [], None
         folder = os.path.join(self.node.folder, ROWS_FOLDER)
         try:
             names = sorted(os.listdir(folder))
@@ -1981,12 +1984,14 @@ class Service:
                 continue
             name = OUTPUT_BIN.format(position=position) if cid is None else STATE_OBJECT.format(cid=cid)
             if cid is None:
-                try:
-                    there, data = run.store(OUTPUT_FRAME.format(position=position), FRAME_BOUND)
-                except Exception as e:
-                    run._say('earlier', f"Order {run.order_id}: the frame of its output row {position}, on the chain "
-                                        f"already, was not read ({e}); its object's pin waits for it")
-                    return False
+                if silent is None:
+                    try:
+                        there, data = run.store(OUTPUT_FRAME.format(position=position), FRAME_BOUND)
+                    except Exception as e:
+                        silent = e
+                if silent is not None:
+                    left.append(position)
+                    continue
                 frame = frame_of(bytes(data), run.order_id, position)[0] if there else None
                 if frame is None or not frame.kind:
                     continue
@@ -1999,9 +2004,14 @@ class Service:
             if gives:
                 taken.append(FilePin(path, cid, PIN_NAME.format(name=name, order=run.order_id)))
         cids, paths = {pin.cid for pin in self.unpinned}, {pin.path for pin in self.unpinned}
-        self.unpinned.extend(pin for pin in _with_spooled(taken, run.order_id, self.node.spooled())
-                             if (pin.cid not in cids if pin.spooled else pin.path not in paths))
-        return True
+        taken = _with_spooled(taken, run.order_id, self.node.spooled())
+        self.unpinned.extend(pin for pin in taken if (pin.cid not in cids if pin.spooled else pin.path not in paths))
+        if silent is not None:
+            run._say('earlier', f"Order {run.order_id}: the frames of {len(left)} of its output rows (the first row "
+                                f"{min(left)}) were not read ({silent}): the pins of their stored objects "
+                                f"{'are not asked' if landed is None else 'wait for them'}; the pins of {len(taken)} "
+                                f"other objects of its rows, whose files the node holds, are asked")
+        return silent is None
 
     def _objects_of(self, row):
         """The objects of `row` the agent pins, in their order: its stored
