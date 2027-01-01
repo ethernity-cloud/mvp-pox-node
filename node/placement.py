@@ -32,20 +32,21 @@ order of its image tree run without its securelock in this process
 image registry's record of its image tree (imageDetails) holding a
 certificate and naming metadata1 field 3 as its compose; not reserved (a
 request that buys rows, a session or relaysPerHour above 0 in doTerms, is
-placed as any other); its image:
-no request goes further before its compose and its image tree are held
-(Images), which a thread of their own fetches outside the task slot, one
-image at a time, while the passes go on, a reason to take no order
-standing or not, no tree while the free disk is under the agent's floor nor
-a further one while IMAGE_TREES_UNPLACED_MAX stand for requests the node has
-not placed on and requests of the last pass name each (Images._room); a
-compose outside the form, and a compose or tree whose
+placed as any other). It goes no further while a reason to take no order
+stands, nor, while an acceptance of a hand-over of the node stands in the
+process, where the order's result deadline (its hours and the pricing's
+epochSeconds from the pass's time) is after the successor's due moment
+(held_back); then the placement's eth_call at the pass's block answers for
+the price and the escrow. Only of a request the PoX takes so is anything of
+its image named or asked for: its compose and its image tree are held
+(Images) before the node places on it, fetched by a thread of their own
+outside the task slot, one image at a time, while the passes go on, no tree
+while the free disk is under the agent's floor nor a further one while
+IMAGE_TREES_UNPLACED_MAX stand for requests the node has not placed on and
+requests the last pass that could place found taken name each
+(Images._room); a compose outside the form, and a compose or tree whose
 content the node refuses or that passes its bound in bytes, make the
-request out for good; while an acceptance of a hand-over of the node stands
-in the process, not now where the order's result deadline (its hours and the
-pricing's epochSeconds from the pass's time) is after the successor's due
-moment (held_back); then the placement's eth_call, which answers for the
-price and the escrow. A request whose image is held is taken up before a
+request out for good. A request whose image is held is taken up before a
 newer one whose image is not.
 
 The node places one order at a time (Placement.tick): no placement while a
@@ -296,12 +297,13 @@ IMAGE_TREES_UNPLACED_MAX = 5
 class Images:
     """The images of one network the node holds before it places: each a
     request's compose (metadata1 field 3) and image tree (metadata1 field
-    1), fetched one image at a time on a thread of its own, the oldest asked
-    first, each fetch of an image within ORDER_FETCH_SECONDS, through what
-    the newest handle attached (attach). No tree is fetched while the free
-    disk is short, nor while IMAGE_TREES_UNPLACED_MAX trees stand for
-    requests the node has not placed on that requests of the last pass name
-    (_room). `clock` is time.monotonic in the agent."""
+    1), fetched one image at a time on a thread of its own, one asked ahead
+    (a hand-over's the node may accept: state) before the others, the oldest
+    asked first, each fetch of an image within ORDER_FETCH_SECONDS, through
+    what the newest handle attached (attach). No tree is fetched while the
+    free disk is short, nor one of a request while IMAGE_TREES_UNPLACED_MAX
+    trees stand for requests the node has not placed on that requests of the
+    last pass name (_room). `clock` is time.monotonic in the agent."""
 
     def __init__(self, logger, clock=time.monotonic):
         self.logger = logger
@@ -310,13 +312,17 @@ class Images:
         self.wanted = []
         self.known = {}
         self.thread = None
-        # The trees the requests of the last pass name (passed) with those
+        # The trees the requests the PoX took at the last pass that could
+        # place name (passed) with those
         # asked for since, None before the first pass ended; the tree being
         # removed (_room), None for none; and why each image waits, as last
         # said (_waits).
         self.named = None
         self.leaving = None
         self.said = {}
+        # The clock at the last ask of each tree ahead of the requests'
+        # (state).
+        self.ahead = {}
         # The image trees whose securelock's container did not start for an
         # order of the node, {tree: the order} (ran_without_securelock).
         self.without_securelock = {}
@@ -354,16 +360,29 @@ class Images:
     def _stands(self, tree):
         return tree != self.leaving and self.tree_held(tree)
 
-    def state(self, tree, compose):
+    def _is_ahead(self, tree):
+        """Whether the image of `tree` was asked ahead of the requests' within
+        IMAGE_AGAIN_SECONDS (state)."""
+        at = self.ahead.get(tree)
+        return at is not None and self.clock() < at + IMAGE_AGAIN_SECONDS
+
+    def state(self, tree, compose, ahead=False):
         """(state, what) of the image (tree, compose): (HELD, the compose's
         ComposeValues), (REFUSED, why), else (WANTED, None), the image asked
         for where it is not: first, again IMAGE_AGAIN_SECONDS after a fetch
         that ended without it or was not made, again where a tree held is no
         longer. An
         image not known whose compose is stored and in the form and whose
-        tree is held is held at once."""
+        tree is held is held at once. With `ahead`, the image of a hand-over
+        the node may accept or holds the acceptance of: it stands before
+        every request's among the images asked for, is asked at once at its
+        first such ask, and its tree is fetched whatever trees stand for
+        requests (_room)."""
         image = (tree, compose)
         with self.lock:
+            first = ahead and not self._is_ahead(tree)
+            if ahead:
+                self.ahead[tree] = self.clock()
             if self.named is not None:
                 self.named.add(tree)
             known = self.known.get(image)
@@ -376,9 +395,12 @@ class Images:
                     known = self.known[image] = (HELD, read[0])
             if known is not None and known[0] in (HELD, REFUSED):
                 return known
-            if known is None or (known[0] == AGAIN and self.clock() >= known[1]):
+            if known is None or (known[0] == AGAIN and (first or self.clock() >= known[1])):
                 self.known[image] = (WANTED, None)
                 self.wanted.append(image)
+            if ahead and image in self.wanted:
+                self.wanted.remove(image)
+                self.wanted.insert(0, image)
             if self.wanted and (self.thread is None or not self.thread.is_alive()):
                 self.thread = threading.Thread(target=self._work, name='images', daemon=True)
                 self.thread.start()
@@ -479,16 +501,22 @@ class Images:
         of the last pass name. A tree none of them names leaves for it, the
         oldest first: forgotten here, then removed (remove_tree). Before the
         first pass ended no tree leaves, and the image is asked for again at
-        its next ask."""
+        its next ask. A tree asked ahead of the requests' (state) is fetched
+        whatever trees stand, the disk's floor alone asked, and leaves for
+        none."""
         short = self.disk_short()
         if short is not None:
             return self._waits(tree, short)
+        with self.lock:
+            if self._is_ahead(tree):
+                return None
         standing = self.unplaced_trees()
         while len(standing) >= IMAGE_TREES_UNPLACED_MAX:
             with self.lock:
                 if self.named is None:
                     return AGAIN, self.clock()
-                self.leaving = next((held for held in standing if held not in self.named), None)
+                self.leaving = next((held for held in standing
+                                     if held not in self.named and not self._is_ahead(held)), None)
                 for image in [image for image in self.known if image[0] == self.leaving]:
                     del self.known[image]
             if self.leaving is None:
@@ -601,8 +629,11 @@ class Placement:
         # up.
         self.created = {}
         self.seconds = {}
-        # The image trees the requests of the pass that runs name (_check).
-        self.named = set()
+        # The image trees of the requests whose placement the PoX took at the
+        # pass that runs, {request: tree} (_judge), and those of the last
+        # pass that could place.
+        self.named = {}
+        self.named_before = {}
 
     # ------------------------------------------------------------ a tick
 
@@ -1011,11 +1042,12 @@ class Placement:
         """One pass at the newest block at or past the node's last send to
         the PoX mined: the OrderRejected logs since the pass before, then
         the requests from the newest down to the age limit, each judged
-        (_judge) unless it is out or BOOKED; a request whose image is held
-        is judged up to the placement's eth_call only where `placing` and
-        the parameter set in
+        (_judge) unless it is out or BOOKED, up to the placement's eth_call
+        and its image only where `placing` and the parameter set in
         force at the block's time serves its requests without claims (a set
-        with claims said). Returns the Pass, None where a read of the pass
+        with claims said); the trees of the requests the PoX takes are the
+        named ones from then on (Images.passed), those of the pass before
+        where the pass could not place. Returns the Pass, None where a read of the pass
         gave no answer or the node keeps no offer (said)."""
         offer = self.offer()
         if offer is None:
@@ -1041,7 +1073,7 @@ class Placement:
         if self.uncovered_offer != offer.dp_request_id:
             self.uncovered, self.uncovered_offer = {}, offer.dp_request_id
         self.file.forget_before(int(head.timestamp) - self.max_age, int(head.timestamp) - LAPSED_SECONDS)
-        taken, seen_ids, self.created, self.seconds, self.named = [], set(), {}, {}, set()
+        taken, seen_ids, self.created, self.seconds, self.named = [], set(), {}, {}, {}
         for request_id in range(count - 1, -1, -1):
             created = self._created(request_id)
             stamp = None
@@ -1049,7 +1081,7 @@ class Placement:
                 try:
                     stamp = self.client.view('getDORequestStamp', request_id, block=block)
                 except ReadEnd as e:
-                    self._say(request_id, NOT_NOW, f"its stamp was not read ({e})")
+                    self._say(request_id, *self._unread(request_id, f"its stamp was not read ({e})"))
                     seen_ids.add(request_id)
                     continue
                 created = int(stamp.createdAt)
@@ -1065,7 +1097,9 @@ class Placement:
                 self.created[request_id] = created
                 self.seconds[request_id] = int(stamp.durationSec)
         self._forget_unseen(seen_ids)
-        self.images.passed(self.named)
+        if placing:
+            self.named_before = self.named
+            self.images.passed(set(self.named.values()))
         return Pass(head, offer, taken)
 
     def _created(self, request_id):
@@ -1140,11 +1174,15 @@ class Placement:
     def _judge(self, request_id, stamp, period, block, placing, now):
         """(kind, why) of an AVAILABLE, CANCELED or BOOKED request whose stamp
         at `block` is `stamp`, judged on the node's offer `period`
-        (offer_period): its status, its check (_check), its image (Images:
-        out for good where it is refused, not now while it is not held),
-        and, where `placing`, not now where its order placed at `now` is
-        held back (held_back), else the placement's eth_call at `block`. A
-        read that gives no answer is not now."""
+        (offer_period), in this order: its status, its check (_check); not
+        now where the node takes no order (`placing` false), before anything
+        of its image is asked; not now where its order placed at `now` is
+        held back (held_back); the placement's eth_call at `block`; and, only
+        where the PoX takes it, its image, whose tree is named for the pass
+        (Images.passed) and asked for (Images.state): out for good where it
+        is refused, not now while it is not held. A read that gives no answer
+        is not now, and leaves the tree named as the last pass that answered
+        for the request left it (_unread)."""
         status = int(stamp.status)
         if status == CANCELED:
             return OUT, "it is cancelled"
@@ -1154,31 +1192,38 @@ class Placement:
         try:
             found = self._check(request_id, stamp, period, block)
         except ReadEnd as e:
-            return NOT_NOW, f"a read gave no answer ({e})"
+            return self._unread(request_id, f"a read gave no answer ({e})")
         if found is not None:
             return found
-        cids, _ = request_cids(self.facts[request_id].strings)
-        state, what = self.images.state(cids.tree, cids.compose)
-        if state == REFUSED:
-            return OUT, what
-        if state != HELD:
-            return NOT_NOW, "its image is not held: it is fetched before the node places"
         if not placing:
             return NOT_NOW, "the node takes no order now"
         try:
             held = self.held_back(int(stamp.durationSec), now)
-        except ReadEnd as e:
-            return NOT_NOW, f"a read gave no answer ({e})"
-        if held is not None:
-            return NOT_NOW, held
-        try:
+            if held is not None:
+                return NOT_NOW, held
             self.client.simulate('_placeOrder', request_id, offer_id, sender=self.node, block=block)
         except Refused as refused:
             kind = refusal_kind(refused.reason, status)
             return kind, f"the PoX refuses its placement on offer {offer_id} ({refused.reason})"
         except ReadEnd as e:
-            return NOT_NOW, f"a read gave no answer ({e})"
+            return self._unread(request_id, f"a read gave no answer ({e})")
+        cids, _ = request_cids(self.facts[request_id].strings)
+        self.named[request_id] = cids.tree
+        state, what = self.images.state(cids.tree, cids.compose)
+        if state == REFUSED:
+            return OUT, what
+        if state != HELD:
+            return NOT_NOW, "its image is not held: it is fetched before the node places"
         return TAKEN, f"the PoX takes its placement on offer {offer_id}"
+
+    def _unread(self, request_id, why):
+        """Not now, for a read of the request that gave no answer (`why`):
+        its tree stays named where the last pass that answered for the
+        request named it, so that a tree held or in a fetch leaves for none
+        meanwhile."""
+        if request_id in self.named_before:
+            self.named[request_id] = self.named_before[request_id]
+        return NOT_NOW, why
 
     def _check(self, request_id, stamp, period, block):
         """(kind, why) of the first step an AVAILABLE request does not pass,
@@ -1188,8 +1233,8 @@ class Placement:
         without the template); fewer than DECLINED_MAX declined orders of its
         data owner kept (PlacementFile.declined, those within LAPSED_SECONDS
         of the pass's time); no order of its image tree run without its
-        securelock on this node (Images.unstarted), the tree named from here
-        on for the pass (Images.passed); its image tree registered with a certificate
+        securelock on this node (Images.unstarted); its image tree
+        registered with a certificate
         and metadata1 field 3 as its compose; not reserved. A request that
         buys rows (a session, or relaysPerHour above 0 in doTerms) is
         placed as any other: the order's run serves its rows
@@ -1215,10 +1260,9 @@ class Placement:
         unstarted = self.images.unstarted(cids.tree)
         if unstarted is not None:
             return NOT_NOW, unstarted
-        self.named.add(cids.tree)
         record = self._image_record(cids.tree, block)
         if record is None:
-            return NOT_NOW, "the image registry gave no answer for its image tree"
+            return self._unread(request_id, "the image registry gave no answer for its image tree")
         if not record['certPublicKey']:
             return NOT_NOW, "its image tree (metadata1 field 1) is not registered with a certificate"
         if record['dockerComposeHash'] != cids.compose:

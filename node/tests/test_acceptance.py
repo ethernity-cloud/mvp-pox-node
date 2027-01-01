@@ -430,6 +430,57 @@ def test_the_acceptance_waits_for_the_image_of_the_windows_version_and_is_asked_
     assert len(h.accepted()) == 1
 
 
+def test_the_image_is_asked_while_the_appointees_time_runs_and_the_acceptance_at_the_first_look_after_it(tmp_path):
+    h = Handover(tmp_path)
+    asked = []
+    h.image = (placement.WANTED, None)
+    h.acc.image = lambda strings: asked.append(tuple(strings)) or h.image
+    h.announce(appointed=APPOINTEE)
+    h.run(12)
+    assert len(asked) >= 2 and set(asked) == {STRINGS}
+    assert h.acc.awaited == {(RESERVATION, ANNOUNCED): CIDS[0]}
+    h.image = (placement.HELD, None)
+    h.run(4)
+    assert h.asked() == [] and h.acc.awaited == {(RESERVATION, ANNOUNCED): CIDS[0]}
+    h.net.jump(600)
+    h.run(1)
+    assert h.tick() == "asked" and h.acc.awaited == {}
+    h.run(3)
+    assert len(h.accepted()) == 1
+
+
+@pytest.mark.parametrize("end", ["its claim has passed", "its reads fail", "its image is refused"])
+def test_the_tree_of_an_announcement_is_in_use_until_its_claim_passes_its_reads_fail_or_its_image_is_refused(tmp_path,
+                                                                                                             end):
+    h = Handover(tmp_path)
+    h.image = (placement.WANTED, None)
+    h.announce()
+    h.run(12)
+    assert list(h.acc.awaited.values()) == [CIDS[0]]
+    if end == "its claim has passed":
+        h.net.jump(PARAMS["farmClaimSeconds"])
+    elif end == "its reads fail":
+        h.broker.set_state(h.net.chain.head + 1, 2)
+    else:
+        h.image = (placement.REFUSED, "its compose is outside the form")
+    h.run(2)
+    assert h.acc.awaited == {} and h.asked() == []
+
+
+def test_the_offer_is_narrowed_for_an_announcement_only_once_the_appointees_time_is_over(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path, gflops=180)
+    h.announce(appointed=APPOINTEE)
+    h.run(14)
+    offer = h.net.standing.offer.dp_request_id
+    assert h.acc.bound is None and h.acc.awaited == {} and said(
+        caplog, f"offer {offer} states more than the 180 GFLOPS of order {ANNOUNCED}: it is replaced by one that "
+                f"states them once the appointee's time is over") == 1
+    h.net.jump(600)
+    h.run(30)
+    assert len(h.accepted()) == 1 and h.net.standing.offer.dp_request_id != offer
+
+
 def test_a_hand_over_whose_image_is_refused_is_dropped(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)

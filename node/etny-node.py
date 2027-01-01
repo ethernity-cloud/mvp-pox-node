@@ -5185,7 +5185,9 @@ class EtnyPoXNode:
         run and __remove_stale_image_trees keeps; that of the integration
         test or the memory probe that runs; those of the placement in flight
         and of the order held (placement.Placement.trees), whose run is the
-        placement's; that of the node's standing acceptance of a hand-over
+        placement's; those of the hand-overs the node may accept
+        (acceptance.Acceptance.awaited); that of the node's standing
+        acceptance of a hand-over
         and those of the reservations it follows, by their template
         versions' strings (keeper_place.Strings). Raises where a read of
         them gives no answer, and while the handle is being built."""
@@ -5194,7 +5196,7 @@ class EtnyPoXNode:
         latest = [self.__latest_trustedzone_image(name) for name in self.__trustedzones]
         trees = {found[0] for found in latest if found is not None}
         trees.add(self.__test_tree)
-        trees |= self.__placement.trees()
+        trees |= self.__placement.trees() | set(self.__acceptance.awaited.copy().values())
         head = self.__pox_client.header().number
         record, look = self.__acceptance.record, self.__reservation_look
         followed = [] if record is None else [(self.__acceptance.strings, record['broker'], record['reservation'],
@@ -5229,7 +5231,7 @@ class EtnyPoXNode:
         if unpinned:
             self.ipfs_cache.rem(tree)
             _registered_image_gc['due'] = True
-        self.logger.info(f"Removed the image tree {tree}, which no request of the last pass names: "
+        self.logger.info(f"Removed the image tree {tree}, which no request the node would place on names: "
                          f"{placement.IMAGE_TREES_UNPLACED_MAX} stand at most for requests the node has not placed on")
 
     def __placement_trustedzone(self, image_metadata):
@@ -5298,7 +5300,8 @@ class EtnyPoXNode:
         not of a request's form, the image registry's record of its tree holds
         no certificate or names another compose than metadata1 field 3, else
         placement.Images.state of the network's images (the image asked for
-        while it is not held); wanted while the registry gives no answer."""
+        ahead of every request's while it is not held); wanted while the
+        registry gives no answer."""
         cids, refusal = request_cids((None,) + tuple(strings))
         if refusal:
             return placement.REFUSED, refusal
@@ -5311,7 +5314,7 @@ class EtnyPoXNode:
             return placement.REFUSED, "its image tree (metadata1 field 1) is not registered with a certificate"
         if record['dockerComposeHash'] != cids.compose:
             return placement.REFUSED, "the image registry names another compose of its image tree than metadata1 field 3"
-        return placement.images_of(self.__network, self.logger).state(cids.tree, cids.compose)
+        return placement.images_of(self.__network, self.logger).state(cids.tree, cids.compose, ahead=True)
 
     def __keeper_tick(self):
         """The node's acceptance of a hand-over (acceptance.Acceptance: its

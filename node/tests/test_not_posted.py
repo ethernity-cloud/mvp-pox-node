@@ -72,6 +72,10 @@ class Pox:
     def status(self, key):
         return self.statuses.get(key)
 
+    def cancel(self, key, behind=False):
+        """No send of it holds fee fields of its caller's."""
+        return False
+
 
 def session_of(fields):
     """sessionOf's answer of the vectors' session fields: a start where the

@@ -2,24 +2,31 @@
 (placement.Images._room, passed; placement.IMAGE_TREES_UNPLACED_MAX) and the
 free disk they are fetched under: no tree is fetched while the free disk of
 the network's folder or of `/` is under ESR_MIN_FREE_STORAGE_GB, a collection
-of Kubo's asked, but for the image of an order the node holds; with five
-standing a sixth is fetched only once one that no request of the last pass
+of Kubo's asked, but for the image of an order the node holds; a request
+names its tree and has it fetched only at a pass whose eth_call takes its
+placement (placement.Placement._judge); with five
+standing a sixth is fetched only once one that no such request
 names has left, the oldest first, its directory removed, unpinned and out of
 the pin cache; while each of the five is named none is fetched and none
-removed, said once. Not counted: the latest trustedzone images, the tree of a
+removed, said once; the image of a hand-over the node may accept is fetched
+next whatever stands and leaves for none (Images.state's `ahead`). Not
+counted: the latest trustedzone images, the tree of a
 test that runs, those of the placement in flight and of the order held, of a
+hand-over the node may accept, of a
 standing acceptance and of a reservation followed. On placement_net's passes
 with test_placement_images' store, and on the agent's own hooks."""
 import logging
 import os
+import threading
 import time
 from types import SimpleNamespace
 
 import pytest
 
 import placement
+import pox_client
 import utils
-from placement_net import STRINGS, Net
+from placement_net import COMPOSE as TREE_COMPOSE, STRINGS, Net
 from test_order_run import agent
 from test_placement import kind_of, taken
 from test_placement_images import Clock, Store, images_on, settled
@@ -52,13 +59,13 @@ class Trees:
         self.net.placement = self.net.new_placement()
         self.net.images.update({tree: dict(next(iter(self.net.images.values()))) for tree in TREES})
 
-    def ask(self, tree):
-        request_id = self.net.add(strings=strings_of(tree))
+    def ask(self, tree, **values):
+        request_id = self.net.add(strings=strings_of(tree), **values)
         self.net.chain.mine()
         return request_id
 
-    def look(self):
-        found = taken(self.net)
+    def look(self, holding=()):
+        found = taken(self.net, holding=holding)
         end = time.monotonic() + 10
         while time.monotonic() < end:
             with self.net.held.lock:
@@ -132,6 +139,120 @@ def test_while_each_of_five_trees_is_named_no_sixth_is_fetched_and_none_leaves_a
     five.look()
     five.look()
     assert sixth in five.look() and five.store.removed == [TREES[2]]
+
+
+# ------------------------------ the requests whose placement the PoX takes
+
+# A reason to take no order, as the idle loop gives it.
+HOLDING = ("the wallet holds no gas",)
+
+
+def test_five_requests_the_pox_refuses_for_their_price_have_nothing_fetched_and_a_sixth_it_takes_is_placed_on(
+        tmp_path):
+    trees = Trees(tmp_path)
+    for tree in TREES[:5]:
+        trees.ask(tree, bid=1)
+    for holding in ((), HOLDING, ()):
+        assert trees.look(holding) == []
+    assert trees.store.fetched == [] and trees.net.held.named == set() and trees.net.held.known == {}
+    sixth = trees.ask(TREES[5])
+    trees.look()
+    assert trees.fetched() == [TREES[5]] and trees.net.held.named == {TREES[5]}
+    assert trees.look() == [sixth]
+    trees.net.tick()
+    assert trees.net.placement.placing["request"] == sixth
+
+
+def test_while_the_node_takes_no_order_nothing_is_fetched_for_a_request_and_no_held_tree_leaves(five):
+    named, known = set(five.net.held.named), set(five.net.held.known)
+    sixth = five.ask(TREES[5])
+    for _ in range(3):
+        assert five.look(HOLDING) == []
+    assert five.fetched()[5:] == [] and five.store.removed == []
+    assert five.net.held.named == named == set(TREES[:5]) and set(five.net.held.known) == known
+    assert kind_of(five.net, sixth) is None
+    assert sorted(five.look()) == sorted(five.requests)
+
+
+def test_a_request_taken_at_one_pass_and_refused_at_the_next_is_named_no_more(five):
+    five.net.at("bid", request=five.requests[2], bid=1)
+    five.net.chain.mine()
+    sixth = five.ask(TREES[5])
+    five.look()
+    assert five.net.held.named == {TREES[n] for n in (0, 1, 3, 4, 5)}
+    five.look()
+    assert sixth in five.look() and five.store.removed == [TREES[2]]
+
+
+@pytest.mark.parametrize("read", ["the eth_call", "the stamp", "the registry's record"])
+def test_a_read_of_a_request_that_gives_no_answer_keeps_what_the_last_pass_named_and_fetches_nothing(five, monkeypatch,
+                                                                                                      read):
+    """A sixth request at the pass whose reads give no answer: nothing of
+    it is asked; the tree that leaves for a hand-over's or for any other
+    fetch meanwhile is none of the five."""
+    def no_answer(*args, **kwargs):
+        raise pox_client.NoAnswer("the RPC gave no answer")
+    client, sixth = five.net.client, five.ask(TREES[5])
+    with monkeypatch.context() as m:
+        if read == "the eth_call":
+            m.setattr(client, "simulate", no_answer)
+        elif read == "the stamp":
+            view = client.view
+            m.setattr(client, "view", lambda name, *args, **kwargs: (
+                no_answer() if name == "getDORequestStamp" else view(name, *args, **kwargs)))
+        else:
+            m.setattr(placement, "image_record", no_answer)
+        for _ in range(3):
+            assert five.look() == []
+    assert five.net.held.named == set(TREES[:5]) and five.fetched()[5:] == [] and five.store.removed == []
+    assert sorted(five.look()) == sorted(five.requests) and sixth not in five.requests
+
+
+# ------------------------------------------------ the image of a hand-over
+
+def test_a_hand_overs_image_is_fetched_next_and_stands_through_the_passes_while_five_requests_trees_stand(tmp_path):
+    """Four requests' trees held, the fifth's fetch running and a sixth's
+    waiting: the hand-over's is fetched once the running fetch ended, none of
+    the five leaves, and at the passes after it its tree leaves for no
+    request's."""
+    trees = Trees(tmp_path)
+    store, images = trees.store, trees.net.held
+    requests = [trees.ask(tree) for tree in TREES[:4]]
+    trees.look()
+    store.hold[TREES[4]] = threading.Event()
+    requests.append(trees.ask(TREES[4]))
+    taken(trees.net)
+    trees.ask(TREES[5])
+    taken(trees.net)
+    store.in_use.add(TREES[6])
+    assert images.state(TREES[6], TREE_COMPOSE, ahead=True) == (placement.WANTED, None)
+    store.hold[TREES[4]].set()
+    trees.look()
+    assert trees.fetched()[4:] == [TREES[4], TREES[6]] and store.removed == []
+    for request_id in requests[:2]:
+        trees.net.at("cancel", request=request_id)
+        trees.net.chain.mine()
+        trees.look()
+        trees.look()
+        assert images.state(TREES[6], TREE_COMPOSE, ahead=True)[0] == placement.HELD
+    assert set(store.removed) <= {TREES[0], TREES[1]} and TREES[5] in trees.fetched()
+
+
+def test_a_hand_overs_image_that_waits_as_a_requests_is_asked_at_its_first_ask_ahead(five):
+    five.ask(TREES[5])
+    five.look()
+    five.clock.t -= placement.IMAGE_AGAIN_SECONDS
+    assert five.net.held.known[(TREES[5], TREE_COMPOSE)][0] == placement.AGAIN and five.fetched()[5:] == []
+    five.store.in_use.add(TREES[5])
+    five.net.held.state(TREES[5], TREE_COMPOSE, ahead=True)
+    assert settled(five.net.held, TREES[5], TREE_COMPOSE)[0] == placement.HELD
+    assert five.fetched()[5:] == [TREES[5]] and five.store.removed == []
+
+
+def test_a_hand_overs_image_waits_for_the_disks_floor_as_any_other(five):
+    five.store.short = SHORT
+    five.net.held.state(TREES[5], TREE_COMPOSE, ahead=True)
+    assert settled(five.net.held, TREES[5], TREE_COMPOSE) == (placement.WANTED, None) and five.fetched()[5:] == []
 
 
 def standing_images(count=5):
@@ -224,7 +345,7 @@ def tree_node(agent, monkeypatch, tmp_path, count=5):
     node._EtnyPoXNode__latest_trustedzone_image = lambda name: None
     node._EtnyPoXNode__pox_client = SimpleNamespace(header=lambda: SimpleNamespace(number=1000))
     node._EtnyPoXNode__placement = SimpleNamespace(trees=set)
-    node._EtnyPoXNode__acceptance = SimpleNamespace(record=None, strings=None)
+    node._EtnyPoXNode__acceptance = SimpleNamespace(record=None, strings=None, awaited={})
     node._EtnyPoXNode__reservation_look = SimpleNamespace(strings=None, broker="0xb0", file=SimpleNamespace(follows={}))
     return node
 
@@ -251,7 +372,11 @@ def placement_or_order(node):
 
 def standing_acceptance(node):
     node._EtnyPoXNode__acceptance = SimpleNamespace(record={"broker": "0xb0", "reservation": 4, "version": 2},
-                                                    strings=template_strings({(4, 2): TREES[0]}))
+                                                    strings=template_strings({(4, 2): TREES[0]}), awaited={})
+
+
+def hand_over_the_node_may_accept(node):
+    node._EtnyPoXNode__acceptance.awaited[(4, 70)] = TREES[0]
 
 
 def followed_reservation(node):
@@ -270,7 +395,7 @@ def test_the_trees_that_stand_are_those_the_agent_extracted_the_oldest_first(age
 
 
 @pytest.mark.parametrize("use", [latest_trustedzone, running_test, placement_or_order, standing_acceptance,
-                                 followed_reservation], ids=lambda f: f.__name__.replace("_", " "))
+                                 hand_over_the_node_may_accept, followed_reservation], ids=lambda f: f.__name__.replace("_", " "))
 def test_a_tree_in_use_is_not_counted_and_so_does_not_leave(agent, monkeypatch, tmp_path, use):
     node = tree_node(agent, monkeypatch, tmp_path)
     use(node)

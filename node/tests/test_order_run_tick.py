@@ -128,6 +128,20 @@ class Sender:
     def status(self, key):
         return self.statuses.get(key)
 
+    def drop(self, key):
+        """A waiting send taken out of the queue; whether it was."""
+        waiting = key in self.statuses and self.statuses[key].state == sends.WAITING
+        if waiting:
+            del self.statuses[key]
+        return waiting
+
+    def cancel(self, key, behind=False):
+        """No send of it holds fee fields of its caller's."""
+        return False
+
+    def reprice(self, key, fees):
+        return False
+
 
 class Store:
     """The order's bucket: its objects by name, each read recorded in

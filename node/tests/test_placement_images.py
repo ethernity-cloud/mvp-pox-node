@@ -40,7 +40,8 @@ class Store:
     held until its Event is set (`hold`), answering as `answers` gives
     (True, False, or an exception raised). `short` is why the disk takes no
     further image; the trees of `standing` stand for requests not placed on,
-    the oldest first, each fetched tree after them, and a tree removed is
+    the oldest first, each fetched tree after them, but for those of
+    `in_use`, and a tree removed is
     recorded in `removed`; `unread` is raised where they are asked for.
     Docker's pulls of an image are recorded in `pulls` and answer the first
     of `pulled` (an exception raised), (HELD, False) where none is left."""
@@ -50,6 +51,7 @@ class Store:
         self.trees = set()
         self.short = None
         self.standing = []
+        self.in_use = set()
         self.removed = []
         self.unread = None
         self.pulls = []
@@ -90,7 +92,7 @@ class Store:
     def unplaced_trees(self):
         if self.unread is not None:
             raise self.unread
-        return list(self.standing)
+        return [cid for cid in self.standing if cid not in self.in_use]
 
     def remove_tree(self, cid):
         self.removed.append(cid)

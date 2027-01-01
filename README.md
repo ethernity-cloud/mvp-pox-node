@@ -825,8 +825,13 @@ the agent ticks the node's standing there as below.
   send has booked yet, a pending order's outcome among them); and
   `remainingHours` covering the successor's hours; and the node holding the
   image the version's strings name, its compose and its image tree, as for a
-  placement: one it does not hold yet is fetched and the acceptance waits for
-  it inside the claim, a refused one ends the look at that hand-over. The record of the
+  placement: one it does not hold yet is fetched, before every image a
+  request waits for, and the acceptance waits for
+  it inside the claim, a refused one ends the look at that hand-over. The
+  reads are made and the image asked for from the first look that finds the
+  announcement, while another appointee's time runs too; the image tree of an
+  announcement whose reads pass leaves for no other until its claim is
+  over or its reads fail. The record of the
   acceptance, `node/<network>/acceptance.json`, a file of the PoX, is
   written before the send (`acceptHandover:<order>`, its estimate and a
   quarter, the network's price); one the broker refuses or reverts is not
@@ -1074,19 +1079,24 @@ agent's start (section "An order's run"; not now);
 the image registry's record of its image tree (`imageDetails`) holding a
 certificate (not now) and naming metadata1 field 3 as its compose (out for
 good); not reserved (not now), a request that buys rows (a session, or
-`relaysPerHour` above 0 in `doTerms`) taken as any other; its image held
-(below); then the
-placement's `eth_call`, which answers for the price and the escrow. A
+`relaysPerHour` above 0 in `doTerms`) taken as any other; no reason to take
+no order (not now); the
+placement's `eth_call`, which answers for the price and the escrow; its
+image held (below). A
 request's `getDORequestImages`, strings, `doTerms`, `doStamp` and data owner
 (`_getDORequest`) are read once, its stamp at every pass.
 
-No request goes past its image before the node holds the image: its
+The image of a request is asked for only at a pass whose `eth_call` takes
+its placement, and the node places on it once it holds the image: its
 compose (metadata1 field 3) stored under `node/<network>/`, its bytes
 giving its CID and held to the compose form (section "An order's run"),
-and its image tree extracted there. The images are fetched on a thread of
+and its image tree extracted there. Nothing of the image of a request the
+PoX refuses, for its price or otherwise, is fetched, and nothing is asked
+for a request while a reason to take no order stands. The images are
+fetched on a thread of
 their own, one at a time, the first asked first, outside the task slot,
-while the passes, the heartbeat and the standing go on, a reason to take
-no order standing or not, and only the images the registry records with a
+while the passes, the heartbeat and the standing go on, and only the images
+the registry records with a
 certificate and that compose: the compose within 16,385 bytes, then the
 tree within `ORDER_TREE_MAX_BYTES` and the refusals of its unpacking, both
 within 3,600 s (`ORDER_FETCH_SECONDS`) a fetch. A compose outside the form,
@@ -1101,11 +1111,16 @@ the free disk. At most five image trees of a network stand for requests the
 node has not placed on (`IMAGE_TREES_UNPLACED_MAX`, a chosen value): the
 trees the agent extracted, less the latest trustedzone images, the tree of a
 test or probe that runs, those of the placement in flight and of the order
-held, and that of a standing acceptance of a hand-over or of a reservation
-the node follows. With five standing, the oldest that no request of the last pass
+held, that of a standing acceptance of a hand-over, of a hand-over the node
+may accept or of a reservation
+the node follows. With five standing, the oldest that no request the PoX
+took at the last pass that could place
 names leaves before the sixth is fetched: its directory is removed, it is
 unpinned and a collection is asked; while each is named the sixth is not
-fetched, said once. The collection asked runs in the idle loop, at most once
+fetched, said once. A request whose reads gave no answer at a pass names
+what it named before. The image of a hand-over the node may accept is
+fetched before every request's, whatever trees stand, the free disk's floor
+alone asked (section "PoX 2.0 matching"). The collection asked runs in the idle loop, at most once
 an hour, unless `IPFS_PERIODIC_GC` is 0. A request whose image is held is
 taken up before a newer one whose image is not. The line a node needs is
 therefore one that fetches an image tree by
