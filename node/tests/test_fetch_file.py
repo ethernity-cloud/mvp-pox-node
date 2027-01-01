@@ -462,6 +462,78 @@ def test_a_swarm_pin_that_gave_no_count_is_not_asked_of_kubo_again_and_the_gatew
     assert [call[:2] for call in s.calls] == [("kubo", 1), ("gateway", 1)] and s.pinned == [CID]
 
 
+def refused_answer(answer):
+    """A try of the gateway whose answer the node refuses: a raised refusal,
+    or the bytes of another file."""
+    def gateway(n, cid, path, limit, wait):
+        if isinstance(answer, Exception):
+            raise answer
+        write(path, answer, limit, cid)
+    return gateway
+
+
+REFUSED = [ArchiveRefused(CID, "the member is no regular file or directory"), BoundReached(CID, "bound"), OTHER]
+REFUSED_IDS = ["an archive", "the bound", "other bytes"]
+
+
+@pytest.mark.parametrize("answer", REFUSED, ids=REFUSED_IDS)
+def test_the_wait_doubles_after_each_answer_of_the_gateway_the_node_refuses_up_to_its_bound(tmp_path, monkeypatch,
+                                                                                             answer):
+    """Seven tries of a gateway whose sixth is an error of its own, each
+    wait as it is asked; Kubo's one try ends once they are made."""
+    waits_asked, caller = [], threading.current_thread()
+
+    def kubo(n, cid, path, limit):
+        ends = time.monotonic() + 20
+        while len(waits_asked) < 8 and time.monotonic() < ends:
+            time.sleep(0.001)
+        write(path, FILE, limit, cid)
+
+    def gateway(n, *args):
+        if n == 6:
+            raise requests.ConnectionError("no answer")
+        refused_answer(answer)(n, *args)
+
+    def wait(fetch, seconds):
+        if threading.current_thread() is caller:
+            waits_asked.append(seconds)
+            fetch.event.wait(20 if len(waits_asked) > 7 else 0)
+    s = storage(tmp_path, kubo, gateway=gateway)
+    del s.FILE_GATEWAY_FROM_SECONDS, s.FILE_AGAIN_SECONDS
+    monkeypatch.setattr(utils._FileFetch, "wait", wait)
+    s.fetch_file(CID, time.monotonic() + 1000, FetchLimit(1000, "bound"))
+    assert waits_asked[:8] == [10, 10, 20, 40, 60, 60, 5, 60]
+    assert (tmp_path / CID).read_bytes() == FILE and s.pinned == []
+
+
+@pytest.mark.parametrize("first", ["the gateway's answer", "Kubo's end"])
+@pytest.mark.parametrize("answer", REFUSED, ids=REFUSED_IDS)
+def test_the_gateways_refusal_ends_the_fetch_of_a_file_kubo_is_asked_no_more_for(tmp_path, caplog, answer, first):
+    """The answer before Kubo's swarm pin ended with no count, and after
+    it; the refusal is logged once, and the gateway asked once."""
+    caplog.set_level(logging.INFO, logger="fetch-file")
+
+    def kubo(n, cid, path, limit):
+        ends = time.monotonic() + 20
+        while first == "the gateway's answer" and ("gateway", 1) not in [call[:2] for call in s.calls] \
+                and time.monotonic() < ends:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        raise utils.PinUncounted(f"{cid}: its swarm pin is ended")
+
+    s = storage(tmp_path, kubo, gateway=refused_answer(answer))
+    s.FILE_AGAIN_SECONDS = 20
+    s.FILE_GATEWAY_FROM_SECONDS = 0 if first == "the gateway's answer" else 0.5
+    begun = time.monotonic()
+    with pytest.raises(ArchiveRefused) as refused:
+        s.fetch_file(CID, begun + 60, FetchLimit(1000, "bound"))
+    assert time.monotonic() - begun < 5 and not (tmp_path / CID).exists()
+    assert sorted(call[:2] for call in s.calls) == [("gateway", 1), ("kubo", 1)]
+    assert refused.value is answer or (answer is OTHER and type(refused.value) is ArchiveRefused)
+    why = "the gateway served a file whose bytes give another CID" if answer is OTHER else str(answer)
+    assert caplog.messages.count(f"{CID}: the node refuses this content: {why}") == 1
+
+
 def test_a_code_and_an_input_of_60_mb_each_are_both_fetched_each_within_its_own_bound(tmp_path):
     """Each within a bound of 64 MiB (fileMaxBytes); together 120 MB, more
     than one bound of their sum would take."""

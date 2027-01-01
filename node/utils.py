@@ -1393,9 +1393,10 @@ class OtherBytes(ArchiveRefused):
 class _FileFetch:
     """The end the sources of one Storage.fetch_file share: set once a file
     is taken (`taken`), once Kubo's source ended it with an exception
-    (`refusal`), or once the caller gave it up; each change under one
-    lock. The end shuts the gateway's response the fetch reads (reads), so
-    that a read of its body returns then."""
+    (`refusal`), once the gateway's answer was refused and Kubo is asked no
+    more (`refusal`, the gateway's last, `gateways`), or once the caller gave
+    it up; each change under one lock. The end shuts the gateway's response
+    the fetch reads (reads), so that a read of its body returns then."""
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -1403,6 +1404,8 @@ class _FileFetch:
         self.taken = False
         self.refusal = None
         self.response = None
+        self.gateways = None
+        self.kubo_over = False
 
     def ended(self):
         return self.event.is_set()
@@ -1437,6 +1440,25 @@ class _FileFetch:
             if not self.event.is_set():
                 self.refusal = refusal
                 self._set_ended()
+
+    def gateway_refused(self, refusal):
+        """Notes `refusal`, what the gateway answered a try with refused by
+        the node, which ends the fetch where Kubo is asked no more."""
+        with self.lock:
+            self.gateways = refusal
+            self._end_without_kubo()
+
+    def kubo_gives_none(self):
+        """Notes that Kubo is asked no more, which ends the fetch where an
+        answer of the gateway was refused."""
+        with self.lock:
+            self.kubo_over = True
+            self._end_without_kubo()
+
+    def _end_without_kubo(self):
+        if self.kubo_over and self.gateways is not None and not self.event.is_set():
+            self.refusal = self.gateways
+            self._set_ended()
 
     def take(self, path, destination, logger, record=None):
         """Renames the file `path` to `destination` (_replace_path) where the
@@ -4294,10 +4316,13 @@ class Storage:
     # asked this many seconds after the fetch began, beside Kubo; each try of
     # the gateway waits this long for its connection and for each piece of
     # its answer; a source whose try ended without the file is asked again
-    # this long after. Chosen values.
+    # FILE_AGAIN_SECONDS after, the gateway, where the node refused what it
+    # answered, twice the wait of its refusal before (FILE_AGAIN_SECONDS for
+    # the first) after, at most FILE_REFUSED_AGAIN_SECONDS. Chosen values.
     FILE_GATEWAY_FROM_SECONDS = 10
     FILE_GATEWAY_WAIT_SECONDS = 10
     FILE_AGAIN_SECONDS = 5
+    FILE_REFUSED_AGAIN_SECONDS = 60
 
     def fetch_file(self, cid, deadline, limit, dial=None):
         """Fetches the file `cid`, an order's challenge, code or input, into
@@ -4329,7 +4354,9 @@ class Storage:
         it. What the gateway answers is held to no CID before its bytes are:
         an archive of it that is refused, like a file of it whose bytes give
         another CID, is not used, its try logged, and the gateway asked
-        again. Every other end of a try (a get that timed out, a broken
+        again, each refused answer doubling the wait after it, from
+        FILE_AGAIN_SECONDS to FILE_REFUSED_AGAIN_SECONDS at the most. Every
+        other end of a try (a get that timed out, a broken
         answer, an answer the node's disk did not take, no Kubo connected, an
         error of the gateway) is logged at INFO and its source asked again
         FILE_AGAIN_SECONDS later, `dial()` called before each further try of
@@ -4337,7 +4364,9 @@ class Storage:
         nodes again), until
         `deadline`, where DeadlinePassed is raised. A CID whose swarm pin gave
         no count of the bytes Kubo holds of it (PinUncounted) is not asked of
-        Kubo again. What the waits of the caller's thread ask (asking) is
+        Kubo again; an answer of the gateway refused before it or after it
+        ends the fetch then, its refusal raised (ArchiveRefused, logged
+        once). What the waits of the caller's thread ask (asking) is
         asked on that thread alone, while it waits for an end and while it
         reads the gateway's answer. Raises ValueError before it forms a path when `cid` is no
         CID in canonical text (require_cid)."""
@@ -4356,10 +4385,15 @@ class Storage:
                              name=f"kubo-{cid[-12:]}", daemon=True).start()
             if self.gateway is not None:
                 fetch.wait(min(self.FILE_GATEWAY_FROM_SECONDS, time_left(deadline, step)))
+                refused_again = self.FILE_AGAIN_SECONDS
                 while not fetch.ended():
-                    self._file_from_gateway(cid, out_path, deadline, limit, fetch)
+                    again = self.FILE_AGAIN_SECONDS
+                    refused = self._file_from_gateway(cid, out_path, deadline, limit, fetch)
+                    if refused is not None:
+                        again = refused_again = min(2 * refused_again, self.FILE_REFUSED_AGAIN_SECONDS)
+                        fetch.gateway_refused(refused)
                     if not fetch.ended():
-                        fetch.wait(min(self.FILE_AGAIN_SECONDS, time_left(deadline, step)))
+                        fetch.wait(min(again, time_left(deadline, step)))
             while not fetch.ended():
                 fetch.wait(time_left(deadline, step))
         except DeadlinePassed:
@@ -4369,6 +4403,8 @@ class Storage:
         finally:
             fetch.end(None)
         if fetch.refusal is not None:
+            if fetch.refusal is fetch.gateways:
+                self._log_refusal(fetch.refusal)
             raise fetch.refusal
 
     def _file_from_kubo(self, cid, out_path, deadline, limit, dial, fetch):
@@ -4409,6 +4445,7 @@ class Storage:
                         return
                     except PinUncounted as e:
                         self.logger.info(f"{cid}: Kubo is not asked for it again ({e})")
+                        fetch.kubo_gives_none()
                         return
                     except Exception as e:
                         self.logger.info(f"{cid}: Kubo's try did not give the file ({e}); it is asked again")
@@ -4417,8 +4454,9 @@ class Storage:
 
     def _file_from_gateway(self, cid, out_path, deadline, limit, fetch):
         """One try of the gateway of fetch_file, whose every end but
-        DeadlinePassed, a refusal of what it answered (ArchiveRefused) among
-        them, is logged and nothing raised."""
+        DeadlinePassed is logged and nothing raised. Returns the refusal of
+        what it answered (ArchiveRefused: an archive unpack_archive refuses,
+        a file whose bytes give another CID), None for any other end."""
         took = False
         try:
             with _staging(out_path, cid, self.logger) as staging:
@@ -4432,7 +4470,8 @@ class Storage:
                 took = gives and fetch.take(path, out_path, self.logger)
             if not gives:
                 self.logger.info(f"{cid}: the gateway served a file whose bytes give another CID; it is not used")
-            elif took:
+                return ArchiveRefused(cid, "the gateway served a file whose bytes give another CID")
+            if took:
                 self._post_download_processing(cid, out_path)
         except Exception as e:
             if took:
@@ -4441,6 +4480,9 @@ class Storage:
                 self.logger.info(f"{cid}: the fetch has ended; the gateway's answer is read no further")
             else:
                 self.logger.info(f"{cid}: the gateway's try did not give the file ({e})")
+                if isinstance(e, ArchiveRefused):
+                    return e
+        return None
 
     def _download_through_kubo(self, data, out_path, kind, made=None, timed_out=None, deadline=None, limit=None):
         """Read `data` from the connected Kubo: pinned already, or pinned now
