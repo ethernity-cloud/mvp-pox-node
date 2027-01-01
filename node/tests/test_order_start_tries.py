@@ -33,7 +33,7 @@ from test_order_bucket import BUCKET, Client, Mined, bucket_node, written_by_the
 from test_order_run import BUILD, BUILD_TEXT, COMPOSE_TEXT, ORDER, TREE, agent, run
 from test_order_run import TRUSTEDZONE as NAME
 from test_placement import kind_of
-from test_placement_images import HELD_IMAGE, IMAGE, Store, images_on
+from test_placement_images import HELD_IMAGE, IMAGE, Clock, Store, images_on
 from test_placement_orders import placed
 
 TZ, SL = "etny-trustedzone", "etny-securelock"
@@ -414,8 +414,9 @@ def test_no_further_request_of_a_tree_run_without_its_securelock_is_placed_on_in
         f"DO request {request_id}: not now: the securelock's container of its image tree did not start on this node "
         f"for order 9"]
     assert REQUEST_TREE not in net.held.named
-    # What an acceptance reads of the image stays as it is, and another
-    # process places on it.
+    # An acceptance reads what keeps the node off the tree beside the image's
+    # state, which stays as it is; another process places on it.
+    assert net.held.kept_off(REQUEST_TREE, IMAGE[2]) is not None
     assert net.held.state(*IMAGE) == (placement.HELD, HELD_IMAGE)
     net.held = images_on(store)
     net.restart()
@@ -423,13 +424,15 @@ def test_no_further_request_of_a_tree_run_without_its_securelock_is_placed_on_in
     assert net.placement.order["request"] == request_id
 
 
-def test_no_further_request_of_a_certified_build_every_member_refused_is_placed_on_in_the_process(tmp_path, caplog):
+@pytest.mark.parametrize("end", ["a day later", "its integration test passed"])
+def test_a_request_of_a_certified_build_every_member_refused_is_placed_on_once_the_refusal_counts_no_more(
+        tmp_path, caplog, end):
     caplog.set_level(logging.INFO)
-    net, store = Net(tmp_path), Store()
+    net, store, clock = Net(tmp_path), Store(), Clock()
     compose = next(iter(net.images.values()))["dockerComposeHash"]
     store.composes[compose] = ("compose values", None)
     store.trees.add(REQUEST_TREE)
-    net.held = images_on(store)
+    net.held = images_on(store, clock)
     net.placement = net.new_placement()
     build = net.held.state(*IMAGE)[1].build
     net.held.refused_by_members(build, 9)
@@ -440,10 +443,13 @@ def test_no_further_request_of_a_certified_build_every_member_refused_is_placed_
     assert [m for m in caplog.messages if m.startswith(f"DO request {request_id}: ")] == [
         f"DO request {request_id}: not now: the CAS of every member asked refused the trustedzone of the certified "
         f"build {build.tree} its image tree holds, for order 9"]
-    # What an acceptance reads of the image stays as it is, and another
-    # process places on it.
-    assert net.held.state(*IMAGE) == (placement.HELD, HELD_IMAGE)
-    net.held = images_on(store)
-    net.restart()
+    clock.t += 86399
+    net.held.admitted("another build's tree")
+    net.ticks(3)
+    assert net.placement.order is None and net.placement.placing is None
+    if end == "a day later":
+        clock.t += 1
+    else:
+        net.held.admitted(build.tree)
     placed(net)
     assert net.placement.order["request"] == request_id

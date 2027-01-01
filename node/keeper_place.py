@@ -95,7 +95,8 @@ nothing):
 - each once the version's metadata1 is of a request's form, its trustedzone
   one the node runs (one of the network whose integration test has not
   passed: the next look, said once) and its image and its stored challenge
-  held (`content`; wanted: the next look, what is waited for said once; one
+  held (`content`; wanted, or an image the node is kept off now: the next
+  look, what is waited for said once; one
   of them refused, as strings refused and a trustedzone that is none of the
   network: said once, the following ends and the reservation is followed no
   more under that version in the process);
@@ -523,7 +524,8 @@ class ReservationLook:
     stands, `trustedzone(metadata1)` the (kind, why) of a trustedzone the
     node does not run (placement.NOT_NOW for one whose integration test has
     not passed, placement.OUT for any other), None for one it runs, and
-    `content(strings)` as acceptance.Acceptance takes it. `clock` is
+    `content(strings)` as acceptance.Acceptance takes it, or
+    (placement.NOT_NOW, why) while the node is kept off the image. `clock` is
     time.monotonic in the agent."""
 
     def __init__(self, node, client, sender, file, logger, broker, accept_reserved, offer, busy, accepting,
@@ -726,6 +728,9 @@ class ReservationLook:
             if state == placement.REFUSED:
                 self.refused.add((rid, follow['version']))
                 return self._end(rid, f"Reservation {rid}: {what}; the node follows it no more")
+            if state == placement.NOT_NOW:
+                self._once(f"content {rid} {what}", f"Reservation {rid}: {what}; the node's place waits")
+                return None
             if state != placement.HELD:
                 self._once(f"content {rid} {what}", f"Reservation {rid}: {lacking_text(what)[0]} fetched before the "
                                                     f"node's place")

@@ -31,8 +31,9 @@ data owner's declined orders of the last 24 h fewer than two (below);
 nothing that keeps the node off its image tree, whether the tree is held or
 not (Images.kept_off): an order of it run without its securelock in this
 process, or, known since the tree was held, a certified build in it whose
-trustedzone the CAS of every member asked refused in an order's run of this
-process or whose compose is outside the form; the
+trustedzone the CAS of every member asked refused in an order's run within
+REFUSED_BUILD_SECONDS, no integration test of that build passed since, or
+whose compose is outside the form; the
 image registry's record of its image tree (imageDetails) holding a
 certificate and naming metadata1 field 3 as its compose; not reserved (a
 request that buys rows, a session or relaysPerHour above 0 in doTerms, is
@@ -323,6 +324,10 @@ IMAGE_AGAIN_SECONDS = 300
 # (Images.pull), which begins at IMAGE_AGAIN_SECONDS and doubles, in seconds:
 # a chosen value.
 PULL_AGAIN_MAX_SECONDS = 4 * 3600
+# How long the refusal of a certified build by the members keeps the node off
+# the image trees that hold it (Images.refused_by_members), in seconds: a
+# chosen value.
+REFUSED_BUILD_SECONDS = 86400
 # The most image trees that stand fetched for requests the node holds no
 # placement and no order of (Images._room), a chosen value: five extracted
 # trees of ORDER_TREE_MAX_BYTES are 10 GiB of directories.
@@ -371,8 +376,9 @@ class Images:
         # order of the node, {tree: the order} (ran_without_securelock).
         self.without_securelock = {}
         # The certified builds whose trustedzone the CAS of every member
-        # asked refused in an order's run, by their image tree, {tree: the
-        # order} (refused_by_members).
+        # asked refused in an order's run, by their image tree, {tree: (the
+        # order, the clock at which the refusal counts no more)}
+        # (refused_by_members).
         self.refused_builds = {}
         # The trustedzone names whose certified builds are to be read
         # (look_at_builds), and the composes of certified builds that are
@@ -532,19 +538,27 @@ class Images:
     def refused_by_members(self, build, order_id):
         """The CAS of every member asked refused the trustedzone of the
         certified build `build` (certified_builds.Build) in the run of the
-        order `order_id`: the placement's judgement takes no further request
-        in this process whose image tree holds that build (kept_off). The
-        image's state stays as it is."""
+        order `order_id`: the placement's judgement takes no request whose
+        image tree holds that build (kept_off) for REFUSED_BUILD_SECONDS from
+        now, or until it is admitted. The image's state stays as it is."""
         with self.lock:
-            self.refused_builds[build.tree] = int(order_id)
+            self.refused_builds[build.tree] = (int(order_id), self.clock() + REFUSED_BUILD_SECONDS)
+
+    def admitted(self, tree):
+        """The trustedzone of the image tree `tree` passed its integration
+        test on this node: a refusal of the certified build of that tree
+        (refused_by_members) counts no more."""
+        with self.lock:
+            self.refused_builds.pop(tree, None)
 
     def unadmitted(self, build):
         """Why the node places on no request whose image tree holds the
-        certified build `build` any more (refused_by_members), None where
-        nothing keeps it."""
-        order_id = self.refused_builds.get(build.tree)
-        return None if order_id is None else (f"the CAS of every member asked refused the trustedzone of the certified "
-                                              f"build {build.tree} its image tree holds, for order {order_id}")
+        certified build `build` now (refused_by_members), None where nothing
+        keeps it."""
+        order_id, until = self.refused_builds.get(build.tree, (None, -math.inf))
+        return None if self.clock() >= until else (
+            f"the CAS of every member asked refused the trustedzone of the certified build {build.tree} its image tree "
+            f"holds, for order {order_id}")
 
     def _outside_the_form(self, build):
         """Why the node places on no request whose image tree holds the

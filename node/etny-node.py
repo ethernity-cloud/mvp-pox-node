@@ -3736,7 +3736,7 @@ class EtnyPoXNode:
         values the order's file was written from) names a CAS (None: a
         compose they are of is not held, and it is not started again); where
         the CAS of every member asked refused it and no start object was
-        read, the placement takes no further request of the certified build
+        read, the placement takes no request of the certified build
         that `image`, the order's image tree and its trustedzone's name (None
         where its strings are refused), names (__keep_off_build). The windows of
         a reserved order are read (order_windows.Windows). Its heartbeat is
@@ -3788,16 +3788,17 @@ class EtnyPoXNode:
     def __keep_off_build(self, order_id, image):
         """After the run of order `order_id`, whose trustedzone the CAS of
         every member asked refused (order_run.MemberRefusals): the placement
-        takes no further request in this process whose image tree holds the
-        certified build that the order's (`image`, its image tree and its
-        trustedzone's name) does (placement.Images.refused_by_members)."""
+        takes no request whose image tree holds the certified build that the
+        order's (`image`, its image tree and its trustedzone's name) does,
+        for placement.REFUSED_BUILD_SECONDS or until the integration test of
+        that build's tree passes (placement.Images.refused_by_members)."""
         build = None if image is None else self.__certified_builds.kept(*image)
         if build is None:
             return
         placement.images_of(self.__network, self.logger).refused_by_members(build, order_id)
-        self.logger.warning(f"Order {order_id}: the CAS of every member asked refused its trustedzone; no further "
-                            f"request whose image tree holds its certified build {build.tree} of {image[1]} is placed "
-                            f"on in this process")
+        self.logger.warning(f"Order {order_id}: the CAS of every member asked refused its trustedzone; no request whose "
+                            f"image tree holds its certified build {build.tree} of {image[1]} is placed on for "
+                            f"{placement.REFUSED_BUILD_SECONDS} s, or until the integration test of that build passes")
 
     def __run_keep(self, order_id):
         """The write of order `order_id`'s run file, order_run.RUN_FILE in its
@@ -6506,9 +6507,10 @@ class EtnyPoXNode:
         with `ahead`) and the stored challenge (placement.Challenges.state of
         metadata1 field 4), each asked for where it is not held, whatever the
         other's state. (REFUSED, which is refused and why) where either is or the
-        strings are not of a request's form, (HELD, None) where both are
-        held, else (WANTED, those of 'image' and 'challenge' that are
-        not)."""
+        strings are not of a request's form, (NOT_NOW, why) where the node is
+        kept off the image for a place on a reservation, (HELD, None) where
+        both are held, else (WANTED, those of 'image' and 'challenge' that
+        are not)."""
         cids, refusal = request_cids((None,) + tuple(strings))
         if refusal:
             return placement.REFUSED, f"its strings are refused ({refusal})"
@@ -6517,6 +6519,8 @@ class EtnyPoXNode:
         for what, (state, why) in states:
             if state == placement.REFUSED:
                 return state, f"its {what} is refused ({why})"
+        if states[0][1][0] == placement.NOT_NOW:
+            return states[0][1]
         lacking = tuple(what for what, (state, _) in states if state != placement.HELD)
         return (placement.WANTED, lacking) if lacking else (placement.HELD, None)
 
@@ -6524,11 +6528,22 @@ class EtnyPoXNode:
         """The state of the image the strings of the CIDs `cids`
         (utils.RequestCids) and of the trustedzone `trustedzone` (metadata1
         field 2) name, as the placement judges a request's image:
-        refused where the image registry's record of its tree holds
-        no certificate or names another compose than metadata1 field 3, else
-        placement.Images.state of the network's images (with `ahead`, the
-        image asked for ahead of every request's while it is not held);
-        wanted while the registry gives no answer."""
+        while the node is kept off its tree (placement.Images.kept_off),
+        refused to an acceptance (`ahead`) and not now to a place on a
+        reservation, the image neither named nor asked for; refused where the
+        image registry's record of its tree holds no certificate or names
+        another compose than metadata1 field 3; else placement.Images.state
+        of the network's images (with `ahead`, the image asked for ahead of
+        every request's while it is not held); wanted while the registry
+        gives no answer."""
+        images = placement.images_of(self.__network, self.logger)
+
+        def kept_off():
+            why = images.kept_off(cids.tree, trustedzone)
+            return None if why is None else (placement.REFUSED if ahead else placement.NOT_NOW, why)
+        kept = kept_off()
+        if kept is not None:
+            return kept
         try:
             record = placement.image_record(self.__image_registry, cids.tree, 'latest')
         except Exception as e:
@@ -6538,7 +6553,8 @@ class EtnyPoXNode:
             return placement.REFUSED, "its image tree (metadata1 field 1) is not registered with a certificate"
         if record['dockerComposeHash'] != cids.compose:
             return placement.REFUSED, "the image registry names another compose of its image tree than metadata1 field 3"
-        return placement.images_of(self.__network, self.logger).state(cids.tree, cids.compose, trustedzone, ahead=ahead)
+        state = images.state(cids.tree, cids.compose, trustedzone, ahead=ahead)
+        return state if state[0] != placement.HELD else kept_off() or state
 
     def __keeper_tick(self):
         """The node's acceptance of a hand-over (acceptance.Acceptance: its
@@ -7207,6 +7223,7 @@ class EtnyPoXNode:
                     record = self.__admit_capability_record(image, capability_etny, capability_time_etny, deadline)
                     integration_test_passed[image] = image_hash
                     integration_test_judged.pop(image, None)
+                    placement.images_of(self.__network, logger).admitted(image_hash)
                     if record is not None or not self.__record_expected(image):
                         self.__record_store.put(image, image_hash, time.time(), record)
                         integration_test_remeasure.discard(image)

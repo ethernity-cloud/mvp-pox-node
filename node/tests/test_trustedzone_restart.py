@@ -7,8 +7,10 @@ file written anew for the registry's next member while the start window
 lasts; a trustedzone that does not run once the window has passed ends
 nothing, one line saying so, and the node closes the order at the end of
 the wait for transaction.call. Where the CAS of every member asked refused
-it in its log and no start object was read, the placement takes no further
-request of its certified build (order_run.MemberRefusals). The chain, the store, docker and the
+it in its log and no start object was read, the placement takes no
+request of its certified build (order_run.MemberRefusals) for
+placement.REFUSED_BUILD_SECONDS or until the integration test of that
+build's tree passes. The chain, the store, docker and the
 registry's sweep are stand-ins; the clock is moved by hand."""
 import logging
 
@@ -19,9 +21,16 @@ import order_run
 import placement
 import sends
 import utils
+from placement_net import TREE as REQUEST_TREE
 from store_standin import ORDER_STORE
 from test_order_run import BUILD, CHALLENGE_TEXT, ORDER, TREE, TRUSTEDZONE, agent, order_node
 from test_order_run_tick import EPOCH, vector, run_on, ticks
+from test_placement_images import BUILD as HELD_BUILD
+from test_placement_images import Clock, Store
+from test_tests_give_way import IMAGE as TESTED_IMAGE
+from test_tests_give_way import TREE as TESTED_TREE
+from test_tests_give_way import giving_node
+from test_tests_give_way import looks as order_looks  # noqa: F401
 
 REFUSAL = "CAS sent an error: the session's policy does not admit this enclave"
 MEMBERS = ["cas1.example:19765", "cas2.example:19765", "cas3.example:19765"]
@@ -259,6 +268,39 @@ def test_a_build_whose_trustedzone_every_member_refused_is_placed_on_no_more_in_
     images = placement.images_of("bloxberg_testnet", node.logger)
     assert images.unadmitted(BUILD) == (WHY if kept_off else None)
     assert [m for m in caplog.messages if "every member" in m] == ([
-        f"Order {ORDER}: the CAS of every member asked refused its trustedzone; no further request whose image tree "
-        f"holds its certified build {BUILD.tree} of {TRUSTEDZONE} is placed on in this process"] if kept_off else [])
+        f"Order {ORDER}: the CAS of every member asked refused its trustedzone; no request whose image tree holds its "
+        f"certified build {BUILD.tree} of {TRUSTEDZONE} is placed on for 86400 s, or until the integration test of that "
+        f"build passes"] if kept_off else [])
     assert images.unadmitted(BUILD._replace(tree="another build's tree")) is None
+
+
+@pytest.mark.parametrize("passes, tree, counts", [(True, TESTED_TREE, False), (False, TESTED_TREE, True),
+                                                  (True, "another build's tree", True)],
+                         ids=["its own test passed", "its own test failed", "another build's test passed"])
+def test_the_refusal_of_a_build_counts_no_more_once_the_integration_test_of_its_tree_passed(
+        agent, monkeypatch, tmp_path, order_looks, passes, tree, counts):
+    monkeypatch.setattr(placement, "_images", {})
+    node, *_ = giving_node(agent, monkeypatch, tmp_path, order_looks)
+    if not passes:
+        node._EtnyPoXNode__run_integration_test = lambda image, deadline=None: None
+    images, build = placement.images_of("bloxberg_testnet", node.logger), BUILD._replace(tree=tree)
+    images.refused_by_members(build, ORDER)
+    assert node._EtnyPoXNode__run_integration_test_if_due(TESTED_IMAGE, own_slot=True) is True
+    assert (TESTED_IMAGE in agent.integration_test_passed) is passes
+    assert (images.unadmitted(build) is not None) is counts
+
+
+def test_the_handle_of_a_daily_restart_takes_up_the_refusal_of_a_build_for_what_is_left_of_its_day(monkeypatch):
+    monkeypatch.setattr(placement, "_images", {})
+    clock, store = Clock(), Store()
+    store.trees.add(REQUEST_TREE)
+    first = placement.images_of("bloxberg_testnet", logging.getLogger("the first handle"))
+    first.clock = clock
+    first.refused_by_members(HELD_BUILD, ORDER)
+    clock.t += placement.REFUSED_BUILD_SECONDS - 1
+    again = placement.images_of("bloxberg_testnet", logging.getLogger("the next handle"))
+    again.attach(store.fetch_compose, store.read_compose, store.fetch_tree, store.tree_held, store.disk_short,
+                 store.unplaced_trees, store.remove_tree, store.pull_images, store.builds)
+    assert again.kept_off(REQUEST_TREE, "a trustedzone") == WHY.replace(BUILD.tree, HELD_BUILD.tree)
+    clock.t += 1
+    assert again.kept_off(REQUEST_TREE, "a trustedzone") is None

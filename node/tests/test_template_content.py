@@ -5,7 +5,9 @@ each asked for whatever the state of the other, a hand-over's image before
 every request's and a reservation's the node follows in its turn. A challenge that fails the
 envelope's form is refused; one nobody serves is waited for, the image fetched
 meanwhile; one whose file is gone withdraws no acceptance that stands, one
-refused does. The acceptance (acceptance.Acceptance) is the one the agent
+refused does. An image tree the node is kept off (placement.Images.kept_off)
+is refused to an acceptance, holds a place on a reservation back while it is
+and the acceptor's own place not. The acceptance (acceptance.Acceptance) is the one the agent
 binds, on test_acceptance's net, the look (keeper_place.ReservationLook)
 test_reservation_look's; the challenges are fetched and read through the
 agent's own hooks over test_placement_challenge's stand-in of
@@ -23,9 +25,10 @@ from broker_net import RESERVATION
 from placement_net import CODE, COMPOSE, INPUT, TREE
 from stored_challenges import line
 from test_acceptance import ANNOUNCED, TRUSTEDZONE, Handover, NodeTests, process, said, withdrawals  # noqa: F401
+from test_acceptor_place import DUE, Acceptor
 from test_order_run import agent, registry_of  # noqa: F401
 from test_placement_challenge import FIELD, lodged  # noqa: F401
-from test_placement_images import IMAGE, Store, images_on
+from test_placement_images import BUILD, HELD_IMAGE, IMAGE, Store, images_on
 from test_reservation_look import TURN, Keeper
 
 STORED = line()
@@ -194,6 +197,90 @@ def test_an_acceptance_that_stands_is_withdrawn_for_a_challenge_that_is_refused(
     content.run(h, 6)
     assert len(withdrawals(h)) == 1 and h.file.record is None
     assert said(caplog, f"inside the claim: its challenge is refused (no bytes of {FIELD} give its CID)") == 1
+
+
+# ----------------------------------- an image tree the node is kept off
+
+MARKED = (f"the CAS of every member asked refused the trustedzone of the certified build {BUILD.tree} its image tree "
+          f"holds, for order 7")
+NO_SECURELOCK = "the securelock's container of its image tree did not start on this node for order 7"
+
+
+def keep_off(images, why):
+    if why == MARKED:
+        images.refused_by_members(BUILD, 7)
+    else:
+        images.ran_without_securelock(TREE, 7)
+
+
+kept_offs = pytest.mark.parametrize("why", [MARKED, NO_SECURELOCK],
+                                    ids=["a build the members refused", "no securelock started"])
+
+
+@kept_offs
+def test_a_hand_over_of_a_tree_the_node_is_kept_off_is_dropped_and_nothing_of_it_is_fetched(tmp_path, content, caplog,
+                                                                                            why):
+    caplog.set_level(logging.INFO)
+    content.lodged.serve(STORED)
+    h = content.handover(tmp_path / "handover", STORED)
+    keep_off(content.images, why)
+    h.announce()
+    content.run(h, 14)
+    assert h.asked() == [] and h.acc.found == {} and h.file.record is None and content.store.fetched == []
+    assert said(caplog, f"The hand-over of order {ANNOUNCED} (reservation {RESERVATION}) is not accepted: its image is "
+                        f"refused ({why})") == 1
+
+
+@kept_offs
+def test_an_acceptance_that_stands_is_withdrawn_inside_its_claim_once_the_node_is_kept_off_its_tree(
+        tmp_path, content, caplog, why):
+    caplog.set_level(logging.INFO)
+    h = accepted(tmp_path, content)
+    keep_off(content.images, why)
+    content.run(h, 6)
+    assert len(withdrawals(h)) == 1 and h.file.record is None
+    assert said(caplog, f"inside the claim: its image is refused ({why})") == 1
+
+
+@kept_offs
+def test_the_acceptors_place_is_sent_though_the_node_is_kept_off_the_tree(tmp_path, content, why):
+    acceptance_of = content.handover(tmp_path / "handover", STORED).acc.content
+    keep_off(content.images, why)
+    a = Acceptor(tmp_path)
+    a.acceptance.content = acceptance_of
+    assert a.acceptance.content(strings_of(STORED)) == (placement.REFUSED, f"its image is refused ({why})")
+    a.to_head(DUE + 2)
+    assert len(a.handed()) == 1
+
+
+def test_a_place_on_a_reservation_waits_while_the_members_refusal_of_its_build_counts_said_once(tmp_path, content,
+                                                                                                caplog):
+    caplog.set_level(logging.INFO)
+    content.lodged.serve(STORED)
+    k = content.keeper(tmp_path, STORED)
+    keep_off(content.images, MARKED)
+    while k.net.chain.head < TURN + 12:
+        content.run(k, 1)
+    assert k.handed() == [] and RESERVATION in k.look.file.follows and content.store.fetched == []
+    assert said(caplog, f"Reservation {RESERVATION}: {MARKED}; the node's place waits") == 1
+    content.images.admitted(BUILD.tree)
+    content.run(k, 6)
+    assert k.handed() and content.store.fetched == FETCHED
+
+
+@pytest.mark.parametrize("ahead, answer", [(True, (placement.REFUSED, f"its image is refused ({MARKED})")),
+                                           (False, (placement.NOT_NOW, MARKED))], ids=["an acceptance", "a place"])
+def test_an_image_held_since_it_was_asked_for_whose_build_the_members_refused_is_no_content_held(
+        tmp_path, content, monkeypatch, ahead, answer):
+    """The image's fetch ends between the two reads of what keeps the node
+    off its tree."""
+    h = content.handover(tmp_path / "handover", STORED)
+    content_of = h.acc.content if ahead else content.node._EtnyPoXNode__reservation_look.content
+    keep_off(content.images, MARKED)
+    content.store.builds.unknown.add(TREE)
+    monkeypatch.setattr(content.images, "state", lambda *args, **rest: (
+        content.store.builds.unknown.clear() or (placement.HELD, HELD_IMAGE)))
+    assert content_of(strings_of(STORED)) == answer
 
 
 # ------------------------------------------- the place on a reservation

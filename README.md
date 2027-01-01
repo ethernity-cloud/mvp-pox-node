@@ -1032,7 +1032,10 @@ the agent ticks the node's standing there as below.
   prepared or not started, it is waited for while its next try falls due
   600 s or more before the claim's end and is a reason else; the node's
   offer is judged once it was read since the agent's start) or its
-  image or its challenge is refused (one that is not held withdraws none),
+  image or its challenge is refused (one that is not held withdraws none; an
+  image tree the placement keeps the node off, as of a request, is refused to
+  an acceptance, before it is asked too, and the node's own place on the
+  order it accepted is not held back by it),
   and asked again there where its send
   was neither mined nor refused and is no more in the queue (an agent
   stopped before it was signed); one the broker refused is not asked again,
@@ -1108,7 +1111,9 @@ the agent ticks the node's standing there as below.
   (`keeperPlace:<id>:<the first sight's block>`, three sends at most where
   it reverts); each four blocks later for each offer `rankedOffers` names
   before the node's and once the version's image and its stored challenge are
-  held, its estimate and
+  held (while the placement keeps the node off the image tree, as of a
+  request, the place waits: `Reservation <id>: <why>; the node's place
+  waits`), its estimate and
   a quarter, the network's price, and the order it places runs as an order
   another party placed. The send that records the notice is credited
   nothing; where a placement of a wallet other than the assigned broker,
@@ -1304,12 +1309,13 @@ is held or not (not now, and nothing of it is fetched): no order of the tree
 run without its securelock since the agent's start (section "An order's
 run"), and, known once the tree was held, the certified build in it neither
 one whose compose is outside the form nor one whose trustedzone the CAS of
-every member asked refused, in its log, in an order's run since the agent's
-start (`Order <id>: the CAS of every member asked refused its
-trustedzone; no further request whose image tree holds its certified build
-<tree> of <name> is placed on in this process`: the sweep over the members
+every member asked refused, in its log, in an order's run of the last
+86,400 s (`REFUSED_BUILD_SECONDS`, a chosen value; `Order <id>: the CAS of
+every member asked refused its trustedzone; no request whose image tree holds
+its certified build <tree> of <name> is placed on for 86400 s, or until the
+integration test of that build passes`: the sweep over the members
 that answer and attest came back to one that had refused it, and no start
-object was read), a newer build of the same image in the registry's list
+object was read; the agent's start forgets it), a newer build of the same image in the registry's list
 taking that one's place;
 the image registry's record of its image tree (`imageDetails`) holding a
 certificate (not now) and naming metadata1 field 3 as its compose (out for
