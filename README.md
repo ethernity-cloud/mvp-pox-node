@@ -878,7 +878,7 @@ the agent ticks the node's standing there as below.
   asked again, and one that left the queue unmined is asked again inside the
   claim where the same reads pass then: it waits while the image or the
   challenge is not held, the node's offer was not read since the agent's
-  start or the trustedzone's integration test is due or runs, and its record
+  start or the trustedzone's integration test is waited for as below, and its record
   ends where the claim is over, a leave is asked, a reason to take no order
   stands (the slot on another network aside), the image or the challenge is
   refused or one of those reads fails (`The
@@ -900,7 +900,11 @@ the agent ticks the node's standing there as below.
   (`withdrawAcceptance`) where a reason to take no order arises (the slot on
   another network aside), a leave is asked, the reads before the send no
   longer pass (a trustedzone of the node's whose integration test is due or
-  runs is waited for, and is a reason once that test has failed; the node's
+  runs is waited for, and is a reason once that test has failed on an image
+  whose enclaves started or that the node refuses; where it failed before
+  that, the registry not read, a file not fetched or the environment not
+  prepared or not started, it is waited for while its next try falls due
+  600 s or more before the claim's end and is a reason else; the node's
   offer is judged once it was read since the agent's start) or its
   image or its challenge is refused (one that is not held withdraws none),
   and asked again there where its send
@@ -909,7 +913,9 @@ the agent ticks the node's standing there as below.
   after a restart either. An acceptance that stands is looked after to its
   end whatever `<NETWORK>_FARM_ACCEPT` and `<NETWORK>_ACCEPT_RESERVED` are
   set to since. Once the claim is closed the acceptance
-  stands, and a reason that then holds the offer is said once at WARNING.
+  stands, and a reason that then holds the offer, an image or a challenge
+  refused and a trustedzone whose integration test failed are said once at
+  WARNING (`The node holds its offer past the claim of ...`).
   The broker fails the node `HANDOVER_NOT_SERVED`, a failure and a breach of
   its commitment, in a block at or before the window's `toBlock` where it
   was not placed on more than three times `brokerGraceSeconds` and the

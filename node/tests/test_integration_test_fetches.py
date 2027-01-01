@@ -154,3 +154,91 @@ def test_the_platform_sentence_is_said_only_of_a_test_whose_enclaves_were_starte
     assert agent.integration_test_passed == {} and agent.integration_test_retry[IMAGE][0] == 1
     assert any(message.startswith(f"Integration test of {IMAGE} failed 1 time(s); next attempt in ")
                for message in messages)
+
+
+METADATA1 = f"v3:{TREE}:{IMAGE}:{TREE_COMPOSE}:challenge:certificate"
+OTHER_TREE = utils.unixfs_cid(b"the next trustedzone image")
+
+
+def failing_node(agent, monkeypatch, tmp_path, failure):
+    """integration_node on a process of no test, whose integration test of
+    IMAGE fails by `failure`."""
+    ended = {"a fetch at its deadline": (TREE, "deadline"), "a tree past its bound": (TREE, "bound")}.get(failure)
+    node, *_ = integration_node(agent, monkeypatch, tmp_path, ended)
+    for name, value in (("integration_test_passed", {}), ("integration_test_remeasure", set()),
+                        ("integration_test_retry", {}), ("integration_test_judged", {})):
+        monkeypatch.setattr(agent, name, value)
+    monkeypatch.setattr(agent.config, "skip_integration_test", False)
+    node._EtnyPoXNode__integration_images, node._EtnyPoXNode__replication_only = [IMAGE], False
+
+    def raises(error):
+        def call(*args, **kwargs):
+            raise error
+        return call
+    if failure == "the registry not read":
+        node._EtnyPoXNode__latest_trustedzone_image = raises(ConnectionError("no answer"))
+    elif failure == "a tree that is refused":
+        node._EtnyPoXNode__fetch_image_tree = raises(utils.ArchiveRefused(TREE, "its content is refused"))
+    elif failure == "a compose outside the form":
+        node._EtnyPoXNode__order_compose = lambda path, what: (None, f"{what} is outside the form")
+    elif failure == "the bucket not prepared":
+        node.build_prerequisites_integration_test = lambda *args: "the object store gave no answer"
+    elif failure == "the environment not started":
+        node._EtnyPoXNode__start_enclave_environment = raises(agent.EnclaveFailed(START_FAILURE))
+    elif failure == "an enclave that failed":
+        node._EtnyPoXNode__start_enclave_environment = lambda *args: None
+        node.wait_for_enclave_v2 = raises(agent.EnclaveFailed("the enclave container etny-trustedzone exited"))
+    return node
+
+
+@pytest.mark.parametrize("failure, judged", [
+    ("the registry not read", False), ("a fetch at its deadline", False), ("the bucket not prepared", False),
+    ("the environment not started", False), ("a tree past its bound", True), ("a tree that is refused", True),
+    ("a compose outside the form", True), ("an enclave that failed", True)])
+def test_a_failed_test_judged_its_image_where_its_enclaves_started_or_the_node_refuses_it(
+        agent, monkeypatch, tmp_path, failure, judged):
+    node = failing_node(agent, monkeypatch, tmp_path, failure)
+    untested = node._EtnyPoXNode__trustedzone_untested
+    assert untested(METADATA1) == (False, 0.0)
+    assert node._EtnyPoXNode__run_integration_test_if_due(IMAGE) is True
+    assert agent.integration_test_retry[IMAGE][0] == 1
+    assert agent.integration_test_judged == ({IMAGE: (TREE, TREE_COMPOSE)} if judged else {})
+    assert untested(METADATA1) == (None if judged else (True, agent.INTEGRATION_TEST_RETRY_MIN_SECONDS))
+    assert untested(METADATA1.replace(IMAGE, "another name")) is None
+    now = agent.time.monotonic()
+    monkeypatch.setattr(agent.time, "monotonic", lambda: now + agent.INTEGRATION_TEST_RETRY_MIN_SECONDS + 5)
+    assert untested(METADATA1) == (None if judged else (True, 0.0))
+
+
+@pytest.mark.parametrize("ends", ["another image, its fetch without an answer", "a pass", "a failure that judged nothing",
+                                  "a pass dropped as stale"])
+def test_what_a_failed_test_judged_stands_until_a_pass_or_another_image_of_the_name(agent, monkeypatch, tmp_path, ends):
+    node = failing_node(agent, monkeypatch, tmp_path, "an enclave that failed")
+    run, untested = node._EtnyPoXNode__run_integration_test_if_due, node._EtnyPoXNode__trustedzone_untested
+    assert run(IMAGE) is True and untested(METADATA1) is None
+    agent.integration_test_retry[IMAGE] = (1, 0.0)
+    if ends in ("another image, its fetch without an answer", "a failure that judged nothing"):
+        if ends == "another image, its fetch without an answer":
+            node._EtnyPoXNode__latest_trustedzone_image = lambda image: (OTHER_TREE, TREE_COMPOSE)
+        node.storage.download_many = lambda *args, **kwargs: False
+        assert run(IMAGE) is True and agent.integration_test_retry[IMAGE][0] == 2
+        other = ends == "another image, its fetch without an answer"
+        assert untested(METADATA1) == ((True, 2 * agent.INTEGRATION_TEST_RETRY_MIN_SECONDS) if other else None)
+        assert agent.integration_test_judged == ({} if other else {IMAGE: (TREE, TREE_COMPOSE)})
+        return
+    stored = []
+    node._EtnyPoXNode__record_store = SimpleNamespace(put=lambda *args: stored.append(args), drop=stored.append,
+                                                      remeasure_due=lambda now: set(), expired=lambda now: set())
+    node._EtnyPoXNode__admit_capability_record = lambda *args: None
+    node._EtnyPoXNode__validator_registry_address = lambda: ""
+    node.wait_for_enclave_v2 = lambda bucket_name, object_name, timeout: True
+    if ends == "a pass dropped as stale":
+        # A passed test whose run for a new record failed on its image.
+        agent.integration_test_passed[IMAGE] = TREE
+        node._EtnyPoXNode__latest_trustedzone_image = lambda image: (OTHER_TREE, TREE_COMPOSE)
+        assert node._EtnyPoXNode__mark_stale_integration_tests([IMAGE]) == {IMAGE}
+        assert untested(METADATA1) == (False, 0.0)
+    else:
+        assert run(IMAGE) is True and agent.integration_test_passed == {IMAGE: TREE}
+        assert untested(METADATA1) is None
+    assert agent.integration_test_judged == {}

@@ -83,8 +83,8 @@ reverts ends the record and is not asked again. One the queue lost, or
 holds no more, unmined, is asked again inside its claim once the same reads
 pass at a later head (_ask_again): it waits while the image or the challenge
 is not held, the node's offer is not read since its start or the
-trustedzone's integration test is due or runs and has not failed, and the
-record ends where the claim is over, the node leaves the network, a reason
+trustedzone's integration test is waited for as by an acceptance that
+stands, and the record ends where the claim is over, the node leaves the network, a reason
 to take no order stands (the slot on another network aside), the image or
 the challenge is refused or one of those reads fails. Mined, the acceptance
 stands as one fact of the process: no network places an order of its own
@@ -101,7 +101,10 @@ node is the acceptor no more) where a reason to take no order arises (the
 slot on another network aside), a leave is asked, the reads before the
 send no longer pass (the node the acceptor aside, and a trustedzone of the
 node's whose integration test is due or runs and has not failed since its
-last pass; and the reads of the node's offer once the standing has read it
+last pass, or has failed without judging the platform or the image, none of
+its enclaves started and nothing of the image refused, and is tried again
+TEST_BEFORE_CLAIM_END_SECONDS or more before the claim's end; and the reads
+of the node's offer once the standing has read it
 in the process), or the image or the challenge of the
 version's metadata1 is refused (one that is not held withdraws none) or one
 of its strings is no UTF-8 text, and asked again there while those reasons
@@ -109,7 +112,9 @@ stand where the queue holds the withdrawal no more or holds it lost and
 reservationOf names the node the acceptor still, but not one the broker
 refused or reverted (which the record keeps, WITHDRAW_REFUSED); once it is
 closed the acceptance stands,
-and a reason to take no order then is said once at WARNING: the broker
+and a reason to take no order, the image, the challenge or a string refused
+and a trustedzone whose integration test failed are said once at WARNING:
+the broker
 fails the node HANDOVER_NOT_SERVED, at or before the window's toBlock,
 where it is not placed on more than three times brokerGraceSeconds and
 their blocks after a placement notice of the placement on it, whatever its
@@ -200,6 +205,12 @@ REFUSED_KEPT = 64
 # between an offer's cancel and the add of the one that replaces it among
 # others.
 NO_OFFER = 'the node keeps no offer'
+# How long before its claim's end the next try of an integration test whose
+# failures judged nothing falls due at the latest for an acceptance that
+# stands to wait for it, in seconds; a figure of the agent's own, for the
+# fetch of a tree the node holds in part, the test and the block of a
+# withdrawal.
+TEST_BEFORE_CLAIM_END_SECONDS = 600
 # The reason to take no order, on another network where others place on the
 # node's offer, of an acceptance that stands.
 ELSEWHERE = 'the node holds an acceptance of a hand-over on another network'
@@ -389,8 +400,11 @@ class Acceptance:
     keeps (matching_node.Offer, None for none), `offer_read()` whether the
     standing has read it since it was built, `trustedzone(metadata1)` why
     the node does not run the trustedzone a metadata1 names, None where it
-    runs it, `untested(metadata1)` whether the one thing it waits for is an
-    integration test that is due or runs and has not failed, and
+    runs it, `untested(metadata1)` what that trustedzone waits for where
+    it is an integration test alone that has judged nothing: (False, 0.0) of
+    one that is due or runs and has not failed, (True, the seconds until its
+    next try) of one that failed before it judged the platform or the image,
+    None where the node runs it or for anything else, and
     `content(strings)` the state of the image and the stored challenge a
     template's strings name: (placement.HELD, None) where the node holds
     both, (placement.REFUSED, which is refused and why) or
@@ -401,7 +415,7 @@ class Acceptance:
 
     def __init__(self, node, client, sender, file, logger, logs_chunk, network='', farm_accept=False,
                  appoint=frozenset(), accept_reserved=False, broker=None, offer=lambda: None,
-                 offer_read=lambda: True, trustedzone=lambda metadata1: None, untested=lambda metadata1: False,
+                 offer_read=lambda: True, trustedzone=lambda metadata1: None, untested=lambda metadata1: None,
                  content=lambda strings: (placement.HELD, None), clock=time.monotonic):
         self.node = str(node).lower()
         self.client = client
@@ -785,10 +799,9 @@ class Acceptance:
             refusal = e.refusal
         if refusal:
             return f"the strings of template version {version} are refused: {refusal}", True, None
-        refusal, due_test = self.trustedzone(strings[0]), None
-        if refusal is not None:
-            why = f"the node does not run its trustedzone ({refusal[1] if isinstance(refusal, tuple) else refusal})"
-            if not self.untested(strings[0]):
+        why, due_test = self._not_run(strings[0]), None
+        if why is not None:
+            if not self._test_waited_for(strings[0], t, a['time'] + int(params.farmClaimSeconds), accepted):
                 return why, False, None
             due_test = None if accepted else why
         offer = self.offer()
@@ -839,6 +852,27 @@ class Acceptance:
             return f"reservation {rid} holds fewer than {hours} hours left", False, None
         return due_test, False, {'version': version, 'gflops': gflops, 'offer': int(offer.dp_request_id),
                                  'dueBlock': due, 'dueAt': due_at}
+
+    def _not_run(self, metadata1):
+        """Why the node does not run the trustedzone `metadata1` names, None
+        where it does (`trustedzone`)."""
+        refusal = self.trustedzone(metadata1)
+        if refusal is None:
+            return None
+        return f"the node does not run its trustedzone ({refusal[1] if isinstance(refusal, tuple) else refusal})"
+
+    def _test_waited_for(self, metadata1, t, until, accepted):
+        """Whether the trustedzone `metadata1` names, which the node does not
+        run, is waited for at the time `t` of a claim that ends at `until`:
+        its integration test is due or runs and has not failed, or, where the
+        node is the acceptor (`accepted`), failed without judging anything
+        and is tried again TEST_BEFORE_CLAIM_END_SECONDS or more before the
+        claim's end (`untested`)."""
+        waits = self.untested(metadata1)
+        if waits is None:
+            return False
+        failed, seconds = waits
+        return not failed or (accepted and t + seconds <= until - TEST_BEFORE_CLAIM_END_SECONDS)
 
     def _unended(self, order, block):
         """Whether the PoX holds neither a result nor a settlement outcome of
@@ -967,7 +1001,8 @@ class Acceptance:
         its reasons stand (the module's text), one the record names and the
         queue holds no more, or holds lost, asked again there (ended read
         reservationOf naming the node the acceptor at the same head); once it
-        is closed the line of a reason."""
+        is closed the line of a reason, a content refused and a trustedzone
+        whose test failed among them."""
         if self.ended(head) is not None:
             return 'ended'
         record = self.record
@@ -983,11 +1018,17 @@ class Acceptance:
             elif named is not None:
                 return self._ask_again(head, record, what, holding, leaving)
             return 'held'
-        _, state, refusal = self._content_of(record, head)
+        strings, state, refusal = self._content_of(record, head)
         reasons = [reason for reason in holding if reason != SLOT_ELSEWHERE]
         params = self.client.view('params', block=head.number, at=record['broker'])
         if (int(head.timestamp) > record['announcedAt'] + int(params.farmClaimSeconds)
                 or head.number >= record['dueBlock'] or record.get('noticed') is not None):
+            if state == placement.REFUSED:
+                reasons.append(refusal)
+            not_run = None if strings is None else self._not_run(strings[0])
+            waits = None if not_run is None else self.untested(strings[0])
+            if not_run is not None and (waits is None or waits[0]):
+                reasons.append(not_run)
             if reasons:
                 self._warn(f"The node holds its offer past the claim of {what}: {'; '.join(reasons)}; the broker "
                            f"fails the node HANDOVER_NOT_SERVED, a failure and a breach of its commitment, at or "
@@ -1028,8 +1069,8 @@ class Acceptance:
         where the reads before a first one pass at `head` inside its claim.
         Where a reason of a withdrawal stands (_against), or the claim is
         over, the record ends; while the image or the challenge is not held,
-        the node's offer is not read or its trustedzone's test is due, the
-        acceptance waits."""
+        the node's offer is not read or its trustedzone's test is waited for
+        (_test_waited_for), the acceptance waits."""
         params = self.client.view('params', block=head.number, at=record['broker'])
         strings, state, refusal = self._content_of(record, head)
         if (int(head.timestamp) > record['announcedAt'] + int(params.farmClaimSeconds)
@@ -1042,7 +1083,7 @@ class Acceptance:
             self.end(f"The node's acceptance of {what} was not mined and is not asked again: {why}; the node holds "
                      f"nothing for it")
             return 'ended'
-        if state == placement.HELD and ready is not None and not self.untested(strings[0]):
+        if state == placement.HELD and ready is not None and self.trustedzone(strings[0]) is None:
             self._want(record, ACCEPT)
         return 'held'
 

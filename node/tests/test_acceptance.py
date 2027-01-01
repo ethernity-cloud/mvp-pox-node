@@ -984,14 +984,14 @@ def test_an_acceptance_not_mined_waits_for_what_a_first_one_waits_for_and_is_the
     elif waits == "the offer not read":
         h.acc.offer, h.acc.offer_read = (lambda: None), (lambda: False)
     else:
-        h.trustedzone, h.acc.untested = "its integration test is due", lambda metadata1: True
+        h.trustedzone, h.acc.untested = "its integration test is due", lambda metadata1: (False, 0.0)
     for _ in range(3):
         assert look(h) == "held"
         h.net.queue.step()
         h.net.chain.mine()
     assert len(h.asked()) == handed and h.file.record["accepted"] is None
     h.content, h.trustedzone = (placement.HELD, None), None
-    h.acc.offer, h.acc.offer_read, h.acc.untested = offer, (lambda: True), (lambda metadata1: False)
+    h.acc.offer, h.acc.offer_read, h.acc.untested = offer, (lambda: True), (lambda metadata1: None)
     h.run(4)
     assert len(h.accepted()) == 1 and h.file.record["accepted"] == h.accepted()[0]["block"]
 
@@ -1563,7 +1563,7 @@ class NodeTests:
         self.registry = registry
         self.agent, self.h, self.images, self.latest = agent, h, images, CERTIFIED[0]
         for name, value in (("integration_test_passed", {}), ("integration_test_retry", {}),
-                            ("integration_test_remeasure", set()),
+                            ("integration_test_judged", {}), ("integration_test_remeasure", set()),
                             ("held_registry_image", lambda pull_seconds=None: "sha256:" + "a" * 64)):
             monkeypatch.setattr(agent, name, value)
         self.store = capability.RecordStore(h.folder / "capability.json")
@@ -1598,7 +1598,7 @@ class NodeTests:
     def started_again(self):
         """The process started again: its tests read from the store's file."""
         for state in (self.agent.integration_test_passed, self.agent.integration_test_retry,
-                      self.agent.integration_test_remeasure):
+                      self.agent.integration_test_judged, self.agent.integration_test_remeasure):
             state.clear()
         self.h.net.restart()
         self.store = capability.RecordStore(self.h.folder / "capability.json")
@@ -1607,10 +1607,20 @@ class NodeTests:
     def read_registry(self):
         self.node._EtnyPoXNode__mark_stale_integration_tests(self.images)
 
-    def fail_test(self):
-        """One run of the first image's test, which does not pass."""
-        self.node._EtnyPoXNode__run_integration_test_if_due(self.images[0])
-        assert self.agent.integration_test_retry[self.images[0]][0] == 1
+    def fail_test(self, failures=1, judges=True, again=None):
+        """One run of the first image's test, which does not pass, its
+        `failures`-th failure: its enclaves started, or, where not `judges`,
+        it ended before; its next try `again` seconds on where given."""
+        image, retry = self.images[0], self.agent.integration_test_retry
+
+        def run(name, deadline):
+            self.node._EtnyPoXNode__test_judged = (self.latest, "compose") if judges else None
+        self.node._EtnyPoXNode__run_integration_test = run
+        retry[image] = (retry.get(image, (0, 0.0))[0], 0.0)
+        self.node._EtnyPoXNode__run_integration_test_if_due(image)
+        assert retry[image][0] == failures
+        if again is not None:
+            retry[image] = (failures, time.monotonic() + again)
 
 
 @pytest.mark.parametrize("images", [[TRUSTEDZONE], [PROOF]], ids=["its own test", "a test of what it needs"])
@@ -1635,6 +1645,87 @@ def test_an_acceptance_that_stands_waits_for_its_trustedzones_test_and_is_withdr
     h.run(6)
     assert len(withdrawals(h)) == 1 and h.file.record is None
     assert said(caplog, "inside the claim: the node does not run its trustedzone (") == 1
+
+
+def due_net(agent, monkeypatch, tmp_path):
+    """(h, tested): the node's acceptance, mined, whose trustedzone's test is
+    due on the image the registry certified since."""
+    h = Handover(tmp_path)
+    tested = NodeTests(agent, monkeypatch, h, [TRUSTEDZONE])
+    h.announce()
+    h.run(14)
+    assert len(h.accepted()) == 1 and h.file.record["accepted"] is not None
+    tested.latest = CERTIFIED[1]
+    tested.read_registry()
+    return h, tested
+
+
+def claim_left(h):
+    """The seconds of the claim left at the chain's head."""
+    return h.file.record["announcedAt"] + PARAMS["farmClaimSeconds"] - h.net.chain.time_of(h.net.chain.head)
+
+
+def test_failures_of_its_trustedzones_test_that_judged_nothing_leave_the_acceptance_and_a_pass_inside_the_claim_too(
+        agent, monkeypatch, tmp_path):
+    h, tested = due_net(agent, monkeypatch, tmp_path)
+    for failures in (1, 2, 3):
+        tested.fail_test(failures, judges=False, again=600)
+        h.run(4)
+        assert withdrawals(h) == [] and h.file.record is not None and agent.integration_test_judged == {}
+    agent.integration_test_passed[TRUSTEDZONE] = CERTIFIED[1]
+    agent.integration_test_retry.clear()
+    h.run(4)
+    assert "withdrawAcceptance" not in h.net.sent() and h.file.record is not None
+    assert h.net.chain.time_of(h.net.chain.head) < h.file.record["announcedAt"] + PARAMS["farmClaimSeconds"]
+
+
+@pytest.mark.parametrize("late", ["the next try falls too late", "the claim runs on to it"])
+def test_an_acceptance_is_withdrawn_inside_the_claim_where_the_next_try_of_such_a_test_falls_too_late(
+        agent, monkeypatch, tmp_path, caplog, late):
+    caplog.set_level(logging.INFO)
+    h, tested = due_net(agent, monkeypatch, tmp_path)
+    last = acceptance.TEST_BEFORE_CLAIM_END_SECONDS
+    tested.fail_test(1, judges=False, again=600)
+    h.run(4)
+    assert withdrawals(h) == [] and h.file.record is not None
+    if late == "the next try falls too late":
+        tested.fail_test(2, judges=False, again=claim_left(h) - last - 200)
+        h.run(4)
+        assert withdrawals(h) == [] and h.file.record is not None
+        tested.fail_test(3, judges=False, again=claim_left(h) - last + 20)
+    else:
+        tested.fail_test(2, judges=False, again=0)
+        h.net.jump(claim_left(h) - last - 200)
+        h.run(2)
+        assert withdrawals(h) == [] and h.file.record is not None
+        h.net.jump(claim_left(h) - last + 20)
+    h.run(4)
+    (send,) = withdrawals(h)
+    assert h.file.record is None and said(caplog, "inside the claim: the node does not run its trustedzone (") == 1
+
+
+@pytest.mark.parametrize("stands, said_as", [
+    ("its challenge refused", "its challenge is refused (larger than the bound)"),
+    ("its trustedzone's test failed", "the node does not run its trustedzone ("),
+    ("its trustedzone's test failed before it judged anything", "the node does not run its trustedzone ("),
+    ("its trustedzone's test due", None), ("the image not held", None)])
+def test_past_the_claim_a_content_refused_and_a_trustedzone_whose_test_failed_are_said_once_at_warning(
+        agent, monkeypatch, tmp_path, caplog, stands, said_as):
+    h, tested = due_net(agent, monkeypatch, tmp_path)
+    if "test" not in stands:
+        agent.integration_test_passed[TRUSTEDZONE] = CERTIFIED[1]
+    h.net.jump(PARAMS["farmClaimSeconds"] + 100)
+    if stands == "its challenge refused":
+        h.content = (placement.REFUSED, said_as)
+    elif stands == "the image not held":
+        h.content = (placement.WANTED, ("image",))
+    elif "failed" in stands:
+        tested.fail_test(judges=stands == "its trustedzone's test failed")
+    h.run(5)
+    lines = [r.getMessage() for r in caplog.records
+             if r.levelno == logging.WARNING and "The node holds its offer past the claim of" in r.getMessage()]
+    assert len(lines) == (0 if said_as is None else 1) and all(said_as in line for line in lines)
+    assert withdrawals(h) == [] and h.file.record is not None
 
 
 def test_no_hand_over_is_accepted_while_its_trustedzones_test_is_due(agent, monkeypatch, tmp_path, caplog):
@@ -1667,6 +1758,7 @@ def beside_a_test(agent, monkeypatch, tested, images, steps, answer=None):
 
     def run_test(image, deadline):
         node._EtnyPoXNode__take_slot_for_run()
+        node._EtnyPoXNode__test_judged = (tested.latest, "compose")
         runs.append(image)
         for _ in range(steps()):
             net.queue.step()
@@ -1819,7 +1911,7 @@ def test_between_the_offers_cancel_and_its_add_the_hand_over_waits_for_the_offer
                                                                                                           due):
     h = awaited_net(tmp_path)
     if due:
-        h.trustedzone, h.acc.untested = "its integration test is due", lambda metadata1: True
+        h.trustedzone, h.acc.untested = "its integration test is due", lambda metadata1: (False, 0.0)
     between = 0
     for _ in range(60):
         h.tick()
@@ -1868,14 +1960,15 @@ def test_a_hand_over_waits_for_the_offer_no_longer_than_its_claim_whatever_handl
     assert acceptance.offer_awaited() is None
 
 
-@pytest.mark.parametrize("due", [True, False], ids=["due", "failed"])
-def test_the_image_and_the_challenge_are_asked_for_while_its_trustedzones_test_is_due(tmp_path, caplog, due):
+@pytest.mark.parametrize("waits", [(False, 0.0), (True, 0.0), None],
+                         ids=["due", "failed before it judged anything", "failed"])
+def test_the_image_and_the_challenge_are_asked_for_while_its_trustedzones_test_is_due(tmp_path, caplog, waits):
     caplog.set_level(logging.INFO)
-    h = Handover(tmp_path)
+    h, due = Handover(tmp_path), waits == (False, 0.0)
     asked = []
     h.acc.content = lambda strings: asked.append(tuple(strings)) or h.content
     h.content = (placement.WANTED, ("image", "challenge"))
-    h.trustedzone, h.acc.untested = (placement.NOT_NOW, "its test has not passed"), lambda metadata1: due
+    h.trustedzone, h.acc.untested = (placement.NOT_NOW, "its test has not passed"), lambda metadata1: waits
     h.announce()
     h.run(14)
     assert set(asked) == ({STRINGS} if due else set()) and h.asked() == []
