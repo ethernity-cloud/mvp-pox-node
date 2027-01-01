@@ -727,7 +727,8 @@ class Images:
             return state, found
         if (tree, compose, trustedzone) not in self.unpulled:
             self.said.pop(tree, None)
-            self.logger.info(f"The image {tree} is held: the requests of it are placed")
+            placed = ": the requests of it are placed" if self.kept_off(tree, trustedzone) is None else ""
+            self.logger.info(f"The image {tree} is held{placed}")
         return HELD, HeldImage(values, *found)
 
     def _certified(self, tree, trustedzone, deadline):

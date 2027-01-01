@@ -1049,10 +1049,40 @@ def test_a_look_at_a_head_below_the_acceptances_block_waits_and_the_record_stand
     for _ in range(2):
         assert look(h) == "wait" and h.file.record["accepted"] == block
     assert acceptance.accepted_on("this network")
-    assert said(caplog, f"The acceptance's look waits: a read gave no answer (the head {block - 1} is below block "
-                        f"{block})") == 1
+    assert said(caplog, f"The acceptance's look waits: the RPC's newest block is below the one the node's last send to "
+                        f"the broker stands in (the head {block - 1} is below block {block})") == 1
     h.net.chain.lag = 0
     assert look(h) == "held" and h.file.record["accepted"] == block
+    assert said(caplog, "The acceptance's look waits") == 1
+
+
+@pytest.mark.parametrize("waits", ["a read without an answer", "a head below the node's last send"])
+def test_a_look_that_waits_says_so_once_until_a_look_is_made_and_again_after_it(tmp_path, caplog, waits):
+    caplog.set_level(logging.INFO)
+    h = mined_acceptance(tmp_path)
+    assert look(h) == "held"
+    chain, params, silent = h.net.chain, h.net.chain.contracts[BROKER.lower()].answers["params"], []
+
+    def answer(arguments, block):
+        if silent:
+            raise ConnectionError("no answer")
+        return params(arguments, block)
+    chain.answer(BROKER, "params", answer)
+    text = {"a read without an answer": "a read gave no answer (params at block ",
+            "a head below the node's last send": "the RPC's newest block is below the one the node's last send to the "
+                                                 "broker stands in (the head "}[waits]
+    for outages in (1, 2):
+        if waits == "a read without an answer":
+            silent.append(True)
+        else:
+            chain.lag = chain.head - h.file.record["accepted"] + 1
+        for _ in range(2):
+            assert look(h) == "wait"
+        assert said(caplog, f"The acceptance's look waits: {text}") == outages
+        silent.clear()
+        chain.lag = 0
+        assert look(h) == "held"
+    assert said(caplog, "The acceptance's look waits") == 2
 
 
 def test_a_look_at_a_head_below_the_withdrawals_block_records_no_acceptance(tmp_path):

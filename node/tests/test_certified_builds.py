@@ -369,6 +369,24 @@ def test_an_orders_start_reads_a_build_that_rests(world):
     assert world.builds.find(request, NAME, time.monotonic() + 60, resting=False) == silent
 
 
+@pytest.mark.parametrize("step", ["a request's find", "the look ahead of the requests"])
+def test_a_build_that_rests_is_read_at_once_where_the_node_has_come_to_hold_its_tree(world, step):
+    silent = world.certify("silent")
+    world.silent.add(silent.tree)
+    request = world.hold("silent")
+    with pytest.raises(NotRead):
+        world.builds.find(request, NAME)
+    assert world.paths == [silent.tree]
+    # A directory that gives no digest leaves it resting.
+    world.local[silent.tree] = {}
+    assert world.builds.look(NAME) is False and world.paths == [silent.tree]
+    world.local[silent.tree] = world.remote[silent.tree]
+    if step == "the look ahead of the requests":
+        world.builds.look(NAME)
+        assert world.builds.newest(NAME, sha(b"silent")) == silent
+    assert world.builds.find(request, NAME) == silent and world.paths == [silent.tree]
+
+
 @pytest.mark.parametrize("bent", [
     {**tree_files(manifest()), KEY: b"sha256:12"}, {**tree_files(manifest()), **blob(b"{}", sha(text(manifest())))}],
     ids=["a link cut", "a document cut"])

@@ -5043,8 +5043,9 @@ class EtnyPoXNode:
     def __test_las_again(self, name, why):
         """Makes the passed integration test of trustedzone `name` due again,
         the pass and its record standing (integration_test_remeasure), and
-        logs `why`. Nothing where it is due already."""
-        if name not in integration_test_remeasure:
+        logs `why`. Nothing where it is due already, and nothing under
+        SKIP_INTEGRATION_TEST, which runs no test."""
+        if not config.skip_integration_test and name not in integration_test_remeasure:
             self.logger.info(f"{why}; its integration test runs again")
             integration_test_remeasure.add(name)
             integration_test_retry[name] = (0, 0.0)
@@ -6012,6 +6013,7 @@ class EtnyPoXNode:
                                                no_registry_image=no_image, store_unprepared=store,
                                                store_users_unmade=users, environment_unprepared=environment,
                                                no_tested_las=self.__without_tested_las() is not None,
+                                               tests_skipped=bool(config.skip_integration_test),
                                                leaving=self.__standing is not None and self.__standing.leaving)
         if acceptance.accepted_elsewhere(self.__network) and self.__standing is not None and self.__standing.others:
             reasons.append(acceptance.ELSEWHERE)
@@ -7487,9 +7489,9 @@ class EtnyPoXNode:
         none, or its re-measure margin reached) or its entry names a larger
         size that was not judged (BenchStore.unjudged), and the backoff after
         a run that admitted none or left such a size has passed."""
-        store = self.__bench_store
         if not (self.__validator_registry_address() and self.__network_config.probe_image):
             return False
+        store = self.__bench_store
         if self.__advertised_record() is None or not (store.remeasure_due(now) or store.unjudged is not None):
             return False
         return monotonic >= self.__probe_retry[1]

@@ -186,7 +186,7 @@ import standing
 from constants import RPC_REPLICA_LAG_BLOCKS
 from keeper_place import NONE, Strings, lacking_text
 from matching_rules import SLOT_ELSEWHERE
-from pox_client import NotText, ReadEnd, Refused
+from pox_client import NotText, NotYet, ReadEnd, Refused
 from sends import LOST, MINED, OUT, REFUSED, REVERTED, WAITING
 from utils import block_ranges, request_cids, shown, write_beside
 
@@ -559,7 +559,7 @@ class Acceptance:
         stands is looked after to its end all the same. Returns what it
         did: None for no look, 'asked', 'taken up', 'withdrawn', 'held',
         'ended', 'wait' (a read gave no answer, or the head is below a send
-        of the node's, said) or 'none'."""
+        of the node's, each said once until a look is made) or 'none'."""
         if self.appoint is None and 'appoint form' not in self.said:
             self.said.add('appoint form')
             self.logger.error(f"{self._appoint_setting()} is not a list of addresses (0x and 40 hex digits, separated "
@@ -579,17 +579,25 @@ class Acceptance:
             return None
         self.look_at = now + LOOK_SECONDS
         self.tick()
+        head, did = None, 'none'
         try:
             head = self.head()
             if accepts:
                 params = self.client.view('params', block=head.number, at=self.broker)
                 self._announcements(head, params)
             if self.record is not None:
-                return self._held(head, list(holding()), leaving)
-            return self._consider(head, params, list(holding()), leaving) if accepts else 'none'
+                did = self._held(head, list(holding()), leaving)
+            elif accepts:
+                did = self._consider(head, params, list(holding()), leaving)
         except ReadEnd as e:
-            self._once('read', f"The acceptance's look waits: a read gave no answer ({e})")
+            if head is None and isinstance(e, NotYet):
+                self._once('behind', f"The acceptance's look waits: the RPC's newest block is below the one the node's "
+                                     f"last send to the broker stands in ({e})")
+            else:
+                self._once('read', f"The acceptance's look waits: a read gave no answer ({e})")
             return 'wait'
+        self.said -= {'behind', 'read'}
+        return did
 
     def head(self):
         """The newest pox_client.Header, at or past the last block a send of

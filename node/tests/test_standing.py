@@ -502,7 +502,15 @@ def test_the_hold_list_names_the_registry_image_the_tested_las_the_store_and_the
         "the enclave environment is not prepared"]
 
 
-HOLD = ("the task slot is taken on another network",)
+def test_the_hold_of_a_node_without_a_tested_las_names_skip_integration_test_where_it_is_set(agent, monkeypatch):
+    node = hold_node(agent)
+    node._EtnyPoXNode__without_tested_las = lambda: "etny-nodenithy-testnet-pox20"
+    monkeypatch.setattr(agent.config, "skip_integration_test", True)
+    assert node._EtnyPoXNode__matching_hold_reasons() == [
+        "docker holds no tested LAS of a trustedzone it runs; SKIP_INTEGRATION_TEST runs no test that would keep one"]
+
+
+HOLD =("the task slot is taken on another network",)
 
 
 def test_with_claims_off_a_hold_pauses_nothing_and_the_offer_is_announced(tmp_path):

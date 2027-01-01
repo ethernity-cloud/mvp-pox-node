@@ -1445,6 +1445,23 @@ def test_a_node_without_a_tested_las_has_a_reason_to_take_no_order_and_its_test_
     assert node._EtnyPoXNode__without_tested_las() is None
 
 
+@pytest.mark.parametrize("kept", [True, False], ids=["kept and not held by docker", "never kept"])
+def test_without_integration_tests_a_tested_las_that_is_missing_makes_none_due_and_says_nothing(
+        agent, monkeypatch, tmp_path, caplog, kept):
+    docker = Docker({TREE_C: tree_images(TREE_C)})
+    node = holding_node(agent, monkeypatch, tmp_path, docker)
+    if kept:
+        pass_integration_test(node, tmp_path, NAME, TREE_C)
+        docker.forget(tree_images(TREE_C)[LAS])
+    monkeypatch.setattr(agent.config, "skip_integration_test", True)
+    due = (set(agent.integration_test_remeasure), dict(agent.integration_test_retry))
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="test"):
+        assert node._EtnyPoXNode__without_tested_las() is not None
+    assert (agent.integration_test_remeasure, agent.integration_test_retry) == due and NAME not in due[0]
+    assert [record.getMessage() for record in caplog.records if record.name == "test"] == []
+
+
 def test_the_tested_lases_are_asked_of_docker_again_by_time_by_name_and_after_a_start(agent, monkeypatch, tmp_path):
     docker = Docker({TREE_C: tree_images(TREE_C), TREE_D: tree_images(TREE_D)})
     node = holding_node(agent, monkeypatch, tmp_path, docker)

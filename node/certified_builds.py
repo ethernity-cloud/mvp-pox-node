@@ -66,7 +66,8 @@ DOCUMENT_MAX_DEPTH = 4 + 64
 BUILD_READ_SECONDS = 60
 # How long a build whose tree was not read rests before it is read again ahead
 # of the requests or for one, in seconds: a chosen value. An order whose start
-# waits for it reads it again at once.
+# waits for it reads it again at once, and so does any look once the node
+# holds its tree.
 BUILD_AGAIN_SECONDS = 3600
 
 # A certified build: its image tree and its compose, both CIDs.
@@ -354,12 +355,14 @@ class CertifiedBuilds:
 
     def _unread(self, name, tried=(), resting=True):
         """The newest build of `name`'s list whose tree was not read and is
-        none of `tried`, one that rests passed over where `resting`; None for
-        none."""
+        none of `tried`, one that rests passed over where `resting`, but
+        where the node holds its tree and that gives its digest
+        (_digest_of_directory); None for none."""
         with self.lock:
-            return next((tree for tree, _, digest in reversed(self.lists.get(name, ()))
-                         if digest is None and tree not in tried
-                         and not (resting and self.clock() < self.rests.get(tree, -math.inf))), None)
+            unread = [(tree, self.rests.get(tree, -math.inf)) for tree, _, digest in reversed(self.lists.get(name, ()))
+                      if digest is None and tree not in tried]
+        return next((tree for tree, rests in unread
+                     if not resting or self.clock() >= rests or self._digest_of_directory(tree)), None)
 
     def _digest_of_directory(self, tree):
         """image_digest of `tree` from the directory the node holds of it;

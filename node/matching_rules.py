@@ -130,10 +130,11 @@ SLOT_ELSEWHERE = 'the task slot is taken on another network'
 
 def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False, no_registry_image=False,
                  store_unprepared=False, environment_unprepared=False, leaving=False, no_tested_las=False,
-                 store_users_unmade=False):
+                 store_users_unmade=False, tests_skipped=False):
     """The reasons the node takes no order (7.8, 7.19), in one list: the
     task slot taken on another network, docker holding no registry image or
-    no tested LAS of a trustedzone the node runs,
+    no tested LAS of a trustedzone the node runs, which names the setting
+    where the node runs no integration test (`tests_skipped`),
     the object store's bucket not prepared, its users of the enclaves not
     made, the enclave environment not prepared, the
     wallet under MINIMUM_GAS_AT_START, the fee it would offer near its
@@ -145,7 +146,8 @@ def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False
     if no_registry_image:
         reasons.append('docker holds no registry image')
     if no_tested_las:
-        reasons.append('docker holds no tested LAS of a trustedzone it runs')
+        reasons.append('docker holds no tested LAS of a trustedzone it runs'
+                       + ('; SKIP_INTEGRATION_TEST runs no test that would keep one' if tests_skipped else ''))
     if store_unprepared:
         reasons.append("the object store's bucket is not prepared")
     if store_users_unmade:

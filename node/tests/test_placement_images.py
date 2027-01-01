@@ -518,6 +518,15 @@ def test_a_tree_whose_builds_compose_is_outside_the_form_is_kept_off_from_then_o
     assert store.fetched == [("compose", BUILD.compose)]
 
 
+def test_a_tree_held_whose_build_the_members_refused_is_not_said_to_be_placed_on(caplog):
+    caplog.set_level(logging.INFO)
+    images, _, _ = looked_up()
+    images.refused_by_members(BUILD, 7)
+    images.state(*IMAGE)
+    assert settled(images, TREE) == (placement.HELD, HELD_IMAGE) and images.kept_off(TREE, TRUSTEDZONE) == MARKED
+    assert caplog.messages == [f"The image {TREE} is held"]
+
+
 @pytest.mark.parametrize("why", [MARKED, UNFIT], ids=["refused by the members", "its compose outside the form"])
 def test_a_tree_is_kept_off_for_its_build_once_it_is_gone_too_until_the_list_holds_a_newer_build_of_the_image(why):
     """Another tree that holds the build is kept off with it; one whose

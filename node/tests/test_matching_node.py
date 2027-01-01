@@ -496,6 +496,13 @@ def test_the_hold_list_names_every_reason_in_its_order():
         'the node leaves this network', "its score is below the runner's default minimum"]
 
 
+def test_the_hold_of_a_node_without_a_tested_las_names_the_setting_that_runs_no_test():
+    chain, node = beat_node()
+    assert node.hold_reasons(False, 0, 0, 80, no_tested_las=True, tests_skipped=True) == [
+        'docker holds no tested LAS of a trustedzone it runs; SKIP_INTEGRATION_TEST runs no test that would keep one']
+    assert node.hold_reasons(False, 0, 0, 80, tests_skipped=True) == []
+
+
 # ------------------------------------------------------------ the wallet
 
 def standing_node():
