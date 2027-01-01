@@ -141,7 +141,57 @@ def test_a_send_out_when_the_base_fee_passes_the_cap_leaves_its_nonce_to_the_hea
     base_fee(net, 1)
     ticks(net, 3)
     assert signed(net, NAMES[key]) == [CAP, CAP] and mined(net) == [None, "rejectOrder", NAMES[key]]
-    assert order_run.run_of(order_run.run_text(net.run.state), ORDER, POX)[order_run.CANCELS_MEMBER] == {key: 1}
+    # A row the chain holds is counted no more.
+    assert order_run.run_of(order_run.run_text(net.run.state), ORDER, POX).get(order_run.CANCELS_MEMBER) == (
+        None if key == ROW else {key: 1})
+
+
+def test_a_row_that_landed_while_no_process_ran_leaves_the_cancels_of_the_run_taken_up(net, tmp_path):
+    a_row(net)
+    until_out(net, ROW)
+    base_fee(net, 10)
+    ticks(net, 3)
+    net.session.outputs.append((net.chain.head, b"the row"))
+    state = net.restart(str(tmp_path / "sends_31337.json"))
+    assert state[order_run.CANCELS_MEMBER] == {ROW: 1}
+    ticks(net, 1)
+    assert order_run.CANCELS_MEMBER not in order_run.read_run(str(net.run_file), ORDER, POX)
+
+
+def row_key(position):
+    return order_rows.ROW_KEY.format(order=ORDER, position=position)
+
+
+def test_a_session_of_4000_rows_each_taken_off_its_nonce_once_and_mined_keeps_a_file_the_next_start_reads(net, caplog):
+    """The rows of a session with 1,024 input files staged, of 1 MiB each."""
+    run, cancelled = net.run, sends.Status(sends.CANCELLED, 1, None, None, None, None)
+    run.state["inputs"] = {"acked": "f" * 256, "staged": "f" * 256, "sizes": [1 << 20] * 1024}
+    run.state[order_run.CANCELS_MEMBER] = {RESULT: 2}
+    for first in range(0, 4000, order_rows.ROWS_A_TICK):
+        positions = range(first, min(first + order_rows.ROWS_A_TICK, 4000))
+        for position in positions:
+            assert run._may_ask(row_key(position), "row", cancelled)
+        assert run._keep()
+        kept = order_run.read_run(str(net.run_file), ORDER, POX)
+        assert kept[order_run.CANCELS_MEMBER] == dict({row_key(position): 1 for position in positions}, **{RESULT: 2})
+        run.rows_landed(positions[-1] + 1)
+    assert run._keep()
+    assert order_run.read_run(str(net.run_file), ORDER, POX) == run.state
+    assert run.state[order_run.CANCELS_MEMBER] == {RESULT: 2} and caplog.messages == []
+
+
+def test_a_run_file_that_passes_its_bound_is_said_once_before_it_is_written(net, caplog):
+    run, said = net.run, []
+    keep = run.keep
+    run.keep = lambda text: said.append(list(caplog.messages)) or keep(text)
+    line = (f"Order {ORDER}: its run file passes 65536 bytes, the most the agent reads of it at a start: started again, "
+            f"it takes the order up as one that begins")
+    run.state[order_run.CANCELS_MEMBER] = {row_key(position): 1 for position in range(4000)}
+    assert run._keep() and run._keep(RESULT)
+    assert said == [[line]] * 2 and order_run.read_run(str(net.run_file), ORDER, POX) is None
+    run.rows_landed(4000)
+    assert run._keep() and order_run.read_run(str(net.run_file), ORDER, POX) == run.state
+    assert caplog.messages == [line]
 
 
 def test_a_key_cancelled_three_times_is_cancelled_no_more_and_stays_out_at_its_cap(net, tmp_path):

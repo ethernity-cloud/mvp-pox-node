@@ -1974,6 +1974,7 @@ class Service:
         landed = int(self.session.outputs)
         for position in sorted(p for p in self.pending if p < landed):
             self._landed(self.pending.pop(position))
+        self.run.rows_landed(landed)
         self._count_files()
         for pin in list(self.unpinned):
             if pin.ask(self.node, now):

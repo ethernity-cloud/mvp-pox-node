@@ -217,7 +217,8 @@ ROWS_MEMBERS = ('inputs', 'rows')
 ENDS_MEMBER = 'ends'
 # A member a file may hold beside RUN_MEMBERS: the ends of the order's sends
 # the run took off their nonce while its gas wait held them (Run._leave_nonces),
-# by key; a file without it is one with none.
+# by key, of its start, its result, its closing and the rows the chain does not
+# hold yet (Run.rows_landed); a file without it is one with none.
 CANCELS_MEMBER = 'cancels'
 # A member a file's `rows` may hold beside its three and
 # order_rows.COUNTED_MEMBER (whose absence has its count made anew), a count
@@ -1329,6 +1330,20 @@ class Run:
             return False
         return kind != 'row' or self.rows_stop() is None
 
+    def rows_landed(self, outputs):
+        """The chain holds the order's rows below position `outputs`: what the
+        state's cancels count of their sends leaves it, so that it holds the
+        rows that wait alone."""
+        cancels = self.state.get(CANCELS_MEMBER)
+        if cancels is None:
+            return
+        prefix = order_rows.ROW_KEY.format(order=self.order_id, position='')
+        for key in [key for key in cancels if key.startswith(prefix) and key[len(prefix):].isdecimal()
+                    and int(key[len(prefix):]) < outputs]:
+            del cancels[key]
+        if not cancels:
+            del self.state[CANCELS_MEMBER]
+
     def _leave_nonces(self):
         """Each send of the order that is out at its capped fields while the
         gas wait holds its kind (a row and the result until
@@ -1696,9 +1711,10 @@ class Run:
     def _keep(self, key=None):
         """Writes the run's file (keep) where its text (run_text) changed
         since the last write, the send `key` named among its sends first;
-        whether the file holds the state. A write that raises is said, and
-        the step it comes before is not taken: it is made again at the next
-        tick."""
+        whether the file holds the state. A text above RUN_FILE_MAX_BYTES,
+        which no start of the agent reads (read_run), is said before it is
+        written. A write that raises is said, and the step it comes before is
+        not taken: it is made again at the next tick."""
         if key is not None and key not in self.state['sends']:
             self.state['sends'].append(key)
         if self.keep is None:
@@ -1706,6 +1722,12 @@ class Run:
         text = run_text(self.state)
         if text == self.kept:
             return True
+        if len(text.encode()) > RUN_FILE_MAX_BYTES:
+            self._say('run file size', f"Order {self.order_id}: its run file passes {RUN_FILE_MAX_BYTES} bytes, the most "
+                                       f"the agent reads of it at a start: started again, it takes the order up as "
+                                       f"one that begins")
+        else:
+            self.said.pop('run file size', None)
         try:
             self.keep(text)
         except OSError as e:
