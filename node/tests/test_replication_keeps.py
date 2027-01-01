@@ -42,8 +42,9 @@ class Registry:
     none; getState of a key of `unread` raises, and so does a scan where
     `away` and a range of logs that reaches the block `logs_away`. Where
     `state_head` or `logs_head` is a block, getState or get_logs is the answer
-    of a replica at it. The ranges scanned stand in `scans`, the keys read in
-    `read`."""
+    of a replica at it, and getState at a named block above it raises. The
+    ranges scanned stand in `scans`, the keys read in `read`, the blocks a
+    read named in `named`."""
 
     def __init__(self):
         self.address = "0x" + "4A" * 20
@@ -52,8 +53,9 @@ class Registry:
         self.commits = []
         self.unread = set()
         self.away = False
-        self.scans, self.read = [], []
-        self.functions = SimpleNamespace(getState=lambda enclave, key: SimpleNamespace(call=lambda: self.state(key)))
+        self.scans, self.read, self.named = [], [], []
+        self.functions = SimpleNamespace(getState=lambda enclave, key: SimpleNamespace(
+            call=lambda block_identifier=None: self.state(key, block_identifier)))
         self.events = SimpleNamespace(StateCommitted=lambda: SimpleNamespace(get_logs=self.logs))
         registry = self
 
@@ -69,11 +71,21 @@ class Registry:
         self.head += 10
         self.commits.append((self.head if block is None else block, key, cid, version))
 
-    def state(self, key):
+    def taken_back(self, version):
+        """The chain's reorganisation: the commits of `version` are on it no
+        more."""
+        self.commits = [commit for commit in self.commits if commit[3] != version]
+
+    def state(self, key, at):
         self.read.append(key)
         if key in self.unread:
             raise ConnectionError("no answer")
         head = self.head if self.state_head is None else self.state_head
+        if at is not None:
+            self.named.append(at)
+            if at > head:
+                raise ValueError("unknown block")
+            head = at
         known = [commit for commit in self.commits if commit[1] == key and commit[0] <= head]
         if not known:
             return SimpleNamespace(kind=0, digest=bytes(32), version=0, committedBlock=0)
@@ -86,7 +98,7 @@ class Registry:
         if self.logs_away is not None and to_block >= self.logs_away:
             raise ConnectionError("no answer")
         head = self.head if self.logs_head is None else self.logs_head
-        return [{"args": {"enclave": ENCLAVE, "key": key, "version": version}}
+        return [{"args": {"enclave": ENCLAVE, "key": key, "version": version}, "blockNumber": block}
                 for block, key, _, version in self.commits if from_block <= block <= min(to_block, head)]
 
 
@@ -166,6 +178,15 @@ def table(w):
 
 def cids_of(w):
     return {state["cid"] for state in table(w).values()}
+
+
+def unread_of(w):
+    return w.node.esr_progress.get("states_unread")
+
+
+def pair_of(key):
+    """The name of ENCLAVE's `key` in the table."""
+    return f"{ENCLAVE}/{key.hex()}"
 
 
 def old(w, *cids, days=8):
@@ -330,8 +351,8 @@ def test_a_pair_committed_anew_keeps_the_new_object_and_the_old_one_ages_out(age
     round_of(w)
     w.registry.commit(KEYS[0], CIDS[2], 2)
     round_of(w)
-    assert table(w) == {f"{ENCLAVE}/{KEYS[0].hex()}": {"cid": CIDS[2], "version": 2},
-                        f"{ENCLAVE}/{KEYS[1].hex()}": {"cid": CIDS[1], "version": 1}}
+    assert table(w) == {pair_of(KEYS[0]): {"cid": CIDS[2], "version": 2, "block": w.registry.head},
+                        pair_of(KEYS[1]): {"cid": CIDS[1], "version": 1, "block": 100_020}}
     # The second scan begins 8 blocks below the end of the first and reads the
     # one pair.
     assert w.registry.scans[-1] == (w.registry.head - 18, w.registry.head) and w.registry.read[2:] == [KEYS[0]]
@@ -353,22 +374,35 @@ def test_a_pair_whose_record_is_of_no_version_leaves_the_table(world):
 
 def test_a_scan_that_fails_leaves_the_table_and_its_block_and_a_pair_not_read_is_read_again(agent, monkeypatch,
                                                                                             world):
+    """The pair not read is kept by name with the version and the block of its
+    commit, and the next scan begins where the one that did not read it
+    ended."""
     w = world()
     w.registry.commit(KEYS[0], CIDS[0], 1)
     round_of(w)
     held, block = table(w), w.node.esr_progress.get("esr_last_block")
+    whole_at = w.node.esr_progress.get("states_scanned_at")
     w.registry.commit(KEYS[1], CIDS[1], 1)
     w.registry.away = True
     round_of(w)
     assert table(w) == held and w.node.esr_progress.get("esr_last_block") == block
     w.registry.away = False
     w.registry.unread = {KEYS[1]}
+    committed = w.registry.head
     w.registry.commit(KEYS[2], CIDS[2], 1)
     round_of(w)
-    assert cids_of(w) == {CIDS[0], CIDS[2]} and w.node.esr_progress.get("esr_last_block") == block
-    w.registry.unread = set()
+    assert cids_of(w) == {CIDS[0], CIDS[2]} and w.node.esr_progress.get("esr_last_block") == w.registry.head
+    assert unread_of(w) == {pair_of(KEYS[1]): {"version": 1, "block": committed}}
+    assert w.node.esr_progress.get("states_scanned_at") == whole_at
+    w.registry.unread, w.registry.read = set(), []
+    w.registry.head += 500
+    w.clock[0] = 60
+    scanned = w.node.esr_progress.get("esr_last_block")
     round_of(w)
     assert cids_of(w) == {CIDS[0], CIDS[1], CIDS[2]} and w.node.esr_progress.get("esr_last_block") == w.registry.head
+    assert unread_of(w) == {} and w.node.esr_progress.get("states_scanned_at") > whole_at
+    assert w.registry.scans[-1][0] == scanned - 8 and w.registry.read == [KEYS[1], KEYS[2]]
+    assert table(w)[pair_of(KEYS[1])] == {"cid": CIDS[1], "version": 1, "block": committed}
     old(w, CIDS[0])
     w.registry.away = True
     clean_up(agent, monkeypatch, w.node)
@@ -385,15 +419,19 @@ def test_a_getstate_of_a_replica_behind_the_commit_its_event_names_is_read_again
     for version in range(1, commits + 1):
         w.registry.head += 100
         w.registry.commit(KEYS[0], CIDS[version], version)
-        block = w.node.esr_progress.get("esr_last_block")
         before = cids_of(w)
         w.registry.state_head = w.registry.head - 2
         round_of(w)
-        assert cids_of(w) == before and w.node.esr_progress.get("esr_last_block") == block
+        assert cids_of(w) == before and w.node.esr_progress.get("esr_last_block") == w.registry.head
+        assert unread_of(w) == {pair_of(KEYS[0]): {"version": version, "block": w.registry.head}}
+        # A replica as far behind past the 8 blocks gives no answer at the
+        # scan's own head.
         w.registry.head += 100
+        round_of(w)
+        assert cids_of(w) == before and w.registry.named[-1] == w.registry.head and len(unread_of(w)) == 1
         w.registry.state_head = None
         round_of(w)
-        assert cids_of(w) == {CIDS[3], CIDS[version]}
+        assert cids_of(w) == {CIDS[3], CIDS[version]} and unread_of(w) == {}
         assert w.node.esr_progress.get("esr_last_block") == w.registry.head
 
 
@@ -416,14 +454,108 @@ def test_an_answer_of_a_version_below_the_tables_keeps_the_tables_entry(world):
     blocks the scan begins below the last one."""
     w = world()
     w.registry.commit(KEYS[0], CIDS[0], 1)
-    w.registry.commit(KEYS[0], CIDS[1], 2, block=w.registry.head + 2)
-    w.registry.head += 3
+    first = w.registry.head
+    w.registry.commit(KEYS[0], CIDS[1], 2, block=first + 2)
+    w.registry.head = first + 3
     round_of(w)
-    assert cids_of(w) == {CIDS[1]}
-    w.registry.logs_head = w.registry.state_head = w.registry.head - 2
+    held = table(w)
+    assert held == {pair_of(KEYS[0]): {"cid": CIDS[1], "version": 2, "block": first + 2}}
+    w.registry.logs_head = w.registry.state_head = first + 1
     w.registry.head += 1
     round_of(w)
-    assert cids_of(w) == {CIDS[1]} and w.node.esr_progress.get("esr_last_block") == w.registry.head
+    assert table(w) == held and w.node.esr_progress.get("esr_last_block") == w.registry.head
+    assert unread_of(w) == {pair_of(KEYS[0]): {"version": 2, "block": first + 2}} and w.registry.named == []
+
+
+def test_a_commit_the_chain_took_back_leaves_the_table_to_the_state_the_registry_names_once_its_block_is_8_below(
+        agent, monkeypatch, world):
+    """No commit follows the one taken back: its version's entry stands while
+    the head may be a replica's behind it, and then the lower version's object
+    is the key's current state, pinned and kept by the pass."""
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 5)
+    w.registry.head += 500
+    round_of(w)
+    w.registry.commit(KEYS[0], CIDS[1], 6)
+    committed = w.registry.head
+    round_of(w)
+    assert cids_of(w) == {CIDS[1]}
+    whole_at = w.node.esr_progress.get("states_scanned_at")
+    w.registry.taken_back(6)
+    w.registry.head = committed + 8
+    round_of(w)
+    assert cids_of(w) == {CIDS[1]} and w.registry.named == []
+    assert w.node.esr_progress.get("states_scanned_at") == whole_at
+    w.kubo.pinned.discard(CIDS[0])
+    w.registry.head = committed + 9
+    round_of(w)
+    assert table(w) == {pair_of(KEYS[0]): {"cid": CIDS[0], "version": 5, "block": w.registry.head}}
+    assert w.registry.named == [w.registry.head] and CIDS[0] in w.kubo.pinned
+    old(w, *CIDS[:2])
+    clean_up(agent, monkeypatch, w.node)
+    assert asked(w, "pin/rm") == [CIDS[1]] and w.node.ipfs_cache.contains(CIDS[0])
+
+
+def test_a_first_commit_the_chain_took_back_leaves_the_table(world):
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    round_of(w)
+    w.registry.taken_back(1)
+    w.registry.head += 9
+    round_of(w)
+    assert table(w) == {} == unread_of(w)
+
+
+def test_an_entry_is_read_again_while_the_scan_begins_at_or_below_its_commits_block_and_no_more_after(world):
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    w.registry.head += 1
+    read = []
+    for blocks in (0, 7, 8, 9):
+        w.registry.head += blocks
+        w.registry.read = []
+        round_of(w)
+        read.append(len(w.registry.read))
+    # The scans begin at the lookback, 7 blocks below the commit's, at it and 8
+    # above it.
+    assert read == [1, 1, 1, 0]
+
+
+def test_the_entries_an_earlier_run_left_without_a_block_are_read_again_once(world):
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 5)
+    w.registry.commit(KEYS[1], CIDS[1], 3)
+    w.registry.head += 500
+    round_of(w)
+    scanned = w.registry.head
+    w.node.esr_progress.add("current_states", {name: {"cid": state["cid"], "version": state["version"]}
+                                               for name, state in table(w).items()})
+    w.node.esr_progress.rem("states_unread")
+    w.registry.read = []
+    w.registry.head += 200
+    round_of(w)
+    assert sorted(w.registry.read) == sorted(KEYS[:2])
+    assert table(w) == {pair_of(KEYS[0]): {"cid": CIDS[0], "version": 5, "block": scanned},
+                        pair_of(KEYS[1]): {"cid": CIDS[1], "version": 3, "block": scanned}}
+    w.registry.read = []
+    w.registry.head += 200
+    round_of(w)
+    assert w.registry.read == []
+
+
+def test_one_pair_that_fails_in_a_scan_of_many_is_read_by_the_next_with_the_new_ones_alone(world):
+    w = world()
+    keys = [n.to_bytes(32, "big") for n in range(1, 60)]
+    for n, key in enumerate(keys):
+        w.registry.commit(key, CIDS[n % 8], 1)
+    w.registry.unread = {keys[30]}
+    w.registry.head += 100
+    round_of(w)
+    assert len(table(w)) == 58 and list(unread_of(w)) == [pair_of(keys[30])]
+    w.registry.unread, w.registry.read = set(), []
+    w.registry.commit(KEYS[3], CIDS[3], 1)
+    round_of(w)
+    assert sorted(w.registry.read) == sorted([keys[30], KEYS[3]]) and len(table(w)) == 60 and unread_of(w) == {}
 
 
 def test_a_range_of_the_registrys_logs_not_read_leaves_the_table_and_its_block(world):
@@ -450,7 +582,7 @@ def test_a_process_started_again_reads_the_table_from_its_file(agent, monkeypatc
     for name in ("_shared_caches", "_shared_pin_caches"):
         monkeypatch.setattr(utils, name, {})
     again = world(kubo=w.kubo)
-    assert table(again) == {f"{ENCLAVE}/{KEYS[0].hex()}": {"cid": CIDS[0], "version": 1}}
+    assert table(again) == {pair_of(KEYS[0]): {"cid": CIDS[0], "version": 1, "block": block}}
     old(again, CIDS[0])
     clean_up(agent, monkeypatch, again.node)
     assert again.node.ipfs_cache.contains(CIDS[0]) and asked(again, "pin/rm") == []
@@ -597,6 +729,92 @@ def test_the_scan_of_a_pass_asks_the_tick_before_each_range_and_pair_and_while_a
     assert set(range(51)) <= set(ticks) and ticks.count(51) == 2 and not lock.locked()
 
 
+def nothing_taken(w, tree_or_file):
+    """What a pass whose scan was not whole leaves, of a node of
+    eight_days_without_a_round."""
+    return asked(w, "pin/rm") == [] and set(w.node.ipfs_cache.get_values) == set(CIDS[:3]) and tree_or_file.exists()
+
+
+@pytest.mark.parametrize("during", ["a read of a key", "a range of the logs", "another scan of the network"])
+def test_the_scan_a_pass_makes_ends_where_an_order_of_the_node_appears_on_its_network(agent, monkeypatch, caplog,
+                                                                                        world, during):
+    """What it read by then is kept, another network's order ends nothing, and
+    the next pass reads what was left."""
+    w = world()
+    eight_days_without_a_round(w)
+    unnamed = w.node.cache_config.base_path / CIDS[7]
+    unnamed.write_bytes(b"a file the pin cache does not name")
+    block, read, lock, appeared = w.node.esr_progress.get("esr_last_block"), len(w.registry.read), threading.Lock(), []
+    scans = len(w.registry.scans)
+
+    def look():
+        begun = {"a read of a key": len(w.registry.read) > read, "a range of the logs": len(w.registry.scans) > scans,
+                 "another scan of the network": lock.locked()}[during]
+        appeared.append(begun)
+        return 7 if begun else None
+    monkeypatch.setattr(agent, "_order_looks", {OTHER_NET: lambda: 5, NET: look})
+    monkeypatch.setattr(agent, "ENCLAVE_CONTAINER_POLL_SECONDS", 0)
+    monkeypatch.setattr(utils, "ASK_SECONDS", 0.01)
+    monkeypatch.setattr(w.node, "_EtnyPoXNode__tick_meanwhile", lambda: None, raising=False)
+    monkeypatch.setattr(agent, "_state_scan_locks", {NET: lock})
+    if during == "another scan of the network":
+        assert lock.acquire(blocking=False)
+    with caplog.at_level(logging.INFO, logger=LOGGER.name):
+        clean_up(agent, monkeypatch, w.node, days=8)
+    assert appeared[-1] is True and nothing_taken(w, unnamed)
+    assert caplog.messages.count("The scan of the network's current states ended before it was whole (order 7 of the "
+                                 "node appeared); the next one reads what it did not") == 1
+    if during == "another scan of the network":
+        assert len(w.registry.scans) == scans and lock.locked()
+        lock.release()
+    elif during == "a range of the logs":
+        assert w.node.esr_progress.get("esr_last_block") == block and not lock.locked()
+    else:
+        assert w.node.esr_progress.get("esr_last_block") == w.registry.head and not lock.locked()
+        assert len(w.registry.read) == read + 1 and len(unread_of(w)) == 1
+    monkeypatch.setattr(agent, "_order_looks", {OTHER_NET: lambda: 5, NET: lambda: None})
+    clean_up(agent, monkeypatch, w.node, days=8)
+    assert asked(w, "pin/rm") == [CIDS[0]] and not unnamed.exists() and cids_of(w) == {CIDS[1], CIDS[2]}
+    assert len(w.registry.read) == read + 2
+
+
+@pytest.mark.parametrize("slow", ["a read of a key", "a range of the logs", "another scan of the network"])
+def test_the_scan_a_pass_makes_ends_at_its_bound_and_the_replications_at_none(agent, monkeypatch, caplog, world, slow):
+    w = world()
+    eight_days_without_a_round(w)
+    unnamed = w.node.cache_config.base_path / CIDS[7]
+    unnamed.write_bytes(b"a file the pin cache does not name")
+    block, read, lock = w.node.esr_progress.get("esr_last_block"), len(w.registry.read), threading.Lock()
+    assert agent.STATES_SCAN_SECONDS * 3 == agent.ORDER_START_SECONDS
+    monkeypatch.setattr(agent, "STATES_SCAN_SECONDS", 0.4)
+    monkeypatch.setattr(agent, "_state_scan_locks", {NET: lock})
+    for name, what in (("state", "a read of a key"), ("logs", "a range of the logs")):
+        if slow == what:
+            def slowly(*args, call=getattr(w.registry, name), **kwargs):
+                time.sleep(0.5)
+                return call(*args, **kwargs)
+            monkeypatch.setattr(w.registry, name, slowly)
+            w.registry.events = SimpleNamespace(
+                StateCommitted=lambda: SimpleNamespace(get_logs=lambda **ends: w.registry.logs(**ends)))
+    if slow == "another scan of the network":
+        assert lock.acquire(blocking=False)
+    with caplog.at_level(logging.INFO, logger=LOGGER.name):
+        clean_up(agent, monkeypatch, w.node, days=8)
+    assert nothing_taken(w, unnamed)
+    ended = [text for text in caplog.messages if text.startswith("The scan of the network's current states ended")]
+    if slow == "another scan of the network":
+        assert ended == [] and len(w.registry.read) == read
+        lock.release()
+    elif slow == "a range of the logs":
+        assert "its logs not read from block" in ended[0] and len(w.registry.read) == read
+        assert w.node.esr_progress.get("esr_last_block") == block
+    else:
+        assert "(1 of 2 keys not read: the deadline passed)" in ended[0] and len(w.registry.read) == read + 1
+        assert w.node.esr_progress.get("esr_last_block") == w.registry.head
+    round_of(w)
+    assert len(w.registry.read) == read + 2 and cids_of(w) == {CIDS[1], CIDS[2]} and unread_of(w) == {}
+
+
 # ------------------------------------------------------ the mirror's pass
 
 def a_round_of_the_loop(agent, monkeypatch, w):
@@ -634,7 +852,8 @@ def test_the_mirrors_pass_takes_what_is_current_no_more_and_keeps_a_current_stat
     assert w.node.storage.removed == [] and agent._registered_image_gc["due"] is True
 
 
-def test_the_mirrors_pass_is_not_made_while_its_last_whole_scan_is_older_than_the_interval(agent, monkeypatch, world):
+def test_the_mirrors_pass_is_not_made_while_its_last_whole_scan_is_older_than_the_interval(agent, monkeypatch, world,
+                                                                                            caplog):
     w = world(mirror=True)
     w.registry.commit(KEYS[0], CIDS[0], 1)
     w.registry.head += 100
@@ -643,8 +862,9 @@ def test_the_mirrors_pass_is_not_made_while_its_last_whole_scan_is_older_than_th
     w.kubo.pinned.add(OLD_CID)
     old(w, CIDS[0], OLD_CID)
     w.clock[0], w.registry.away = 3700, True
-    a_round_of_the_loop(agent, monkeypatch, w)
-    assert asked(w, "pin/rm") == []
+    with caplog.at_level(logging.INFO, logger=LOGGER.name):
+        a_round_of_the_loop(agent, monkeypatch, w)
+    assert asked(w, "pin/rm") == [] and caplog.messages.count(NO_WHOLE_SCAN) == 1
     old(w, CIDS[0])
     w.clock[0], w.registry.away = 4000, False
     a_round_of_the_loop(agent, monkeypatch, w)
@@ -666,8 +886,10 @@ def test_the_mirrors_pass_is_made_once_an_interval_and_none_by_a_nodes_replicati
     assert passes == [0, 3601, 7300]
 
 
-NOT_CLEANED = ("The pins of this network are not cleaned up after this round: the results, the session bodies and the "
-               "current states the network names were not all read")
+NOT_CLEANED = ("The pins of this network are not cleaned up after this round: the results and the session bodies the "
+               "network names were not all read")
+NO_WHOLE_SCAN = ("The pins of this network are not cleaned up after this round: no scan of its registry's current states "
+                 "was whole in the last 60 minutes")
 
 
 @pytest.mark.parametrize("fails", ["a result", "the latest version of a session", "a range of the sessions' logs"])

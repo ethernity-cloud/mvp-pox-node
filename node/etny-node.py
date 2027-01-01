@@ -285,6 +285,12 @@ OWN_RUN_SECONDS = REGISTRY_PULL_SECONDS + ORDER_FETCH_SECONDS + ORDER_START_SECO
 # wrote, and the removal of the integration bucket after one, take at most
 # (__test_object, __clean_up_integration_test), in seconds: a chosen value.
 TEST_STORE_SECONDS = 120
+# How long the scan of the registry's current states that a clean-up pass
+# makes itself takes at most, its wait for another scan of the network with
+# it (__pass_scan), in seconds: a chosen value, a third of
+# ORDER_START_SECONDS, since an order of the node is placed and run by the
+# loop the pass holds.
+STATES_SCAN_SECONDS = 300
 # How long the object store's reads of one look at an open window of an
 # order's files take at most, those for its result.txt (__window_result) and
 # those for its rows' files (__rows_counted) each, in seconds: a chosen value.
@@ -1102,9 +1108,10 @@ class EtnyPoXNode:
                                                         self.cache_config.ipfs_cache_filepath, logger)
         # The replication's progress (per network), one object for every handle
         # of the network in this process: the last block scanned of the
-        # registry's commits, the table of its current states and the time of
-        # the last scan that read each (__scan_current_states), which the
-        # clean-up pass reads, the pins that failed and the registered images.
+        # registry's commits, the table of its current states, the keys not
+        # read and the time of the last whole scan (__scan_current_states),
+        # which the clean-up pass reads, the pins that failed and the
+        # registered images.
         self.esr_progress = Cache.shared(10_000_000, self.cache_config.esr_progress_filepath)
 
         self.storage = Storage(self.__ipfs_swarm, self.__ipfs_timeout, self.__ipfs_connect_url, self.__ipfs_gateway_url,
@@ -1188,11 +1195,12 @@ class EtnyPoXNode:
 
     def __state_table(self):
         """The table `current_states` of esr_progress, {"<enclave>/<key>":
-        {cid, version}}, the object the latest commit of each enclave/key
-        names, of every enclave of the network's registry and not only of
-        those whose tasks run on this node (__scan_current_states); None
-        where none stands that was read from that registry, whose address
-        esr_progress holds beside it (`states_registry`)."""
+        {cid, version, block}}, the object the latest commit of each
+        enclave/key names and the block of that commit's event, of every
+        enclave of the network's registry and not only of those whose tasks
+        run on this node (__scan_current_states); None where none stands that
+        was read from that registry, whose address esr_progress holds beside
+        it (`states_registry`)."""
         if self.esr_progress.get('states_registry') != str(self.__esr.address).lower():
             return None
         return self.esr_progress.get('current_states')
@@ -1223,87 +1231,134 @@ class EtnyPoXNode:
                                 f"text; set aside")
         return False
 
-    def __scan_current_states(self):
+    def __scan_current_states(self, until=None):
         """Brings the table of the current states (__current_state_cids) up to
-        the registry: each (enclave, key) its StateCommitted events since the
-        last block scanned name is read with getState by its outputs' names
-        (kind, digest, version, committedBlock), since the newest event of a
-        scan is not necessarily the newest commit, and its entry set to the
-        object's CID, the pointer's (order_rows.cid_of_pointer), and version;
-        a pair of version 0, or whose record names no CID
-        (__esr_record_cid), leaves the table. The first scan, and the first
-        of an esr_progress without the table, reaches back
-        esr_scan_lookback_blocks. The head, the logs and each getState may
-        be answers of replicas at different blocks: a scan begins
-        RPC_REPLICA_LAG_BLOCKS below the last block scanned, a pair whose
-        getState answers a version below the newest its events name is not
-        read, and one that answers a version below the table's keeps the
-        table's entry. The table is written before the last block scanned,
-        which stays where it stood while a pair was not read: the next scan
-        reads it again. A scan that fails leaves both as they are. Whether
-        the scan was whole, each range and each pair of it read: its time
-        stands then beside the table (`states_scanned_at`, time.time()). One
-        scan of a network runs at a time (_state_scan_locks). A table of
-        another registry than the network's, or one beside which no registry
-        is named, is taken out with its last block and its time first, and
-        the scan is the first of this one. What the
-        thread's waits ask (utils.asking) is asked while it waits for its
-        turn, before each range and before each pair."""
-        lock = _state_scan_locks.setdefault(self.__network_config.name, threading.Lock())
-        taken_within(lock, math.inf)
+        the registry (__read_current_states), and answers whether the scan
+        was whole: each range of the logs and each pair of it read. One scan
+        of a network runs at a time (_state_scan_locks). What the thread's
+        waits ask (utils.asking) is asked while it waits for its turn, before
+        each range and before each pair; where that ends the wait
+        (utils.WaitGaveWay), or `until` (time.monotonic(); no bound where
+        None) passes, the scan ends there, what it read by then kept. Never
+        raises."""
+        lock, taken = _state_scan_locks.setdefault(self.__network_config.name, threading.Lock()), False
         try:
-            registry = str(self.__esr.address).lower()
-            if self.esr_progress.get('states_registry') != registry:
-                for name in ('current_states', 'esr_last_block', 'states_scanned_at'):
-                    self.esr_progress.rem(name)
-                self.esr_progress.add('states_registry', registry)
-            table = self.__state_table()
-            last_block = 0 if table is None else int(self.esr_progress.get('esr_last_block') or 0)
-            scanned_at = time.time()
-            latest_block = self.__w3.eth.block_number
-            from_block = max(0, last_block - RPC_REPLICA_LAG_BLOCKS if last_block
-                             else latest_block - config.esr_scan_lookback_blocks)
-            newest = {}
-            for log in self.__esr_state_committed_logs(from_block, latest_block):
-                pair = log['args']['enclave'], log['args']['key']
-                newest[pair] = max(int(log['args']['version']), newest.get(pair, 0))
-
-            states, unread = dict(table or {}), False
-            for (enclave, key), version in newest.items():
-                key_text = key.hex() if hasattr(key, 'hex') else str(key)
-                ask_meanwhile()
-                try:
-                    time.sleep(self.__network_config.rpc_delay / 1000)
-                    state = self.__esr.functions.getState(enclave, key).call()
-                except Exception as e:
-                    unread = True
-                    self.logger.debug(f"ESR getState failed for {enclave}/{key_text}: {e}")
-                    continue
-                if int(state.version) < version:
-                    unread = True
-                    self.logger.debug(f"ESR getState of {enclave}/{key_text} answers version {state.version}, its "
-                                      f"events {version}; it is read again")
-                    continue
-                if 0 < int(state.version) < states.get(f"{enclave}/{key_text}", {}).get('version', 0):
-                    continue
-                cid = order_rows.cid_of_pointer(int(state.kind), bytes(state.digest))
-                if int(state.version) and self.__esr_record_cid(enclave, key_text,
-                                                                cid or f"a pointer of kind {state.kind}"):
-                    states[f"{enclave}/{key_text}"] = {'cid': cid, 'version': int(state.version)}
-                else:
-                    states.pop(f"{enclave}/{key_text}", None)
-
-            if states != table:
-                self.esr_progress.add('current_states', states)
-            if not unread:
-                self.esr_progress.add('esr_last_block', latest_block)
-                self.esr_progress.add('states_scanned_at', scanned_at)
-            return not unread
+            taken = taken_within(lock, time_left(until, "the scan before this one"))
+            return taken and self.__read_current_states(until)
+        except DeadlinePassed as ended:
+            self.logger.info(f"The scan of the network's current states ended before it was whole ({ended}); the next "
+                             f"one reads what it did not")
+            return False
         except Exception as e:
             self.logger.warning(f"ESR state scan failed: {e}")
             return False
         finally:
-            lock.release()
+            if taken:
+                lock.release()
+
+    def __read_current_states(self, until):
+        """One scan of __scan_current_states, under its lock. Each (enclave,
+        key) the StateCommitted events since the last block scanned name is
+        read (__committed_state), since the newest event of a scan is not
+        necessarily the newest commit, and its entry set to the object's CID,
+        the pointer's (order_rows.cid_of_pointer), its version and the block
+        of that commit's event, or this scan's head where no event of that
+        version was read; a pair of version 0, or whose record names no CID
+        (__esr_record_cid), leaves the table. The first scan, and the first
+        of an esr_progress without the table, reaches back
+        esr_scan_lookback_blocks; each other begins RPC_REPLICA_LAG_BLOCKS
+        below the last block scanned, since the head, the logs and each
+        getState may be answers of replicas at different blocks, and reads
+        again the entries whose block is not below its own first one, whose
+        commits the chain may have taken back: an entry without a block
+        counts as committed in the last block scanned. The pairs that were
+        not read are kept by name beside the table with the newest version
+        known of each and its block (`states_unread`), and the next scan
+        reads them with its own; the last block scanned moves on, but where a
+        range of the logs was not read, which leaves the table, those pairs
+        and that block as they stood. The time of a whole scan stands beside
+        the table (`states_scanned_at`, time.time()). A table of another
+        registry than the network's, or one beside which no registry is
+        named, is taken out with all that stands beside it first, and the
+        scan is the first of this one. Whether the scan was whole."""
+        registry = str(self.__esr.address).lower()
+        if self.esr_progress.get('states_registry') != registry:
+            for name in ('current_states', 'states_unread', 'esr_last_block', 'states_scanned_at'):
+                self.esr_progress.rem(name)
+            self.esr_progress.add('states_registry', registry)
+        table = self.__state_table()
+        last_block = 0 if table is None else int(self.esr_progress.get('esr_last_block') or 0)
+        scanned_at = time.time()
+        latest_block = self.__w3.eth.block_number
+        from_block = max(0, last_block - RPC_REPLICA_LAG_BLOCKS if last_block
+                         else latest_block - config.esr_scan_lookback_blocks)
+        # The newest commit known of each pair this scan reads, {"<enclave>/
+        # <key>": {version, block}}.
+        newest = dict(self.esr_progress.get('states_unread') or {})
+        for log in self.__esr_state_committed_logs(from_block, latest_block, until):
+            name, version = f"{log['args']['enclave']}/{bytes(log['args']['key']).hex()}", int(log['args']['version'])
+            if name not in newest or version >= newest[name]['version']:
+                newest[name] = {'version': version, 'block': int(log['blockNumber'])}
+        states = dict(table or {})
+        for name, state in states.items():
+            held = {'version': state['version'], 'block': state.get('block', last_block)}
+            if name not in newest and held['block'] < from_block:
+                continue
+            if name not in newest or held['version'] > newest[name]['version']:
+                newest[name] = held
+
+        unread = dict(newest)
+        try:
+            for name, commit in newest.items():
+                ask_meanwhile()
+                time_left(until, f"{len(unread)} of {len(newest)} keys not read")
+                state = self.__committed_state(name, commit, latest_block)
+                if state is None:
+                    continue
+                del unread[name]
+                version, cid = int(state.version), order_rows.cid_of_pointer(int(state.kind), bytes(state.digest))
+                if version and self.__esr_record_cid(*name.split('/'), cid or f"a pointer of kind {state.kind}"):
+                    states[name] = {'cid': cid, 'version': version,
+                                    'block': commit['block'] if version == commit['version'] else latest_block}
+                else:
+                    states.pop(name, None)
+        finally:
+            # The table and the pairs not read are written before the block
+            # the next scan begins from.
+            for name, value in (('current_states', states), ('states_unread', unread)):
+                if value != self.esr_progress.get(name):
+                    self.esr_progress.add(name, value)
+            self.esr_progress.add('esr_last_block', latest_block)
+        if unread:
+            return False
+        self.esr_progress.add('states_scanned_at', scanned_at)
+        return True
+
+    def __committed_state(self, name, commit, latest_block):
+        """The state getState answers of the pair `name` ("<enclave>/<key>")
+        by its outputs' names (kind, digest, version, committedBlock), whose
+        newest commit known is `commit` ({version, block}); None where it was
+        not read. An answer of a lower version is a replica's behind that
+        commit, or a chain's that took the commit back: it is not taken while
+        `latest_block` is no more than RPC_REPLICA_LAG_BLOCKS above the
+        commit's block, and past that the state is read once more at
+        `latest_block`, by name, and that answer taken."""
+        enclave, key = name.split('/')
+        asked = self.__esr.functions.getState(enclave, bytes.fromhex(key))
+        try:
+            time.sleep(self.__network_config.rpc_delay / 1000)
+            state = asked.call()
+            if int(state.version) < commit['version']:
+                if latest_block - commit['block'] <= RPC_REPLICA_LAG_BLOCKS:
+                    self.logger.debug(f"ESR getState of {name} answers version {state.version}, its commit in block "
+                                      f"{commit['block']} {commit['version']}; it is read again")
+                    return None
+                time.sleep(self.__network_config.rpc_delay / 1000)
+                state = asked.call(block_identifier=latest_block)
+            return state
+        except Exception as e:
+            self.logger.debug(f"ESR getState failed for {name}: {e}")
+            return None
 
     def __states_current(self):
         """Whether the table of the current states is one the clean-up judges
@@ -1316,15 +1371,17 @@ class EtnyPoXNode:
         return (self.__state_table() is not None and scanned_at is not None
                 and 0 <= time.time() - scanned_at <= float(config.ipfs_cleanup_interval_minutes_default) * 60)
 
-    def __esr_state_committed_logs(self, from_block, to_block):
+    def __esr_state_committed_logs(self, from_block, to_block, until):
         """StateCommitted logs for [from_block, to_block], read one range of
         the network's logs_chunk_blocks at a time (utils.block_ranges): an
         RPC bounds the range of one eth_getLogs (the LiteForge RPC at 3000
         blocks) and times out on a wide one (-32002); what the thread's
-        waits ask (utils.asking) is asked before each."""
+        waits ask (utils.asking) is asked before each, and none is begun past
+        `until` (time.monotonic(); DeadlinePassed)."""
         out = []
         for start, stop in block_ranges(from_block, to_block, self.__network_config.logs_chunk_blocks):
             ask_meanwhile()
+            time_left(until, f"its logs not read from block {start} to {to_block}")
             out.extend(self.__esr.events.StateCommitted().get_logs(
                 from_block=start, to_block=stop))
         return out
@@ -2515,7 +2572,8 @@ class EtnyPoXNode:
         (Storage.rm). The states are those of the table the scans of the
         registry keep (__current_state_cids); where the last whole scan is
         older than the pass's interval (__states_current) the pass makes one
-        itself (__scan_current_states), and where that is not whole neither
+        itself, bounded in time and ended by an order of the node
+        (__pass_scan), and where that is not whole neither
         the unnamed entries nor the pin cache's are looked at. Kubo's garbage
         collection runs last. The
         pass runs in one batch of the pin cache (ListCacheWithTimestamp.batch):
@@ -2599,7 +2657,7 @@ class EtnyPoXNode:
         # scans keep, brought up to the registry here where the last whole
         # one is older than the pass's interval): a superseded one ages out
         # like any other pin.
-        if self.__states_current() or self.__scan_current_states():
+        if self.__states_current() or self.__pass_scan():
             states = self.__current_state_cids()
             self.__remove_unnamed_entries(set(keep_hashes) | keep_trees | states, retention_seconds)
             self.__judge_pin_cache(set(keep_hashes), states, retention_seconds)
@@ -2620,6 +2678,21 @@ class EtnyPoXNode:
                 logger.warning(f"Periodic IPFS garbage collection skipped: {gc_err}")
 
         self.__last_ipfs_cleanup_at = time.time()
+
+    def __pass_scan(self):
+        """The scan of the registry's current states a clean-up pass makes
+        itself (__scan_current_states), whether it was whole: within
+        STATES_SCAN_SECONDS, and ended where an order of the node on this
+        network appeared, which the loop that makes the pass places and runs.
+        The orders of the process's other networks, each of its own loop, end
+        nothing."""
+        def gives_way():
+            self.__tick_meanwhile()
+            appeared = order_appeared(self.logger, self.__network_config.name)
+            if appeared is not None and appeared[1] is not None:
+                raise GaveWay(f"order {appeared[1]} of the node appeared")
+        with self.__waiting(gives_way):
+            return self.__scan_current_states(time.monotonic() + STATES_SCAN_SECONDS)
 
     def __judge_pin_cache(self, keep, replicated, retention_seconds, files=True):
         """Judges each entry of the network's pin cache: one that is no CID
@@ -2711,9 +2784,11 @@ class EtnyPoXNode:
         retention_seconds = float(config.ipfs_pin_retention_days_default) * 24 * 60 * 60
         if interval <= 0 or retention_seconds <= 0 or time.time() - self.__last_ipfs_cleanup_at < interval:
             return
-        if named is None or not self.__states_current():
-            self.logger.info("The pins of this network are not cleaned up after this round: the results, the session "
-                             "bodies and the current states the network names were not all read")
+        why = ("the results and the session bodies the network names were not all read" if named is None else
+               None if self.__states_current() else
+               f"no scan of its registry's current states was whole in the last {interval / 60:g} minutes")
+        if why is not None:
+            self.logger.info(f"The pins of this network are not cleaned up after this round: {why}")
             return
         self.__last_ipfs_cleanup_at = time.time()
         if self.__judge_pin_cache(set(), self.__current_state_cids() | named, retention_seconds, files=False):
@@ -8110,7 +8185,8 @@ def _placement_holds(path, pox):
 # The look of each network's handle for a live order of the node on its PoX
 # (EtnyPoXNode.__live_order), by network, set once the handle is bound to
 # its PoX: an integration test or a memory probe that takes the task slot
-# itself gives way to an order any of them answers (order_appeared).
+# itself gives way to an order any of them answers, a clean-up pass's scan of
+# the registry's states to one its own network's answers (order_appeared).
 _order_looks = {}
 _order_looks_lock = threading.Lock()
 
@@ -8122,13 +8198,14 @@ def set_order_look(network, look):
         _order_looks[network] = look
 
 
-def order_appeared(logger):
+def order_appeared(logger, only=None):
     """(network, order id) of the first network whose look answers a live
     order of the node; where none does, (network, None) of the first whose
     look raised, logged at debug: whether the node has an order there is not
-    known; None where every look answered none."""
+    known; None where every look answered none. Where `only` is given, that
+    network's look alone is asked."""
     with _order_looks_lock:
-        looks = list(_order_looks.items())
+        looks = [(network, look) for network, look in _order_looks.items() if only in (None, network)]
     unread = None
     for network, look in looks:
         try:

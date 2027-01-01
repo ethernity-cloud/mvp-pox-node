@@ -116,10 +116,23 @@ def test_an_esr_record_the_log_scan_reads_whose_pointer_is_of_no_kind_is_set_asi
     registry_of(node, tmp_path, {KEYS[0]: (kind, b"\x07" * 32, 1), KEYS[1]: (*order_rows.cid_pointer(GOOD), 1)})
     node._EtnyPoXNode__scan_current_states()
     assert node.esr_progress.get("current_states") == {
-        f"{Web3.to_checksum_address(ENCLAVE)}/{KEYS[1].hex()}": {"cid": GOOD, "version": 1}}
+        f"{Web3.to_checksum_address(ENCLAVE)}/{KEYS[1].hex()}": {"cid": GOOD, "version": 1, "block": 90}}
     assert [record.getMessage() for record in caplog.records if "set aside" in record.getMessage()] == [
         f"ESR record {Web3.to_checksum_address(ENCLAVE)}/{KEYS[0].hex()[:10]} names 'a pointer of kind {kind}', not a "
         f"CID in canonical text; set aside"]
+
+
+def test_a_state_of_a_version_below_its_newest_events_is_read_once_more_at_the_scans_head_by_name(agent, monkeypatch,
+                                                                                                  tmp_path):
+    node, kubo = node_on(agent, monkeypatch, tmp_path)
+    registry_of(node, tmp_path, {KEYS[0]: (*order_rows.cid_pointer(GOOD), 3)})
+    chain = node._EtnyPoXNode__w3.provider
+    chain.answer(REGISTRY, "getState", dict(
+        zip(("kind", "digest", "version"), (*order_rows.cid_pointer(GOOD), 2)), committedBlock=70))
+    node._EtnyPoXNode__scan_current_states()
+    assert [params[1] for method, params in chain.requests if method == "eth_call"] == ["latest", hex(100)]
+    assert node.esr_progress.get("current_states") == {
+        f"{Web3.to_checksum_address(ENCLAVE)}/{KEYS[0].hex()}": {"cid": GOOD, "version": 2, "block": 100}}
 
 
 def test_a_state_is_read_by_its_names_and_its_cid_is_its_pointers_of_each_kind(agent, monkeypatch, tmp_path):
