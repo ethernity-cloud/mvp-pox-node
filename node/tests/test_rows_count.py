@@ -294,6 +294,65 @@ def test_a_call_reads_the_logs_of_64_blocks_at_most_and_the_next_goes_on(tmp_pat
     assert kept["counted"] == 70 and kept["done"] is None and calls >= 1
 
 
+def looks_at_sizes(net, monkeypatch, kept, seconds):
+    """The calls of one RowsCount over `kept` until each row is in the count,
+    each read of a size at Kubo taking `seconds` of the clock: the seconds
+    each call took."""
+    clock, stat = [5000.0], net.node.stat
+
+    def waiting(cid):
+        clock[0] += seconds
+        return stat(cid)
+    monkeypatch.setattr(net.node, "stat", waiting)
+    monkeypatch.setattr(order_rows.time, "monotonic", lambda: clock[0])
+    count, head = order_rows.RowsCount(ORDER, kept), net.client.header()
+    session, looks = net.client.view("sessionOf", ORDER, block=head.number), []
+    for _ in range(200):
+        begun = clock[0]
+        taken = count.take(session, head, net.client, net.node, net.store)
+        looks.append(clock[0] - begun)
+        if taken:
+            return looks
+    raise AssertionError(f"{kept} after {len(looks)} calls")
+
+
+@pytest.mark.parametrize("seconds, looks", [(90, [90] * 64), (12, [36] * 21 + [12])])
+def test_the_sizes_of_64_rows_kubo_gives_no_answer_for_are_read_within_30_s_and_one_read_a_look(tmp_path, monkeypatch,
+                                                                                                 seconds, looks):
+    """Rows whose files are gone from the order's folder and its bucket: a
+    look ends with the read its 30 s pass in, so that the tick beside it is
+    asked, and the next goes on; each size is asked once."""
+    net = Net(tmp_path / "order")
+    for position in range(64):
+        net.add_output(net.stage(position, data=b"the answer of step %d" % position), 910 + position)
+    net.store.objects.clear()
+    kept = {"next": 64, "done": None, "validators": None}
+    assert looks_at_sizes(net, monkeypatch, kept, seconds) == looks
+    assert len(net.node.stats) == len(set(net.node.stats)) == 64
+    assert kept == {"next": 64, "done": counted(net, [[utils.BLOCK_SIZE * 400]] * 64), "validators": VALIDATORS,
+                    "counted": 64}
+
+
+def test_a_look_goes_on_from_the_first_object_of_a_row_whose_size_is_not_read(tmp_path, monkeypatch):
+    """A row of a stored object and three states, two of them of one CID,
+    each size 60 s of Kubo's."""
+    net = Net(tmp_path / "order")
+    records = [record(0), record(1), {**record(2), "cid": record(1)["cid"]}]
+    stage_records(net, 0, order_rows.NO_ACK, records, data=ANSWERS[0])
+    ticks_until(net, lambda: net.session.outputs)
+    for file in (tmp_path / "order" / order_rows.ROWS_FOLDER).iterdir():
+        file.unlink()
+    net.store.objects.clear()
+    stated = {utils.unixfs_cid(ANSWERS[0]): 700_000, record(0)["cid"]: 800_000, record(1)["cid"]: 900_000}
+    net.node.kubo.update(dict.fromkeys(stated, b""))
+    net.node.stated.update(stated)
+    net.node.stats.clear()
+    kept = {"next": 1, "done": None, "validators": None}
+    assert looks_at_sizes(net, monkeypatch, kept, 60) == [60, 60, 60]
+    assert net.node.stats == list(stated)
+    assert kept["done"] == counted(net, [[700_000, 800_000, 900_000, 900_000]])
+
+
 def test_the_states_of_a_row_are_those_its_transactions_receipt_names(tmp_path):
     net = Net(tmp_path / "order")
     stage_records(net, 0, order_rows.NO_ACK, [record(0), record(1)])

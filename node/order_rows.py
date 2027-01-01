@@ -70,6 +70,7 @@ import json
 import os
 import re
 import threading
+import time
 from collections import namedtuple
 
 from eth_utils import keccak, to_checksum_address
@@ -200,6 +201,10 @@ BINS_TEXT = re.compile(r'[0-9a-f]{1,%d}' % (BINS_ROWS // 4))
 # of its block (file_done).
 FILE_CHUNK_BYTES = BLOCK_SIZE
 SEND_SECONDS = 0.5
+# The seconds of one call of RowsCount.take after its first read of an
+# object's size in which it asks another (a chosen value); each read has the
+# bounds of its own calls, 60 s of Kubo's answer the longest.
+COUNT_LOOK_SECONDS = 30
 # The member of a run file's `rows` that counts the output rows in the
 # running count (RowsCount).
 COUNTED_MEMBER = 'counted'
@@ -1575,6 +1580,11 @@ class RowsCount:
         # the OutputRow logs of the rows whose block is not known.
         self.rows = {}
         self.logs = None
+        # The sizes read of the objects of rows whose sizes are not all read,
+        # {(position, name): size}, and the time (time.monotonic()) from
+        # which the call that runs asks none, None before its first.
+        self.sized = {}
+        self.sizes_until = None
 
     def landed(self, position, at, sizes):
         """The row at `position`, in a block of the time `at` (None: not
@@ -1589,10 +1599,12 @@ class RowsCount:
         order's OutputRow logs (RowLogs, `client` the run's
         pox_client.PoxClient) and the time of that block's header, its
         objects by the row's own pointer and the StateCommitted logs of its
-        transaction (row_states), their sizes by _size. The registry's
+        transaction (row_states), their sizes by _size, none asked once
+        COUNT_LOOK_SECONDS have passed since the call's first. The registry's
         validatorCount() (`node.validators`) is read for the first file and
         kept. Raises ReadEnd where the chain gives no answer; the next call
         goes on from what was read."""
+        self.sizes_until = None
         outputs = int(session.outputs)
         missing = [position for position in range(self.kept[COUNTED_MEMBER], outputs)
                    if None in self.rows.get(position, (None,))]
@@ -1602,6 +1614,8 @@ class RowsCount:
                                     first=missing[0])
             self.logs.read(session, head)
         for position in [p for p in missing if p < self.logs.held][:INPUT_BLOCKS_A_TICK]:
+            if self._sizes_over():
+                break
             block = self.logs.block_of[position]
             at, sizes = self.rows.get(position, (None, None))
             if at is None:
@@ -1630,9 +1644,16 @@ class RowsCount:
             kept[COUNTED_MEMBER] += 1
         return True
 
+    def _sizes_over(self):
+        """Whether the call that runs asks no size any more
+        (COUNT_LOOK_SECONDS)."""
+        return self.sizes_until is not None and time.monotonic() >= self.sizes_until
+
     def _sizes(self, position, block, head, client, node, store):
         """The sizes of the objects of the row at `position`, landed in
-        `block`, in their order; None where one is not read yet (_size)."""
+        `block`, in their order; None where one is not read yet (_size) or
+        the call asks none any more (_sizes_over), those read kept for the
+        next call."""
         objects = []
         pointer = output_pointer(self.logs.rows[position - self.logs.first])
         if pointer is not None:
@@ -1640,12 +1661,19 @@ class RowsCount:
         for kind, digest in client.row_states(self.order_id, position, block, head.number):
             cid = cid_of_pointer(kind, digest)
             objects.append((STATE_OBJECT.format(cid=cid), cid, f"{position}.{cid}.enc"))
-        sizes = []
         for name, cid, file in objects:
+            if (position, name) in self.sized:
+                continue
+            if self._sizes_over():
+                return None
+            if self.sizes_until is None:
+                self.sizes_until = time.monotonic() + COUNT_LOOK_SECONDS
             size = self._size(position, name, cid, os.path.join(node.folder, ROWS_FOLDER, file), node, store)
             if size is None:
                 return None
-            sizes.append(size)
+            self.sized[position, name] = size
+        sizes = [self.sized[position, name] for name, _, _ in objects]
+        self.sized = {of: size for of, size in self.sized.items() if of[0] != position}
         return sizes
 
     def _size(self, position, name, cid, path, node, store):
