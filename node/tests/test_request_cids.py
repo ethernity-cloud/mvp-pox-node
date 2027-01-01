@@ -117,7 +117,8 @@ def order_node(agent, monkeypatch, tmp_path, base):
     """(node, results, storage calls): an EtnyPoXNode whose base path is
     `base`, whose log lines at ERROR, the line the run of an order ends with
     among them, are appended to `results` (test_order_run's RunLogger, as
-    (41, the line)) and whose storage calls to the list returned."""
+    (41, the line)) and whose storage calls to the list returned; no
+    upkeep of the node's IPFS peering is due (IPFS_PEER_SYNC_SECONDS 0)."""
     results, storage_calls = [], []
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = RunLogger(results)
@@ -132,6 +133,7 @@ def order_node(agent, monkeypatch, tmp_path, base):
     node._EtnyPoXNode__integration_images = [TRUSTEDZONE]
     node._EtnyPoXNode__replication_only = False
     monkeypatch.setattr(agent.config, "skip_integration_test", True)
+    monkeypatch.setattr(agent.config, "ipfs_peer_sync_seconds", 0)
     monkeypatch.chdir(base)
     return node, results, storage_calls
 
