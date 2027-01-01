@@ -21,12 +21,14 @@ import logging
 import os
 import threading
 import time
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 import placement
 import pox_client
+import swift_stream_service
 import utils
 from placement_net import COMPOSE as TREE_COMPOSE, STRINGS, TRUSTEDZONE, Net
 from test_ipfs_bounds import collecting_storage
@@ -524,6 +526,25 @@ def test_the_floor_is_the_lesser_of_the_two_filesystems_and_asks_a_collection(ag
                                                                               root, short):
     node = tree_node(agent, monkeypatch, tmp_path)
     disks(agent, monkeypatch, folder, root)
+    assert node._EtnyPoXNode__disk_short() == (SHORT if short else None)
+    assert agent._registered_image_gc["due"] is short
+
+
+@pytest.mark.parametrize("made", [True, False], ids=["its directory stands", "the store never started"])
+@pytest.mark.parametrize("free, short", [(9.9, True), (10, False)], ids=["short", "at the floor"])
+def test_the_floor_reads_the_filesystem_of_the_object_stores_data_directory(agent, monkeypatch, tmp_path, made, free,
+                                                                            short):
+    node = tree_node(agent, monkeypatch, tmp_path)
+    disks(agent, monkeypatch, 100, 100)
+    compose = Path(swift_stream_service.SWIFT_STREAM_COMPOSE)
+    assert Path(swift_stream_service.STORE_DATA) == compose.parent / "etny-swift-stream-data"
+    assert "      - ./etny-swift-stream-data:/data" in compose.read_text(encoding="utf-8").splitlines()
+    data = tmp_path / "docker" / "etny-swift-stream-data"
+    (data if made else data.parent).mkdir(parents=True)
+    monkeypatch.setattr(agent, "STORE_DATA", str(data))
+    read = str(data if made else data.parent)
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_storage_bytes", staticmethod(
+        lambda path: (10 ** 13, int((free if str(path) == read else 100) * 1024 ** 3))))
     assert node._EtnyPoXNode__disk_short() == (SHORT if short else None)
     assert agent._registered_image_gc["due"] is short
 

@@ -23,6 +23,9 @@ import store_access
 # its SwiftStreamService and before an order or a test runs this compose.
 SWIFT_STREAM_COMPOSE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'docker',
                                     'docker-compose-swift-stream.yml')
+# The store's data directory, the host's side of the volume of that compose,
+# which docker makes where the store first starts.
+STORE_DATA = os.path.join(os.path.dirname(SWIFT_STREAM_COMPOSE), 'etny-swift-stream-data')
 # How long `docker-compose up -d swift-stream` of the object store runs
 # before its process group is ended: a chosen value, for a pull of the
 # object store's image where docker does not hold it; an order's run of it

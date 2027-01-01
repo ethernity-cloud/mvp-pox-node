@@ -292,6 +292,16 @@ def test_a_put_in_parts_one_of_whose_requests_was_not_answered_is_made_again(sta
     assert store.buckets[BUCKET]["new"] == LONG and store.count("begin") == 2
 
 
+@PUTS
+@pytest.mark.parametrize("data", [b"new bytes", LONG], ids=["one request", "in parts"])
+def test_a_put_over_an_open_upload_of_the_same_name_stores_the_new_bytes(standing, tmp_path, put, data):
+    store, service, seen = standing
+    store.uploads["open"] = ("new", {1: b"old bytes", 2: b"of another put"})
+    assert put(service, tmp_path, data)[0] is True
+    assert store.buckets[BUCKET]["new"] == data
+    assert store.uploads == {"open": ("new", {1: b"old bytes", 2: b"of another put"})}
+
+
 def test_the_client_reads_of_each_request_of_a_put_in_parts_an_ending_store_answers(standing):
     """What minio's put_object raises or answers where a request of it is
     answered without an ETag: each is a put not answered (_not_stored)."""

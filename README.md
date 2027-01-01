@@ -1349,11 +1349,12 @@ and a compose or tree whose content the node refuses or that passes its
 bound, make the request out for good; an image whose fetch ended without
 it is fetched again 300 s later, the next image fetched meanwhile. No image
 tree is fetched while the free disk is under `ESR_MIN_FREE_STORAGE_GB` (10),
-the least of that of the network's folder's filesystem, of `/` and of the
-filesystem of docker's own data directory (`docker info`, asked at the
+the least of that of the filesystems of the network's folder, of `/`, of the
+object store's data directory and of docker's own data directory (`docker
+info`, asked at the
 agent's start and, while docker gave none, again before a pull docker
 refuses is taken as the image's; where docker gives none, of the first
-two): the
+three): the
 image is looked at again every 300 s, a collection of Kubo's is asked, and
 one line says so; the image of an order the node holds is fetched whatever
 the free disk. At most five image trees of a network stand for requests the
@@ -1416,8 +1417,10 @@ order's start pulls nothing. The pull takes at most 10 minutes
 for what closes it), and the ends of commands that take no SIGTERM, on the
 idle loop's thread, which
 makes no other pass meanwhile but the slot's heartbeat and the upkeep of the
-open members' windows, and is not made under
-`ESR_MIN_FREE_STORAGE_GB`. An order of the node that appears on any network
+open members' windows. The free disk is looked at first, as before the fetch of
+an image tree, whatever images docker holds: under
+`ESR_MIN_FREE_STORAGE_GB` nothing is pulled and no order is placed on a
+request. An order of the node that appears on any network
 of the process meanwhile ends the pull within 10 s (`the pull of its enclave
 images gave way: order <id> of the node appeared on <network>`): the
 placement is given up, and an order another party placed on the node's offer
@@ -1430,10 +1433,11 @@ at the 315 s, `its enclave images were not pulled within 315 s`, twice as long
 each time, up to 4 hours (`PULL_AGAIN_MAX_SECONDS`, a chosen value); the
 image of a hand-over the node may accept counts as held meanwhile. The slot is
 given back and
-nothing is sent (`DO request <id>: no order is placed on it: docker does not
-hold its images (<why>)`), and one line says it while it stands (`The image
+nothing is sent (`DO request <id>: no order is placed on it: <why>`), and one
+line says it while it stands (`The image
 <tree>: its images are not pulled (<why>); it is looked at again <every 300 s,
-or in n s>`). After a pull the request is judged again at the
+or in n s>`; for a pull given up for an order, and while the free disk is short,
+`The image <tree>: the node places on no request of it now (<why>); ...`). After a pull the request is judged again at the
 next tick before the send is asked. `_placeOrder` then goes through the
 wallet's queue of sends (section "The wallet's sends"); the order's id
 comes from its receipt's `_orderPlacedEV`, else from the node's last order
@@ -1633,8 +1637,8 @@ the cadence of the replication round, which scans the registry for new
 registrations and handles one image per round, the most recently registered
 of those with the fewest attempts first; `ESR_MIN_FREE_STORAGE_GB`
 (10) stops pinning below that free disk, and, on a node, the fetch of a
-request's image tree and the pull of its images before a placement (section
-"The placement"); `IMAGE_REGISTRY_SCAN_BLOCKS` (200000) is how far back the
+request's image tree, the pull of its images and every placement on a request
+(section "The placement"); `IMAGE_REGISTRY_SCAN_BLOCKS` (200000) is how far back the
 first scan looks;
 `REGISTERED_IMAGE_MAX_BYTES` (3 GiB), `REGISTERED_COMPOSE_MAX_BYTES` (1 MiB),
 `REGISTERED_IMAGE_SCAN_MAX_BYTES` (1 GiB),

@@ -62,7 +62,7 @@ from models import *
 from error_messages import errorMessages
 import store_access
 from swift_stream_service import SwiftStreamService, object_store_start, object_store_up, OBJECT_STORE_UP_SECONDS, \
-    StoreNotReached
+    STORE_DATA, StoreNotReached
 from cache_config import CacheConfig, ORDERS_DIR, POX_FILE
 
 logger = config.logger 
@@ -6257,6 +6257,9 @@ class EtnyPoXNode:
         of the services of `compose`, compose_form.ComposeValues), the tree
         held, before the node places on it
         (placement.Images.pull), under the task slot the placement holds:
+        first, whatever docker holds, the free disk (__disk_short): while it
+        is short, (placement.PUT_OFF, why), and the node does not place on
+        the request. Then
         (placement.HELD, whether anything was pulled), where the record
         gives an ID for every reference and docker holds each, asked by ID
         (__ids_held), or once the references are pulled from the tree's
@@ -6269,8 +6272,8 @@ class EtnyPoXNode:
         disk is not short (__disk_short, docker's data directory asked of it
         again where none was read: read_docker_data_dir); (placement.BOUND, why) where a
         pull, or the whole, was ended at its bound (PLACEMENT_PULL_SECONDS
-        less PLACEMENT_PULL_CLOSING_SECONDS); (placement.PUT_OFF, why) where
-        no pull is made, the disk short, and where an order of the node
+        less PLACEMENT_PULL_CLOSING_SECONDS); (placement.PUT_OFF, why) too
+        where an order of the node
         appeared meanwhile (__pull_gives_way, asked between the pull's
         commands and while one runs), which ends the pull within a poll; and
         (placement.AGAIN, why) for any other end: the tree not fetched, no
@@ -6281,13 +6284,13 @@ class EtnyPoXNode:
         seconds = PLACEMENT_PULL_SECONDS - PLACEMENT_PULL_CLOSING_SECONDS
         deadline = time.monotonic() + seconds
         base_path = str(self.cache_config.base_path)
+        short = self.__disk_short()
+        if short is not None:
+            return placement.PUT_OFF, short
         images = self.__order_references(compose.services)
         ids = enclave_image_ids(base_path, tree)
         if all(image in ids for image in images) and self.__ids_held([ids[image] for image in images]):
             return placement.HELD, False
-        short = self.__disk_short()
-        if short is not None:
-            return placement.PUT_OFF, short
         self.logger.info(f"The enclave images of {tree} are pulled before the node places on a request of it")
         run_subprocess_status(['docker', 'rm', '-f', '-v', REGISTRY_CONTAINER], DOCKER_CHANGE_SECONDS, self.logger)
         try:
@@ -6321,16 +6324,18 @@ class EtnyPoXNode:
             raise GaveWay(f"order {appeared[1]} of the node appeared on {appeared[0]}")
 
     def __disk_short(self):
-        """Why the node fetches no image tree of a request and pulls no
-        image before a placement, None where it does: the free disk, the
-        least of that of the network's folder's filesystem, of `/` and of
-        docker's own data directory's (docker_data_free), under
-        ESR_MIN_FREE_STORAGE_GB, as the registered images' replication
+        """Why the node fetches no image tree of a request and places on no
+        request, None where it does: the free disk, the least of that of the
+        filesystems of the network's folder, of `/`, of the object store's
+        data directory (STORE_DATA, its parent before the store first
+        started) and of docker's own data directory (docker_data_free),
+        under ESR_MIN_FREE_STORAGE_GB, as the registered images' replication
         reads its floor of the first two (__registered_image_attempt); a
         collection of Kubo's is asked then (_registered_image_gc). An order's
         own image is fetched whatever the free disk (__fetch_order_image)."""
         floor = config.esr_min_free_storage_gb
-        _, free = HardwareInfoProvider.get_storage_bytes(self.cache_config.base_path)
+        store = STORE_DATA if os.path.isdir(STORE_DATA) else os.path.dirname(STORE_DATA)
+        free = min(HardwareInfoProvider.get_storage_bytes(path)[1] for path in (self.cache_config.base_path, store))
         if min(free // 1024 ** 3, HardwareInfoProvider.get_free_storage(), docker_data_free()) >= floor:
             return None
         _registered_image_gc['due'] = True

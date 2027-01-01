@@ -308,8 +308,9 @@ AGAIN = 'again'
 # build (certified_builds.Build).
 HeldImage = namedtuple('HeldImage', 'request certified build')
 # What the pull of an image's docker images (Images.attach) ends with beside
-# HELD, REFUSED and AGAIN: ended at its bound; and not made, or given up for
-# an order of the node that appeared.
+# HELD, REFUSED and AGAIN: ended at its bound; and put off, docker not asked
+# while the free disk is short, or given up for an order of the node that
+# appeared.
 BOUND = 'bound'
 PUT_OFF = 'put off'
 # How long after a fetch of an image that ended without it (no answer, its
@@ -572,7 +573,8 @@ class Images:
             kept[1] = min(2 * kept[1], PULL_AGAIN_MAX_SECONDS) or IMAGE_AGAIN_SECONDS
         elif state != PUT_OFF:
             kept[1] = 0
-        return self._waits(image[0], why, "its images are not pulled", kept[1] if state == BOUND else None)
+        what = "the node places on no request of it now" if state == PUT_OFF else "its images are not pulled"
+        return self._waits(image[0], why, what, kept[1] if state == BOUND else None)
 
     def _work(self):
         """Fetches the images asked for, the oldest first, and, while none
@@ -1112,8 +1114,8 @@ class Placement:
         kept. Where anything was pulled the send is asked at the next tick,
         which judges the request again first (_look_placing); where the
         challenge is not held, as of a placement.json written before it was
-        asked for, or docker
-        does not hold the images the placement is forgotten (_forget_placing),
+        asked for, or the pull does not end with the images held, the free
+        disk short among its ends, the placement is forgotten (_forget_placing),
         and the challenge's and the image's state decide what the next pass
         makes of its requests."""
         try:
@@ -1129,7 +1131,7 @@ class Placement:
             return
         state, what = self.images.pull(cids.tree, cids.compose, requested_trustedzone(strings.metadata1))
         if state != HELD:
-            self._forget_placing(f"docker does not hold its images ({what})")
+            self._forget_placing(what)
         elif not what:
             self._want_placement()
 

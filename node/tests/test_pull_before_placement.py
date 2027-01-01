@@ -223,6 +223,18 @@ def test_every_other_end_of_the_pull_leaves_the_image_to_be_asked_for_again(agen
         assert pulls(docker.commands) == [] and docker.registry_runs == []
 
 
+def test_the_disk_is_looked_at_before_docker_is_asked_for_images_it_holds(agent, monkeypatch, tmp_path, disk):
+    docker = Docker({TREE_A: tree_images(TREE_A)})
+    node = node_on(agent, monkeypatch, tmp_path, docker)
+    assert pull(node) == (placement.HELD, True)
+    del docker.commands[:]
+    disk[0] = 9
+    assert pull(node) == (placement.PUT_OFF, SHORT) and docker.commands == []
+    assert agent._registered_image_gc["due"] is True
+    disk[0] = 10
+    assert pull(node) == (placement.HELD, False)
+
+
 def test_a_registry_container_left_behind_is_removed_before_the_pull(agent, monkeypatch, tmp_path, disk):
     docker = Docker({TREE_A: tree_images(TREE_A)})
     node = node_on(agent, monkeypatch, tmp_path, docker)
@@ -330,6 +342,26 @@ def test_a_pull_that_does_not_end_with_the_images_asks_no_send_and_the_image_is_
     assert net.placement.order["request"] == request_id
 
 
+def test_a_request_whose_images_docker_holds_is_not_placed_on_while_the_disk_is_short_said_once(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net, store, request_id = placing(tmp_path, *[(placement.PUT_OFF, SHORT)] * 3)
+    clock = net.held.clock = Clock()
+    for asked in range(1, 4):
+        net.ticks(3)
+        assert len(store.pulls) == asked and net.placement.placing is None and net.slot.holder is None
+        assert kind_of(net, request_id) is None and net.queue.sends == {}
+        clock.t += placement.IMAGE_AGAIN_SECONDS
+        net.held.state(*IMAGE)
+        settled(net.held, TREE)
+    assert caplog.messages.count(f"The image {TREE}: the node places on no request of it now ({SHORT}); it is looked "
+                                 f"at again every 300 s") == 1
+    assert f"DO request {request_id}: no order is placed on it: {SHORT}" in caplog.messages
+    end = time.monotonic() + 10
+    while net.placement.order is None and time.monotonic() < end:
+        net.tick()
+    assert net.placement.order["request"] == request_id
+
+
 def test_an_image_docker_refuses_in_two_pulls_300_s_apart_takes_its_requests_out_for_good(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     why = "the enclave images were not pulled - Error response from daemon  unexpected EOF"
@@ -337,8 +369,7 @@ def test_an_image_docker_refuses_in_two_pulls_300_s_apart_takes_its_requests_out
     clock = net.held.clock = Clock()
     net.tick()
     assert net.placement.placing is None and net.slot.holder is None and net.queue.sends == {}
-    assert f"DO request {request_id}: no order is placed on it: docker does not hold its images ({why})" in \
-        caplog.messages
+    assert f"DO request {request_id}: no order is placed on it: {why}" in caplog.messages
     net.ticks(3)
     assert len(store.pulls) == 1 and kind_of(net, request_id) is None
     clock.t += placement.IMAGE_AGAIN_SECONDS
