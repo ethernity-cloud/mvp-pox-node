@@ -666,6 +666,57 @@ def test_the_mirrors_pass_is_made_once_an_interval_and_none_by_a_nodes_replicati
     assert passes == [0, 3601, 7300]
 
 
+NOT_CLEANED = ("The pins of this network are not cleaned up after this round: the results, the session bodies and the "
+               "current states the network names were not all read")
+
+
+@pytest.mark.parametrize("fails", ["a result", "the latest version of a session", "a range of the sessions' logs"])
+def test_the_mirrors_pass_is_not_made_after_a_round_that_did_not_read_all_its_roads_name(agent, monkeypatch, world,
+                                                                                          caplog, fails):
+    w = world(mirror=True)
+    mirror_of(w, CIDS[0], CIDS[5])
+    w.kubo.pinned.update((CIDS[0], CID, CIDS[5], OLD_CID))
+    old(w, CIDS[0], CID, CIDS[5], OLD_CID)
+    sessions, w3 = w.node._EtnyPoXNode__cas_session_registry.functions, w.node._EtnyPoXNode__w3
+    w3.eth.block_number = w.registry.head
+    w.node.esr_progress.add("cas_session_names", ["session-a"])
+    with monkeypatch.context() as away:
+        owner, name = {"a result": (w.chain, "order_result"), "the latest version of a session": (sessions, "latest"),
+                       "a range of the sessions' logs": (w3.eth, "get_logs")}[fails]
+        away.setattr(owner, name, lambda *args: 1 / 0)
+        with caplog.at_level(logging.INFO, logger=LOGGER.name):
+            a_round_of_the_loop(agent, monkeypatch, w)
+    assert asked(w, "pin/rm") == [] and w.kubo.pinned == {CIDS[0], CID, CIDS[5], OLD_CID}
+    assert caplog.messages.count(NOT_CLEANED) == 1
+    w3.eth.block_number += 1
+    a_round_of_the_loop(agent, monkeypatch, w)
+    assert asked(w, "pin/rm") == [OLD_CID] and set(w.node.ipfs_cache.get_values) == {CIDS[0], CID, CIDS[5]}
+
+
+def test_a_mirror_8_days_under_its_floor_keeps_what_the_network_names_and_unpins_what_it_does_not(agent, monkeypatch,
+                                                                                                   world):
+    w = world(mirror=True)
+    mirror_of(w, CIDS[0], CIDS[5])
+    w.node._EtnyPoXNode__w3.eth.block_number = w.registry.head
+    w.kubo.pinned.update((CIDS[0], CID, CIDS[5], OLD_CID))
+    old(w, CIDS[0], CID, CIDS[5], OLD_CID)
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_free_storage", staticmethod(lambda: 9))
+    a_round_of_the_loop(agent, monkeypatch, w)
+    assert asked(w, "pin/rm") == [OLD_CID] and agent._registered_image_gc["due"] is True
+    kept = w.node.ipfs_cache
+    assert set(kept.get_values) == {CIDS[0], CID, CIDS[5]}
+    assert all(time.time() - kept.get_timestamp(cid) < DAY for cid in kept.get_values)
+
+
+def test_a_result_the_round_names_stays_where_kubo_gave_no_answer_for_its_pin(agent, monkeypatch, world):
+    w = world(mirror=True)
+    w.kubo.pinned.update((CID, OLD_CID))
+    old(w, CID, OLD_CID)
+    w.node.storage.is_pinned = lambda cid: 1 / 0
+    a_round_of_the_loop(agent, monkeypatch, w)
+    assert asked(w, "pin/rm") == [OLD_CID] and w.node.ipfs_cache.contains(CID) and CID in w.kubo.pinned
+
+
 def test_the_mirrors_collection_runs_once_in_the_hour_after_a_block_was_unpinned_and_not_beside_an_attempt(
         agent, monkeypatch, world):
     w = world(mirror=True)
@@ -838,6 +889,103 @@ def test_a_nodes_round_pins_nothing_more_once_the_slot_is_taken(agent, world):
     finally:
         agent.release_task_slot(OTHER_NET)
     assert asked(w, "watched") == sorted(CIDS[:4])[:1] and w.node.esr_progress.get("pin_attempts") is None
+
+
+@pytest.mark.parametrize("taken", ["in a state's first try", "in the read of a root's size", "while a pin runs"])
+def test_a_node_tries_no_pin_again_and_ends_the_one_under_way_once_the_slot_is_taken(agent, world, caplog, taken):
+    caplog.set_level(logging.INFO)
+    w = world()
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    watched(w)
+    storage, take = w.node.storage, lambda: agent.try_acquire_task_slot(OTHER_NET)
+    pin, size = storage.pin_add_watched, storage.stated_size
+    if taken == "in the read of a root's size":
+        storage.stated_size = lambda cid, timeout: take() and size(cid, timeout)
+    else:
+        def taking(cid, timeout, watch, **values):
+            assert take()
+            if taken == "in a state's first try":
+                w.kubo.calls.append(("watched", cid))
+                raise Exception("no answer")
+            pin(cid, timeout, watch)
+        storage.pin_add_watched = taking
+    try:
+        round_of(w)
+    finally:
+        agent.release_task_slot(OTHER_NET)
+    first = taken == "in a state's first try"
+    assert w.kubo.pinned == set() and asked(w, "files/stat") == [f"/ipfs/{CIDS[0]}"]
+    assert len(asked(w, "watched")) == (0 if taken == "in the read of a root's size" else 1)
+    assert w.node.esr_progress.get("pin_attempts") == ({CIDS[0]: 1} if first else None)
+    assert [m for m in caplog.messages if CIDS[0] in m] == (
+        [f"ESR state: pin attempt 1/10 for {CIDS[0]} failed (no answer)"] if first else [])
+    storage.pin_add_watched, storage.stated_size = pin, size
+    round_of(w)
+    assert w.kubo.pinned == {CIDS[0]}
+
+
+def test_a_node_pins_no_session_body_once_the_slot_is_taken(agent, world):
+    w = world()
+    w.node._EtnyPoXNode__cas_session_registry, w3 = cas_session_registry_of(CIDS[5])
+    w.node._EtnyPoXNode__w3 = w3
+    functions = w.node._EtnyPoXNode__cas_session_registry.functions
+    latest = functions.latest
+
+    def taking(name):
+        assert agent.try_acquire_task_slot(OTHER_NET)
+        return latest(name)
+    functions.latest = taking
+    try:
+        round_of(w)
+    finally:
+        agent.release_task_slot(OTHER_NET)
+    assert w.kubo.calls == []
+    functions.latest = latest
+    w3.eth.block_number += 1
+    round_of(w)
+    assert w.kubo.pinned == {CIDS[5]}
+
+
+def test_a_range_of_the_sessions_logs_not_read_is_read_by_the_next_round(world):
+    """A session registered at block 2,500, whose range of 1,000 blocks the
+    RPC gives no answer for at the first round."""
+    w = world()
+    w.node._EtnyPoXNode__cas_session_registry, w3 = cas_session_registry_of(CIDS[5])
+    w.node._EtnyPoXNode__w3 = w3
+    w3.eth.block_number = 10_000
+    log, ranges, away = {"topics": [b"t", b"\x01" * 32]}, [], [True]
+
+    def get_logs(query):
+        ranges.append((query["fromBlock"], query["toBlock"]))
+        holds = query["fromBlock"] <= 2500 <= query["toBlock"]
+        if holds and away[0]:
+            raise ConnectionError("no answer")
+        return [log] if holds else []
+    w3.eth.get_logs = get_logs
+    round_of(w)
+    assert ranges == [(0, 999), (1000, 1999), (2000, 2999)] and w.kubo.pinned == set()
+    assert w.node._EtnyPoXNode__replicate_cas_session_registry(lambda cid: True) is None
+    away[0] = False
+    del ranges[:]
+    round_of(w)
+    assert ranges[0] == (2000, 2999) and ranges[-1] == (10_000, 10_000) and w.kubo.pinned == {CIDS[5]}
+
+
+@pytest.mark.parametrize("lesser", ["/", "the network's folder"])
+def test_a_node_leaves_its_storage_free_on_the_lesser_of_its_folders_filesystem_and_the_root(agent, monkeypatch, world,
+                                                                                             lesser):
+    w = world()
+    w.chain.record = record_of(100)
+    w.registry.commit(KEYS[0], CIDS[0], 1)
+    w.kubo.stated[CIDS[0]] = 60 * MIB
+    free = {True: 100 * GIB + 50 * MIB, False: 500 * GIB}
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_storage_bytes",
+                        staticmethod(lambda path: (2000 * GIB, free[(path == "/") == (lesser == "/")])))
+    round_of(w)
+    assert w.kubo.pinned == set()
+    free[True] += 20 * MIB
+    round_of(w)
+    assert w.kubo.pinned == {CIDS[0]}
 
 
 def test_a_state_that_does_not_fit_beside_the_storage_the_record_states_is_not_pinned(world, caplog):

@@ -1313,7 +1313,9 @@ more, for the tree's own blocks) and where the free disk falls under
 pins no state, no result and no session body Kubo does not hold`); a
 registered image is bounded below. After a round, at most once per
 `IPFS_CLEANUP_INTERVAL_MINUTES`, the mirror judges its pins as a node's
-cleanup does: the current states and the registered images stay, and a
+cleanup does, where the round read every result, session body and current
+state the network names (`The pins of this network are not cleaned up after
+this round: …` where it did not): these and the registered images stay, and a
 superseded state, a session body that is the latest no more and the result of
 an order past the newest 200 are unpinned `IPFS_PIN_RETENTION_DAYS` after
 they were last recorded. What a round, the intake or that pass leaves
@@ -1321,7 +1323,7 @@ unpinned is collected after a round, once an hour at most.
 
 A node replicates too, between its orders: a round begins only while no order,
 test or probe of the process holds the task slot, and pins nothing more once
-one does. It pins the current states and the latest session bodies alone;
+one does, a pin under way ended. It pins the current states and the latest session bodies alone;
 results and registered images are the mirror's, and the registered images an
 earlier release of the agent pinned on a node are released once. Each is
 pinned only where its root's stated size leaves free both

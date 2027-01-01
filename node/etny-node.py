@@ -1443,26 +1443,38 @@ class EtnyPoXNode:
         root's stated size (Storage.stated_size, the root block alone) fits
         beside them, the lesser of the free bytes of the network's folder's
         filesystem and of `/`, pinned under a watch of the same bound
-        (__watched_pin)."""
+        (__watched_pin). The task slot (__round_held) is asked before the
+        root's size, before the pin and in its watch: while it is taken the
+        pin is passed over, one under way ended."""
         seconds = int(config.esr_pin_attempt_timeout_seconds)
+        slot_taken = "the task slot is taken"
 
         def free():
             return min(HardwareInfoProvider.get_storage_bytes(path)[1] for path in (self.cache_config.base_path, '/'))
 
         def keeps():
+            if self.__round_held():
+                return slot_taken
             left = free()
             return None if left >= kept else f"the disk holds {left} bytes free, fewer than the {kept} the node leaves"
 
         def pin(cid):
             if not self.storage.api_up:
                 return False
-            if kept is None:
+            if kept is None or self.__round_held():
                 raise PassedOver()
             stated = self.storage.stated_size(cid, seconds)
+            if self.__round_held():
+                raise PassedOver()
             if free() - stated < kept:
                 raise PassedOver(f"its root states {stated} bytes, which do not fit beside the {kept} free bytes the "
                                  f"node leaves")
-            self.__watched_pin(cid, seconds, stated, keeps)
+            try:
+                self.__watched_pin(cid, seconds, stated, keeps)
+            except PinAborted as ended:
+                if str(ended) == slot_taken:
+                    raise PassedOver()
+                raise
             return True
         return pin
 
@@ -1633,10 +1645,11 @@ class EtnyPoXNode:
         after a pipeline deployment instead of depending on the pin node.
 
         Incremental: scans SessionRegistered logs from where the last round
-        stopped (first round reaches back cas_session_registry_scan_blocks).
+        stopped (first round reaches back cas_session_registry_scan_blocks):
+        past the head, or at the first block of a range that was not read.
         A node pins nothing more once the task slot is taken (__round_held).
-        Returns the CIDs of the latest bodies, None where one was not read.
-        Never raises.
+        Returns the CIDs of the latest bodies, None where one or a range of
+        the logs was not read. Never raises.
         """
         named, whole = set(), True
         if self.__cas_session_registry is None:
@@ -1674,6 +1687,7 @@ class EtnyPoXNode:
                 except Exception as e:
                     self.logger.debug(
                         f"cas-session-registry logs {frm}-{to} failed ({e})")
+                    whole = False
                     break
                 for lg in logs:
                     try:
@@ -1692,7 +1706,7 @@ class EtnyPoXNode:
                         self.logger.debug(
                             f"cas-session-registry record failed ({e})")
                 frm = to + 1
-            self.__cas_sessreg_last_block = head + 1
+            self.__cas_sessreg_last_block = frm
 
             # Resolve and pin the LATEST body per known name.
             try:
@@ -2226,14 +2240,14 @@ class EtnyPoXNode:
                     self.logger.info("[esr-replication] no IPFS connection; this round asks Kubo nothing")
                 else:
                     with self.ipfs_cache.batch():
-                        self.__replication_round()
+                        named = self.__replication_round()
                         # A replication-only process has no order loop, so
                         # its peering upkeep and re-announcing run from here;
                         # the throttle inside keeps this to once per
                         # IPFS_PEER_SYNC_SECONDS.
                         self.__maybe_sync_ipfs_peers()
                     if config.replication_only:
-                        self.__mirror_pass()
+                        self.__mirror_pass(named)
                         self.__collect_after_round()
             except Exception as e:
                 self.logger.warning(f"[esr-replication] round failed: {e}")
@@ -2249,7 +2263,9 @@ class EtnyPoXNode:
         the task slot is held, the scan of the registry waiting with it); the
         registered images an earlier run of the agent pinned are released
         first (__release_registered_images). The tries of pins that failed
-        are cut to what the round's roads name."""
+        are cut to what the round's roads name. Returns the CIDs of the
+        results and of the session bodies its roads name, None where a road
+        did not read them all or no round was begun."""
         if config.replication_only:
             self.__floor_said = False
             self.__replicate_esr_state()
@@ -2257,13 +2273,16 @@ class EtnyPoXNode:
             self.__replicate_registered_images()
         else:
             if self.__round_held():
-                return
+                return None
             self.__release_registered_images()
             pin = self.__offer_pin(self.__free_bytes_kept())
             self.__replicate_esr_state(pin)
             named = [self.__replicate_cas_session_registry(pin)]
-        if None not in named:
-            self.__forget_pin_tries(RESULT_PINS, set().union(*named))
+        if None in named:
+            return None
+        named = set().union(*named)
+        self.__forget_pin_tries(RESULT_PINS, named)
+        return named
 
     def __release_registered_images(self):
         """On a node, whose replication keeps no registered image: what the
@@ -2542,14 +2561,14 @@ class EtnyPoXNode:
 
         self.__last_ipfs_cleanup_at = time.time()
 
-    def __judge_pin_cache(self, keep, states, retention_seconds, files=True):
+    def __judge_pin_cache(self, keep, replicated, retention_seconds, files=True):
         """Judges each entry of the network's pin cache: one that is no CID
         in canonical text dropped, with no call to Kubo and no removal for
         it; a hash of `keep` (a current trustedzone image) pinned where it is
-        not and its entry refreshed once Kubo answered the pin; a current
-        state (`states`) refreshed where Kubo holds it pinned
-        (Storage.recursive_pins, read once a pass), its pin the
-        replication's; any other older than `retention_seconds` taken out of
+        not and its entry refreshed once Kubo answered the pin; one of
+        `replicated` (a current state; on the mirror what its round named
+        too) refreshed where Kubo holds it pinned (Storage.recursive_pins,
+        read once a pass), its pin the replication's; any other older than `retention_seconds` taken out of
         the cache, with its files where `files` (Storage.rm), once Kubo
         unpinned it, or with no unpin where another record of the process
         holds its CID (utils.pin_reasons). One whose unpin made no call or
@@ -2565,7 +2584,7 @@ class EtnyPoXNode:
                 logger.warning(f"Dropping {str(cid)[:80]!r} from the pin cache: not a CID in canonical text")
                 self.ipfs_cache.rem(cid)
                 continue
-            if cid in keep or cid in states:
+            if cid in keep or cid in replicated:
                 # A pin that raises is logged, and the pass goes on to the
                 # next entry; so is the read of Kubo's pins, made once.
                 try:
@@ -2613,27 +2632,31 @@ class EtnyPoXNode:
             logger.info(f"IPFS cleanup removed {removed} expired pin(s) (retention {retention_hours:.0f}h)")
         return unpinned
 
-    def __mirror_pass(self):
+    def __mirror_pass(self, named):
         """The mirror's clean-up, which the replication's loop makes after a
         round, at most once per IPFS_CLEANUP_INTERVAL_MINUTES, in one batch of
         the pin cache: each entry judged as a node's pass judges it
-        (__judge_pin_cache), the current states of the registry kept and one
-        past IPFS_PIN_RETENTION_DAYS that nothing else holds unpinned: a
-        superseded state, a session body that is the latest no more, the
-        result of an order past the scan. A registered image stands in no pin
-        cache. It removes no file, and asks the collection the loop makes
-        (__collect_after_round) where it unpinned. None of it where the
-        retention or the interval is 0, or where the last whole scan of the
-        registry's states is older than the interval (__states_current)."""
+        (__judge_pin_cache), the current states of the registry and the
+        results and session bodies `named` by the round (__replication_round)
+        kept and one past IPFS_PIN_RETENTION_DAYS that nothing else holds
+        unpinned: a superseded state, a session body that is the latest no
+        more, the result of an order past the scan. A registered image stands
+        in no pin cache. It removes no file, and asks the collection the loop
+        makes (__collect_after_round) where it unpinned. None of it where the
+        retention or the interval is 0, where the round did not read all its
+        roads name (None) or where the last whole scan of the registry's
+        states is older than the interval (__states_current)."""
         interval = float(config.ipfs_cleanup_interval_minutes_default) * 60
         retention_seconds = float(config.ipfs_pin_retention_days_default) * 24 * 60 * 60
         if interval <= 0 or retention_seconds <= 0 or time.time() - self.__last_ipfs_cleanup_at < interval:
             return
-        if not self.__states_current():
+        if named is None or not self.__states_current():
+            self.logger.info("The pins of this network are not cleaned up after this round: the results, the session "
+                             "bodies and the current states the network names were not all read")
             return
         self.__last_ipfs_cleanup_at = time.time()
         with self.ipfs_cache.batch():
-            if self.__judge_pin_cache(set(), self.__current_state_cids(), retention_seconds, files=False):
+            if self.__judge_pin_cache(set(), self.__current_state_cids() | named, retention_seconds, files=False):
                 _registered_image_gc['due'] = True
 
     def __collect_after_round(self):
