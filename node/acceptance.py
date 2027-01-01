@@ -81,7 +81,8 @@ node is the acceptor no more) where a reason to take no order arises (the
 slot on another network aside), a leave is asked, the reads before the
 send no longer pass (the node the acceptor aside, and a trustedzone of the
 node's whose integration test is due or runs and has not failed since its
-last pass), or the image or the challenge of the
+last pass; and the reads of the node's offer once the standing has read it
+in the process), or the image or the challenge of the
 version's metadata1 is refused (one that is not held withdraws none), and asked again there while those reasons
 stand where the queue holds the withdrawal no more or holds it lost and
 reservationOf names the node the acceptor still, but not one the broker
@@ -337,7 +338,8 @@ class Acceptance:
     None for a value not of its form, which names none) and
     <NETWORK>_ACCEPT_RESERVED `accept_reserved`, `broker` the address of the
     broker the PoX names (None for none), `offer()` the offer the standing
-    keeps (matching_node.Offer, None for none), `trustedzone(metadata1)` why
+    keeps (matching_node.Offer, None for none), `offer_read()` whether the
+    standing has read it since it was built, `trustedzone(metadata1)` why
     the node does not run the trustedzone a metadata1 names, None where it
     runs it, `untested(metadata1)` whether the one thing it waits for is an
     integration test that is due or runs and has not failed, and
@@ -351,7 +353,7 @@ class Acceptance:
 
     def __init__(self, node, client, sender, file, logger, logs_chunk, network='', farm_accept=False,
                  appoint=frozenset(), accept_reserved=False, broker=None, offer=lambda: None,
-                 trustedzone=lambda metadata1: None, untested=lambda metadata1: False,
+                 offer_read=lambda: True, trustedzone=lambda metadata1: None, untested=lambda metadata1: False,
                  content=lambda strings: (placement.HELD, None), clock=time.monotonic):
         self.node = str(node).lower()
         self.client = client
@@ -365,6 +367,7 @@ class Acceptance:
         self.accept_reserved = bool(accept_reserved)
         self.broker = None if broker is None or str(broker).lower() == ZERO_ADDRESS else str(broker).lower()
         self.offer = offer
+        self.offer_read = offer_read
         self.trustedzone = trustedzone
         self.untested = untested
         self.content = content
@@ -643,10 +646,11 @@ class Acceptance:
         `ready` {version, strings, gflops, offer, dueBlock, dueAt} where all
         pass. Where the node is the acceptor (`accepted`) its acceptance is
         no failure, and neither is a trustedzone whose integration test is
-        due or runs and has not failed (`untested`). An offer that fits but
-        for its GFLOPS is replaced for
-        the announcement where `narrow`. A read that gives no answer raises
-        its pox_client.ReadEnd."""
+        due or runs and has not failed (`untested`); while the node's offer
+        is not read (`offer_read`) none of the reads that need it is made and
+        none of them fails. An offer that fits but for its GFLOPS is replaced
+        for the announcement where `narrow`. A read that gives no answer
+        raises its pox_client.ReadEnd."""
         view, b, t, node = self.client.view, head.number, int(head.timestamp), self.node
         broker, rid, order = (self.record['broker'] if accepted else self.broker), a['reservation'], a['order']
         r = view('reservationOf', rid, block=b, at=broker)
@@ -674,6 +678,8 @@ class Acceptance:
                 False, None
         offer = self.offer()
         if offer is None:
+            if accepted and not self.offer_read():
+                return None, False, None
             return "the node keeps no offer", False, None
         terms = view('templateVersionOf', rid, version, block=b, at=broker)
         gflops = int(view('orderTerms', order, block=b).gflops)

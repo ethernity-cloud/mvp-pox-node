@@ -20,7 +20,8 @@ the due moment; a placement held back for its result deadline; the record
 written before the send and read back by a process started again; the
 listing ended once, no announce, a beat; a renewal that waits; the slot on
 another network; a reason inside the claim and past it; an image refused;
-a trustedzone whose integration test is due, and has failed; a refusal of the broker; the look's minute; the offer replaced back after
+a trustedzone whose integration test is due, and has failed; an offer the
+standing has not read since the start; a refusal of the broker; the look's minute; the offer replaced back after
 the acceptance's end; while an acceptance stands no pause is sent; the
 claim closed at the due block, at a placement notice and by a successor
 placed; the notice written into the record and said once; the failure
@@ -1338,6 +1339,50 @@ def test_no_hand_over_is_accepted_while_its_trustedzones_test_is_due(agent, monk
     h.announce()
     h.run(14)
     assert h.asked() == [] and said(caplog, "the node does not run its trustedzone (") == 1
+
+
+# ------------------------------------------- an offer no look has read yet
+
+def read_ends():
+    raise pox_client.ReadEnd("the RPC gives no answer")
+
+
+@pytest.mark.parametrize("held", ["its first read gives no answer", "its own withdrawal is still out"])
+def test_an_acceptance_is_not_withdrawn_for_an_offer_the_standing_has_not_read_since_the_start(
+        agent, monkeypatch, tmp_path, caplog, held):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    tested = NodeTests(agent, monkeypatch, h, [TRUSTEDZONE])
+    h.announce()
+    h.run(14)
+    assert len(h.accepted()) == 1 and h.file.record["accepted"] is not None
+    tested.started_again()
+    standing_ = h.net.standing
+    if held == "its first read gives no answer":
+        standing_.read = read_ends
+    else:
+        standing_._withdrawal_held = lambda: "sent"
+    h.run(4)
+    assert standing_.offer is None and h.acc.look_at is not None
+    assert "withdrawAcceptance" not in h.net.sent() and h.file.record is not None
+    del standing_.__dict__["read" if held == "its first read gives no answer" else "_withdrawal_held"]
+    h.net.clock.t += standing.LOOK_SECONDS
+    h.run(4)
+    assert standing_.offer is not None and "withdrawAcceptance" not in h.net.sent() and h.file.record is not None
+
+
+def test_an_acceptance_is_withdrawn_once_the_standing_read_that_the_node_keeps_no_offer(agent, monkeypatch, tmp_path,
+                                                                                       caplog):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    NodeTests(agent, monkeypatch, h, [TRUSTEDZONE])
+    h.announce()
+    h.run(14)
+    assert h.file.record["accepted"] is not None and h.net.standing.offer_read
+    h.net.standing.offer = None
+    h.net.standing.tick = lambda *args, **kwargs: "idle"
+    h.run(6)
+    assert len(withdrawals(h)) == 1 and said(caplog, "inside the claim: the node keeps no offer") == 1
 
 
 def test_after_the_acceptance_ended_with_no_order_the_offer_is_replaced_at_the_records_word(tmp_path):

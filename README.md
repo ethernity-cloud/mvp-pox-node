@@ -865,7 +865,8 @@ the agent ticks the node's standing there as below.
   (`withdrawAcceptance`) where a reason to take no order arises (the slot on
   another network aside), a leave is asked, the reads before the send no
   longer pass (a trustedzone of the node's whose integration test is due or
-  runs is waited for, and is a reason once that test has failed) or its
+  runs is waited for, and is a reason once that test has failed; the node's
+  offer is judged once it was read since the agent's start) or its
   image or its challenge is refused (one that is not held withdraws none),
   and asked again there where its send
   was neither mined nor refused and is no more in the queue (an agent

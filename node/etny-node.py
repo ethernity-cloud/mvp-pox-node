@@ -5752,8 +5752,9 @@ class EtnyPoXNode:
             network.logs_chunk_blocks, network=self.__network, farm_accept=network.farm_accept,
             appoint=broker.appointing_nodes(network.appoint_accept), accept_reserved=network.accept_reserved,
             broker=None if self.__broker is None else self.__broker.address,
-            offer=lambda: self.__standing.offer, trustedzone=self.__placement_trustedzone,
-            untested=self.__trustedzone_untested, content=self.__acceptance_content)
+            offer=lambda: self.__standing.offer, offer_read=lambda: self.__standing.offer_read,
+            trustedzone=self.__placement_trustedzone, untested=self.__trustedzone_untested,
+            content=self.__acceptance_content)
         busy = lambda: self.__placement.placing is not None or self.__placement.order is not None
         place = keeper_place.AcceptorPlace(
             self.__address, self.__pox_client, self.__sender, held, lambda: self.__standing.offer, busy, self.logger)

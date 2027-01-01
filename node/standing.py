@@ -983,7 +983,10 @@ class Standing:
         self.look_at = None
         self.said = {}
         self.templates = None
+        # The offer the node keeps (matching_node.Offer, None for none) as
+        # the last look that read it found, and whether a look has read it.
         self.offer = None
+        self.offer_read = False
         # Whether the tick in progress is the idle loop's, whether the wallet
         # holds less than MINIMUM_GAS_AT_START, and the order's run it is
         # made in (RunFacts, None in the idle loop), as its caller told it.
@@ -1388,6 +1391,7 @@ class Standing:
         self.others = kept is not None and r.params is not None and others_place(r, kept[1])
         self.reserved_offer = (kept[0] if kept is not None and int(kept[1].status) == AVAILABLE
                                and bool(kept[1].acceptsReservedOrders) else None)
+        self.offer_read = True
 
     # ------------------------------------------------------------ the sends
 
