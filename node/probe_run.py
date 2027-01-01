@@ -30,6 +30,13 @@ SIZE_PLACEHOLDER = '{size}'
 ProbeImage = namedtuple('ProbeImage', 'size release mrenclave name image_hash cert compose_hash')
 
 
+class ProbeNotJudged(Exception):
+    """A run of the memory probe that ends with no answer on what its size
+    passes: the size's enclave was not started, or whether it wrote an
+    object, what it wrote or what its record is held to was not read; str()
+    is why, the size's name its first words."""
+
+
 def probe_image_name(pattern, size):
     """The registry name of the probe of `size` GiB: `pattern` with
     SIZE_PLACEHOLDER replaced; None for a pattern that is empty or names no
@@ -92,24 +99,36 @@ def probe_env(node_address, storage_free_bytes, epc_mib):
     }
 
 
-def run_largest(sizes, find, run, admit, log):
+def run_largest(sizes, find, run, admit, stands, log):
     """(probe, record) of the largest size of `sizes` whose probe is found
     (`find(size)`, a ProbeImage or None), runs (`run(probe)`: the two
     objects' texts, None when the run produced none) and writes a record
     `admit(probe, objects)` admits ((record, None) or (None, reason));
-    (None, None) when no size does. Each size passed over is logged. What
-    `find`, `run` or `admit` raises ends the search: no smaller size is tried
-    after a size that was not judged."""
+    (None, None) when no size does. Each size passed over is logged. A size
+    for which `find`, `run` or `admit` raises ProbeNotJudged is passed over
+    too, but where a bench record of that size or a larger one stands
+    (`stands()`, the GiB of the one that stands then, None for none): there
+    the exception is raised on and ends the search, so that no smaller
+    size's record takes that one's place. Every other exception of the three
+    is raised on."""
     for size in sizes:
-        probe = find(size)
-        if probe is None:
-            log(f"Probe {size} GiB: no listed release or no registered image of the size; not run")
+        try:
+            probe = find(size)
+            if probe is None:
+                log(f"Probe {size} GiB: no listed release or no registered image of the size; not run")
+                continue
+            objects = run(probe)
+            if objects is None:
+                log(f"Probe {size} GiB ({probe.name}, {probe.image_hash}): it wrote no record")
+                continue
+            record, reason = admit(probe, objects)
+        except ProbeNotJudged as unjudged:
+            standing = stands()
+            if standing is not None and standing >= size:
+                raise
+            log(f"Not judged: {unjudged}; no bench record of {size} GiB or more stands, and the search goes on "
+                f"below the size")
             continue
-        objects = run(probe)
-        if objects is None:
-            log(f"Probe {size} GiB ({probe.name}, {probe.image_hash}): it wrote no record")
-            continue
-        record, reason = admit(probe, objects)
         if record is not None:
             return probe, record
         log(f"Probe {size} GiB ({probe.name}, {probe.image_hash}): its record is not admitted: {reason}")

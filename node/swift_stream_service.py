@@ -496,6 +496,12 @@ class SwiftStreamService:
 
     @one_call
     def is_object_in_bucket(self, bucket_name: str, object_name: str) -> (bool, str):
+        """(True, a text) where the store holds the object `object_name` of
+        `bucket_name`, (False, a text) where it answers that the object or
+        the bucket is not there. Any other S3 error restarts the store and
+        the look is made again (restart_etny_swift_stream_and_reconnect), and
+        past the restarts' cap it is raised, as any other exception of the
+        client is."""
         try:
             self.client.stat_object(bucket_name, object_name)
             return True, f"{object_name} exists in {bucket_name}."
@@ -507,5 +513,4 @@ class SwiftStreamService:
 
             if self.restart_etny_swift_stream_and_reconnect():
                 return self.is_object_in_bucket(bucket_name, object_name)
-            else:
-                return False, err
+            raise

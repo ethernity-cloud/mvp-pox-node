@@ -215,6 +215,19 @@ def test_the_calls_one_call_makes_count_into_its_restarts(monkeypatch):
     assert len(started) == swift_stream_service.STORE_RESTARTS_PER_CALL
 
 
+def test_a_look_at_an_object_says_it_is_there_or_not_and_raises_an_s3_error_past_its_restarts(monkeypatch):
+    client = Client({BUCKET: {"a": b"1"}})
+    store, started = restarting_store(monkeypatch, client)
+    assert store.is_object_in_bucket(BUCKET, "a")[0] is True
+    assert store.is_object_in_bucket(BUCKET, "b")[0] is False
+    assert store.is_object_in_bucket("another bucket", "a")[0] is False
+    assert started == []
+    client.failing[("stat_object", "a")] = "InternalError"
+    with pytest.raises(swift_stream_service.S3Error):
+        store.is_object_in_bucket(BUCKET, "a")
+    assert len(started) == swift_stream_service.STORE_RESTARTS_PER_CALL
+
+
 # ------------------------------------------------- the deadline of a thread
 
 def test_an_orders_uploads_send_their_parts_from_the_thread_that_holds_the_deadline(agent, monkeypatch, tmp_path):

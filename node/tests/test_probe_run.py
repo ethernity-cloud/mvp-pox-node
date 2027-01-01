@@ -21,9 +21,11 @@ ORDER_START_SECONDS, both objects read within 4,096 and 1,024 bytes before
 the bucket is removed; a compose outside the form, a tree past its bound
 and a start that fails end it, the environment and the bucket removed where
 it had taken the slot. A size that was not started or not judged (a read, a
-fetch, a store step, the start that failed) ends the search and the stored
-record stands; one whose enclave did not pass is passed over. The fetches,
-docker and the store are stand-ins."""
+fetch, a store step, the start that failed, a wait whose last look the store
+did not answer) ends the search where a record of its size or of a larger
+one stands, and that record stands on; it is passed over where none does, as
+one whose enclave did not pass is. The fetches, docker and the store are
+stand-ins."""
 import contextlib
 import importlib.util
 import json
@@ -41,8 +43,9 @@ import compose_form
 import probe_run
 import utils
 from litvm_spec import module_specs, spec_json
+from test_order_bucket import Client, s3_error, store_over
 
-NODE = Path(__file__).resolve().parents[1]
+NODE =Path(__file__).resolve().parents[1]
 BENCH = module_specs("bench-record.json")
 LISTED = b"\x11" * 32
 NONE = b"\x00" * 32
@@ -138,10 +141,37 @@ def test_the_largest_size_that_admits_a_record_is_kept():
     def admit(p, objects):
         return ({"size": p.size}, None) if p.size == 4 else (None, "share: x")
     result = probe_run.run_largest([32, 16, 8, 4], found.get, lambda p: ran.append(p.size) or outcomes[p.size], admit,
-                                   logged.append)
+                                   None, logged.append)
     assert result == (probe(4), {"size": 4})
     assert ran == [16, 8, 4] and len(logged) == 3
-    assert probe_run.run_largest([], found.get, None, None, logged.append) == (None, None)
+    assert probe_run.run_largest([], found.get, None, None, None, logged.append) == (None, None)
+
+
+@pytest.mark.parametrize("stands, tried", [(None, [32, 16, 8]), (4, [32, 16, 8]), (16, [32, 16]), (32, [32]),
+                                           (64, [32])])
+def test_sizes_not_judged_are_passed_over_down_to_the_size_of_the_record_that_stands(stands, tried):
+    """Every size but the 8 GiB one not judged; the 16 GiB record that
+    stands is measured again at its own size and at no smaller one."""
+    ran, logged = [], []
+
+    def run(p):
+        ran.append(p.size)
+        if p.size != 8:
+            raise probe_run.ProbeNotJudged(f"probe {p.size} GiB: not fetched")
+        return "probe", "time"
+
+    def search():
+        return probe_run.run_largest([32, 16, 8, 4], probe, run, lambda p, objects: ({"size": p.size}, None),
+                                     lambda: stands, logged.append)
+    if 8 in tried:
+        assert search() == (probe(8), {"size": 8})
+    else:
+        with pytest.raises(probe_run.ProbeNotJudged) as raised:
+            search()
+        assert str(raised.value) == f"probe {tried[-1]} GiB: not fetched"
+    assert ran == tried
+    assert logged == [f"Not judged: probe {size} GiB: not fetched; no bench record of {size} GiB or more stands, and "
+                      f"the search goes on below the size" for size in (tried[:-1])]
 
 
 # ----------------------------------------------------------- etny-node.py
@@ -445,6 +475,55 @@ def test_a_start_that_fails_reads_no_object_and_removes_the_environment(agent, m
     assert [event[0] for event in events][-3:] == ["upload_file", "start", "removed"]
 
 
+def probe_on_looks(agent, monkeypatch, tmp_path, looks, ends):
+    """A run_node on a store whose look at probe.2.etny answers `looks` in
+    their order, the last again and again: the code of an S3 error or an
+    exception of the client's. The wait is the agent's own, as long as some
+    ten looks; with `ends` the trustedzone's end is found after the first."""
+    wait = agent.EtnyPoXNode.wait_for_enclave_v2
+    node, events = run_node(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent.EtnyPoXNode, "wait_for_enclave_v2", wait)
+    sleep, left = agent.time.sleep, list(looks)
+    monkeypatch.setattr(agent.time, "sleep", lambda seconds: sleep(0.01))
+    monkeypatch.setattr(agent, "INTEGRATION_TEST_SECONDS", 0.2)
+    client = Client()
+
+    def stat_object(bucket, name):
+        answer = left.pop(0) if len(left) > 1 else left[0]
+        raise s3_error(answer) if isinstance(answer, str) else answer
+    client.stat_object = stat_object
+    node.swift_stream_service = store_over(client)
+    if ends:
+        monkeypatch.setattr(agent, "ENCLAVE_CONTAINER_POLL_SECONDS", 0)
+        monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__give_way", lambda self, taking=False: None)
+        monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__enclave_failure",
+                            lambda self: "the trustedzone ended with status 1")
+    return node, events
+
+
+@pytest.mark.parametrize("looks, ends", [
+    (["InternalError"], False), ([requests.ConnectionError("no answer")], False),
+    (["NoSuchKey", "InternalError"], False), (["NoSuchKey", "InternalError"], True)],
+    ids=["an S3 error at each look", "no connection at each look", "an S3 error from the second look on",
+         "the enclave ended and the look after it had no answer"])
+def test_a_wait_whose_last_look_the_store_did_not_answer_judges_no_size(agent, monkeypatch, tmp_path, looks, ends):
+    node, events = probe_on_looks(agent, monkeypatch, tmp_path, looks, ends)
+    assert not_judged(agent, monkeypatch, node) == ("probe 2 GiB: the object store gave no answer on its "
+                                                    "probe.2.etny at the wait's end")
+    assert [event[0] for event in events][-2:] == ["start", "removed"]
+
+
+@pytest.mark.parametrize("looks, ends", [(["InternalError", "NoSuchKey"], False), (["NoSuchKey"], True),
+                                         (["InternalError", "NoSuchKey"], True)],
+                         ids=["an S3 error at the first look alone", "the enclave ended",
+                              "the enclave ended and an S3 error at the first look alone"])
+def test_a_wait_whose_last_look_found_no_object_is_a_size_that_wrote_no_record(agent, monkeypatch, tmp_path, looks,
+                                                                               ends):
+    node, events = probe_on_looks(agent, monkeypatch, tmp_path, looks, ends)
+    assert node._EtnyPoXNode__run_probe(probe(2), 1024) is None
+    assert [event[0] for event in events][-2:] == ["start", "removed"]
+
+
 # ------------------------ a larger size not judged, a smaller that would pass
 
 BOTH = {f"probe.{kind}{size}.etny": b"line\n" for size in (16, 8) for kind in ("", "time.")}
@@ -473,9 +552,15 @@ def larger_fails(agent, monkeypatch, node, registry, fails):
         first_raises(monkeypatch, registry, "defaultReleaseCount")
         return "the image registry was not read (no answer)"
     if fails == "the trustedzone's certificate":
-        found = registry.getLatestTrustedZoneImageCertPublicKey
-        monkeypatch.setattr(registry, "getLatestTrustedZoneImageCertPublicKey",
-                            lambda name, version: no_answer() if name == ADVERTISED[0] else found(name, version))
+        found, asked = registry.getLatestTrustedZoneImageCertPublicKey, []
+
+        def latest(name, version):
+            if name == ADVERTISED[0]:
+                asked.append(name)
+                if len(asked) == 1:
+                    no_answer()
+            return found(name, version)
+        monkeypatch.setattr(registry, "getLatestTrustedZoneImageCertPublicKey", latest)
         return "the certificate of ecld-nodenithy-amoy was not read on the image registry (no answer)"
     if fails == "a validator's seat":
         first_raises(monkeypatch, agent.bench_record, "bench_record_from")
@@ -503,22 +588,29 @@ def larger_fails(agent, monkeypatch, node, registry, fails):
             start(self, image_hash, values, deadline, trustedzones)
         monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__start_enclave_environment", starting)
         return "docker answered no"
+    if fails == "its wait's last look":
+        monkeypatch.setattr(agent.EtnyPoXNode, "wait_for_enclave_v2",
+                            lambda self, bucket, name, timeout: None if name == "probe.16.etny" else True)
+        return "the object store gave no answer on its probe.16.etny at the wait's end"
     first_raises(monkeypatch, store, "read_object")
     return "its probe.16.etny was not read"
 
 
 FAILS = ["the image registry's read", "the trustedzone's certificate", "a validator's seat", "its tree's bound",
-         "its tree's fetch", "its bucket", "its start", "the read of what it wrote"]
+         "its tree's fetch", "its bucket", "its start", "its wait's last look", "the read of what it wrote"]
 
 
-def larger_stands(agent, monkeypatch, tmp_path):
+def larger_stands(agent, monkeypatch, tmp_path, stored=16, age=0):
     """(node, events, registry): run_node with the probes of 16 and 8 GiB
     found in the image registry, each writing a record that is admitted, and
-    the stored record of 16 GiB due for its re-measure."""
+    the stored record of `stored` GiB, `age` seconds old (None: none), due
+    for its re-measure."""
     node, events = run_node(agent, monkeypatch, tmp_path, objects=BOTH)
     registry = Registry([{16: LISTED, 8: LISTED}], BOTH_IMAGES)
     node._EtnyPoXNode__image_registry = SimpleNamespace(caller=lambda: registry)
-    node._EtnyPoXNode__bench_store.put({"size": 16, "encmem": 16}, "QmProbe16", 1)
+    if stored is not None:
+        node._EtnyPoXNode__bench_store.put({"size": stored, "encmem": stored, "t1": int(agent.time.time()) - age},
+                                           f"QmProbe{stored}", 1)
     node._EtnyPoXNode__is_seated = lambda address: True
     monkeypatch.setattr(agent, "_order_looks", {})
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__probe_due", lambda self, now, monotonic: True)
@@ -539,6 +631,24 @@ def test_a_larger_size_that_was_not_judged_leaves_its_standing_record_and_no_sma
     assert any(m.startswith(f"The memory probe failed: probe 16 GiB: {why}") for m in caplog.messages)
     assert node._EtnyPoXNode__probe_retry[0] == 1 and agent.get_task_running_on() is None
     assert not [event for event in events if "QmProbe8" in event]
+
+
+@pytest.mark.parametrize("stored, age", [(None, 0), (8, 0), (16, capability.CU_TTL_SECONDS)],
+                         ids=["no record", "a record of the smaller size", "the larger size's record expired"])
+@pytest.mark.parametrize("fails", FAILS)
+def test_a_larger_size_that_was_not_judged_is_passed_over_where_no_record_of_its_size_stands(
+        agent, monkeypatch, tmp_path, caplog, fails, stored, age):
+    caplog.set_level(logging.INFO)
+    node, events, registry = larger_stands(agent, monkeypatch, tmp_path, stored, age)
+    why = larger_fails(agent, monkeypatch, node, registry, fails)
+    node._EtnyPoXNode__run_probe_if_due()
+    store = node._EtnyPoXNode__bench_store
+    assert (store.entry["size"], store.entry["image_hash"]) == (8, "QmProbe8") and store.entry["passed_at"] > 1
+    assert node._EtnyPoXNode__probe_retry == (0, 0.0) and agent.get_task_running_on() is None
+    line = [m for m in caplog.messages if m.startswith(f"Not judged: probe 16 GiB: {why}")]
+    assert len(line) == 1 and line[0].endswith(
+        "; no bench record of 16 GiB or more stands, and the search goes on below the size")
+    assert [event[1] for event in events if event[0] == "start"][-1] == "QmProbe8"
 
 
 @pytest.mark.parametrize("ends", ["its enclave ends", "its wait passes"])
@@ -611,11 +721,17 @@ def test_a_probe_that_raises_backs_off_and_removes_nothing_after_its_slot_was_gi
     assert "The memory probe failed: disk" in caplog.messages
 
 
-def test_a_registry_that_gives_no_answer_judges_no_size_and_admits_no_record(agent, monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure", [requests.ConnectionError("no answer"),
+                                     exceptions.BadFunctionCallOutput("no answer")],
+                         ids=["no connection", "the empty answer of an RPC without the registry's code"])
+def test_a_registry_that_gives_no_answer_judges_no_size_and_admits_no_record(agent, monkeypatch, tmp_path, failure):
     """A read that fails is no answer on the size: neither that the registry
     holds no probe of it, nor that its record is not admitted."""
     node = probe_node(agent, monkeypatch, tmp_path)
     images = {"ecld-probe-amoy-2g": ("QmProbe2", "cert2", "QmCompose2")}
+
+    def no_answer(*args):
+        raise failure
 
     def raises(call, text):
         with pytest.raises(agent.ProbeNotJudged) as raised:

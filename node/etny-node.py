@@ -40,6 +40,7 @@ import capability
 import bench_record
 import epc_claim
 import probe_run
+from probe_run import ProbeNotJudged
 import gas_profile
 import broker
 import matching_node
@@ -404,14 +405,6 @@ class GaveWay(Exception):
     def __init__(self, reason, again="it runs again once what held it back has ended"):
         super().__init__(reason)
         self.again = again
-
-
-class ProbeNotJudged(Exception):
-    """A run of the memory probe that ends with no answer on what its size
-    passes: the size's enclave was not started, or what it wrote or what its
-    record is held to was not read; str() is why. No smaller size is tried,
-    whose record would stand in the place of a larger one's
-    (EtnyPoXNode.__run_probe_if_due)."""
 
 
 # What a read of an object of the store answers where the store gave none
@@ -5145,14 +5138,17 @@ class EtnyPoXNode:
     def wait_for_enclave_v2(self, bucket_name, object_name, timeout=120):
         """Whether the object `object_name` of `bucket_name` is there within
         `timeout` seconds, looked for every second: the wait of an
-        integration test and of the memory probe for their objects. An
-        enclave container that will not finish the task ends the wait
-        (EnclaveFailed), the object looked for once more first. Every
-        ENCLAVE_CONTAINER_POLL_SECONDS, before the containers are looked at,
-        a run that takes the task slot itself gives way to an order of the
-        node that appeared (__give_way: GaveWay). A look at the store ends
-        with the wait too (SwiftStreamService.within): one that did not
-        answer by then saw no object."""
+        integration test and of the memory probe for their objects. True
+        once a look saw it; False where the last look of the wait found it
+        not there, None where the store gave that look no answer: an
+        exception of the client's, an S3 error past the store's restarts
+        among them, or the wait's end, with which a look ends too
+        (SwiftStreamService.within). An enclave container that will not
+        finish the task ends the wait (EnclaveFailed), the object looked for
+        once more first, and None answered where the store gives that look no
+        answer. Every ENCLAVE_CONTAINER_POLL_SECONDS, before the containers
+        are looked at, a run that takes the task slot itself gives way to an
+        order of the node that appeared (__give_way: GaveWay)."""
         logger = self.logger
         deadline = time.time() + timeout
         store, until = self.swift_stream_service, time.monotonic() + timeout
@@ -5161,14 +5157,17 @@ class EtnyPoXNode:
             try:
                 with store.within(until):
                     return store.is_object_in_bucket(bucket_name, object_name)[0]
-            except DeadlinePassed:
-                return False
+            except (Exception, DeadlinePassed) as e:
+                logger.debug(f'{object_name} of {bucket_name} was not looked for ({e})')
+                return None
         logger.info(f'Checking if object {object_name} exists in bucket {bucket_name} for {timeout} seconds')
         # The first container poll comes one interval after compose up, once
         # the containers have left 'created'.
         last_container_poll = time.time()
+        seen = None
         while time.time() < deadline:
-            if exists():
+            seen = exists()
+            if seen:
                 logger.info('Enclave execution finished!')
                 return True
             # An enclave container that will not finish the task ends the wait
@@ -5180,14 +5179,17 @@ class EtnyPoXNode:
                 self.__give_way()
                 reason = self.__enclave_failure()
                 if reason:
-                    if exists():
+                    seen = exists()
+                    if seen:
                         logger.info('Enclave execution finished!')
                         return True
                     logger.error(f'Enclave failed while waiting for {object_name} in {bucket_name}: {reason}')
+                    if seen is None:
+                        return None
                     raise EnclaveFailed(reason)
             time.sleep(1)
         logger.info('Enclave execution timed out')
-        return False
+        return seen
 
     def __enclave_failure(self):
         """Why one of the task's enclave containers (ENCLAVE_CONTAINERS) will
@@ -7178,16 +7180,18 @@ class EtnyPoXNode:
         claim again after a backoff doubling from
         INTEGRATION_TEST_RETRY_MIN_SECONDS up to
         INTEGRATION_TEST_RETRY_MAX_SECONDS (OD22 A). A smaller size is tried
-        only where the larger one has no probe or its enclave was started and
-        gave no record that is admitted: where a size was not started or not
+        where the larger one has no probe, where its enclave was started and
+        gave no record that is admitted, and where it was not started or not
         judged (ProbeNotJudged: a read of the image registry or of a seat, a
-        fetch, a step of the object store or the start that failed), the run
-        ends, so that no smaller size's record takes the stored one's place
-        for it, and every size is tried again after the backoff. A run that
+        fetch, a step of the object store or the start that failed) and no
+        stored record of its size or of a larger one stands. Where one
+        stands, a size not judged ends the run, so that no smaller size's
+        record takes that one's place for it, and every size is tried again
+        after the backoff. A run that
         raises removes its environment and its bucket before it gives its
         slot back, where it had taken it (__run_probe_own_slot), as an
-        integration test that raises does, and the probe counts as one that
-        admitted none. While docker holds no registry image
+        integration test that raises does, and a probe it ends counts as one
+        that admitted none. While docker holds no registry image
         (held_registry_image) the probe waits REGISTRY_TEST_WAIT_SECONDS, its
         backoff left as it is.
         The run of each size fetches its files without the task slot and
@@ -7219,7 +7223,8 @@ class EtnyPoXNode:
                 probe, record = probe_run.run_largest(
                     probe_run.sizes_to_try(memory), self.__find_probe,
                     lambda found: self.__run_probe_own_slot(found, claim),
-                    lambda found, objects: self.__admit_bench_record(found, objects, advertised), logger.info)
+                    lambda found, objects: self.__admit_bench_record(found, objects, advertised),
+                    lambda: self.__bench_store.standing_size(time.time()), logger.info)
         except GaveWay as way:
             logger.info(f"The memory probe gives way: {way}; {way.again}, its backoff as it stands")
             return
@@ -7265,8 +7270,12 @@ class EtnyPoXNode:
         ECImageRegistryV4 default release listing the size, and the image
         the registry holds under the size's name (config probe_image) as
         getLatestTrustedZoneImageCertPublicKey answers it; None when the
-        registry answers neither, a registry before V4 included. A read of it
-        that gives no answer raises ProbeNotJudged."""
+        registry answers neither. A registry before V4 has no default
+        releases and no fallback function: their reads revert there, which is
+        none too. Every other failure of a read is no answer and raises
+        ProbeNotJudged, an answer that does not decode
+        (BadFunctionCallOutput) among them: the RPC's node holds no code at
+        the registry's address at its block."""
         registry = self.__image_registry.caller()
 
         def latest(name):
@@ -7277,7 +7286,7 @@ class EtnyPoXNode:
         try:
             return probe_run.find_probe(size, self.__network_config.probe_image, registry.defaultReleaseCount,
                                         registry.probeMrenclave, latest)
-        except (exceptions.ContractLogicError, exceptions.BadFunctionCallOutput):
+        except exceptions.ContractLogicError:
             return None
         except Exception as e:
             raise ProbeNotJudged(f"probe {size} GiB: the image registry was not read ({e})") from e
@@ -7309,8 +7318,9 @@ class EtnyPoXNode:
         probe's enclave was started and wrote no probe.<g>.etny: the wait
         passed, or ended with the enclave (EnclaveFailed, logged). A compose
         outside the form, a fetch refused, past its bound or its deadline, a
-        bucket not prepared, a start that fails and an object the store did
-        not give raise ProbeNotJudged. The run takes the task slot once its
+        bucket not prepared, a start that fails, a wait whose last look at
+        the store had no answer and an object the store did not give raise
+        ProbeNotJudged. The run takes the task slot once its
         files are fetched, and its caller removes the environment and the
         bucket where it raises (__run_probe_own_slot)."""
         logger = self.logger
@@ -7375,6 +7385,9 @@ class EtnyPoXNode:
         except EnclaveFailed as e:
             logger.warning(f"Probe {size} GiB: {e}")
             written = False
+        if written is None:
+            raise ProbeNotJudged(f"probe {size} GiB: the object store gave no answer on its {object_name} at the "
+                                 f"wait's end")
         texts = None
         if written is True:
             texts = []

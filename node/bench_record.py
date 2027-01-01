@@ -357,6 +357,11 @@ class BenchStore:
             return None
         return self.entry['record']
 
+    def standing_size(self, now):
+        """The enclave size in GiB of the record that stands at `now`
+        (record), None where none does."""
+        return None if self.record(now) is None else self.entry['size']
+
     def remeasure_due(self, now):
         """Whether the probe runs again: no record is stored, or the stored
         one is capability.CU_REMEASURE_MARGIN_SECONDS from its
