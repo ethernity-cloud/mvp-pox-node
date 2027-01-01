@@ -296,13 +296,15 @@ def test_a_result_that_names_no_file_holds_nothing(agent, monkeypatch, tmp_path)
 
 def window_at(node, at, end, said=False):
     """An open window of the node's from `at` to `end` (seconds since the
-    epoch), its hold taken and its pin a stand-in."""
+    epoch), its rows counted with the 0 validators of a network that names no
+    registry, its hold taken and its pin a stand-in."""
     asks = []
     hold = utils.CollectionHold()
     hold.take()
     window = SimpleNamespace(order=ORDER, at=at, size=1, limit=600, end=end, half=at + (end - at) / 2, hold=hold,
                              pin=SimpleNamespace(ask=lambda node, now: asks.append(now)), unpinned=[], cid="c",
-                             code=0, said=said, result_read=True)
+                             code=0, said=said, result_read=True,
+                             state={"rows": {"next": 1, "done": end - 600, "validators": 0}})
     node._EtnyPoXNode__file_windows.append(window)
     return window, asks
 
@@ -448,7 +450,7 @@ def test_a_window_open_at_its_handles_end_is_the_next_handles_with_its_pin_and_i
         after._EtnyPoXNode__file_windows_upkeep(None)
         assert asks == [window.pin.path] == node.storage.pins
         assert utils.collection_held() and after.storage.collect_garbage() is False and asked == []
-        window.end = now - 1
+        window.at, window.end = now - 1000, now - 1
         after._EtnyPoXNode__file_windows_upkeep(None)
         assert after._EtnyPoXNode__file_windows == [] and not utils.collection_held()
         assert after.storage.collect_garbage() is True and asked[-1][0] == "repo/gc"
