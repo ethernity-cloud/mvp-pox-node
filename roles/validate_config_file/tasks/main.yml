@@ -4,6 +4,7 @@
   command: cat {{ config_file_name }}
   check_mode: no
   register: config_file_output
+  no_log: true
 
 - name: Create map from string
   set_fact:
@@ -13,6 +14,7 @@
     _keys: "{{ _arr|map('regex_replace', '^(.*?)=(.*)$', '\\1')|map('trim')|list }}"
     _vals: "{{ _arr|map('regex_replace', '^(.*?)=(.*)$', '\\2')|map('trim')|list }}"
   failed_when: config_file_map.PRIVATE_KEY is undefined
+  no_log: true
 
 
 - name: Get ethkey info with error handling
@@ -20,8 +22,14 @@
   args:
     chdir: "{{ role_path }}/files/"
   register: ethkey_info
-  failed_when: ethkey_info.rc != 0
+  failed_when: false
   changed_when: false
+  no_log: true
+
+- name: Fail if no address was derived from the private key
+  fail:
+    msg: "No address was derived from the PRIVATE_KEY line of the config file: its value is no private key of 64 hexadecimal digits, or roles/validate_config_file/files/ethkey did not run on this host."
+  when: ethkey_info.rc | default(1) != 0
 
 - name: Extract public address from ethkey info
   set_fact:
