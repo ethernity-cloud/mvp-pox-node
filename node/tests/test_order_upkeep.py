@@ -32,6 +32,7 @@ def placement_node(agent, tmp_path):
                                                         do_request_max_age_seconds=86400, logs_chunk_blocks=3000)
     node._EtnyPoXNode__matching = SimpleNamespace(params=lambda t: None)
     node._EtnyPoXNode__image_registry = None
+    node._EtnyPoXNode__trustedzones = {}
     node.cache_config = SimpleNamespace(placement_filepath=tmp_path / "placement.json", base_path=tmp_path)
     return node
 
