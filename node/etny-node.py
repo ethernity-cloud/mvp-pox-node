@@ -2219,9 +2219,9 @@ class EtnyPoXNode:
         It runs for the life of the process: the daily restart of the
         order-processing threads (stop_of) does not stop it, and
         start_esr_replication_for_network starts it once per network. A
-        round runs in one batch of the pin cache
-        (ListCacheWithTimestamp.batch): the records it makes ask for no
-        write, and the round's end asks for one; a write another thread asks
+        round, the mirror's with its clean-up, runs in one batch of the pin
+        cache (ListCacheWithTimestamp.batch): the changes it makes ask for no
+        write, and its end asks for one; a write another thread asks
         for meanwhile carries them to the file earlier. A Storage that is
         not connected, its calls made without asking Kubo, connects again
         before the round (Storage.connect, one try, restart=False: this
@@ -2247,8 +2247,9 @@ class EtnyPoXNode:
                         # the throttle inside keeps this to once per
                         # IPFS_PEER_SYNC_SECONDS.
                         self.__maybe_sync_ipfs_peers()
+                        if config.replication_only:
+                            self.__mirror_pass(named)
                     if config.replication_only:
-                        self.__mirror_pass(named)
                         self.__collect_after_round()
             except Exception as e:
                 self.logger.warning(f"[esr-replication] round failed: {e}")
@@ -2647,8 +2648,8 @@ class EtnyPoXNode:
 
     def __mirror_pass(self, named):
         """The mirror's clean-up, which the replication's loop makes after a
-        round, at most once per IPFS_CLEANUP_INTERVAL_MINUTES, in one batch of
-        the pin cache: each entry judged as a node's pass judges it
+        round, at most once per IPFS_CLEANUP_INTERVAL_MINUTES, in the round's
+        batch of the pin cache: each entry judged as a node's pass judges it
         (__judge_pin_cache), the current states of the registry and the
         results and session bodies `named` by the round (__replication_round)
         kept and one past IPFS_PIN_RETENTION_DAYS that nothing else holds
@@ -2668,9 +2669,8 @@ class EtnyPoXNode:
                              "bodies and the current states the network names were not all read")
             return
         self.__last_ipfs_cleanup_at = time.time()
-        with self.ipfs_cache.batch():
-            if self.__judge_pin_cache(set(), self.__current_state_cids() | named, retention_seconds, files=False):
-                _registered_image_gc['due'] = True
+        if self.__judge_pin_cache(set(), self.__current_state_cids() | named, retention_seconds, files=False):
+            _registered_image_gc['due'] = True
 
     def __collect_after_round(self):
         """The mirror's collection where one is due (__collect_garbage_if_due),
