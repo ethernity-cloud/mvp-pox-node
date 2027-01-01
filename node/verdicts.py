@@ -35,6 +35,7 @@ import re
 import time
 
 from cache_config import VERDICTS_FILE
+from constants import OUTCOMES
 from json_bound import loads
 from order_run import END_KINDS
 from pox_client import ReadEnd
@@ -49,12 +50,10 @@ READ_SECONDS = 60
 # The seconds between two lines of an order whose outcome stays 0, from its
 # entry: one a day.
 DAY_SECONDS = 86400
-# settlementOutcome's values (the PoX's settlementOutcome: 0 not yet, 1
-# validated, 2 invalidated, 3 expired, 4 rejected, 5 reclaimed), each by the
-# word its line says.
+# The values of the PoX's settlementOutcome that pay an order, whole or a part
+# of it (constants.OUTCOMES holds the word of each value).
 VALIDATED = 1
 INVALIDATED = 2
-OUTCOMES = {VALIDATED: 'paid', INVALIDATED: 'refunded', 3: 'expired', 4: 'rejected', 5: 'reclaimed'}
 # The fields of a verdict's word its line names (verdict-word.json `word`):
 # the bits of the flags LIVE, BAN, STRIKE and CODED; the fault's place, its
 # bits and its kinds by name; the task code's place and bits, a code above

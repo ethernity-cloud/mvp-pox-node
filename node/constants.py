@@ -81,3 +81,8 @@ GAS_PROFILE_ALPHA = Fraction(1, 4)
 # How many blocks a read is kept below the head, for the RPC's lagging
 # replicas.
 RPC_REPLICA_LAG_BLOCKS = 8
+
+# The word a line says for each value of the PoX's settlementOutcome that
+# ends an order: 1 validated, 2 invalidated, 3 expired, 4 rejected, 5
+# reclaimed (0 is not yet).
+OUTCOMES = {1: 'paid', 2: 'refunded', 3: 'expired', 4: 'rejected', 5: 'reclaimed'}

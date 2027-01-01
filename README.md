@@ -1075,9 +1075,9 @@ PoX mined, from the newest down to the first one past the age limit
 of one of four kinds:
 
 - out for good: cancelled, pinned to another node, refused for its strings,
-  or one whose order with this node ended unapproved (rejected by its data
-  owner or by the node). It stands in `node/<network>/placement.json`, a
-  file of the PoX, until the age limit passes it, and is read no more.
+  or one whose order with this node is CANCELED (rejected by its data owner
+  or by the node, or expired). It stands in `node/<network>/placement.json`,
+  a file of the PoX, until the age limit passes it, and is read no more.
 - out while the offer stands: the node's offer does not cover it; it is
   judged again once the node keeps another offer.
 - not now: everything else that keeps it, judged again at the next pass; a
@@ -1209,11 +1209,14 @@ newest block's time, the node sends `rejectOrder`; whatever that send's end
 (`order must be open` where the approval came first), the order's own status
 decides: PROCESSING runs (`process_order` with the request's strings) and
 frees the slot after the run, CANCELED makes its request out for good and
-frees the slot. `placement.json` keeps by data owner the times of the orders
-that ended declined: an order the node rejected at its start time-out, at the
-time it asked the reject, and one its data owner rejected
-(`settlementOutcome` 4), at the time the node read it CANCELED; an order
-approved before the node's reject was mined runs and is not counted. A
+frees the slot (`Order <id> is CANCELED (<rejected, expired or
+settlementOutcome n>): the task slot is free`). `placement.json` keeps by
+data owner the times of the orders that ended declined, which are the
+CANCELED ones of `settlementOutcome` 4 (rejected): one the node asked the
+reject of at its start time-out, at the time of that ask, and one its data
+owner rejected, at the time the node read it CANCELED; an order that expired,
+and one approved before the node's reject was mined, which runs, are not
+counted. A
 request whose data owner has two of them within 24 h (`DECLINED_MAX`,
 `LAPSED_SECONDS`, chosen values) is not now, and nothing of it is fetched.
 A request pinned to this node is approved by its placement.

@@ -42,6 +42,9 @@ NAMED = {"matching": "0x" + "c2" * 20, "pricing": "0x" + "c4" * 20, "reader": "0
          "token": "0x" + "c6" * 20, "approvals": "0x" + "a1" * 20}
 OFFER = 100
 OTHER_OFFER = 200
+# settlementOutcome of an order expired and of one rejected (EthernityState20.sol).
+EXPIRED = 3
+REJECTED = 4
 BLOCK_SECONDS = 5
 START = 1_800_000_000
 DAY = 86400
@@ -376,6 +379,12 @@ class Net:
                 o.update(status=placement.ORDER_PROCESSING, approved=when)
         elif kind == "reject":
             self._reject(s, e["order"])
+        elif kind == "expire":
+            # An approved order of the node past its due time
+            # (Ethernity20Extension.sol expire): its request stays BOOKED.
+            o = s["orders"][e["order"]]
+            o.update(status=placement.ORDER_CANCELED, outcome=EXPIRED)
+            s["offer"].update(status=placement.AVAILABLE, live=0)
         elif kind == "close":
             o = s["orders"][e["order"]]
             o["status"] = placement.ORDER_CLOSED
@@ -396,7 +405,7 @@ class Net:
         o = s["orders"][order_id]
         if o["status"] != placement.ORDER_OPEN:
             return False
-        o["status"] = placement.ORDER_CANCELED
+        o.update(status=placement.ORDER_CANCELED, outcome=REJECTED)
         s["requests"][o["request"]]["status"] = placement.AVAILABLE
         if o["node"].lower() == NODE.lower():
             s["offer"].update(status=placement.AVAILABLE, live=0)
@@ -508,10 +517,7 @@ class Net:
             "liveOrders": sum(1 for i in own(s) if s["orders"][i]["status"] in (placement.ORDER_OPEN,
                                                                                 placement.ORDER_PROCESSING)),
             "found": bool(own(s)), "lastOrderId": own(s)[-1] if own(s) else 0}))
-        # An order CANCELED here was rejected (EthernityState20.sol
-        # OUTCOME_REJECTED).
-        chain.answer(POX, "settlementOutcome", at(lambda s, a, b: 4 if s["orders"][a[0]]["status"]
-                                                  == placement.ORDER_CANCELED else 0))
+        chain.answer(POX, "settlementOutcome", at(lambda s, a, b: s["orders"][a[0]].get("outcome", 0)))
         chain.answer(POX, "orderPlacedAt", at(lambda s, a, b: s["orders"][a[0]]["placed"]))
         chain.answer(POX, "orderDeclared", at(lambda s, a, b: {"commits": 0, "newKeys": 0,
                                                               "startTimeoutSeconds": s["orders"][a[0]]["timeout"]}))

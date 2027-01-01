@@ -8,9 +8,9 @@ rules.approval).
 
 At a pass a request is of one of four kinds:
 - OUT, out for good: cancelled, pinned to another node, refused for its
-  strings, or one whose order with this node ended unapproved (rejected by
-  its data owner or by the node). It stands in placement.json, a file of
-  the PoX, until the age limit passes it, and is read no more.
+  strings, or one whose order with this node is CANCELED (rejected by its
+  data owner or by the node, or expired). It stands in placement.json, a
+  file of the PoX, until the age limit passes it, and is read no more.
 - UNCOVERED, out while the offer stands: the node's offer does not cover
   it. It is judged again once the node holds another offer.
 - NOT_NOW: everything else that keeps it, judged again at the next pass. A
@@ -90,10 +90,10 @@ the node's last order is read first: one on the placement's request and
 offer is held.
 
 placement.json keeps by data owner the times, by the head's, at which orders
-of the node on its requests ended declined: the time at which the node asked
-the reject of an order it then read CANCELED, and the time at which it read
-CANCELED an order its data owner rejected (settlementOutcome
-OUTCOME_REJECTED). A request whose data owner has DECLINED_MAX of them within
+of the node on its requests ended declined, each read CANCELED with the
+settlementOutcome OUTCOME_REJECTED: the time at which the node asked its
+reject, and where it asked none the time at which it read it so. An order
+that ended CANCELED with another outcome is not counted. A request whose data owner has DECLINED_MAX of them within
 LAPSED_SECONDS is not now, before anything of it is fetched (_check).
 
 A refusal of the placement's eth_call is decided by the request's own
@@ -114,7 +114,7 @@ from web3.logs import DISCARD
 import matching
 import node_record
 import sends
-from constants import ORDER_FETCH_SECONDS, RPC_REPLICA_LAG_BLOCKS
+from constants import ORDER_FETCH_SECONDS, OUTCOMES, RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd, Refused
 from utils import (ArchiveRefused, BoundReached, DeadlinePassed, OtherBytes, block_ranges, request_cids, suite_of,
                    write_beside)
@@ -1112,11 +1112,11 @@ class Placement:
         ask kept in placement.json first (`rejectAt`), the reject's end
         deciding nothing (the status read at the next tick does); CLOSED and
         CANCELED first finish what its run left (ended), looked at again at
-        the next tick where that waits for the slot; CANCELED
-        (rejected by either, or ended otherwise unapproved) makes its request
-        out for good and gives the slot back, the order counted for its data
-        owner at the time of the node's ask, or, where the node asked none
-        and the order's outcome is OUTCOME_REJECTED, at the head's
+        the next tick where that waits for the slot; CANCELED makes its
+        request out for good and gives the slot back, its line naming the
+        order's settlementOutcome at the head, and where that is
+        OUTCOME_REJECTED the order is counted for its data owner at the time
+        of the node's ask, or, where the node asked none, at the head's
         (PlacementFile.end_declined); CLOSED gives the slot back."""
         o = self.order
         order_id = o['id']
@@ -1137,10 +1137,8 @@ class Placement:
                     self._reject(order_id)
                 return
             strings = self.client.request_strings(o['request'], head.number) if status == ORDER_PROCESSING else None
-            declined = o.get('rejectAt') if status == ORDER_CANCELED else None
-            if status == ORDER_CANCELED and declined is None and int(self.client.view(
-                    'settlementOutcome', order_id, block=head.number)) == OUTCOME_REJECTED:
-                declined = int(head.timestamp)
+            if status == ORDER_CANCELED:
+                outcome = int(self.client.view('settlementOutcome', order_id, block=head.number))
         except ReadEnd as e:
             self._say('order', None, f"Order {order_id}: a read gave no answer ({e}); next tick")
             return
@@ -1157,10 +1155,11 @@ class Placement:
         if not self.ended(order_id, self._take_slot):
             return
         if status == ORDER_CANCELED:
-            self._settle(o['request'], o['created'], OUT, f"its order {order_id} with this node ended unapproved")
-            self.logger.info(f"Order {order_id} is CANCELED unapproved: the task slot is free")
-            if declined is not None:
-                self.file.end_declined(order.downer, declined)
+            how = OUTCOMES.get(outcome, f'settlementOutcome {outcome}')
+            self._settle(o['request'], o['created'], OUT, f"its order {order_id} with this node is CANCELED ({how})")
+            self.logger.info(f"Order {order_id} is CANCELED ({how}): the task slot is free")
+            if outcome == OUTCOME_REJECTED:
+                self.file.end_declined(order.downer, o.get('rejectAt', int(head.timestamp)))
         self._end_order()
 
     def _reject(self, order_id):
@@ -1305,7 +1304,7 @@ class Placement:
         order = self.client.view('_getOrder', order_id, block=block)
         created = self.booked.pop(request_id)
         if str(order.dproc).lower() == self.node:
-            self._settle(request_id, created, OUT, f"its order {order_id} with this node ended unapproved")
+            self._settle(request_id, created, OUT, f"its order {order_id} with this node was rejected")
 
     # ------------------------------------------------------------ a request
 
@@ -1410,7 +1409,7 @@ class Placement:
         if not matching.covers(request_demand(request_id, stamp, facts), period, with_template=False):
             return UNCOVERED, f"offer {period.dp_request_id} does not cover it"
         if len(self.file.declined.get(facts.owner, ())) >= DECLINED_MAX:
-            return NOT_NOW, (f"{DECLINED_MAX} orders of the node on requests of its data owner ended unapproved within "
+            return NOT_NOW, (f"{DECLINED_MAX} orders of the node on requests of its data owner were rejected within "
                              f"{LAPSED_SECONDS // 3600} h")
         unstarted = self.images.unstarted(cids.tree)
         if unstarted is not None:

@@ -80,7 +80,7 @@ def test_an_order_never_approved_is_rejected_at_its_start_time_out_and_the_next_
     assert len(mined(net, "rejectOrder")) == 1
     net.ticks(3)
     assert kind_of(net, first) == placement.OUT
-    assert net.placement.file.out[first][1] == f"its order {order_id} with this node ended unapproved"
+    assert net.placement.file.out[first][1] == f"its order {order_id} with this node is CANCELED (rejected)"
     following = placed(net)
     assert net.state(net.chain.head)["orders"][following]["request"] == second
     assert len(handed(net, "rejectOrder")) == 1 and net.runs == []

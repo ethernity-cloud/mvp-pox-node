@@ -2,7 +2,7 @@
 placement.PlacementFile.declined): an order of the node the node rejects at
 its start time-out, counted at the time of its ask, and one its data owner
 rejects, counted at the time the node reads it CANCELED, each once and in
-placement.json. With two of them within 24 h no further request of that data
+placement.json; one that expired is not counted. With two of them within 24 h no further request of that data
 owner is placed on, nor its image asked for; another data owner's is; once
 24 h have passed since the first of the two one more is taken up. An order
 approved before the node's reject is mined runs and is not counted. On
@@ -15,13 +15,14 @@ import pytest
 
 import placement
 import utils
+from constants import OUTCOMES
 from litvm_spec import litvm_checkout, not_held, shown_at
-from placement_net import DAY, OWNER, POX, STRINGS, TREE, Held, Net
+from placement_net import DAY, EXPIRED, OWNER, POX, REJECTED, STRINGS, TREE, Held, Net
 from test_placement_orders import at_the_reject, mined, placed, placed_at, to_time
 
 ANOTHER_OWNER = "0x" + "d1" * 20
 OTHER_TREE = utils.unixfs_cid(b"the image tree of the third request")
-NOT_NOW = "not now: 2 orders of the node on requests of its data owner ended unapproved within 24 h"
+NOT_NOW = "not now: 2 orders of the node on requests of its data owner were rejected within 24 h"
 
 
 class Asked(Held):
@@ -153,6 +154,32 @@ def test_a_process_ended_between_the_ask_and_the_reject_counts_the_order_once_at
     assert net.placement.file.declined == {OWNER.lower(): [at]} and len(mined(net, "rejectOrder")) == 1
 
 
+@pytest.mark.parametrize("asked", [True, False], ids=["its reject asked", "no reject asked"])
+def test_an_order_that_expired_is_not_counted(tmp_path, caplog, asked):
+    """An order approved and expired while no process ran: it is read
+    CANCELED at the next start, with the time of the node's ask in
+    placement.json or without."""
+    caplog.set_level(logging.INFO)
+    net = net_on(tmp_path)
+    request_id = net.add()
+    net.chain.mine()
+    order_id = placed(net)
+    if asked:
+        to_time(net, placed_at(net, order_id) + 900)
+        at_the_reject(net)
+    net.at("approve", before=True, order=order_id)
+    net.chain.mine()
+    net.at("expire", order=order_id)
+    net.chain.mine()
+    assert ("rejectAt" in placement.PlacementFile(tmp_path / "placement.json", POX).order) == asked
+    net.restart()
+    net.ticks(1)
+    assert net.placement.order is None and net.slot.holder is None and net.runs == []
+    assert net.placement.file.declined == {}
+    assert net.placement.file.out[request_id][1] == f"its order {order_id} with this node is CANCELED (expired)"
+    assert f"Order {order_id} is CANCELED (expired): the task slot is free" in caplog.messages
+
+
 def test_a_placement_json_without_declined_orders_reads_as_one_with_none(tmp_path):
     path = tmp_path / "placement.json"
     path.write_text(json.dumps({"pox": POX.lower(), "out": {"4": [1_800_000_000, "it is cancelled"]}, "placing": None,
@@ -166,5 +193,7 @@ def test_the_outcome_of_a_rejected_order_is_the_contracts():
     state = None if checkout is None else shown_at(checkout, "EthernityState20.sol")
     if state is None:
         pytest.skip(not_held())
-    assert re.search(r"OUTCOME_REJECTED = (\d+);", state.decode()).group(1) == str(placement.OUTCOME_REJECTED)
+    named = dict(re.findall(r"OUTCOME_(\w+) = (\d+);", state.decode()))
+    assert named["REJECTED"] == str(placement.OUTCOME_REJECTED) == str(REJECTED) and named["EXPIRED"] == str(EXPIRED)
+    assert (OUTCOMES[REJECTED], OUTCOMES[EXPIRED]) == ("rejected", "expired")
     assert placement.LAPSED_SECONDS == DAY and placement.DECLINED_MAX == 2

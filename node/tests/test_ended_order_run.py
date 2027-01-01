@@ -174,7 +174,7 @@ def test_an_order_canceled_while_no_process_ran_has_the_window_of_its_rows_opene
     assert window.end == state["rows"]["done"] + order_run.unset_limit(31337)
     p.upkeep()
     assert [cid for cid, _ in p.net.node.pins] == [ANSWER_CID] and utils.collection_held()
-    assert p.placement.file.out[3][1] == f"its order {ORDER} with this node ended unapproved"
+    assert p.placement.file.out[3][1] == f"its order {ORDER} with this node is CANCELED (settlementOutcome 0)"
 
 
 def test_an_order_whose_run_file_holds_its_end_is_not_run_again(started, monkeypatch):
