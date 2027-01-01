@@ -29,7 +29,8 @@ from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subp
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
 from utils import container_look, trustedzone_refused, CollectionHold, shown, spooled_pins, asking, WaitGaveWay
 from utils import ask_meanwhile, taken_within, PinAborted
-from utils import held_device_nodes
+from utils import held_device_nodes, requested_trustedzone
+import certified_builds
 import scone_image
 import compose_form
 import pox20
@@ -748,6 +749,12 @@ class EtnyPoXNode:
     # Kubo's collection it takes with the task slot (utils.CollectionHold).
     __placement = None
     __placement_hold = None
+    # The certified builds of the network's trustedzones
+    # (certified_builds.CertifiedBuilds), None on a replication-only handle,
+    # and the time.monotonic() of the last ask of their reading
+    # (__look_at_builds), None before one.
+    __certified_builds = None
+    __builds_looked_at = None
     # The open members' windows of the files of the network's orders
     # (__bind_file_windows), none before the handle is built.
     __file_windows = ()
@@ -1085,6 +1092,14 @@ class EtnyPoXNode:
         self.storage = Storage(self.__ipfs_swarm, self.__ipfs_timeout, self.__ipfs_connect_url, self.__ipfs_gateway_url,
                                self.ipfs_cache, self.ipfs_version_cache, logger, self.cache_config.base_path, self.__kubo_url,
                                self.__kubo_version, self.__network)
+
+        # The certified builds the image registry lists for the network's
+        # trustedzones, one object for every handle of the network that runs
+        # orders (certified_builds.builds_of), read on from here.
+        if not self.__replication_only:
+            self.__certified_builds = certified_builds.builds_of(
+                self.cache_config.certified_builds_filepath, network.image_registry_contract_address, logger)
+            self.__certified_builds.attach(self.__certified_build_at, self.__tree_reader, self.storage.open_ipfs_path)
 
         # The platform is classified by what its integration tests show it
         # runs, not by its driver: each of this network's test images runs
@@ -2550,6 +2565,10 @@ class EtnyPoXNode:
                 )
                 self.__last_ipfs_cleanup_at = time.time()
                 return
+        # The composes of the certified builds found for the requests' image
+        # trees the node holds, which an order of one is written from.
+        if self.__certified_builds is not None:
+            keep_hashes.extend(self.__certified_builds.composes())
 
         self.__remove_stale_image_trees(keep_trees)
         # The current states of the registry, each the object its latest
@@ -2582,7 +2601,8 @@ class EtnyPoXNode:
     def __judge_pin_cache(self, keep, replicated, retention_seconds, files=True):
         """Judges each entry of the network's pin cache: one that is no CID
         in canonical text dropped, with no call to Kubo and no removal for
-        it; a hash of `keep` (a current trustedzone image) pinned where it is
+        it; a hash of `keep` (a current trustedzone image, the compose of a
+        certified build a held image tree holds) pinned where it is
         not and its entry refreshed once Kubo answered the pin; one of
         `replicated` (a current state; on the mirror what its round named
         too) refreshed where Kubo holds it pinned (Storage.recursive_pins,
@@ -3125,6 +3145,72 @@ class EtnyPoXNode:
         logger.info(f"Order {order_id}: its image (tree {tree}) is held")
         return None
 
+    def __kept_build(self, tree, trustedzone):
+        """The values of the compose of the certified build of `trustedzone`
+        found for the request's image tree `tree` (compose_form.ComposeValues),
+        from the files the node holds alone (CertifiedBuilds.kept,
+        __placement_compose); None where either is not held."""
+        build = self.__certified_builds.kept(tree, trustedzone)
+        read = None if build is None else self.__placement_compose(build.compose)
+        return read[0] if read is not None else None
+
+    def __order_build(self, order_id, tree, trustedzone, deadline, passed):
+        """(the values of the compose of the certified build of `trustedzone`
+        order `order_id`'s image tree `tree`, which the node holds, holds,
+        None): those held (__kept_build), as of any request the node judged
+        before it placed on it (placement.Images); else, of an order another
+        party placed on its offer, or whose files were removed since, the
+        build found as the placement finds it (CertifiedBuilds.find, a build
+        that rests read too) and its compose fetched
+        (__placement_fetch_compose), each again until the order's start
+        deadline `deadline` (time.monotonic()), the validators' IPFS nodes
+        dialled and an earlier order's open window kept up meanwhile
+        (__maybe_sync_ipfs_peers). Otherwise (None, the line the run ends
+        with): a refusal where the tree holds no certified build; `passed`,
+        the run whose environment did not start, where the deadline passes, a
+        line at INFO before it naming what was not read; and, likewise a run
+        whose environment did not start, where the build's compose is content
+        the node refuses or is outside the form."""
+        logger = self.logger
+        values = self.__kept_build(tree, trustedzone)
+        if values is not None:
+            return values, None
+        logger.info(f"Order {order_id}: the certified build of {trustedzone} its image tree {tree} holds is looked up "
+                    f"within its start time-out")
+        step, said = "the read of the order's certified build", None
+        build = None
+        try:
+            with asking(self.__maybe_sync_ipfs_peers):
+                while build is None:
+                    try:
+                        build = self.__certified_builds.find(tree, trustedzone, deadline, resting=False)
+                    except (certified_builds.NotRead, OSError) as why:
+                        if str(why) != said:
+                            said = str(why)
+                            logger.warning(f"Order {order_id}: its certified build is not known ({why}); it is looked "
+                                           f"up again until its start time-out")
+                        ask_meanwhile()
+                        time.sleep(min(max(1, int(self.__network_config.block_time)), time_left(deadline, step)))
+                step = f"the fetch of the compose of the certified build {build.tree}"
+                read = self.__placement_compose(build.compose)
+                while read is None:
+                    time_left(deadline, step)
+                    self.__placement_fetch_compose(build.compose, deadline)
+                    read = self.__placement_compose(build.compose)
+        except certified_builds.NoBuild as none:
+            return None, f"Refusing order {order_id}: {none}"
+        except (BoundReached, ArchiveRefused) as refused:
+            logger.warning(f"Order {order_id}: the compose of its certified build {build.tree} is refused ({refused})")
+            read = None, "it is content the node refuses"
+        except DeadlinePassed as ended:
+            logger.info(f"Order {order_id}: its certified build was not read ({ended})")
+            return None, f"Order {order_id}: Task execution failed, {passed}"
+        values, why = read
+        if why is not None:
+            return None, (f"Order {order_id}: Task execution failed, the compose of its trustedzone's certified build "
+                          f"{build.tree} gives no environment")
+        return values, None
+
     def __params_in_force(self):
         """The parameter set in force at a time (MatchingNode.params), as a
         call of the time; None for every time without matching."""
@@ -3266,8 +3352,8 @@ class EtnyPoXNode:
         # does not cost an order the platform runs; they end by the fetches'
         # deadline, a test it ends a failed one (__retest_requirement).
         refusal = self.__trustedzone_refusal(metadata[1])
-        if refusal and self.__requested_trustedzone(metadata[1]) in self.__trustedzones:
-            self.__retest_requirement(self.__requested_trustedzone(metadata[1]), fetch_deadline)
+        if refusal and requested_trustedzone(metadata[1]) in self.__trustedzones:
+            self.__retest_requirement(requested_trustedzone(metadata[1]), fetch_deadline)
             refusal = self.__trustedzone_refusal(metadata[1])
         if refusal:
             return self.__close_order(order_id, f"Refusing order {order_id}: {refusal}")
@@ -3299,6 +3385,12 @@ class EtnyPoXNode:
         compose, refusal = held
         if refusal:
             return self.__close_order(order_id, f"Refusing order {order_id}: {refusal}")
+        # The certified build of the request's trustedzone the tree holds,
+        # known from the placement, else found within the order's start
+        # deadline (__order_build).
+        _, ended = self.__order_build(order_id, enclave_image_hash, enclave_image_name, fetch_deadline, fetch_passed)
+        if ended is not None:
+            return self.__close_order(order_id, ended)
 
         # The challenge, the code and the input were delivered to the
         # public intake, which the validators' and the gateway's nodes
@@ -5538,7 +5630,9 @@ class EtnyPoXNode:
         logs_chunk_blocks, the offer the standing keeps, the parameter set in
         force of the matching standing, the trustedzones the node runs
         (__placement_trustedzone), the image registry, the network's images
-        (placement.images_of) and the requests' challenges
+        (placement.images_of), which find the certified build each tree holds
+        (certified_builds.CertifiedBuilds) and begin to read the registry's
+        list of them (__look_at_builds), and the requests' challenges
         (placement.challenges_of), which fetch and read through this handle, the
         task slot of the network (try_acquire_task_slot, release_task_slot),
         the run of an approved order (__placement_run), whether others
@@ -5555,7 +5649,8 @@ class EtnyPoXNode:
         images = placement.images_of(self.__network, self.logger)
         images.attach(self.__placement_fetch_compose, self.__placement_compose, self.__placement_fetch_tree,
                       self.__placement_tree_held, self.__disk_short, self.__unplaced_trees,
-                      self.__remove_unplaced_tree, self.__placement_pull)
+                      self.__remove_unplaced_tree, self.__placement_pull, self.__certified_builds)
+        self.__look_at_builds()
         challenges = placement.challenges_of(self.__network, self.logger)
         challenges.attach(self.__placement_fetch_challenge, self.__placement_challenge)
         name = self.__network
@@ -5705,6 +5800,50 @@ class EtnyPoXNode:
         base path."""
         base = str(self.cache_config.base_path)
         return cid in extracted_image_trees(base) and os.path.isdir(os.path.join(base, cid))
+
+    def __look_at_builds(self):
+        """The certified builds of the network's trustedzones read on by the
+        thread of its images (placement.Images.look_at_builds), at the
+        handle's start and then at most once per
+        INTEGRATION_TEST_REGISTRY_CHECK_SECONDS: one the registry certified
+        since is read before a request that bundles it is judged."""
+        now = time.monotonic()
+        if self.__builds_looked_at is None or now >= (self.__builds_looked_at
+                                                      + INTEGRATION_TEST_REGISTRY_CHECK_SECONDS):
+            self.__builds_looked_at = now
+            placement.images_of(self.__network, self.logger).look_at_builds(self.__trustedzones)
+
+    def __certified_build_at(self, trustedzone, index):
+        """(image tree, compose) of the entry `index` of the image registry's
+        list of the certified builds of `trustedzone` (trustedZoneVersionsHash
+        under the version "v3", trustedZoneImageDetails); None where the list
+        ends before it. Raises where the registry gives no answer."""
+        time.sleep(self.__network_config.rpc_delay / 1000)
+        try:
+            tree = self.__image_registry.functions.trustedZoneVersionsHash(trustedzone, 'v3', index).call()
+        except exceptions.ContractLogicError:
+            return None
+        return tree, placement.image_record(self.__image_registry, tree, 'latest',
+                                            'trustedZoneImageDetails')['dockerComposeHash']
+
+    def __tree_reader(self, tree):
+        """The files of the image tree `tree` as certified_builds.image_digest
+        reads them, from the directory the node holds of it
+        (__placement_tree_held); None where it holds none. A name that is no
+        regular file there is one the tree does not have."""
+        if not self.__placement_tree_held(tree):
+            return None
+        folder = os.path.join(str(self.cache_config.base_path), tree)
+
+        def read(path, most):
+            try:
+                content = self.read_file(os.path.join(folder, *path.split('/')), most + 1)
+            except NotADirectoryError:
+                content = None
+            if content is None:
+                raise FileNotFoundError(path)
+            return content
+        return read
 
     def __placement_pull(self, tree, compose):
         """Has docker hold an image for every reference of the services of
@@ -5873,7 +6012,7 @@ class EtnyPoXNode:
         refusal = self.__trustedzone_refusal(image_metadata)
         if refusal is None:
             return None
-        if self.__requested_trustedzone(image_metadata) in self.__trustedzones:
+        if requested_trustedzone(image_metadata) in self.__trustedzones:
             return placement.NOT_NOW, refusal
         return placement.OUT, refusal
 
@@ -5885,7 +6024,7 @@ class EtnyPoXNode:
         counted (integration_test_retry). A test's failures are counted
         until it passes or the image registry certifies another image of its
         name."""
-        name = self.__requested_trustedzone(image_metadata)
+        name = requested_trustedzone(image_metadata)
         if name not in self.__trustedzones or name in self.__runnable_trustedzones():
             return False
         proofs = [name] if name in self.__integration_images else [
@@ -5957,7 +6096,7 @@ class EtnyPoXNode:
         cids, refusal = request_cids((None,) + tuple(strings))
         if refusal:
             return placement.REFUSED, f"its strings are refused ({refusal})"
-        states = (('image', self.__template_image(cids, ahead)),
+        states = (('image', self.__template_image(cids, requested_trustedzone(strings[0]), ahead)),
                   ('challenge', placement.challenges_of(self.__network, self.logger).state(cids.challenge)))
         for what, (state, why) in states:
             if state == placement.REFUSED:
@@ -5965,9 +6104,10 @@ class EtnyPoXNode:
         lacking = tuple(what for what, (state, _) in states if state != placement.HELD)
         return (placement.WANTED, lacking) if lacking else (placement.HELD, None)
 
-    def __template_image(self, cids, ahead):
+    def __template_image(self, cids, trustedzone, ahead):
         """The state of the image the strings of the CIDs `cids`
-        (utils.RequestCids) name, as the placement judges a request's image:
+        (utils.RequestCids) and of the trustedzone `trustedzone` (metadata1
+        field 2) name, as the placement judges a request's image:
         refused where the image registry's record of its tree holds
         no certificate or names another compose than metadata1 field 3, else
         placement.Images.state of the network's images (with `ahead`, the
@@ -5982,7 +6122,7 @@ class EtnyPoXNode:
             return placement.REFUSED, "its image tree (metadata1 field 1) is not registered with a certificate"
         if record['dockerComposeHash'] != cids.compose:
             return placement.REFUSED, "the image registry names another compose of its image tree than metadata1 field 3"
-        return placement.images_of(self.__network, self.logger).state(cids.tree, cids.compose, ahead=ahead)
+        return placement.images_of(self.__network, self.logger).state(cids.tree, cids.compose, trustedzone, ahead=ahead)
 
     def __keeper_tick(self):
         """The node's acceptance of a hand-over (acceptance.Acceptance: its
@@ -6125,7 +6265,9 @@ class EtnyPoXNode:
         IPFS_CLEANUP_INTERVAL_MINUTES; the collection the free disk or a
         removed image tree asks; the peering with the validators' IPFS nodes,
         at most once per IPFS_PEER_SYNC_SECONDS; the Storage's connection
-        state, which follows the daemon's answer; and, while no task runs,
+        state, which follows the daemon's answer; the certified builds of the
+        network's trustedzones asked for (__look_at_builds); and, while no
+        task runs,
         the holds tried again, then the start's integration tests while they
         are pending, else those that are due."""
         self.__maybe_clear_ipfs_cache()
@@ -6135,6 +6277,7 @@ class EtnyPoXNode:
         self.__maybe_sync_ipfs_peers()
         self.storage.api_up = self.storage.connect(1)
         ask_meanwhile()
+        self.__look_at_builds()
         if get_task_running_on():
             return
         self.__retry_holds()
@@ -7256,13 +7399,6 @@ class EtnyPoXNode:
         met = sorted({self.__trustedzones[name] for name in runnable})
         self.logger.info(f"Platform meets {' and '.join(met)}: runs {', '.join(sorted(runnable))}")
 
-    @staticmethod
-    def __requested_trustedzone(image_metadata):
-        """Field 2 of a v3 request's image metadata, the trustedzone its
-        challenge is sealed to; None for metadata that is not v3."""
-        fields = str(image_metadata or '').split(':')
-        return fields[2] if fields[0] == 'v3' and len(fields) > 2 else None
-
     def __retry_holds(self):
         """The holds that keep the node from every order of a trustedzone
         tried again between orders (resume_processing), each at its own pace
@@ -7357,7 +7493,7 @@ class EtnyPoXNode:
     def __trustedzone_refusal(self, image_metadata):
         """Why this node does not run the trustedzone a request names in its
         image metadata, or None when it does."""
-        trustedzone = self.__requested_trustedzone(image_metadata)
+        trustedzone = requested_trustedzone(image_metadata)
         if trustedzone is None:
             return "its image metadata is not v3"
         requirement = self.__trustedzones.get(trustedzone)

@@ -31,9 +31,9 @@ class Asked(Held):
     def __init__(self):
         self.asked = []
 
-    def state(self, tree, compose):
+    def state(self, tree, compose, trustedzone):
         self.asked.append(tree)
-        return super().state(tree, compose)
+        return super().state(tree, compose, trustedzone)
 
 
 def net_on(tmp_path):

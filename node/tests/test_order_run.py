@@ -43,6 +43,7 @@ import pytest
 
 from web3 import Web3
 
+import certified_builds
 import compose_form
 import order_run
 import pox_client
@@ -67,6 +68,11 @@ COMPOSE_TEXT = ("services:\n  etny-securelock:\n    image: localhost:5000/etny-s
 DEVICES = [compose_form.SGX_ENCLAVE, compose_form.SGX_PROVISION]
 # The compose the agent writes for COMPOSE_TEXT on a node of 8 CPUs.
 WRITTEN_COMPOSE = compose_form.compose_file_text(compose_form.compose_values(COMPOSE_TEXT.encode())[0], 16, DEVICES)
+# The compose of the certified build of TRUSTEDZONE whose image TREE holds,
+# and that build.
+BUILD_TEXT = ("services:\n  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n"
+              "networks:\n  ethernity:\n    external: true\n")
+BUILD = certified_builds.Build(utils.unixfs_cid(b"the certified build's tree"), utils.unixfs_cid(BUILD_TEXT.encode()))
 CODE_BYTES, INPUT_BYTES = b"the sealed code", b"the sealed input"
 COMPOSE, CODE, INPUT = (utils.unixfs_cid(content) for content in (COMPOSE_TEXT.encode(), CODE_BYTES, INPUT_BYTES))
 # A stored challenge of suite 2 whose line ends in two '=' and the CID a
@@ -257,8 +263,9 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     """(node, base, events, results): an EtnyPoXNode whose base path is
     tmp_path/repo/node/bloxberg_testnet, which holds the order's image as
     the placement leaves it (the composes `held`, {CID: bytes}, COMPOSE's by
-    default, stored under their CIDs, and the tree a directory with the
-    registry layout named in the file of extracted trees), whose request
+    default, stored under their CIDs, the tree a directory with the
+    registry layout named in the file of extracted trees, and BUILD known as
+    the certified build it holds, its compose stored), whose request
     names its challenge (metadata1 field 4 of the metadata Chain answers)
     `named`, the raw CIDv1 of the bytes `challenge` by default
     (utils.unixfs_cid), whose fetches (Storage.fetch_file) write the order's
@@ -280,6 +287,9 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
         (base / cid).write_bytes(text)
     (base / TREE / utils.IMAGE_TREE_REGISTRY).mkdir(parents=True)
     utils.record_extracted_image_tree(str(base), TREE)
+    (base / BUILD.compose).write_bytes(BUILD_TEXT.encode())
+    builds = certified_builds.CertifiedBuilds(base / "certified_builds.json", "0x" + "e1" * 20, logging.getLogger("x"))
+    builds.found[TREE] = {TRUSTEDZONE: [*BUILD, "sha256:" + "ab" * 32]}
     request = Chain.metadata
 
     def naming(chain, request_id):
@@ -331,6 +341,7 @@ def order_node(agent, monkeypatch, tmp_path, challenge, cwd=None, moved_to=None,
     node._EtnyPoXNode__number_of_cpus = 8
     node._EtnyPoXNode__trustedzones = {TRUSTEDZONE: "dcap"}
     node._EtnyPoXNode__integration_images = [TRUSTEDZONE]
+    node._EtnyPoXNode__certified_builds = builds
     node._EtnyPoXNode__replication_only = False
     node._EtnyPoXNode__advertised_record = lambda: None
     node._EtnyPoXNode__start_enclave_environment = start

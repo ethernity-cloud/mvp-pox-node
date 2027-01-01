@@ -1,0 +1,584 @@
+"""The certified builds of a trustedzone (certified_builds.py): the config
+digest of an image tree's etny-trustedzone image by one rule, over registry
+storages of real bytes; the registry's list read on from where it was read to
+and kept in a file with each build's digest and what was found for each
+request's tree; the build a request's tree holds, the newest of two that give
+one digest, found only once every newer one it could be is read, none once
+all are; a build not read resting, and read again at once for an order's
+start; and the run of an order whose certified build is not known from a
+placement, which finds it and fetches its compose within its start time-out
+or ends."""
+import hashlib
+import io
+import json
+import logging
+import os
+import time
+from types import SimpleNamespace
+
+import pytest
+from web3.exceptions import ContractLogicError
+
+import certified_builds
+import utils
+from certified_builds import Build, CertifiedBuilds, NoBuild, NotRead
+from test_order_run import (BUILD, BUILD_TEXT, CHALLENGE_TEXT, DEADLINE_PASSED, ORDER, REFUSED, TREE,  # noqa: F401
+                            TRUSTEDZONE, agent, order_node, run)
+from test_placement_images import Clock
+
+LOG = logging.getLogger("test-certified-builds")
+NAME = TRUSTEDZONE
+REGISTRY = "0x" + "E1" * 20
+MANIFEST, OCI_MANIFEST = certified_builds.MANIFEST_TYPES
+INDEX, OCI_INDEX = certified_builds.INDEX_TYPES
+
+
+def sha(raw):
+    return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+
+CONFIG = sha(b"the image's config")
+AMD64 = {"architecture": "amd64", "os": "linux"}
+
+
+def manifest(config=CONFIG, **more):
+    """An image manifest whose config's digest is `config`."""
+    return {"schemaVersion": 2, "mediaType": MANIFEST,
+            "config": {"mediaType": "application/vnd.docker.container.image.v1+json", "size": 7, "digest": config},
+            "layers": [{"size": 3, "digest": sha(b"a layer")}], **more}
+
+
+def text(document):
+    return document if isinstance(document, bytes) else json.dumps(document).encode()
+
+
+def blob(raw, digest=None):
+    digest = digest or sha(raw)
+    return {f"{certified_builds.REGISTRY_ROOT}/blobs/sha256/{digest[7:9]}/{digest[7:]}/data": raw}
+
+
+def tree_files(top, *others):
+    """{path: bytes} of a registry storage whose tag latest is the document
+    `top`, the documents `others` stored beside it."""
+    files = {certified_builds.TAG_LINK: sha(text(top)).encode()}
+    for document in (top,) + others:
+        files.update(blob(text(document)))
+    return files
+
+
+def index(*entries, **more):
+    return {"schemaVersion": 2, "mediaType": INDEX, "manifests": list(entries), **more}
+
+
+def entry(document=None, platform=AMD64, **more):
+    """An entry of an index that names `document`, manifest() by default,
+    with no platform where `platform` is None."""
+    named = {"mediaType": MANIFEST, "size": 9, "digest": sha(text(document or manifest()))}
+    return {**named, **({} if platform is None else {"platform": platform}), **more}
+
+
+def reader(files):
+    def read(path, most):
+        if path not in files:
+            raise FileNotFoundError(path)
+        return files[path][:most + 1]
+    return read
+
+
+def digest_of(files):
+    return certified_builds.image_digest(reader(files))
+
+
+# --------------------------------------------------------------- the digest
+
+def platform(**values):
+    return {**AMD64, **values}
+
+
+@pytest.mark.parametrize("files", [
+    tree_files(manifest()), tree_files(manifest(mediaType=OCI_MANIFEST)),
+    tree_files(index(entry()), manifest()), tree_files(index(entry(), mediaType=OCI_INDEX), manifest()),
+    tree_files(index(entry(), entry(platform={"architecture": "arm64", "os": "linux", "variant": "v8"}),
+                     entry(platform={"architecture": "amd64", "os": "windows", "os.version": "10.0"}),
+                     entry(platform={"architecture": "unknown", "os": "unknown"})), manifest()),
+    tree_files(text(manifest()).replace(b'"layers"', b'"annotations": ' + b"[" * 60 + b"]" * 60 + b', "layers"'))],
+    ids=["an image manifest", "an OCI manifest", "an index of one entry", "an OCI index",
+         "an index of other platforms beside it", "a value nested deep in a key not read"])
+def test_the_digest_of_a_tree_is_the_config_digest_docker_runs_on_linux_amd64(files):
+    assert digest_of(files) == CONFIG
+
+
+INDEXED = manifest()
+KEY = certified_builds.TAG_LINK
+NO_DIGEST = {
+    "no link": blob(text(manifest())),
+    "no document": {KEY: sha(text(manifest())).encode()},
+    "a link with a line end": {**tree_files(manifest()), KEY: sha(text(manifest())).encode() + b"\n"},
+    "a link of another case": {**tree_files(manifest()), KEY: sha(text(manifest())).upper().encode()},
+    "a document of other bytes": {**tree_files(manifest()),
+                                  **blob(text(manifest(config=sha(b"another"))), sha(text(manifest())))},
+    "a document above the bound": tree_files(text(manifest()) + b" " * certified_builds.MANIFEST_MAX_BYTES),
+    "no JSON": tree_files(b"{"),
+    "no UTF-8": tree_files(text(manifest()).replace(b"layers", b"layer\xff")),
+    "a constant of no JSON": tree_files(text(manifest()).replace(b'"size": 7', b'"size": NaN')),
+    "a list": tree_files(b"[]"),
+    "schemaVersion 1": tree_files(manifest(schemaVersion=1)),
+    "schemaVersion 2.0": tree_files(text(manifest()).replace(b'"schemaVersion": 2', b'"schemaVersion": 2.0')),
+    "schemaVersion true": tree_files(manifest(schemaVersion=True)),
+    "no mediaType": tree_files({key: value for key, value in manifest().items() if key != "mediaType"}),
+    "a mediaType of another image": tree_files(manifest(mediaType="application/vnd.oci.image.config.v1+json")),
+    "a manifest with manifests": tree_files(manifest(manifests=[])),
+    "fsLayers": tree_files(manifest(fsLayers=[])),
+    "fsLayers in an index": tree_files(index(entry(), fsLayers=[]), manifest()),
+    "no config": tree_files({key: value for key, value in manifest().items() if key != "config"}),
+    "a config that is a list": tree_files(manifest(config=None) | {"config": [["digest", CONFIG]]}),
+    "a config with no digest": tree_files(manifest() | {"config": {"size": 7}}),
+    "a config of sha512": tree_files(manifest(config="sha512:" + "ab" * 64)),
+    "a config digest in upper case": tree_files(manifest(config="sha256:" + "AB" * 32)),
+    "a key twice": tree_files(text(manifest()).replace(b'"layers"', b'"config": {}, "layers"')),
+    "a key in another letter case": tree_files(text(manifest()).replace(b'"config"', b'"Config"')),
+    "a config's key in another letter case": tree_files(text(manifest()).replace(b'"digest"', b'"Digest"', 1)),
+    "a key twice in two letter cases": tree_files(text(manifest()).replace(b'"size": 7', b'"note": 1, "Note": 2')),
+    "a key outside ASCII": tree_files(text(manifest()).replace(b'"layers"', '"layers\u017f"'.encode())),
+    "nested past the bound": tree_files(text(manifest()).replace(
+        b'"layers"', b'"annotations": ' + b"[" * 68 + b"]" * 68 + b', "layers"')),
+    "an index with config": tree_files(index(entry(), config={}), manifest()),
+    "an index with layers": tree_files(index(entry(), layers=[]), manifest()),
+    "an index whose manifests are no list": tree_files(index() | {"manifests": {}}, manifest()),
+    "an index of no entry": tree_files(index(), manifest()),
+    "an index of two entries docker may pull": tree_files(index(entry(), entry()), manifest()),
+    "an index with an entry of no platform beside it": tree_files(index(entry(), entry(platform=None)), manifest()),
+    "an index with an entry of 386 beside it": tree_files(index(entry(), entry(platform=platform(
+        architecture="386"))), manifest()),
+    "an index whose one entry has no platform": tree_files(index(entry(platform=None)), manifest()),
+    "an index whose entry states a variant": tree_files(index(entry(platform=platform(variant="v2"))), manifest()),
+    "an index whose entry states AMD64": tree_files(index(entry(platform=platform(architecture="AMD64"))), manifest()),
+    "an index whose platform is a number": tree_files(index(entry(platform=platform(os=7))), manifest()),
+    "an index whose platform is outside ASCII": tree_files(index(entry(), entry(platform=platform(
+        os="l\u0131nux"))), manifest()),
+    "an index whose platform is a text": tree_files(index(entry(platform="linux/amd64")), manifest()),
+    "an index whose entry names no digest": tree_files(index(entry() | {"digest": "latest"}), manifest()),
+    "an index whose manifest is not there": tree_files(index(entry())),
+    "an index of an index": tree_files(index(entry(index(entry()))), index(entry()), manifest()),
+}
+
+
+@pytest.mark.parametrize("files", NO_DIGEST.values(), ids=NO_DIGEST.keys())
+def test_any_other_tree_gives_no_digest(files):
+    with pytest.raises(certified_builds.NoDigest):
+        digest_of(files)
+
+
+def test_a_read_that_gives_no_answer_is_no_answer_of_the_rule():
+    def read(path, most):
+        raise ConnectionError("Kubo gave no answer")
+    with pytest.raises(ConnectionError):
+        certified_builds.image_digest(read)
+
+
+# ------------------------------------------------- the registry, Kubo, the disk
+
+def cid(name):
+    return utils.unixfs_cid(name.encode())
+
+
+class World:
+    """The image registry's list of NAME, the node's directories and its
+    Kubo, and a CertifiedBuilds over them: `certify(name)` appends a build
+    whose tree's image has the config digest sha(name), or the files given,
+    and `hold(name)` has the node hold a request's tree of that image. `asked`
+    counts what was asked: the entries of the list read, the paths read
+    through Kubo."""
+
+    def __init__(self, folder):
+        self.path = os.path.join(str(folder), "certified_builds.json")
+        self.listing, self.remote, self.local = [], {}, {}
+        self.silent = set()
+        self.registry_away = False
+        self.entries, self.paths = [], []
+        self.clock = Clock()
+        self.builds = self.new()
+
+    def new(self, registry=REGISTRY):
+        """A CertifiedBuilds of another process."""
+        builds = CertifiedBuilds(self.path, registry, LOG, self.clock)
+        builds.attach(self.listed, lambda tree: reader(self.local[tree]) if tree in self.local else None, self.open)
+        return builds
+
+    def certify(self, name, image=None, files=None):
+        build = Build(cid(f"{name}'s tree"), cid(f"{name}'s compose"))
+        self.listing.append(build)
+        self.remote[build.tree] = tree_files(manifest(sha((image or name).encode()))) if files is None else files
+        return build
+
+    def hold(self, name, tree=None):
+        tree = tree or cid(f"a request's tree of {name}")
+        self.local[tree] = tree_files(manifest(sha(name.encode()), layers=[]))
+        return tree
+
+    def listed(self, name, index):
+        assert name == NAME
+        self.entries.append(index)
+        if self.registry_away:
+            raise ConnectionError("the RPC gave no answer")
+        return self.listing[index] if index < len(self.listing) else None
+
+    def open(self, path, seconds):
+        assert 1 <= seconds <= certified_builds.BUILD_READ_SECONDS
+        tree, _, inner = path[len("/ipfs/"):].partition("/")
+        self.paths.append(tree)
+        if tree in self.silent:
+            raise TimeoutError("Kubo did not find it")
+        if inner not in self.remote.get(tree, {}):
+            raise FileNotFoundError(path)
+        return io.BytesIO(self.remote[tree][inner])
+
+
+@pytest.fixture
+def world(tmp_path):
+    return World(tmp_path)
+
+
+def test_the_build_of_a_requests_tree_is_the_listed_one_whose_image_it_holds(world, caplog):
+    caplog.set_level(logging.INFO)
+    builds = [world.certify(name) for name in ("first", "second", "third")]
+    request = world.hold("second")
+    assert world.builds.held(request, NAME) is None and world.builds.kept(request, NAME) is None
+    assert world.builds.find(request, NAME) == builds[1]
+    # The newest is read first, and none older than the one found.
+    assert world.entries == [0, 1, 2, 3] and world.paths == [builds[2].tree] * 2 + [builds[1].tree] * 2
+    assert world.builds.held(request, NAME) == world.builds.kept(request, NAME) == builds[1]
+    assert caplog.messages == [f"The image registry lists 3 certified builds of {NAME}"]
+    del world.entries[:], world.paths[:]
+    assert world.builds.find(request, NAME) == builds[1] and world.entries == world.paths == []
+
+
+def test_what_was_read_and_found_is_read_back_by_another_process_and_the_list_is_read_on_from_there(world):
+    first = world.certify("first")
+    second = world.certify("second", files={})
+    request = world.hold("first")
+    assert world.builds.find(request, NAME) == first
+    del world.entries[:], world.paths[:]
+    again = world.new()
+    assert again.held(request, NAME) == first and again.kept(request, NAME) == first
+    other = world.hold("first", tree=cid("another request's tree"))
+    assert again.find(other, NAME) == first and world.entries == world.paths == []
+    third = world.certify("third")
+    assert again.find(world.hold("third"), NAME) == third
+    assert world.entries == [2, 3] and set(world.paths) == {third.tree}
+    assert second in world.listing
+
+
+def test_of_two_builds_of_one_digest_the_newest_is_the_build_also_once_it_is_certified_later(world):
+    older = world.certify("older", image="the image")
+    request = world.hold("the image")
+    assert world.builds.find(request, NAME) == older
+    newer = world.certify("newer", image="the image")
+    other = world.certify("other")
+    assert world.builds.held(request, NAME) == older
+    while world.builds.look(NAME):
+        pass
+    # Its tree is read: what was found before is looked up again.
+    assert world.builds.held(request, NAME) is None and world.builds.kept(request, NAME) == older
+    del world.entries[:], world.paths[:]
+    assert world.builds.find(request, NAME) == newer and world.entries == world.paths == []
+    assert world.builds.held(request, NAME) == newer and other in world.listing
+
+
+@pytest.mark.parametrize("files", [None, {}, blob(b"x")], ids=["another image", "no image", "no link"])
+def test_a_tree_that_gives_no_digest_or_none_of_the_builds_holds_no_certified_build(world, files):
+    world.certify("first")
+    world.certify("second", files={})
+    request = world.hold("another image")
+    if files is not None:
+        world.local[request] = files
+    with pytest.raises(NoBuild) as none:
+        world.builds.find(request, NAME)
+    assert str(none.value) == f"its image tree (metadata1 field 1) holds no certified build of the trustedzone {NAME}"
+    assert world.builds.kept(request, NAME) is None
+    # Another process that read every build before says so with no read.
+    if files is None:
+        del world.paths[:]
+        with pytest.raises(NoBuild):
+            world.new().find(request, NAME)
+        assert world.paths == []
+
+
+def test_a_tree_that_gives_no_digest_reads_neither_the_registry_nor_kubo(world):
+    request = world.hold("x")
+    world.local[request] = {}
+    world.registry_away = True
+    with pytest.raises(NoBuild):
+        world.builds.find(request, NAME)
+    assert world.entries == world.paths == []
+
+
+def test_while_a_build_is_not_read_no_tree_is_said_to_hold_none_and_the_build_rests(world, caplog):
+    caplog.set_level(logging.INFO)
+    first, silent, third = (world.certify(name) for name in ("first", "silent", "third"))
+    world.silent.add(silent.tree)
+    request = world.hold("silent")
+    with pytest.raises(NotRead, match=f"^1 of the 3 certified builds of {NAME} the image registry lists are not read$"):
+        world.builds.find(request, NAME)
+    # A request of a build that is read is served meanwhile.
+    assert world.builds.find(world.hold("first"), NAME) == first
+    for _ in range(2):
+        with pytest.raises(NotRead):
+            world.builds.find(request, NAME)
+    assert world.paths.count(silent.tree) == 1
+    said = [m for m in caplog.messages if silent.tree in m]
+    assert said == [f"The certified build {silent.tree} of {NAME} was not read (Kubo did not find it); it is read "
+                    f"again in 3600 s, and a request whose image tree holds none of the others waits"]
+    world.silent.clear()
+    world.clock.t += certified_builds.BUILD_AGAIN_SECONDS
+    assert world.builds.find(request, NAME) == silent
+    assert third in world.listing and len([m for m in caplog.messages if "was not read" in m]) == 1
+
+
+def test_an_orders_start_reads_a_build_that_rests(world):
+    silent = world.certify("silent")
+    world.silent.add(silent.tree)
+    request = world.hold("silent")
+    with pytest.raises(NotRead):
+        world.builds.find(request, NAME)
+    world.silent.clear()
+    assert world.builds.find(request, NAME, time.monotonic() + 60, resting=False) == silent
+
+
+@pytest.mark.parametrize("bent", [
+    {**tree_files(manifest()), KEY: b"sha256:12"}, {**tree_files(manifest()), **blob(b"{}", sha(text(manifest())))}],
+    ids=["a link cut", "a document cut"])
+def test_a_builds_file_that_is_not_what_its_name_or_digest_asks_for_is_read_again_later(world, bent):
+    build = world.certify("first", files=bent)
+    with pytest.raises(NotRead):
+        world.builds.find(world.hold("first"), NAME)
+    world.remote[build.tree] = tree_files(manifest(sha(b"first")))
+    world.clock.t += certified_builds.BUILD_AGAIN_SECONDS
+    assert world.builds.find(world.hold("first"), NAME) == build
+
+
+def test_a_build_whose_tree_the_node_holds_is_read_from_its_directory(world):
+    build = world.certify("first")
+    world.local[build.tree] = world.remote.pop(build.tree)
+    assert world.builds.find(world.hold("first"), NAME) == build and world.paths == []
+
+
+def test_a_registry_that_gives_no_answer_leaves_the_build_not_known_and_an_empty_list_too(world):
+    request = world.hold("first")
+    with pytest.raises(NotRead, match="^0 of the 0 certified builds"):
+        world.builds.find(request, NAME)
+    build = world.certify("first")
+    world.registry_away = True
+    with pytest.raises(NotRead) as why:
+        world.builds.find(request, NAME)
+    assert str(why.value) == (f"the image registry gave no list of the certified builds of {NAME} (the RPC gave no "
+                              f"answer)")
+    world.registry_away = False
+    assert world.builds.find(request, NAME) == build
+
+
+def test_a_deadline_that_passes_ends_the_find(world):
+    world.certify("first")
+    with pytest.raises(utils.DeadlinePassed):
+        world.builds.find(world.hold("another"), NAME, time.monotonic() - 1)
+
+
+def test_the_builds_are_read_ahead_one_a_look_the_newest_first(world):
+    trees = [world.certify(name).tree for name in ("first", "second", "third")]
+    assert [world.builds.look(NAME) for _ in range(4)] == [True, True, False, False]
+    read = [tree for at, tree in enumerate(world.paths) if at == 0 or world.paths[at - 1] != tree]
+    assert read == trees[::-1]
+    del world.paths[:]
+    request = world.hold("first")
+    world.builds.find(request, NAME)
+    assert world.paths == []
+    world.registry_away = True
+    assert world.builds.look(NAME) is False
+
+
+def test_a_file_of_another_registry_and_one_that_is_not_of_the_form_are_read_anew(world, caplog):
+    build = world.certify("first")
+    request = world.hold("first")
+    world.builds.find(request, NAME)
+    assert world.new(REGISTRY.lower()).held(request, NAME) == build
+    other = world.new("0x" + "e2" * 20)
+    assert other.lists == {} and other.found == {} and caplog.messages == []
+    with open(world.path, "w", encoding="utf-8") as file:
+        file.write('{"registry": "' + REGISTRY.lower() + '", "lists": 7}')
+    again = world.new()
+    assert again.lists == {} and len([m for m in caplog.messages if "are read anew" in m]) == 1
+    assert again.find(request, NAME) == build and world.new().held(request, NAME) == build
+
+
+def test_the_composes_kept_are_those_of_the_builds_of_the_trees_the_node_holds(world):
+    first, second = world.certify("first"), world.certify("second")
+    held, gone = world.hold("first"), world.hold("second")
+    world.builds.find(held, NAME), world.builds.find(gone, NAME)
+    assert world.builds.composes() == {first.compose, second.compose}
+    del world.local[gone]
+    assert world.builds.composes() == {first.compose} and world.builds.kept(gone, NAME) is None
+    assert world.new().found.keys() == {held}
+
+
+def test_a_network_has_one_object_of_its_builds_and_another_registry_another(tmp_path):
+    path = tmp_path / "certified_builds.json"
+    builds = certified_builds.builds_of(path, REGISTRY, LOG)
+    assert certified_builds.builds_of(path, REGISTRY.lower(), LOG) is builds
+    assert certified_builds.builds_of(path, "0x" + "e2" * 20, LOG) is not builds
+
+
+# ---------------------------------------------------------------- the agent
+
+def registry_answers(listing, records):
+    """The image registry whose list of NAME under "v3" is `listing`, which
+    reverts past its end, and whose trustedzone records are `records`."""
+    def versions(name, version, index):
+        assert (name, version) == (NAME, "v3")
+
+        def call():
+            if index >= len(listing):
+                raise ContractLogicError("execution reverted")
+            return listing[index]
+        return SimpleNamespace(call=call)
+
+    def details(tree):
+        return SimpleNamespace(abi={"outputs": [{"name": "certPublicKey"}, {"name": "dockerComposeHash"}]},
+                               call=lambda block_identifier: records[tree])
+    return SimpleNamespace(functions=SimpleNamespace(trustedZoneVersionsHash=versions, trustedZoneImageDetails=details))
+
+
+def test_the_agent_reads_the_registrys_list_by_index_until_it_reverts(agent):  # noqa: F811
+    node = object.__new__(agent.EtnyPoXNode)
+    node._EtnyPoXNode__network_config = SimpleNamespace(rpc_delay=0)
+    node._EtnyPoXNode__image_registry = registry_answers(["a tree"], {"a tree": ("a certificate", "a compose")})
+    at = node._EtnyPoXNode__certified_build_at
+    assert at(NAME, 0) == ("a tree", "a compose") and at(NAME, 1) is None
+
+    def away(name, version, index):
+        raise ConnectionError("the RPC gave no answer")
+    node._EtnyPoXNode__image_registry.functions.trustedZoneVersionsHash = away
+    with pytest.raises(ConnectionError):
+        at(NAME, 0)
+
+
+def write_tree(folder, files):
+    for path, raw in files.items():
+        file = folder.joinpath(*path.split("/"))
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(raw)
+
+
+def test_the_agent_reads_a_tree_it_holds_from_its_directory_and_takes_no_directory_for_a_file(agent, tmp_path):  # noqa: F811,E501
+    node = object.__new__(agent.EtnyPoXNode)
+    node.cache_config = SimpleNamespace(base_path=tmp_path)
+    write_tree(tmp_path / TREE, tree_files(manifest()))
+    assert node._EtnyPoXNode__tree_reader(TREE) is None
+    utils.record_extracted_image_tree(str(tmp_path), TREE)
+    read = node._EtnyPoXNode__tree_reader(TREE)
+    assert certified_builds.image_digest(read) == CONFIG
+    assert len(read(KEY, 9)) == 10
+    for path in ("docker", KEY + "/below", "docker/none"):
+        with pytest.raises(FileNotFoundError):
+            read(path, 9)
+
+
+@pytest.fixture
+def unknown(agent, monkeypatch, tmp_path, world):  # noqa: F811
+    """(node, base, events, results, world) of an order another party placed:
+    TREE, held, holds the image of `world`'s build "certified", whose compose
+    is BUILD_TEXT; neither the build nor its compose is known."""
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
+    (base / BUILD.compose).unlink()
+    write_tree(base / TREE, tree_files(manifest(sha(b"certified"))))
+    world.certify("older")
+    world.listing.append(Build(cid("certified's tree"), BUILD.compose))
+    world.remote[world.listing[1].tree] = tree_files(manifest(sha(b"certified")))
+    node._EtnyPoXNode__certified_builds = builds = world.new()
+    builds.attach(world.listed, node._EtnyPoXNode__tree_reader, world.open)
+    node.fetched = []
+
+    def fetch_compose(name, deadline):
+        assert 0 < deadline - time.monotonic() <= 900
+        node.fetched.append(name)
+        if len(node.fetched) > 1:
+            (base / name).write_bytes(BUILD_TEXT.encode())
+    node._EtnyPoXNode__placement_fetch_compose = fetch_compose
+    monkeypatch.setattr(agent.time, "sleep", lambda seconds: None)
+    return node, base, events, results, world
+
+
+def test_an_order_another_party_placed_has_its_certified_build_found_and_its_compose_fetched(unknown, caplog):
+    caplog.set_level(logging.INFO)
+    node, base, events, results, world = unknown
+    run(node)
+    assert results == [] and events[-1][:2] == ("start", TREE)
+    assert node.fetched == [BUILD.compose] * 2
+    assert node._EtnyPoXNode__certified_builds.held(TREE, NAME).compose == BUILD.compose
+    assert f"Order {ORDER}: the certified build of {NAME} its image tree {TREE} holds is looked up within its start " \
+           f"time-out" in caplog.messages
+    # Known and stored, it is read with no fetch, by another process too.
+    del node.fetched[:], world.entries[:], world.paths[:], events[:]
+    node._EtnyPoXNode__certified_builds = world.new()
+    run(node)
+    assert events[-1][:2] == ("start", TREE) and node.fetched == world.entries == world.paths == []
+
+
+def test_an_order_whose_tree_holds_no_certified_build_is_refused_before_its_files_are_fetched(unknown):
+    node, base, events, results, world = unknown
+    write_tree(base / TREE, tree_files(manifest(sha(b"another image"))))
+    run(node)
+    assert results == [(ORDER, REFUSED + f"its image tree (metadata1 field 1) holds no certified build of the "
+                               f"trustedzone {NAME}")]
+    assert events == [] and node.fetched == [] and not (base / "orders").exists()
+
+
+def test_an_order_whose_certified_build_is_not_read_by_its_start_time_out_ends_as_one_that_did_not_start(
+        agent, monkeypatch, unknown, caplog):  # noqa: F811
+    caplog.set_level(logging.INFO)
+    node, base, events, results, world = unknown
+    world.silent.add(world.listing[1].tree)
+    clock = [time.monotonic()]
+    stepped = SimpleNamespace(time=time.time, monotonic=lambda: clock[0],
+                              sleep=lambda seconds: clock.__setitem__(0, clock[0] + 100))
+    for module in (agent, utils, certified_builds):
+        monkeypatch.setattr(module, "time", stepped)
+    run(node)
+    assert results == [(ORDER, DEADLINE_PASSED)]
+    assert events == [] and node.fetched == [] and world.paths.count(world.listing[1].tree) > 3
+    assert len([m for m in caplog.messages if "its certified build is not known" in m]) == 1
+    assert [m for m in caplog.messages if m.startswith(f"Order {ORDER}: its certified build was not read (")]
+
+
+@pytest.mark.parametrize("fetch, stored", [
+    (utils.ArchiveRefused(BUILD.compose, "a directory"), None), (None, b"services:\n  web:\n")],
+    ids=["content the node refuses", "outside the form"])
+def test_an_order_whose_builds_compose_gives_no_environment_ends_as_one_that_did_not_start(
+        unknown, monkeypatch, fetch, stored):
+    node, base, events, results, world = unknown
+    compose = BUILD.compose if stored is None else utils.unixfs_cid(stored)
+    world.listing[1] = Build(world.listing[1].tree, compose)
+
+    def fetch_compose(name, deadline):
+        if fetch is not None:
+            raise fetch
+        (base / name).write_bytes(stored)
+    node._EtnyPoXNode__placement_fetch_compose = fetch_compose
+    run(node)
+    assert results == [(ORDER, f"Order {ORDER}: Task execution failed, the compose of its trustedzone's certified build "
+                               f"{world.listing[1].tree} gives no environment")]
+    assert events == []
+
+
+def test_the_handle_asks_for_its_trustedzones_builds_at_its_start_and_once_an_interval(agent, monkeypatch):  # noqa: F811
+    asked, clock = [], Clock()
+    node = object.__new__(agent.EtnyPoXNode)
+    node.logger = LOG
+    node._EtnyPoXNode__network = "a network of builds"
+    node._EtnyPoXNode__trustedzones = {NAME: "dcap"}
+    monkeypatch.setattr(agent.placement, "images_of", lambda network, logger: SimpleNamespace(
+        look_at_builds=lambda names: asked.append((network, list(names)))))
+    monkeypatch.setattr(agent, "time", SimpleNamespace(monotonic=clock))
+    for seconds in (0, 1, agent.INTEGRATION_TEST_REGISTRY_CHECK_SECONDS - 2, 1):
+        clock.t += seconds
+        node._EtnyPoXNode__look_at_builds()
+    assert asked == [("a network of builds", [NAME])] * 2

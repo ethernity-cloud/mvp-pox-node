@@ -51,8 +51,13 @@ IMAGE_TREES_UNPLACED_MAX stand for requests the node has not placed on and
 requests the last pass that could place found taken name each
 (Images._room); a compose outside the form, and a compose or tree whose
 content the node refuses or that passes its bound in bytes, make the
-request out for good. A request whose image is held is taken up before a
-newer one whose image is not.
+request out for good. Once its tree is held, the certified build of its
+trustedzone (metadata1 field 2) whose image the tree holds is found in the
+image registry's list and that build's compose fetched
+(Images._certified, certified_builds.py): a tree that holds none of the
+list's makes the request out for good, and while a build of the list or that
+compose is not read the request is not now. A request whose image is held is
+taken up before a newer one whose image is not.
 
 The node places one order at a time (Placement.tick): no placement while a
 reason to take no order stands; the task slot tried, not waited for, and
@@ -114,10 +119,11 @@ from web3.logs import DISCARD
 import matching
 import node_record
 import sends
+from certified_builds import NoBuild, NotRead
 from constants import ORDER_FETCH_SECONDS, OUTCOMES, RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd, Refused
-from utils import (ArchiveRefused, BoundReached, DeadlinePassed, OtherBytes, block_ranges, request_cids, suite_of,
-                   write_beside)
+from utils import (ArchiveRefused, BoundReached, DeadlinePassed, OtherBytes, block_ranges, request_cids,
+                   requested_trustedzone, suite_of, write_beside)
 
 # The states of a DO request (getDORequestStamp's status) and of an order
 # (_getOrder's status).
@@ -193,11 +199,11 @@ def within_age(created_at, now, max_age):
     return int(created_at) >= int(now) - int(max_age)
 
 
-def image_record(registry, tree, block):
+def image_record(registry, tree, block, table='imageDetails'):
     """The image registry `registry`'s record of the image tree `tree` at
-    `block` (imageDetails), {name: value} by the ABI's output names; raises
-    where the registry gives no answer."""
-    call = registry.functions.imageDetails(tree)
+    `block` in `table` (imageDetails, trustedZoneImageDetails), {name: value}
+    by the ABI's output names; raises where the registry gives no answer."""
+    call = getattr(registry.functions, table)(tree)
     answer = call.call(block_identifier=block)
     return dict(zip([o['name'] for o in call.abi['outputs']], answer))
 
@@ -282,15 +288,22 @@ class PlacementFile:
 
 # The states of an image (Images.state), and of a challenge
 # (Challenges.state) alike: its compose and its tree held, the
-# compose in the form; asked for, or being fetched; refused (a compose outside
-# the form, content the node refuses, a bound in bytes passed, an image docker
+# compose in the form, and the certified build its tree holds known, with its
+# compose; asked for, or being fetched; refused (a compose outside
+# the form, content the node refuses, a bound in bytes passed, a tree that
+# holds no certified build, an image docker
 # refuses); and, kept with the time from which it is asked for again, an
-# image whose fetch ended without it or was not made, or whose images docker
-# does not hold after a pull (Images.pull).
+# image whose fetch ended without it or was not made, whose certified build or
+# its compose is not read, or whose images docker does not hold after a pull
+# (Images.pull).
 HELD = 'held'
 WANTED = 'wanted'
 REFUSED = 'refused'
 AGAIN = 'again'
+# What a held image is: the values of the request's compose and of the compose
+# of the certified build its tree holds (compose_form.ComposeValues), and that
+# build (certified_builds.Build).
+HeldImage = namedtuple('HeldImage', 'request certified build')
 # What the pull of an image's docker images (Images.attach) ends with beside
 # HELD, REFUSED and AGAIN: ended at its bound; and not made, or given up for
 # an order of the node that appeared.
@@ -316,10 +329,14 @@ class Images:
     1), fetched one image at a time on a thread of its own, one asked ahead
     (a hand-over's the node may accept: state) before the others, the oldest
     asked first, each fetch of an image within ORDER_FETCH_SECONDS, through
-    what the newest handle attached (attach). No tree is fetched while the
-    free disk is short, nor one of a request while IMAGE_TREES_UNPLACED_MAX
-    trees stand for requests the node has not placed on that requests of the
-    last pass name (_room). `clock` is time.monotonic in the agent."""
+    what the newest handle attached (attach); and, once its tree is held, the
+    certified build of the request's trustedzone (metadata1 field 2) the tree
+    holds, with that build's compose (_certified). No tree is fetched while
+    the free disk is short, nor one of a request while
+    IMAGE_TREES_UNPLACED_MAX trees stand for requests the node has not placed
+    on that requests of the last pass name (_room). While no image is asked
+    for, the thread reads the certified builds of the names asked for
+    (look_at_builds). `clock` is time.monotonic in the agent."""
 
     def __init__(self, logger, clock=time.monotonic):
         self.logger = logger
@@ -347,11 +364,16 @@ class Images:
         # The image trees whose securelock's container did not start for an
         # order of the node, {tree: the order} (ran_without_securelock).
         self.without_securelock = {}
+        # The trustedzone names whose certified builds are to be read
+        # (look_at_builds), and why the compose of a certified build is no
+        # compose of an order, by its CID (_certified).
+        self.looks = []
+        self.unfit = {}
         self.fetch_compose = self.read_compose = self.fetch_tree = self.tree_held = None
-        self.disk_short = self.unplaced_trees = self.remove_tree = self.pull_images = None
+        self.disk_short = self.unplaced_trees = self.remove_tree = self.pull_images = self.builds = None
 
     def attach(self, fetch_compose, read_compose, fetch_tree, tree_held, disk_short, unplaced_trees, remove_tree,
-               pull_images):
+               pull_images, builds):
         """What a handle fetches and reads with: `fetch_compose(cid,
         deadline)` and `fetch_tree(cid, deadline)` answer whether they
         fetched it (utils.ArchiveRefused, utils.BoundReached and
@@ -366,12 +388,30 @@ class Images:
         `pull_images(tree, values)` has docker hold an image for every
         reference of the compose values `values`: (HELD, whether anything was
         pulled), (REFUSED, why) where docker refuses one, (BOUND, why),
-        (PUT_OFF, why) or, for any other end, (AGAIN, why)."""
+        (PUT_OFF, why) or, for any other end, (AGAIN, why); `builds` the
+        certified builds of the network's trustedzones
+        (certified_builds.CertifiedBuilds)."""
         with self.lock:
             self.fetch_compose, self.read_compose = fetch_compose, read_compose
             self.fetch_tree, self.tree_held = fetch_tree, tree_held
             self.disk_short, self.unplaced_trees, self.remove_tree = disk_short, unplaced_trees, remove_tree
-            self.pull_images = pull_images
+            self.pull_images, self.builds = pull_images, builds
+
+    def look_at_builds(self, names):
+        """Asks for the certified builds of the trustedzones `names`: the
+        registry's list of each read on and each build not read yet read
+        (CertifiedBuilds.look), one at a time while no image is asked for, so
+        that a request whose tree holds one waits for no read of it."""
+        with self.lock:
+            self.looks += [name for name in names if name not in self.looks]
+            self._begin()
+
+    def _begin(self):
+        """Starts the thread where it does not run and something is asked
+        for."""
+        if (self.wanted or self.looks) and (self.thread is None or not self.thread.is_alive()):
+            self.thread = threading.Thread(target=self._work, name='images', daemon=True)
+            self.thread.start()
 
     def passed(self, named):
         """A pass over the requests ended: the trees `named` its requests
@@ -388,22 +428,37 @@ class Images:
         at = self.ahead.get(tree)
         return at is not None and self.clock() < at + IMAGE_AGAIN_SECONDS
 
-    def state(self, tree, compose, ahead=False):
-        """(state, what) of the image (tree, compose): (HELD, the compose's
-        ComposeValues), (REFUSED, why), else (WANTED, None), the image asked
-        for where it is not: first, again once the wait after a fetch that
-        ended without it or was not made, or after a pull that did not end
-        with docker holding its images, is over (_again, _waits), again where
-        a tree held is no longer. An
-        image not known whose compose is stored and in the form and whose
-        tree is held is held at once. With `ahead`, the image of a hand-over
+    def _held_now(self, tree, compose, trustedzone):
+        """The HeldImage of an image of which nothing is to be fetched or
+        found: its compose stored and in the form, its tree held, the
+        certified build the tree holds known (CertifiedBuilds.held) and that
+        build's compose stored and in the form; None otherwise."""
+        read = self.read_compose(compose)
+        if read is None or read[1] is not None or not self._stands(tree):
+            return None
+        build = self.builds.held(tree, trustedzone)
+        certified = None if build is None else self.read_compose(build.compose)
+        if certified is None or certified[1] is not None:
+            return None
+        return HeldImage(read[0], certified[0], build)
+
+    def state(self, tree, compose, trustedzone, ahead=False):
+        """(state, what) of the image (tree, compose) of a request whose
+        trustedzone is `trustedzone`: (HELD, its HeldImage), (REFUSED, why),
+        else (WANTED, None), the image asked for where it is not: first,
+        again once the wait after a fetch that ended without it or was not
+        made, or after a pull that did not end with docker holding its images,
+        is over (_again, _waits), again where a tree held is no longer, or
+        where the registry's list holds a newer build of its digest. An
+        image not known of which nothing is to be fetched or found
+        (_held_now) is held at once. With `ahead`, the image of a hand-over
         the node may accept or holds the acceptance of: it stands before
         every request's among the images asked for, is asked at once at its
         first such ask, and its tree is fetched whatever trees stand for
         requests (_room); one whose tree and compose are held is held
         while the requests of it wait for a further pull (_not_pulled), and
         once that wait is over while it stands among the images asked for."""
-        image = (tree, compose)
+        image = (tree, compose, trustedzone)
         with self.lock:
             first = ahead and not self._is_ahead(tree)
             if ahead:
@@ -411,28 +466,27 @@ class Images:
             if self.named is not None:
                 self.named.add(tree)
             known = self.known.get(image)
-            if known is not None and known[0] == HELD and not self._stands(tree):
+            if known is not None and known[0] == HELD and not (
+                    self._stands(tree) and self.builds.held(tree, trustedzone) == known[1].build):
                 del self.known[image]
                 known = None
             if known is None:
-                read = self.read_compose(compose)
-                if read is not None and read[1] is None and self._stands(tree):
-                    known = self.known[image] = (HELD, read[0])
+                held = self._held_now(*image)
+                if held is not None:
+                    known = self.known[image] = (HELD, held)
             if known is not None and known[0] in (HELD, REFUSED):
                 return known
             if ahead and known is not None and image in self.unpulled:
-                read = self.read_compose(compose)
-                if read is not None and read[1] is None and self._stands(tree):
-                    return HELD, read[0]
+                held = self._held_now(*image)
+                if held is not None:
+                    return HELD, held
             if known is None or (known[0] == AGAIN and (first or self.clock() >= known[1])):
                 self.known[image] = (WANTED, None)
                 self.wanted.append(image)
             if ahead and image in self.wanted:
                 self.wanted.remove(image)
                 self.wanted.insert(0, image)
-            if self.wanted and (self.thread is None or not self.thread.is_alive()):
-                self.thread = threading.Thread(target=self._work, name='images', daemon=True)
-                self.thread.start()
+            self._begin()
             return WANTED, None
 
     def ran_without_securelock(self, tree, order_id):
@@ -450,22 +504,23 @@ class Images:
         return None if order_id is None else (f"the securelock's container of its image tree did not start on this "
                                               f"node for order {order_id}")
 
-    def pull(self, tree, compose):
+    def pull(self, tree, compose, trustedzone):
         """The pull of the images of (tree, compose) before a placement on a
-        request of it (Placement._ask_placement), on the caller's thread and
+        request of it whose trustedzone is `trustedzone`
+        (Placement._ask_placement), on the caller's thread and
         under the task slot it holds: (HELD, whether anything was pulled)
         where docker holds an image for every reference of its compose
         (pull_images), else (REFUSED, why), the image refused from here on,
         or (AGAIN, why), the image asked for again later (_not_pulled);
         (AGAIN, why) too for an image that is not held."""
-        state, values = self.state(tree, compose)
+        state, held = self.state(tree, compose, trustedzone)
         if state == REFUSED:
-            return state, values
+            return state, held
         if state != HELD:
             return AGAIN, "its image is not held"
-        image = (tree, compose)
+        image = (tree, compose, trustedzone)
         try:
-            state, what = self.pull_images(tree, values)
+            state, what = self.pull_images(tree, held.request)
         except Exception as e:
             state, what = AGAIN, f"its pull raised {e!r}"
         with self.lock:
@@ -496,21 +551,29 @@ class Images:
         return self._waits(image[0], why, "its images are not pulled", kept[1] if state == BOUND else None)
 
     def _work(self):
-        """Fetches the images asked for, the oldest first, until none is."""
+        """Fetches the images asked for, the oldest first, and, while none
+        is, reads the certified builds asked for, one at a time
+        (look_at_builds), until nothing is asked for."""
         while True:
             with self.lock:
-                if not self.wanted:
+                image = self.wanted.pop(0) if self.wanted else None
+                name = self.looks[0] if image is None and self.looks else None
+                if image is None and name is None:
                     self.thread = None
                     return
-                image = self.wanted.pop(0)
-            found = self._fetch(*image)
-            with self.lock:
-                self.known[image] = found
+            if image is not None:
+                found = self._fetch(*image)
+                with self.lock:
+                    self.known[image] = found
+            elif not self.builds.look(name):
+                with self.lock:
+                    self.looks.remove(name)
 
-    def _fetch(self, tree, compose):
+    def _fetch(self, tree, compose, trustedzone):
         """The image's state after one fetch of it: the compose fetched where
         no stored file gives its CID, read through the form, then the tree
-        fetched where it is not held and there is room for it (_room). What
+        fetched where it is not held and there is room for it (_room), then
+        the certified build it holds found (_certified). What
         was said of an image whose last pull did not end with docker holding
         its images stands, and no line calls it held."""
         deadline = self.clock() + ORDER_FETCH_SECONDS
@@ -542,10 +605,46 @@ class Images:
             return self._again(tree, str(passed))
         except Exception as e:
             return self._again(tree, f"its fetch raised {e!r}")
-        if (tree, compose) not in self.unpulled:
+        state, found = self._certified(tree, trustedzone, deadline)
+        if state != HELD:
+            return state, found
+        if (tree, compose, trustedzone) not in self.unpulled:
             self.said.pop(tree, None)
             self.logger.info(f"The image {tree} is held: the requests of it are placed")
-        return HELD, values
+        return HELD, HeldImage(values, *found)
+
+    def _certified(self, tree, trustedzone, deadline):
+        """(HELD, (the values of its compose, the build)) of the certified
+        build of `trustedzone` the tree `tree`, which is held, holds
+        (CertifiedBuilds.find), its compose fetched as a request's within
+        `deadline` where no stored file gives its CID and read through the
+        form. Else the image's state: refused where the tree holds no
+        certified build; asked for again later (_waits), and said once, while
+        a build of the registry's list is not read, and while the build's
+        compose is not fetched or is outside the form."""
+        unknown = "its trustedzone's certified build is not known"
+        try:
+            build = self.builds.find(tree, trustedzone, deadline)
+        except NoBuild as none:
+            return self._refused(tree, str(none))
+        except NotRead as why:
+            return self._waits(tree, str(why), unknown)
+        except Exception as e:
+            return self._waits(tree, repr(e), unknown)
+        why, read = self.unfit.get(build.compose), None
+        if why is None:
+            try:
+                read = self.read_compose(build.compose)
+                if read is None and self.fetch_compose(build.compose, deadline):
+                    read = self.read_compose(build.compose)
+                why = "it was not fetched" if read is None else read[1] and "it is outside the form"
+            except Exception as e:
+                why = str(e) or repr(e)
+            if read is not None and why is not None:
+                self.unfit[build.compose] = why
+        if why is not None:
+            return self._waits(tree, why, f"the compose of its certified build {build.tree} is not held")
+        return HELD, (read[0], build)
 
     def _room(self, tree):
         """None where the tree `tree` is fetched now; else the image's state,
@@ -997,7 +1096,7 @@ class Placement:
         if state != HELD:
             self._forget_placing(why or "its challenge is not held")
             return
-        state, what = self.images.pull(cids.tree, cids.compose)
+        state, what = self.images.pull(cids.tree, cids.compose, requested_trustedzone(strings.metadata1))
         if state != HELD:
             self._forget_placing(f"docker does not hold its images ({what})")
         elif not what:
@@ -1408,14 +1507,15 @@ class Placement:
             return kind, f"the PoX refuses its placement on offer {offer_id} ({refused.reason})"
         except ReadEnd as e:
             return self._unread(request_id, f"a read gave no answer ({e})")
-        cids, _ = request_cids(self.facts[request_id].strings)
+        strings = self.facts[request_id].strings
+        cids, _ = request_cids(strings)
         state, why = self.challenges.state(cids.challenge)
         if state == REFUSED:
             return OUT, why
         if state != HELD:
             return NOT_NOW, "its challenge is not held: it is fetched before the node places"
         self.named[request_id] = cids.tree
-        state, what = self.images.state(cids.tree, cids.compose)
+        state, what = self.images.state(cids.tree, cids.compose, requested_trustedzone(strings.metadata1))
         if state == REFUSED:
             return OUT, what
         if state != HELD:

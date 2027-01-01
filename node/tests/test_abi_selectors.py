@@ -136,6 +136,7 @@ CALLS = {
         "getLatestTrustedZoneImageCertPublicKey(string,string)",
         "imageDetails(string)",
         "trustedZoneImageDetails(string)",
+        "trustedZoneVersionsHash(string,string,uint256)",
     ],
     config.esr_abi_filepath: [
         "getState(address,bytes32)",

@@ -570,7 +570,7 @@ def idle_node(agent, monkeypatch):
                         ("start_tests_pending", False), ("stopped_on_unsafe_only_platform", lambda: False)):
         setattr(node, f"_EtnyPoXNode__{name}", value)
     for name in ("farm_tick", "verdicts_tick", "maybe_clear_ipfs_cache", "collect_asked_garbage",
-                 "maybe_sync_ipfs_peers", "maybe_retry_integration_tests"):
+                 "maybe_sync_ipfs_peers", "look_at_builds", "maybe_retry_integration_tests"):
         setattr(node, f"_EtnyPoXNode__{name}", lambda: None)
     node.storage = SimpleNamespace(connect=lambda attempts: True, api_up=False)
     monkeypatch.setattr(agent, "integration_test_passed", {TRUSTEDZONE: "a tree"})

@@ -25,7 +25,7 @@ from test_enclave_compose_runs import IMAGE, TREE, TREE_COMPOSE, agent  # noqa: 
 from test_enclave_images_by_id import (LAS, SECURELOCK, STOCK_REGISTRY, TREE_A, TRUSTEDZONE, Docker, compose, node_on,
                                        on_docker, pulls, tree_images)
 from test_integration_test_fetches import COMPOSE as COMPOSE_TEXT
-from test_placement_images import Store, images_on
+from test_placement_images import IMAGE as REQUEST_IMAGE, Store, images_on
 from test_pull_before_placement import disk, pull  # noqa: F401
 from test_tests_give_way import ORDER, OTHER, accepted, giving_node, looks  # noqa: F401
 
@@ -500,7 +500,7 @@ def test_the_order_that_ended_the_pull_is_run_in_the_same_tick(tmp_path, caplog)
     placed = net.state(net.chain.head)["orders"][net.order]["placed"]
     assert net.chain.time_of(net.chain.head) - placed < net.timeout()
     assert net.placement.placing is None and net.queue.sends == {}
-    assert net.held.known[(REQUEST_TREE, COMPOSE)][0] == placement.AGAIN
+    assert net.held.known[REQUEST_IMAGE][0] == placement.AGAIN
     assert not [m for m in caplog.messages if "is refused" in m]
 
 
@@ -572,7 +572,7 @@ def test_the_idle_loops_first_pass_asks_the_heartbeat_before_the_starts_tests(ag
     node = held_node(agent, Client({}))
     done = []
     for name in ("farm_tick", "verdicts_tick", "maybe_clear_ipfs_cache", "collect_asked_garbage", "retry_holds",
-                 "maybe_sync_ipfs_peers"):
+                 "maybe_sync_ipfs_peers", "look_at_builds"):
         setattr(node, f"_EtnyPoXNode__{name}", lambda: None)
     for name, value in (("matching", object()), ("matching_tick", lambda: done.append("heartbeat")),
                         ("start_tests_pending", True), ("network_config", SimpleNamespace(block_time=5)),

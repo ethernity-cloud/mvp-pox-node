@@ -30,7 +30,7 @@ from test_enclave_images_by_id import (SECURELOCK, STOCK_REGISTRY, TRUSTEDZONE, 
 from test_order_bucket import BUCKET, Client, Mined, bucket_node, written_by_the_enclave
 from test_order_run import COMPOSE_TEXT, ORDER, TREE, agent, run
 from test_placement import kind_of
-from test_placement_images import Store, images_on
+from test_placement_images import HELD_IMAGE, IMAGE, Store, images_on
 from test_placement_orders import placed
 
 TZ, SL = "etny-trustedzone", "etny-securelock"
@@ -380,7 +380,7 @@ def test_no_further_request_of_a_tree_run_without_its_securelock_is_placed_on_in
     assert REQUEST_TREE not in net.held.named
     # What an acceptance reads of the image stays as it is, and another
     # process places on it.
-    assert net.held.state(REQUEST_TREE, compose) == (placement.HELD, "compose values")
+    assert net.held.state(*IMAGE) == (placement.HELD, HELD_IMAGE)
     net.held = images_on(store)
     net.restart()
     placed(net)

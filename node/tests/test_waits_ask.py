@@ -109,7 +109,7 @@ def idle(agent, monkeypatch, tmp_path, silence):
     node, _ = node_on(agent, monkeypatch, tmp_path, layout(tmp_path), None)
     bound(node, silence)
     for name in ("matching_tick", "farm_tick", "verdicts_tick", "maybe_clear_ipfs_cache", "collect_asked_garbage",
-                 "maybe_sync_ipfs_peers", "retry_holds", "maybe_retry_integration_tests"):
+                 "maybe_sync_ipfs_peers", "look_at_builds", "retry_holds", "maybe_retry_integration_tests"):
         setattr(node, f"_EtnyPoXNode__{name}", lambda: None)
     node._EtnyPoXNode__network = "bloxberg_testnet"
     node._EtnyPoXNode__network_config = SimpleNamespace(block_time=5)
@@ -139,8 +139,8 @@ def test_the_heartbeat_is_asked_after_each_duty_of_a_pass_on_the_chain_and_betwe
     for name in ("matching", "placement", "acceptor_place", "own_handover"):
         setattr(idle, f"_EtnyPoXNode__{name}", object())
     for name in ("matching_tick", "placement_tick", "keeper_tick", "own_handover_tick", "farm_tick", "verdicts_tick",
-                 "maybe_clear_ipfs_cache", "collect_asked_garbage", "maybe_sync_ipfs_peers", "retry_holds",
-                 "maybe_retry_integration_tests"):
+                 "maybe_clear_ipfs_cache", "collect_asked_garbage", "maybe_sync_ipfs_peers", "look_at_builds",
+                 "retry_holds", "maybe_retry_integration_tests"):
         setattr(idle, f"_EtnyPoXNode__{name}", lambda name=name: made.append(name))
     idle._EtnyPoXNode__in_order_tick = lambda: made.append("heartbeat")
     idle.storage = SimpleNamespace(connect=lambda attempts: made.append("connect") or True, api_up=False)
@@ -149,7 +149,7 @@ def test_the_heartbeat_is_asked_after_each_duty_of_a_pass_on_the_chain_and_betwe
     assert made[:12] == [step for name in on_chain for step in (name, "heartbeat")]
     duties = [name for name in made[12:] if name != "heartbeat"]
     assert duties == ["maybe_clear_ipfs_cache", "collect_asked_garbage", "maybe_sync_ipfs_peers", "connect",
-                      "retry_holds", "maybe_retry_integration_tests"]
+                      "look_at_builds", "retry_holds", "maybe_retry_integration_tests"]
     for before, after in (("maybe_clear_ipfs_cache", "collect_asked_garbage"), ("connect", "retry_holds"),
                           ("collect_asked_garbage", "maybe_sync_ipfs_peers"),
                           ("retry_holds", "maybe_retry_integration_tests")):

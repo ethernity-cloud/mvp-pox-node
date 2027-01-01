@@ -25,7 +25,7 @@ from stored_challenges import line
 from test_acceptance import ANNOUNCED, TRUSTEDZONE, Handover, NodeTests, process, said, withdrawals  # noqa: F401
 from test_order_run import agent, registry_of  # noqa: F401
 from test_placement_challenge import FIELD, lodged  # noqa: F401
-from test_placement_images import Store, images_on
+from test_placement_images import IMAGE, Store, images_on
 from test_reservation_look import TURN, Keeper
 
 STORED = line()
@@ -117,7 +117,7 @@ def test_a_hand_over_whose_challenge_nobody_serves_is_accepted_once_it_comes_its
     h.announce()
     content.run(h, 14)
     assert h.asked() == [] and h.file.record is None and content.lodged.asked() == [CID]
-    assert content.store.fetched == FETCHED and content.images.state(TREE, COMPOSE)[0] == placement.HELD
+    assert content.store.fetched == FETCHED and content.images.state(*IMAGE)[0] == placement.HELD
     assert said(caplog, "its image and its challenge are not held yet; they are fetched, and the hand-over is accepted "
                         "once the node holds them, until its claim ends at ") == 1
     assert said(caplog, "its challenge is not held yet; it is fetched, and the hand-over is accepted once the node "
@@ -150,8 +150,8 @@ def test_a_hand_overs_image_is_fetched_before_a_followed_reservations_and_that_o
     running, waiting, handed_over, followed, sixth, seventh = trees
     content.records.update({tree: ("certificate", COMPOSE) for tree in trees})
     store.hold[running] = threading.Event()
-    images.state(running, COMPOSE)
-    images.state(waiting, COMPOSE)
+    images.state(running, COMPOSE, TRUSTEDZONE)
+    images.state(waiting, COMPOSE, TRUSTEDZONE)
     for _ in range(2):
         assert acceptance_of(strings_of(STORED, handed_over))[1] == ("image", "challenge")
         assert look_of(strings_of(STORED, followed))[1] == ("image", "challenge")

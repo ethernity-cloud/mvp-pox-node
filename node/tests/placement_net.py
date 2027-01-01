@@ -97,10 +97,10 @@ class Held:
 
     named = None
 
-    def state(self, tree, compose):
+    def state(self, tree, compose, trustedzone):
         return placement.HELD, None
 
-    def pull(self, tree, compose):
+    def pull(self, tree, compose, trustedzone):
         return placement.HELD, False
 
     def unstarted(self, tree):

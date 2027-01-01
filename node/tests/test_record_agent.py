@@ -106,6 +106,7 @@ def test_the_idle_loop_ticks_the_standing_which_ticks_the_record_and_a_tick_that
     node._EtnyPoXNode__unsafe_only_stop_logged = False
     node._EtnyPoXNode__maybe_clear_ipfs_cache = lambda: events.append("cleanup")
     node._EtnyPoXNode__maybe_sync_ipfs_peers = lambda: None
+    node._EtnyPoXNode__look_at_builds = lambda: None
     node._EtnyPoXNode__start_tests_pending = False
     node._EtnyPoXNode__maybe_retry_integration_tests = lambda: None
     node.storage = SimpleNamespace(connect=lambda attempts: True, api_up=False)

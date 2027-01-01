@@ -25,7 +25,7 @@ from placement_net import COMPOSE, POX, TREE, Net
 from test_enclave_images_by_id import (LAS, SECURELOCK, STOCK_REGISTRY, TREE_A, TREE_B, TREE_C, TRUSTEDZONE, Docker,
                                        agent, compose, node_on, on_docker, pulls, ran, run_order, tree_images)
 from test_placement import kind_of
-from test_placement_images import Clock, Store, images_on, settled
+from test_placement_images import IMAGE, Clock, Store, images_on, settled
 from test_placement_orders import handed, placed
 
 SHORT = "the disk holds less than 10 GB free (ESR_MIN_FREE_STORAGE_GB)"
@@ -308,11 +308,11 @@ def test_a_pull_that_does_not_end_with_the_images_asks_no_send_and_the_image_is_
     net.tick()
     assert net.placement.placing is None and net.slot.holder is None and net.queue.sends == {}
     assert placement.PlacementFile(tmp_path / "placement.json", POX).placing is None
-    assert net.held.known[(TREE, COMPOSE)][0] == placement.AGAIN
+    assert net.held.known[IMAGE][0] == placement.AGAIN
     net.ticks(3)
     assert len(store.pulls) == 1 and kind_of(net, request_id) is None and handed(net, "_placeOrder") == set()
     # Asked for again at its time, pulled and placed on.
-    net.held.known[(TREE, COMPOSE)] = (placement.AGAIN, 0)
+    net.held.known[IMAGE] = (placement.AGAIN, 0)
     end = time.monotonic() + 10
     while net.placement.order is None and time.monotonic() < end:
         net.tick()
@@ -331,7 +331,7 @@ def test_an_image_docker_refuses_in_two_pulls_300_s_apart_takes_its_requests_out
     net.ticks(3)
     assert len(store.pulls) == 1 and kind_of(net, request_id) is None
     clock.t += placement.IMAGE_AGAIN_SECONDS
-    net.held.state(TREE, COMPOSE)
+    net.held.state(*IMAGE)
     settled(net.held, TREE)
     net.ticks(2)
     assert len(store.pulls) == 2 and net.placement.placing is None and net.slot.holder is None
@@ -366,4 +366,4 @@ def test_the_pull_waits_for_the_slot_another_network_holds(tmp_path):
 def test_an_image_whose_tree_does_not_stand_any_more_is_not_pulled(tmp_path):
     net, store, request_id = placing(tmp_path)
     store.trees.discard(TREE)
-    assert net.held.pull(TREE, COMPOSE) == (placement.AGAIN, "its image is not held") and store.pulls == []
+    assert net.held.pull(*IMAGE) == (placement.AGAIN, "its image is not held") and store.pulls == []

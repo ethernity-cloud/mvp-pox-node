@@ -4,8 +4,9 @@ cache does not name (__remove_unnamed_entries): a file and a directory that
 is no image tree, older than the pin retention, are removed, the directory
 forgotten from the file of extracted trees; newer ones stay, as does one a
 keep set names, an image tree, and every entry whose name is no canonical
-CID; a link is removed and its target stays; a removal that fails holds
-none of the others. Nothing is unpinned. The step does not run where the
+CID; the composes of the certified builds found for the image trees the node
+holds stay, in the pin cache or not; a link is removed and its target stays; a
+removal that fails holds none of the others. Nothing is unpinned. The step does not run where the
 retention is disabled, nor on a replication-only handle. Every case compares
 the whole temporary directory before and after."""
 import importlib.util
@@ -174,6 +175,20 @@ def test_the_cleanup_removes_the_old_entries_the_cache_does_not_name_and_nothing
         [f"Removed {base / name}: the pin cache does not name it, last modified 10.0 days ago"
          for name in (OLD_FILE, OLD_DIRECTORY)]
         + [f"Could not remove {base / FAILING}, which the pin cache does not name: maximum recursion depth exceeded"])
+
+
+def test_the_composes_of_the_certified_builds_of_held_trees_are_kept_whatever_their_age(agent, monkeypatch, tmp_path):
+    base = layout(tmp_path)
+    node, calls = node_on(agent, monkeypatch, tmp_path, base)
+    cached = utils.unixfs_cid(b"a certified build's compose the cache names")
+    (base / cached).write_text("a compose")
+    age(base / cached, 10)
+    node.ipfs_cache.add(cached)
+    node.ipfs_cache.mem[cached]["timestamp"] -= 30 * DAY
+    node._EtnyPoXNode__certified_builds = SimpleNamespace(composes=lambda: {OLD_FILE, cached})
+    node._EtnyPoXNode__clear_ipfs_cache()
+    assert (base / OLD_FILE).is_file() and (base / cached).is_file() and not (base / OLD_DIRECTORY).exists()
+    assert calls == [("pin_add", cached)] and node.ipfs_cache.mem[cached]["timestamp"] > time.time() - DAY
 
 
 def test_a_link_the_cache_does_not_name_is_removed_and_its_target_stays(agent, monkeypatch, tmp_path):

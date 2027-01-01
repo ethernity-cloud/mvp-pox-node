@@ -5,8 +5,13 @@ no request of it is taken up until its tree is held; a compose outside the
 form, and content the node refuses or a bound passed, never placed; a
 request booked by another node during the fetch is not taken up; a tree
 that does not come: the next image is fetched and its request served, the
-first asked again later; an image already stored is held at once; and the
-agent's reads and fetches of an image."""
+first asked again later; an image already stored is held at once. Once its
+tree is held, the certified build of the request's trustedzone the tree holds
+is found and that build's compose fetched: a tree that holds none is refused,
+its request never placed; a build not read, and a build's compose not held or
+outside the form, leave the image to be asked for again; and the builds are
+read ahead while no image is asked for. And the agent's reads and fetches of
+an image."""
 import importlib.util
 import logging
 import threading
@@ -16,6 +21,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import certified_builds
 import placement
 import utils
 from placement_net import COMPOSE, OTHER, STRINGS, TREE, TRUSTEDZONE, Net
@@ -24,6 +30,12 @@ from test_placement import kind_of, taken
 NODE_DIR = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("test-placement-images")
 OTHER_TREE = utils.unixfs_cid(b"another image tree")
+# An image as Images knows it, the certified build its tree holds, and what
+# it is once it is held.
+IMAGE = (TREE, COMPOSE, TRUSTEDZONE)
+BUILD = certified_builds.Build(utils.unixfs_cid(b"a certified build's tree"), utils.unixfs_cid(b"its compose"))
+HELD_IMAGE = placement.HeldImage("compose values", "the build's values", BUILD)
+NO_BUILD = f"its image tree (metadata1 field 1) holds no certified build of the trustedzone {TRUSTEDZONE}"
 
 
 class Clock:
@@ -34,9 +46,42 @@ class Clock:
         return self.t
 
 
+class Builds:
+    """The certified builds as Images asks for them: every tree holds BUILD,
+    known without a find, but for the trees of `unknown`, whose build a find
+    makes known, and those of `of` ({tree: its build, or the exception a find
+    raises}). Each find is recorded in `finds`, each look in `looked`, where
+    a look answers that another build waits while `waiting` is not 0."""
+
+    def __init__(self):
+        self.unknown = set()
+        self.of = {}
+        self.finds = []
+        self.looked = []
+        self.waiting = 0
+
+    def held(self, tree, name):
+        build = self.of.get(tree, BUILD)
+        return None if tree in self.unknown or isinstance(build, Exception) else build
+
+    def find(self, tree, name, deadline):
+        self.finds.append((tree, name))
+        build = self.of.get(tree, BUILD)
+        if isinstance(build, Exception):
+            raise build
+        self.unknown.discard(tree)
+        return build
+
+    def look(self, name):
+        self.looked.append(name)
+        self.waiting = max(0, self.waiting - 1)
+        return self.waiting > 0
+
+
 class Store:
     """The node's IPFS and disk as Images reads and fetches them: the
-    composes stored ({cid: (values, why)}), the trees held, and each fetch
+    composes stored ({cid: (values, why)}), the certified builds (`builds`,
+    Builds) with BUILD's compose stored, the trees held, and each fetch
     held until its Event is set (`hold`), answering as `answers` gives
     (True, False, or an exception raised). `short` is why the disk takes no
     further image; the trees of `standing` stand for requests not placed on,
@@ -47,7 +92,8 @@ class Store:
     of `pulled` (an exception raised), (HELD, False) where none is left."""
 
     def __init__(self):
-        self.composes = {}
+        self.composes = {BUILD.compose: ("the build's values", None)}
+        self.builds = Builds()
         self.trees = set()
         self.short = None
         self.standing = []
@@ -110,19 +156,21 @@ class Store:
 def images_on(store, clock=time.monotonic):
     images = placement.Images(LOG, clock)
     images.attach(store.fetch_compose, store.read_compose, store.fetch_tree, store.tree_held, store.disk_short,
-                  store.unplaced_trees, store.remove_tree, store.pull_images)
+                  store.unplaced_trees, store.remove_tree, store.pull_images, store.builds)
     return images
 
 
 def settled(images, tree, compose=COMPOSE, seconds=10):
-    """The image's state once its fetch has ended."""
+    """The state of the image of `tree`, `compose` and TRUSTEDZONE once its
+    fetch has ended."""
+    image = (tree, compose, TRUSTEDZONE)
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         with images.lock:
-            known = images.known.get((tree, compose))
+            known = images.known.get(image)
             busy = images.thread is not None and images.thread.is_alive()
         if known is not None and known[0] != placement.WANTED and not busy:
-            return images.state(tree, compose)
+            return images.state(*image)
         time.sleep(0.01)
     raise AssertionError(f"the fetch of {tree} did not end: {images.known}")
 
@@ -131,10 +179,10 @@ def test_an_unknown_image_is_asked_for_and_held_once_its_tree_is_fetched():
     store = Store()
     store.hold[TREE] = threading.Event()
     images = images_on(store)
-    assert images.state(TREE, COMPOSE) == (placement.WANTED, None)
-    assert images.state(TREE, COMPOSE) == (placement.WANTED, None)
+    assert images.state(*IMAGE) == (placement.WANTED, None)
+    assert images.state(*IMAGE) == (placement.WANTED, None)
     store.hold[TREE].set()
-    assert settled(images, TREE) == (placement.HELD, "compose values")
+    assert settled(images, TREE) == (placement.HELD, HELD_IMAGE)
     assert store.fetched == [("compose", COMPOSE), ("tree", TREE)]
 
 
@@ -143,7 +191,7 @@ def test_an_image_already_stored_is_held_at_once_and_fetches_nothing():
     store.composes[COMPOSE] = ("compose values", None)
     store.trees.add(TREE)
     images = images_on(store)
-    assert images.state(TREE, COMPOSE) == (placement.HELD, "compose values")
+    assert images.state(*IMAGE) == (placement.HELD, HELD_IMAGE)
     assert store.fetched == [] and images.thread is None
 
 
@@ -160,11 +208,11 @@ def test_a_refused_image_stays_refused_and_a_compose_outside_the_form_fetches_no
     store.remote[COMPOSE] = (None, remote[1]) if remote[1] else remote
     store.answers[TREE] = answer
     images = images_on(store)
-    images.state(TREE, COMPOSE)
+    images.state(*IMAGE)
     assert settled(images, TREE) == (placement.REFUSED, why)
     assert (("tree", TREE) in store.fetched) == (remote[1] is None)
     fetched = len(store.fetched)
-    assert images.state(TREE, COMPOSE) == (placement.REFUSED, why) and len(store.fetched) == fetched
+    assert images.state(*IMAGE) == (placement.REFUSED, why) and len(store.fetched) == fetched
 
 
 def test_a_compose_refused_for_its_content_is_refused():
@@ -174,7 +222,7 @@ def test_a_compose_refused_for_its_content_is_refused():
         raise utils.ArchiveRefused(cid, "a directory")
     store.fetch_compose = refused
     images = images_on(store)
-    images.state(TREE, COMPOSE)
+    images.state(*IMAGE)
     assert settled(images, TREE) == (placement.REFUSED, "its compose (metadata1 field 3) names content the node "
                                                         "refuses")
 
@@ -185,29 +233,29 @@ def test_one_image_at_a_time_and_a_tree_that_does_not_come_is_asked_again_after_
     store.hold[TREE] = threading.Event()
     store.answers[TREE] = False
     images = images_on(store, clock)
-    images.state(TREE, COMPOSE)
-    images.state(OTHER_TREE, COMPOSE)
+    images.state(*IMAGE)
+    images.state(OTHER_TREE, COMPOSE, TRUSTEDZONE)
     time.sleep(0.05)
     # The second image waits for the first's fetch.
     assert ("tree", OTHER_TREE) not in store.fetched
     store.hold[TREE].set()
-    assert settled(images, OTHER_TREE) == (placement.HELD, "compose values")
-    assert images.state(TREE, COMPOSE) == (placement.WANTED, None)
+    assert settled(images, OTHER_TREE) == (placement.HELD, HELD_IMAGE)
+    assert images.state(*IMAGE) == (placement.WANTED, None)
     assert store.fetched.count(("tree", TREE)) == 1
     clock.t += placement.IMAGE_AGAIN_SECONDS
     store.answers[TREE] = True
-    images.state(TREE, COMPOSE)
-    assert settled(images, TREE) == (placement.HELD, "compose values")
+    images.state(*IMAGE)
+    assert settled(images, TREE) == (placement.HELD, HELD_IMAGE)
     assert store.fetched.count(("tree", TREE)) == 2
 
 
 def test_a_tree_held_that_is_no_longer_is_asked_for_again():
     store = Store()
     images = images_on(store)
-    images.state(TREE, COMPOSE)
+    images.state(*IMAGE)
     assert settled(images, TREE)[0] == placement.HELD
     store.trees.discard(TREE)
-    assert images.state(TREE, COMPOSE) == (placement.WANTED, None)
+    assert images.state(*IMAGE) == (placement.WANTED, None)
     assert settled(images, TREE)[0] == placement.HELD and store.fetched.count(("tree", TREE)) == 2
 
 
@@ -228,14 +276,14 @@ def wait_after(images, clock):
     """What the image waits after a pull that did not end with docker
     holding it, in seconds: it is asked for at no look before, and its tree
     held once it is over."""
-    state, at = images.known[(TREE, COMPOSE)]
+    state, at = images.known[IMAGE]
     assert state == placement.AGAIN
     seconds = at - clock.t
     clock.t = at - 1
-    assert images.state(TREE, COMPOSE) == (placement.WANTED, None) and images.known[(TREE, COMPOSE)][0] == state
+    assert images.state(*IMAGE) == (placement.WANTED, None) and images.known[IMAGE][0] == state
     clock.t = at
-    images.state(TREE, COMPOSE)
-    assert settled(images, TREE) == (placement.HELD, "compose values")
+    images.state(*IMAGE)
+    assert settled(images, TREE) == (placement.HELD, HELD_IMAGE)
     return seconds
 
 
@@ -247,7 +295,7 @@ def test_pulls_that_each_end_at_their_bound_wait_twice_as_long_each_time_up_to_f
     images, store, clock = pulling(caplog, *[ENDED] * 8)
     waits = []
     for _ in range(8):
-        assert images.pull(TREE, COMPOSE) == (placement.AGAIN, ENDED[1])
+        assert images.pull(*IMAGE) == (placement.AGAIN, ENDED[1])
         waits.append(wait_after(images, clock))
     assert waits == [300, 600, 1200, 2400, 4800, 9600, 14400, 14400] and len(store.pulls) == 8
     said = [m for m in caplog.messages if "its images are not pulled" in m]
@@ -262,21 +310,21 @@ def test_pulls_that_each_end_at_their_bound_wait_twice_as_long_each_time_up_to_f
 def test_a_pull_between_two_that_end_at_their_bound(caplog, between, waits):
     images, store, clock = pulling(caplog, ENDED, ENDED, between, ENDED, ENDED)
     for seconds in waits:
-        assert images.pull(TREE, COMPOSE)[0] == placement.AGAIN and wait_after(images, clock) == seconds
-    assert images.pull(TREE, COMPOSE) == (placement.HELD, False) and images.unpulled == {}
+        assert images.pull(*IMAGE)[0] == placement.AGAIN and wait_after(images, clock) == seconds
+    assert images.pull(*IMAGE) == (placement.HELD, False) and images.unpulled == {}
 
 
 def test_docker_refusing_an_image_is_final_at_the_second_pull_that_ends_so_300_s_after_the_first(caplog):
     why = "the enclave images were not pulled - unexpected EOF"
     images, store, clock = pulling(caplog, *[(placement.REFUSED, why)] * 3)
-    assert images.pull(TREE, COMPOSE) == (placement.AGAIN, why)
+    assert images.pull(*IMAGE) == (placement.AGAIN, why)
     # A pull less than 300 s after the first leaves it to be asked for again.
-    images.known[(TREE, COMPOSE)] = (placement.HELD, "compose values")
+    images.known[IMAGE] = (placement.HELD, HELD_IMAGE)
     clock.t += placement.IMAGE_AGAIN_SECONDS - 1
-    assert images.pull(TREE, COMPOSE) == (placement.AGAIN, why)
+    assert images.pull(*IMAGE) == (placement.AGAIN, why)
     assert wait_after(images, clock) == placement.IMAGE_AGAIN_SECONDS
-    assert images.pull(TREE, COMPOSE) == (placement.REFUSED, why)
-    assert images.state(TREE, COMPOSE) == (placement.REFUSED, why) and len(store.pulls) == 3
+    assert images.pull(*IMAGE) == (placement.REFUSED, why)
+    assert images.state(*IMAGE) == (placement.REFUSED, why) and len(store.pulls) == 3
     assert [m for m in caplog.messages if TREE in m] == [
         f"The image {TREE}: its images are not pulled ({why}); it is looked at again every 300 s",
         f"The image {TREE} is refused: {why}"]
@@ -285,49 +333,205 @@ def test_docker_refusing_an_image_is_final_at_the_second_pull_that_ends_so_300_s
 def test_a_pull_docker_takes_between_two_it_refuses_leaves_the_second_the_first(caplog):
     refused = (placement.REFUSED, "the enclave images were not pulled - unexpected EOF")
     images, store, clock = pulling(caplog, refused, (placement.HELD, True), refused)
-    assert images.pull(TREE, COMPOSE)[0] == placement.AGAIN and wait_after(images, clock) == 300
-    assert images.pull(TREE, COMPOSE) == (placement.HELD, True)
+    assert images.pull(*IMAGE)[0] == placement.AGAIN and wait_after(images, clock) == 300
+    assert images.pull(*IMAGE) == (placement.HELD, True)
     clock.t += placement.IMAGE_AGAIN_SECONDS
-    assert images.pull(TREE, COMPOSE)[0] == placement.AGAIN
+    assert images.pull(*IMAGE)[0] == placement.AGAIN
     # What a pull that failed again says stands anew after one that did not.
     assert len([m for m in caplog.messages if "its images are not pulled" in m]) == 2
 
 
 def test_the_image_of_a_hand_over_is_held_while_its_requests_wait_for_a_further_pull(caplog):
     images, store, clock = pulling(caplog, ENDED)
-    images.pull(TREE, COMPOSE)
+    images.pull(*IMAGE)
     for _ in range(2):
-        assert images.state(TREE, COMPOSE, ahead=True) == (placement.HELD, "compose values")
-        assert images.state(TREE, COMPOSE) == (placement.WANTED, None)
-        assert images.pull(TREE, COMPOSE) == (placement.AGAIN, "its image is not held") and len(store.pulls) == 1
+        assert images.state(*IMAGE, ahead=True) == (placement.HELD, HELD_IMAGE)
+        assert images.state(*IMAGE) == (placement.WANTED, None)
+        assert images.pull(*IMAGE) == (placement.AGAIN, "its image is not held") and len(store.pulls) == 1
         clock.t += placement.IMAGE_AGAIN_SECONDS - 1
     # Its tree gone, it is asked for before every request's image.
     store.trees.discard(TREE)
-    assert images.state(TREE, COMPOSE, ahead=True) == (placement.WANTED, None)
-    assert settled(images, TREE) == (placement.HELD, "compose values") and store.fetched == [("tree", TREE)]
+    assert images.state(*IMAGE, ahead=True) == (placement.WANTED, None)
+    assert settled(images, TREE) == (placement.HELD, HELD_IMAGE) and store.fetched == [("tree", TREE)]
 
 
 def test_the_image_of_a_hand_over_is_held_while_a_request_of_it_waits_behind_another_trees_fetch(caplog):
     images, store, clock = pulling(caplog, ENDED)
-    images.pull(TREE, COMPOSE)
+    images.pull(*IMAGE)
     clock.t += placement.IMAGE_AGAIN_SECONDS
     release = store.hold[OTHER_TREE] = threading.Event()
     try:
-        assert images.state(OTHER_TREE, COMPOSE) == (placement.WANTED, None)
+        assert images.state(OTHER_TREE, COMPOSE, TRUSTEDZONE) == (placement.WANTED, None)
         # The wait over, a request of it has it asked for again.
-        assert images.state(TREE, COMPOSE) == (placement.WANTED, None)
-        assert images.known[(TREE, COMPOSE)][0] == placement.WANTED and (TREE, COMPOSE) in images.wanted
-        assert images.state(TREE, COMPOSE, ahead=True) == (placement.HELD, "compose values")
+        assert images.state(*IMAGE) == (placement.WANTED, None)
+        assert images.known[IMAGE][0] == placement.WANTED and IMAGE in images.wanted
+        assert images.state(*IMAGE, ahead=True) == (placement.HELD, HELD_IMAGE)
         store.trees.discard(TREE)
-        assert images.state(TREE, COMPOSE, ahead=True) == (placement.WANTED, None)
+        assert images.state(*IMAGE, ahead=True) == (placement.WANTED, None)
     finally:
         release.set()
-    assert settled(images, TREE) == (placement.HELD, "compose values")
+    assert settled(images, TREE) == (placement.HELD, HELD_IMAGE)
 
 
 def test_the_images_of_a_network_are_one_in_the_process():
     assert placement.images_of("a network", LOG) is placement.images_of("a network", LOG)
     assert placement.images_of("a network", LOG) is not placement.images_of("another network", LOG)
+
+
+# --------------------------------- the certified build the tree of an image holds
+
+def looked_up():
+    """(images, store, clock) of an image whose compose and tree are stored
+    and whose certified build is not known; BUILD's compose not stored."""
+    store, clock = Store(), Clock()
+    store.composes = {COMPOSE: ("compose values", None)}
+    store.remote[BUILD.compose] = ("the build's values", None)
+    store.trees.add(TREE)
+    store.builds.unknown.add(TREE)
+    return images_on(store, clock), store, clock
+
+
+def test_the_certified_build_of_a_tree_held_is_found_and_its_compose_fetched_before_the_image_is_held(caplog):
+    caplog.set_level(logging.INFO)
+    images, store, _ = looked_up()
+    assert images.state(*IMAGE) == (placement.WANTED, None)
+    assert settled(images, TREE) == (placement.HELD, HELD_IMAGE)
+    assert store.builds.finds == [(TREE, TRUSTEDZONE)] and store.fetched == [("compose", BUILD.compose)]
+    assert caplog.messages == [f"The image {TREE} is held: the requests of it are placed"]
+    # Both known and stored, the image is held with no find and no fetch.
+    again = images_on(store)
+    assert again.state(*IMAGE) == (placement.HELD, HELD_IMAGE) and again.thread is None
+    assert len(store.builds.finds) == 1 and len(store.fetched) == 1
+
+
+def test_a_tree_that_holds_no_certified_build_is_refused(caplog):
+    caplog.set_level(logging.INFO)
+    images, store, clock = looked_up()
+    store.builds.of[TREE] = certified_builds.NoBuild(NO_BUILD)
+    images.state(*IMAGE)
+    assert settled(images, TREE) == (placement.REFUSED, NO_BUILD)
+    clock.t += placement.IMAGE_AGAIN_SECONDS
+    assert images.state(*IMAGE) == (placement.REFUSED, NO_BUILD) and len(store.builds.finds) == 1
+    assert images.pull(*IMAGE) == (placement.REFUSED, NO_BUILD) and store.pulls == []
+    assert caplog.messages == [f"The image {TREE} is refused: {NO_BUILD}"]
+
+
+def test_one_tree_is_judged_for_each_trustedzone_that_requests_of_it_name():
+    images, store, _ = looked_up()
+    store.builds.unknown.clear()
+    store.composes[BUILD.compose] = store.remote[BUILD.compose]
+    assert images.state(*IMAGE) == (placement.HELD, HELD_IMAGE)
+    store.builds.of[TREE] = certified_builds.NoBuild(NO_BUILD)
+    other = (TREE, COMPOSE, "another trustedzone")
+    images.state(*other)
+    end = time.monotonic() + 10
+    while images.known[other][0] == placement.WANTED and time.monotonic() < end:
+        time.sleep(0.01)
+    assert images.known[other] == (placement.REFUSED, NO_BUILD) and images.known[IMAGE][0] == placement.HELD
+
+
+@pytest.mark.parametrize("why, said", [
+    (certified_builds.NotRead("1 of the 3 certified builds of it are not read"),
+     "1 of the 3 certified builds of it are not read"),
+    (OSError("the folder is not read"), "OSError('the folder is not read')")],
+    ids=["a build not read", "a tree whose folder is not read"])
+def test_an_image_whose_certified_build_is_not_known_is_asked_for_again_and_said_once(caplog, why, said):
+    caplog.set_level(logging.INFO)
+    images, store, clock = looked_up()
+    store.builds.of[TREE] = why
+    for _ in range(3):
+        assert images.state(*IMAGE) == (placement.WANTED, None)
+        assert settled(images, TREE) == (placement.WANTED, None)
+        clock.t += placement.IMAGE_AGAIN_SECONDS
+    assert len(store.builds.finds) == 3 and store.fetched == []
+    assert caplog.messages == [f"The image {TREE}: its trustedzone's certified build is not known ({said}); it is looked "
+                               f"at again every 300 s"]
+    del store.builds.of[TREE]
+    images.state(*IMAGE)
+    assert settled(images, TREE) == (placement.HELD, HELD_IMAGE)
+
+
+def fetched_by_none(store):
+    store.remote.pop(BUILD.compose)
+
+
+def refused_content(store):
+    store.fetch_compose = raising(utils.ArchiveRefused(BUILD.compose, "a directory"))
+
+
+def outside_the_form(store):
+    store.remote[BUILD.compose] = (None, "its compose (metadata1 field 3) is not in the form (rule environment)")
+
+
+def raising(error):
+    def fetch(cid, deadline):
+        raise error
+    return fetch
+
+
+@pytest.mark.parametrize("without, why, fetches", [
+    (fetched_by_none, "it was not fetched", 3), (refused_content, None, 0),
+    (outside_the_form, "it is outside the form", 1)],
+    ids=["not fetched", "content the node refuses", "outside the form"])
+def test_an_image_whose_builds_compose_is_not_held_is_asked_for_again_and_said_once(caplog, without, why, fetches):
+    caplog.set_level(logging.INFO)
+    store, clock = Store(), Clock()
+    store.composes = {COMPOSE: ("compose values", None)}
+    store.remote[BUILD.compose] = ("the build's values", None)
+    store.trees.add(TREE)
+    without(store)
+    images = images_on(store, clock)
+    for _ in range(3):
+        assert images.state(*IMAGE) == (placement.WANTED, None)
+        assert settled(images, TREE) == (placement.WANTED, None)
+        clock.t += placement.IMAGE_AGAIN_SECONDS
+    why = why or str(utils.ArchiveRefused(BUILD.compose, "a directory"))
+    assert caplog.messages == [f"The image {TREE}: the compose of its certified build {BUILD.tree} is not held ({why}); "
+                               f"it is looked at again every 300 s"]
+    assert store.fetched == [("compose", BUILD.compose)] * fetches
+
+
+def test_an_image_whose_digest_a_newer_build_gives_is_that_builds(caplog):
+    images, store, _ = looked_up()
+    images.state(*IMAGE)
+    settled(images, TREE)
+    newer = certified_builds.Build(utils.unixfs_cid(b"a newer build's tree"), utils.unixfs_cid(b"its compose"))
+    store.composes[newer.compose] = ("the newer build's values", None)
+    store.builds.of[TREE] = newer
+    store.builds.unknown.add(TREE)
+    assert images.state(*IMAGE) == (placement.WANTED, None)
+    assert settled(images, TREE) == (placement.HELD, placement.HeldImage("compose values", "the newer build's values",
+                                                                         newer))
+
+
+def test_the_builds_of_the_names_asked_for_are_read_one_at_a_time_and_an_image_asked_for_goes_before_them():
+    store = Store()
+    images = images_on(store)
+    store.trees.add(OTHER_TREE)
+    store.composes[COMPOSE] = ("compose values", None)
+    order, begun, asked = [], threading.Event(), threading.Event()
+    store.builds.waiting = 3
+    look, find = store.builds.look, store.builds.find
+
+    def looking(name):
+        order.append(name)
+        if len(order) == 1:
+            begun.set()
+            asked.wait(10)
+        return look(name)
+
+    def finding(tree, name, deadline):
+        order.append(tree)
+        return find(tree, name, deadline)
+    store.builds.look, store.builds.find = looking, finding
+    store.builds.unknown.add(OTHER_TREE)
+    images.look_at_builds(["a name", "another name"])
+    assert begun.wait(10)
+    images.look_at_builds(["a name"])
+    images.state(OTHER_TREE, COMPOSE, TRUSTEDZONE)
+    asked.set()
+    assert settled(images, OTHER_TREE) == (placement.HELD, HELD_IMAGE)
+    assert order == ["a name", OTHER_TREE, "a name", "a name", "another name"] and images.looks == []
 
 
 # ------------------------------------------------- the pass and the images
@@ -365,6 +569,35 @@ def test_a_compose_outside_the_form_is_never_placed(tmp_path):
     assert net.placement.file.out[request_id][1] == "its compose (metadata1 field 3) is not in the form (rule " \
                                                     "environment)"
     assert ("tree", TREE) not in store.fetched
+
+
+def test_a_request_whose_tree_holds_no_certified_build_is_never_placed(tmp_path):
+    store = Store()
+    store.builds.of[TREE] = certified_builds.NoBuild(NO_BUILD)
+    net = net_with(tmp_path, store)
+    request_id = net.add()
+    net.chain.mine()
+    taken(net)
+    settled(net.held, TREE)
+    assert taken(net, 2) == [] and net.placement.file.out[request_id][1] == NO_BUILD
+    assert net.placement.order is None and net.queue.sends == {}
+
+
+def test_a_request_whose_certified_build_is_not_read_is_not_now_and_placed_once_it_is(tmp_path):
+    store = Store()
+    store.builds.of[TREE] = certified_builds.NotRead("a build of its trustedzone is not read")
+    net = net_with(tmp_path, store)
+    clock = net.held.clock = Clock()
+    request_id = net.add()
+    net.chain.mine()
+    taken(net)
+    settled(net.held, TREE)
+    assert taken(net, 2) == [] and kind_of(net, request_id) is None
+    del store.builds.of[TREE]
+    clock.t += placement.IMAGE_AGAIN_SECONDS
+    taken(net)
+    settled(net.held, TREE)
+    assert taken(net) == [request_id]
 
 
 def test_a_request_booked_by_another_node_during_the_fetch_is_not_taken_up(tmp_path):

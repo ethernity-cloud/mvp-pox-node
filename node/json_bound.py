@@ -1,5 +1,6 @@
 """The reader of the JSON the agent takes from an image tree's manifests
-(scone_image._manifest), from an object of an enclave's bucket (an
+(scone_image._manifest; certified_builds._document, which gives a depth of
+its own), from an object of an enclave's bucket (an
 integration test's capability time statements,
 capability.parse_capability_time_etny), from the pin cache's file
 (utils.ListCacheWithTimestamp, by `load`), from the answers of a CAS's
@@ -10,8 +11,8 @@ the node's record request (record_request.exchange, by `read_bounded` and
 (verdicts.verdicts_of, by `loads`).
 
 `loads` refuses a text whose arrays and objects nest deeper than
-JSON_MAX_DEPTH outside its strings, found by one scan of the text before
-the parser runs. The scan reads the text's brackets, braces,
+JSON_MAX_DEPTH, or the depth its caller gives, outside its strings, found by
+one scan of the text before the parser runs. The scan reads the text's brackets, braces,
 quotes and backslashes in their order, one character a step (_MARKS), and
 holds the text, the match it reads and three values: the depth, whether it
 stands inside a string, and the place of the character an escape covers.
@@ -83,12 +84,13 @@ def no_number(literal):
     return None
 
 
-def loads(raw, **hooks):
+def loads(raw, most=JSON_MAX_DEPTH, **hooks):
     """json.loads of `raw` (a str, or bytes decoded as json.loads decodes
     them) with json.loads's parse hooks `hooks` (parse_int, parse_float),
-    where its arrays and objects nest at most JSON_MAX_DEPTH deep outside
-    its strings; NestedTooDeep, raised before the parser runs, where they
-    nest deeper. Raises what json.loads raises otherwise."""
+    where its arrays and objects nest at most `most` deep outside its
+    strings (JSON_MAX_DEPTH by default); NestedTooDeep, raised before the
+    parser runs, where they nest deeper. Raises what json.loads raises
+    otherwise."""
     text = raw.decode(json.detect_encoding(raw), 'surrogatepass') if isinstance(raw, (bytes, bytearray)) else raw
     depth, in_string, covered = 0, False, -1
     for found in _MARKS.finditer(text):
@@ -105,8 +107,8 @@ def loads(raw, **hooks):
             in_string = True
         elif mark == '[' or mark == '{':
             depth += 1
-            if depth > JSON_MAX_DEPTH:
-                raise NestedTooDeep(f"the JSON text nests deeper than {JSON_MAX_DEPTH} levels")
+            if depth > most:
+                raise NestedTooDeep(f"the JSON text nests deeper than {most} levels")
         elif mark == ']' or mark == '}':
             depth -= 1
     return json.loads(text, **hooks)

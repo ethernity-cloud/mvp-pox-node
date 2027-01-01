@@ -388,9 +388,19 @@ def test_the_agent_binds_the_placement_and_its_idle_loop_ticks_it_with_the_reaso
     node.cache_config = SimpleNamespace(placement_filepath=tmp_path / "placement.json", base_path=tmp_path)
     node._EtnyPoXNode__image_registry = "registry"
     node._EtnyPoXNode__network = "bloxberg_testnet_pox20"
-    bound = node._EtnyPoXNode__bind_placement()
+    node._EtnyPoXNode__trustedzones = {"a trustedzone": "dcap", "another": "sgx"}
+    looked = []
+    node._EtnyPoXNode__certified_builds = SimpleNamespace(look=looked.append)
+    bound =node._EtnyPoXNode__bind_placement()
     assert bound.images is placement.images_of("bloxberg_testnet_pox20", node.logger)
     assert bound.images.tree_held.__name__ == "__placement_tree_held"
+    # The certified builds of each of the network's trustedzones are looked at
+    # from the handle's start.
+    assert bound.images.builds is node._EtnyPoXNode__certified_builds
+    thread = bound.images.thread
+    if thread is not None:
+        thread.join(10)
+    assert looked == ["a trustedzone", "another"]
     assert bound.challenges is placement.challenges_of("bloxberg_testnet_pox20", node.logger)
     assert (bound.challenges.fetch.__name__, bound.challenges.read.__name__) == ("__placement_fetch_challenge",
                                                                                  "__placement_challenge")

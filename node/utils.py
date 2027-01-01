@@ -2135,6 +2135,13 @@ def request_cids(metadata):
     return cids, None
 
 
+def requested_trustedzone(image_metadata):
+    """Field 2 of a v3 request's image metadata (metadata1), the trustedzone
+    its challenge is sealed to; None for metadata that is not v3."""
+    fields = str(image_metadata or '').split(':')
+    return fields[2] if fields[0] == 'v3' and len(fields) > 2 else None
+
+
 def suite_of(string):
     """(suite, session) a DO request's string names by its first bytes
     (pox-smart-contract-litvm spec/reserved-prefixes.json `suitePrefix`):
@@ -6372,10 +6379,12 @@ class Storage:
     def open_ipfs_path(self, path, seconds):
         """The bytes at `path` (/ipfs/<cid>/...) as a stream to read(n) and
         close(), which Kubo ends after `seconds`. Raises FileNotFoundError when
-        the tree has no such path. `path` is a path by design: its one caller,
-        scone_image.verify, forms it from a registered image's hash, which the
-        registered-image replication takes only as a CID in canonical text,
-        and from the registry layout's own names and sha256 digests."""
+        the tree has no such path. `path` is a path by design: its two
+        callers, scone_image.verify and certified_builds.CertifiedBuilds, form
+        it from a registered image's hash, which the registered-image
+        replication and the reader of the certified builds take only as a CID
+        in canonical text, and from the registry layout's own names and sha256
+        digests."""
         try:
             resp = self._api_call('cat', params={'arg': path, 'timeout': f'{seconds}s'}, stream=True,
                                   timeout=seconds + self.KUBO_ANSWER_MARGIN_SECONDS)

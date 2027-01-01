@@ -28,7 +28,7 @@ import pytest
 import placement
 import pox_client
 import utils
-from placement_net import COMPOSE as TREE_COMPOSE, STRINGS, Net
+from placement_net import COMPOSE as TREE_COMPOSE, STRINGS, TRUSTEDZONE, Net
 from test_ipfs_bounds import collecting_storage
 from test_order_run import agent
 from test_placement import kind_of, taken
@@ -228,7 +228,7 @@ def test_a_hand_overs_image_is_fetched_next_and_stands_through_the_passes_while_
     trees.ask(TREES[5])
     taken(trees.net)
     store.in_use.add(TREES[6])
-    assert images.state(TREES[6], TREE_COMPOSE, ahead=True) == (placement.WANTED, None)
+    assert images.state(TREES[6], TREE_COMPOSE, TRUSTEDZONE, ahead=True) == (placement.WANTED, None)
     store.hold[TREES[4]].set()
     trees.look()
     assert trees.fetched()[4:] == [TREES[4], TREES[6]] and store.removed == []
@@ -237,7 +237,7 @@ def test_a_hand_overs_image_is_fetched_next_and_stands_through_the_passes_while_
         trees.net.chain.mine()
         trees.look()
         trees.look()
-        assert images.state(TREES[6], TREE_COMPOSE, ahead=True)[0] == placement.HELD
+        assert images.state(TREES[6], TREE_COMPOSE, TRUSTEDZONE, ahead=True)[0] == placement.HELD
     assert set(store.removed) <= {TREES[0], TREES[1]} and TREES[5] in trees.fetched()
 
 
@@ -245,16 +245,16 @@ def test_a_hand_overs_image_that_waits_as_a_requests_is_asked_at_its_first_ask_a
     five.ask(TREES[5])
     five.look()
     five.clock.t -= placement.IMAGE_AGAIN_SECONDS
-    assert five.net.held.known[(TREES[5], TREE_COMPOSE)][0] == placement.AGAIN and five.fetched()[5:] == []
+    assert five.net.held.known[(TREES[5], TREE_COMPOSE, TRUSTEDZONE)][0] == placement.AGAIN and five.fetched()[5:] == []
     five.store.in_use.add(TREES[5])
-    five.net.held.state(TREES[5], TREE_COMPOSE, ahead=True)
+    five.net.held.state(TREES[5], TREE_COMPOSE, TRUSTEDZONE, ahead=True)
     assert settled(five.net.held, TREES[5], TREE_COMPOSE)[0] == placement.HELD
     assert five.fetched()[5:] == [TREES[5]] and five.store.removed == []
 
 
 def test_a_hand_overs_image_waits_for_the_disks_floor_as_any_other(five):
     five.store.short = SHORT
-    five.net.held.state(TREES[5], TREE_COMPOSE, ahead=True)
+    five.net.held.state(TREES[5], TREE_COMPOSE, TRUSTEDZONE, ahead=True)
     assert settled(five.net.held, TREES[5], TREE_COMPOSE) == (placement.WANTED, None) and five.fetched()[5:] == []
 
 
@@ -269,21 +269,21 @@ def standing_images(count=5):
 def test_a_tree_asked_for_since_the_last_pass_does_not_leave():
     store, images, _ = standing_images()
     images.passed(TREES[2:5])
-    assert images.state(TREES[0], "compose")[0] == placement.HELD
-    images.state(TREES[5], "compose")
+    assert images.state(TREES[0], "compose", TRUSTEDZONE)[0] == placement.HELD
+    images.state(TREES[5], "compose", TRUSTEDZONE)
     assert settled(images, TREES[5], "compose")[0] == placement.HELD
-    assert store.removed == [TREES[1]] and images.state(TREES[0], "compose")[0] == placement.HELD
+    assert store.removed == [TREES[1]] and images.state(TREES[0], "compose", TRUSTEDZONE)[0] == placement.HELD
 
 
 def test_no_tree_leaves_before_a_pass_has_ended_and_the_image_is_asked_for_again_at_once():
     store, images, _ = standing_images()
-    images.state(TREES[5], "compose")
+    images.state(TREES[5], "compose", TRUSTEDZONE)
     end = time.monotonic() + 10
-    while images.known[(TREES[5], "compose")][0] == placement.WANTED and time.monotonic() < end:
+    while images.known[(TREES[5], "compose", TRUSTEDZONE)][0] == placement.WANTED and time.monotonic() < end:
         time.sleep(0.01)
-    assert images.known[(TREES[5], "compose")][0] == placement.AGAIN and store.removed == []
+    assert images.known[(TREES[5], "compose", TRUSTEDZONE)][0] == placement.AGAIN and store.removed == []
     images.passed([])
-    images.state(TREES[5], "compose")
+    images.state(TREES[5], "compose", TRUSTEDZONE)
     assert settled(images, TREES[5], "compose")[0] == placement.HELD and store.removed == [TREES[0]]
 
 
@@ -291,7 +291,7 @@ def test_trees_whose_use_is_not_read_do_not_leave_and_nothing_is_fetched():
     store, images, clock = standing_images()
     images.passed([])
     store.unread = ConnectionError("the RPC gave no answer")
-    images.state(TREES[5], "compose")
+    images.state(TREES[5], "compose", TRUSTEDZONE)
     assert settled(images, TREES[5], "compose") == (placement.WANTED, None)
     assert store.removed == [] and store.fetched == []
 
@@ -305,7 +305,7 @@ def test_a_tree_taken_into_use_while_another_is_removed_does_not_leave():
         remove(cid)
         store.in_use.add(TREES[1])
     images.remove_tree = removing
-    images.state(TREES[6], "compose")
+    images.state(TREES[6], "compose", TRUSTEDZONE)
     assert settled(images, TREES[6], "compose")[0] == placement.HELD
     assert store.removed == [TREES[0]] and TREES[1] in store.trees
 
@@ -315,7 +315,7 @@ def test_a_tree_that_stands_after_its_removal_is_not_chosen_again():
     images.passed([])
     asked = []
     images.remove_tree = asked.append
-    images.state(TREES[6], "compose")
+    images.state(TREES[6], "compose", TRUSTEDZONE)
     assert settled(images, TREES[6], "compose")[0] == placement.HELD and asked == TREES[:2]
 
 
@@ -326,10 +326,10 @@ def test_a_tree_that_leaves_is_not_held_from_its_choice_on():
     remove = store.remove_tree
 
     def removing(cid):
-        seen.append(images.state(cid, "compose"))
+        seen.append(images.state(cid, "compose", TRUSTEDZONE))
         remove(cid)
     images.remove_tree = removing
-    images.state(TREES[5], "compose")
+    images.state(TREES[5], "compose", TRUSTEDZONE)
     assert settled(images, TREES[5], "compose")[0] == placement.HELD
     assert seen == [(placement.WANTED, None)]
 
