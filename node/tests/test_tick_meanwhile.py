@@ -446,8 +446,8 @@ def test_an_order_another_party_places_during_the_pull_ends_it_within_one_poll(a
     assert clock.t - at[0] <= agent.ENCLAVE_CONTAINER_POLL_SECONDS + STEP
     # The pull that ran is ended and not run again, the registry removed, the
     # reference pulled before it recorded as at a failure.
-    assert pulls(docker.commands) == [LAS, SECURELOCK] and docker.registry() is None
-    assert utils.enclave_image_ids(str(tmp_path), TREE_A) == {LAS: tree_images(TREE_A)[LAS]}
+    assert pulls(docker.commands) == [SECURELOCK, TRUSTEDZONE] and docker.registry() is None
+    assert utils.enclave_image_ids(str(tmp_path), TREE_A) == {SECURELOCK: tree_images(TREE_A)[SECURELOCK]}
 
 
 def test_with_no_order_the_pull_runs_to_its_end_with_its_heartbeats_and_the_windows_upkeep(agent, monkeypatch,
@@ -461,7 +461,8 @@ def test_with_no_order_the_pull_runs_to_its_end_with_its_heartbeats_and_the_wind
     node._EtnyPoXNode__maybe_sync_ipfs_peers = lambda: looked.append(clock.t)
     begun = clock.t
     assert pull(node) == (placement.HELD, True)
-    assert clock.t - begun == 3 * 65 and len(beats) >= 3
+    assert pulls(docker.commands) == [SECURELOCK, TRUSTEDZONE]
+    assert clock.t - begun == 2 * 65 and len(beats) >= 2
     gaps = [b - a for a, b in zip([begun] + looked, looked + [clock.t])]
     assert max(gaps) <= agent.ENCLAVE_CONTAINER_POLL_SECONDS + STEP
 
