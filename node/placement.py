@@ -401,7 +401,8 @@ class Images:
         every request's among the images asked for, is asked at once at its
         first such ask, and its tree is fetched whatever trees stand for
         requests (_room); one whose tree and compose are held is held
-        while the requests of it wait for a further pull (_not_pulled)."""
+        while the requests of it wait for a further pull (_not_pulled), and
+        once that wait is over while it stands among the images asked for."""
         image = (tree, compose)
         with self.lock:
             first = ahead and not self._is_ahead(tree)
@@ -419,7 +420,7 @@ class Images:
                     known = self.known[image] = (HELD, read[0])
             if known is not None and known[0] in (HELD, REFUSED):
                 return known
-            if ahead and known is not None and known[0] == AGAIN and image in self.unpulled:
+            if ahead and known is not None and image in self.unpulled:
                 read = self.read_compose(compose)
                 if read is not None and read[1] is None and self._stands(tree):
                     return HELD, read[0]

@@ -307,6 +307,24 @@ def test_the_image_of_a_hand_over_is_held_while_its_requests_wait_for_a_further_
     assert settled(images, TREE) == (placement.HELD, "compose values") and store.fetched == [("tree", TREE)]
 
 
+def test_the_image_of_a_hand_over_is_held_while_a_request_of_it_waits_behind_another_trees_fetch(caplog):
+    images, store, clock = pulling(caplog, ENDED)
+    images.pull(TREE, COMPOSE)
+    clock.t += placement.IMAGE_AGAIN_SECONDS
+    release = store.hold[OTHER_TREE] = threading.Event()
+    try:
+        assert images.state(OTHER_TREE, COMPOSE) == (placement.WANTED, None)
+        # The wait over, a request of it has it asked for again.
+        assert images.state(TREE, COMPOSE) == (placement.WANTED, None)
+        assert images.known[(TREE, COMPOSE)][0] == placement.WANTED and (TREE, COMPOSE) in images.wanted
+        assert images.state(TREE, COMPOSE, ahead=True) == (placement.HELD, "compose values")
+        store.trees.discard(TREE)
+        assert images.state(TREE, COMPOSE, ahead=True) == (placement.WANTED, None)
+    finally:
+        release.set()
+    assert settled(images, TREE) == (placement.HELD, "compose values")
+
+
 def test_the_images_of_a_network_are_one_in_the_process():
     assert placement.images_of("a network", LOG) is placement.images_of("a network", LOG)
     assert placement.images_of("a network", LOG) is not placement.images_of("another network", LOG)
