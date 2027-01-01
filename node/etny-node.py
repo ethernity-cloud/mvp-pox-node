@@ -3474,7 +3474,7 @@ class EtnyPoXNode:
             return
         window = file_window(state, None if order_run.posted_file(state) is None else run.result_pin,
                              [] if run.rows is None else list(run.rows.unpinned),
-                             counted=run.rows is None or run.rows.counted)
+                             counted=run.rows is None or run.rows.counted, result_read=run.result_read)
         self.__file_windows.append(window)
         self.__file_window_end(window)
         self.__last_ipfs_peer_sync_at = 0
@@ -3574,7 +3574,9 @@ class EtnyPoXNode:
     def __file_windows_upkeep(self, validators):
         """Each open window of an order's files (__open_file_window): its end
         read where it is not yet; past its end its collection hold given back
-        and the window closed; before it, the pin of result.txt and that of
+        and the window closed; before it, a result.txt this process has not
+        looked for and whose pin is not recorded looked for
+        (__window_result), the pin of result.txt and that of
         each row's object not recorded tried on (order_rows.FilePin), an
         object's file removed once its pin is recorded, and one line from
         half of it on where no validator's IPFS node of `validators` (their
@@ -3588,6 +3590,8 @@ class EtnyPoXNode:
                 self.logger.info(f"Order {window.order}: the members' window of its result's file is over")
                 continue
             if window.pin is not None:
+                if not window.result_read and not pins.pinned(window.cid):
+                    self.__window_result(window)
                 window.pin.ask(pins, time.monotonic())
             for pin in list(window.unpinned):
                 if pin.ask(pins, time.monotonic()):
@@ -3605,6 +3609,35 @@ class EtnyPoXNode:
                 window.said = True
                 self.logger.warning(f"Order {window.order}: half of the members' window of its result's file has "
                                     f"passed and no validator's IPFS node is connected ({len(peers)} named)")
+
+    def __window_result(self, window):
+        """result.txt of the order of `window` in the order's folder, or read
+        again from the order's bucket within its fileMaxBytes
+        (order_run.result_file_again, __file_max_bytes), its line said once; a
+        file of another size than the window counts is counted anew, and the
+        window's end with it (__file_window_end). A chain or a store that
+        gives no answer is asked again at the next look, said once."""
+        path, bucket = window.pin.path, window.state['bucket']
+        try:
+            bound = self.__file_max_bytes(int(self.__pox_client.view('orderApprovedAt', int(window.order),
+                                                                     block=self.__pox_client.header().number)))
+            said = order_run.result_file_again(
+                window.order, lambda name, most, to: self.swift_stream_service.read_object(bucket, name, most, to),
+                path, window.cid, bound)
+            size = os.path.getsize(path) if os.path.isfile(path) else window.size
+        except Exception as e:
+            if not window.no_answer:
+                window.no_answer = True
+                self.logger.warning(f"Order {window.order}: its {order_run.RESULT_OBJECT} was not read again ({e}); "
+                                    f"next look")
+            return
+        window.result_read = True
+        if said is not None:
+            self.logger.log(*said)
+        if size != window.size:
+            window.size = window.state[order_run.WINDOW_MEMBER]['size'] = size
+            window.end = None
+            self.__file_window_end(window)
 
     def __pins(self):
         """The agent's side of the pins of an order's files
@@ -7223,7 +7256,7 @@ def file_windows_of(network):
         return _file_windows.setdefault(network, [])
 
 
-def file_window(state, pin, unpinned, counted=False):
+def file_window(state, pin, unpinned, counted=False, result_read=False):
     """The open window of the files of an order whose run ended, as its
     network's handles look after it (EtnyPoXNode.__file_windows_upkeep),
     from the state `state` of the order's run file, which names it
@@ -7233,8 +7266,10 @@ def file_window(state, pin, unpinned, counted=False):
     (order_rows.FilePin); `counted` whether the rows' running count, which
     the state keeps, holds every row of the order, `count` what goes on with
     it where it does not (order_rows.RowsCount) and `unread` whether a read
-    of it that gave no answer was said; `half` the middle of the window once
-    its end is read, `said` whether the line of that middle is logged."""
+    of it that gave no answer was said; `result_read` whether this process
+    looked for result.txt (order_run.result_file_again) and `no_answer`
+    whether a store that gave none was said; `half` the middle of the window
+    once its end is read, `said` whether the line of that middle is logged."""
     kept, result = state[order_run.WINDOW_MEMBER], order_run.posted_file(state)
     posted = state['end'][0] == order_run.POSTED
     hold = CollectionHold()
@@ -7242,7 +7277,7 @@ def file_window(state, pin, unpinned, counted=False):
     return SimpleNamespace(
         order=state['order'], state=state, at=kept['at'], size=kept['size'], limit=kept['limit'], end=kept['end'],
         half=None if kept['end'] is None else kept['at'] + (kept['end'] - kept['at']) / 2, counted=counted, count=None,
-        unread=False, hold=hold, pin=pin, unpinned=unpinned,
+        unread=False, hold=hold, pin=pin, unpinned=unpinned, result_read=result_read, no_answer=False,
         cid=None if result is None else result['cid'], code=state['result']['code'] if posted else None, said=False)
 
 

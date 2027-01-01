@@ -7,7 +7,9 @@ the later of the count and its block's time, its window ending limitSeconds
 after, where no parameter set is in force the figure of the network's chain
 (result-fields.json v6.limits.networks, v6.limits.unlisted). Once the result
 is posted the enclaves are removed and the task slot
-is free; Kubo's collection stays held, the pin is tried on and the
+is free; Kubo's collection stays held, a result.txt the process has not
+looked for and whose pin is not recorded is looked for in the order's folder
+and its bucket, the pin is tried on and the
 validators' IPFS nodes are looked at every 60 s until the window is over,
 whatever IPFS_PEER_SYNC_SECONDS is and whichever handle of the network's
 runs then (file_windows_of, __bind_file_windows);
@@ -26,7 +28,7 @@ import order_run
 import utils
 from litvm_spec import spec_json
 from test_ipfs_bounds import collecting_storage
-from test_order_bucket import Client, bucket_node, signed_transaction, taken, written_by_the_enclave
+from test_order_bucket import BUCKET, Client, bucket_node, signed_transaction, taken, written_by_the_enclave
 from test_order_run import ORDER, agent, run
 
 VALIDATOR = "/ip4/192.0.2.1/tcp/4001/p2p/12D3KooW" + "A" * 44
@@ -98,7 +100,7 @@ def test_a_posted_results_window_holds_the_collection_and_frees_the_slot(agent, 
     size = len(written_by_the_enclave()["result.txt"])
     assert (window.order, window.size, window.limit) == (ORDER, size, order_run.unset_limit(8995))
     assert window.end == window.at + 0.5 * 1 * (0 + 1) + order_run.unset_limit(8995)
-    assert window.cid == utils.unixfs_cid(written_by_the_enclave()["result.txt"])
+    assert window.cid == utils.unixfs_cid(written_by_the_enclave()["result.txt"]) and window.result_read
     hold, = node.holds
     assert hold.held
     assert agent.get_task_running_on() is None and agent.try_acquire_task_slot("bloxberg_testnet")
@@ -142,6 +144,108 @@ def test_a_result_whose_file_does_not_stand_at_the_runs_end_is_posted_and_its_wi
     assert node._EtnyPoXNode__file_windows == [] and not hold.held
 
 
+class Looking:
+    """A node whose order's result is posted and its pin not recorded, and
+    the members' window of its file as the next process takes it up: counted
+    as `size` bytes, its result.txt not looked for, the order's folder
+    without it. `reads` the objects asked of the store, `down` whether the
+    store gives no answer; `lines` what the log says of result.txt."""
+
+    def __init__(self, agent, monkeypatch, tmp_path, caplog, size):
+        monkeypatch.setattr(order_rows, "PIN_WAIT_SECONDS", 0)
+        client = Client()
+        self.node, _, _ = bucket_node(agent, monkeypatch, tmp_path, client)
+        self.reads, self.down, self.caplog = [], False, caplog
+        self.node.storage.cache = SimpleNamespace(contains=lambda cid: False)
+        run(self.node)
+        self.objects = client.buckets[BUCKET]
+        opened, = self.node._EtnyPoXNode__file_windows
+        now = int(time.time())
+        opened.state[order_run.WINDOW_MEMBER].update(at=now, size=size, end=now + 600)
+        self.window = agent.file_window(opened.state, order_run.result_file_pin(opened.pin.path, opened.cid, ORDER), [],
+                                        counted=True)
+        self.node._EtnyPoXNode__file_windows[:] = [self.window]
+        self.path, self.bytes = opened.pin.path, written_by_the_enclave()["result.txt"]
+        os.remove(self.path)
+        self.node.storage.pins.clear()
+        self.node.logger = logging.getLogger("result-window")
+        caplog.set_level(logging.INFO)
+        store, read = self.node.swift_stream_service, self.node.swift_stream_service.read_object
+
+        def read_object(bucket, name, most, path=None):
+            self.reads.append((bucket, name, most))
+            if self.down:
+                raise ConnectionError("connection refused")
+            return read(bucket, name, most, path)
+        store.read_object = read_object
+
+    def look(self):
+        self.node._EtnyPoXNode__file_windows_upkeep(None)
+
+    @property
+    def lines(self):
+        return [(r.levelname, r.getMessage()) for r in self.caplog.records if "result.txt" in r.getMessage()]
+
+
+@pytest.mark.parametrize("counted", [0, None], ids=["counted with no bytes", "counted whole"])
+def test_a_result_txt_missing_inside_the_window_is_read_again_from_the_bucket_once_pinned_and_counted(
+        agent, monkeypatch, tmp_path, caplog, counted):
+    size = len(written_by_the_enclave()["result.txt"])
+    p = Looking(agent, monkeypatch, tmp_path, caplog, size if counted is None else counted)
+    p.look()
+    with open(p.path, "rb") as f:
+        assert f.read() == p.bytes
+    assert p.reads == [(BUCKET, "result.txt", order_rows.ORDER_DATA_MAX_BYTES)] and p.node.storage.pins == [p.path]
+    assert p.lines == [("INFO", f"Order {ORDER}: its result.txt did not stand whole in the order's folder; it is read "
+                                f"again from its bucket ({p.window.cid})")]
+    assert p.window.size == size == p.window.state[order_run.WINDOW_MEMBER]["size"]
+    end = p.window.at + 600 if counted is None else p.window.at + 0.5 + p.window.limit
+    assert p.window.end == end == p.window.state[order_run.WINDOW_MEMBER]["end"]
+    p.look()
+    assert len(p.reads) == 1 and len(p.lines) == 1
+
+
+def test_a_result_txt_neither_in_the_folder_nor_in_the_bucket_inside_the_window_is_said_once(
+        agent, monkeypatch, tmp_path, caplog):
+    p = Looking(agent, monkeypatch, tmp_path, caplog, 0)
+    del p.objects["result.txt"]
+    p.look()
+    p.look()
+    assert len(p.reads) == 1 and p.node.storage.pins == [] and not os.path.exists(p.path)
+    (level, line), = p.lines
+    assert level == "WARNING" and line.startswith(f"Order {ORDER}: the node does not hold its result.txt "
+                                                  f"({p.window.cid}): its result.txt was not taken (")
+    assert line.endswith("; its result is posted and its file is not served")
+    assert p.node._EtnyPoXNode__file_windows == [p.window]
+
+
+def test_a_store_that_gives_no_answer_inside_the_window_is_asked_again_at_the_next_look(
+        agent, monkeypatch, tmp_path, caplog):
+    p = Looking(agent, monkeypatch, tmp_path, caplog, 0)
+    p.down = True
+    p.look()
+    p.look()
+    assert p.lines == [("WARNING", f"Order {ORDER}: its result.txt was not read again (connection refused); next look")]
+    assert len(p.reads) == 2 and p.node.storage.pins == []
+    p.down = False
+    p.look()
+    assert len(p.lines) == 2 and p.node.storage.pins == [p.path] and p.window.size == len(p.bytes)
+
+
+def test_a_result_txt_that_stands_whole_or_whose_pin_is_recorded_is_not_asked_of_the_bucket(
+        agent, monkeypatch, tmp_path, caplog):
+    p = Looking(agent, monkeypatch, tmp_path, caplog, 0)
+    p.node.storage.cache = SimpleNamespace(contains=lambda cid: True)
+    p.look()
+    assert p.reads == [] and not p.window.result_read
+    p.node.storage.cache = SimpleNamespace(contains=lambda cid: False)
+    with open(p.path, "wb") as f:
+        f.write(p.bytes)
+    p.look()
+    assert p.reads == [] and p.lines == [] and p.window.result_read and p.node.storage.pins == [p.path]
+    assert p.window.size == len(p.bytes)
+
+
 def test_a_result_that_names_no_file_holds_nothing(agent, monkeypatch, tmp_path):
     zero = "0x" + "00" * 32
     enclave = {**written_by_the_enclave(), "transaction.call": f"v3:{ORDER}:0:0:{zero}:{zero}:0:{'00' * 32}".encode()}
@@ -159,7 +263,7 @@ def window_at(node, at, end, said=False):
     hold.take()
     window = SimpleNamespace(order=ORDER, at=at, size=1, limit=600, end=end, half=at + (end - at) / 2, hold=hold,
                              pin=SimpleNamespace(ask=lambda node, now: asks.append(now)), unpinned=[], cid="c",
-                             code=0, said=said)
+                             code=0, said=said, result_read=True)
     node._EtnyPoXNode__file_windows.append(window)
     return window, asks
 

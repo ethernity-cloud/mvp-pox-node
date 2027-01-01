@@ -106,6 +106,7 @@ members' window of the order's files where one opens (WINDOW_MEMBER,
 Run._files_window), which a process started again before the window's end
 takes up (open_windows)."""
 import json
+import logging
 import math
 import os
 import re
@@ -237,7 +238,7 @@ WALLET_TEXT = re.compile(r'0x[0-9a-f]{40}')
 INPUTS_MEMBERS = {'acked', 'staged', 'sizes', 'bytes'}
 # A set of positions below order_rows.SESSION_ROW_BOUND as the bits of a
 # number in lower-case hex.
-BITS_TEXT =re.compile(r'[0-9a-f]{1,%d}' % (order_rows.SESSION_ROW_BOUND // 4))
+BITS_TEXT = re.compile(r'[0-9a-f]{1,%d}' % (order_rows.SESSION_ROW_BOUND // 4))
 HEX_TEXT = re.compile(r'0x(?:[0-9a-f]{2})+')
 DIGEST_TEXT = re.compile(r'0x[0-9a-f]{64}')
 
@@ -541,6 +542,39 @@ def result_file_pin(path, cid, order_id):
     """The pin of result.txt of the order `order_id`, the file at `path`
     whose bytes give the CID `cid` (order_rows.FilePin)."""
     return order_rows.FilePin(path, cid, f"the result of order {order_id}")
+
+
+def take_result_file(store, path, cid, bound):
+    """result.txt read by `store` (Run's) from the order's bucket into `path`
+    within `bound` bytes, on disk (utils.sync_file) once its bytes give the
+    CID `cid`: None then, else why it is not taken. Raises where the store
+    gives no answer or the file is not written."""
+    found, why = store(RESULT_OBJECT, bound, path)
+    if not found:
+        return f"its {RESULT_OBJECT} was not taken ({why})"
+    if unixfs_file_cid(path) != cid:
+        os.remove(path)
+        return f"the bytes of its {RESULT_OBJECT} do not give the pointer its {CALL_OBJECT} names ({cid})"
+    sync_file(path)
+    return None
+
+
+def result_file_again(order_id, store, path, cid, bound):
+    """The result.txt of the stored result of the order `order_id` where
+    `path` may not hold it: None where the file there gives its CID `cid`;
+    else it is read again from the order's bucket (take_result_file), and
+    what there is to say of it, (level, line): that it is read again, or
+    that the node does not hold it. Raises where the store gives no answer
+    or the file is not written."""
+    if os.path.isfile(path) and unixfs_file_cid(path) == cid:
+        return None
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    why = take_result_file(store, path, cid, bound)
+    if why is None:
+        return logging.INFO, (f"Order {order_id}: its {RESULT_OBJECT} did not stand whole in the order's folder; it is "
+                              f"read again from its bucket ({cid})")
+    return logging.WARNING, (f"Order {order_id}: the node does not hold its {RESULT_OBJECT} ({cid}): {why}; its result "
+                             f"is posted and its file is not served")
 
 
 def order_keys(order_id, state):
@@ -1112,7 +1146,7 @@ class Run:
         if call['kind']:
             cid = pointer_cid(call['kind'], bytes.fromhex(call['digest'][2:]))
             try:
-                why = self._read_result(cid)
+                why = take_result_file(self.store, self.result_path, cid, self.file_max_bytes)
             except Exception as e:
                 return self._missing(f"its {RESULT_OBJECT} was not read", e)
             if why is not None:
@@ -1130,45 +1164,22 @@ class Run:
                          f"{self.state['result']['code']}, {len(stored.encode())} bytes stored"
                          f"{f', result.txt {cid}' if cid else ''})")
 
-    def _read_result(self, cid):
-        """result.txt read from the order's bucket into result_path within
-        file_max_bytes, on disk (utils.sync_file) once its bytes give the
-        CID `cid`: None then, else why it is not taken. Raises where the
-        store gives no answer or the file is not written."""
-        found, why = self.store(RESULT_OBJECT, self.file_max_bytes, self.result_path)
-        if not found:
-            return f"its {RESULT_OBJECT} was not taken ({why})"
-        if unixfs_file_cid(self.result_path) != cid:
-            os.remove(self.result_path)
-            return f"the bytes of its {RESULT_OBJECT} do not give the pointer its {CALL_OBJECT} names ({cid})"
-        sync_file(self.result_path)
-        return None
-
     def _read_result_again(self, cid):
         """The result.txt of a stored result the run's file names, whose
-        process took it before this one: where result_path holds no file
-        whose bytes give its CID `cid`, it is read again from the order's
-        bucket (_read_result), said once; where the bucket gives none, one
-        line says that the node does not hold it, and the result is posted
-        all the same. A store that gives no answer is asked again at the
-        next tick while the result is not posted."""
-        path = self.result_path
+        process took it before this one, in result_path or read again from
+        the order's bucket (result_file_again), its line said once; where
+        neither holds it the result is posted all the same. A store that
+        gives no answer is asked again at the next tick while the result is
+        not posted, and after that from the members' window of the file
+        (EtnyPoXNode.__window_result)."""
         try:
-            if os.path.isfile(path) and unixfs_file_cid(path) == cid:
-                self.result_read = True
-                return
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            why = self._read_result(cid)
+            said = result_file_again(self.order_id, self.store, self.result_path, cid, self.file_max_bytes)
         except Exception as e:
             self._say('result file', f"Order {self.order_id}: its {RESULT_OBJECT} was not read again ({e}); next tick")
             return
         self.result_read = True
-        if why is None:
-            self.logger.info(f"Order {self.order_id}: its {RESULT_OBJECT} did not stand whole in the order's folder; "
-                             f"it is read again from its bucket ({cid})")
-        else:
-            self.logger.warning(f"Order {self.order_id}: the node does not hold its {RESULT_OBJECT} ({cid}): {why}; "
-                                f"its result is posted and its file is not served")
+        if said is not None:
+            self.logger.log(*said)
 
     def _missing(self, why, detail=None):
         """`why` an object of the result is read again for, said once while
