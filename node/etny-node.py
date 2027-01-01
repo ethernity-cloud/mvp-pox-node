@@ -2903,8 +2903,9 @@ class EtnyPoXNode:
         self.__sender.want(key, join, 'joinFarm', joined)
 
     def __dial_validators(self):
-        """The look at the validators' IPFS nodes an order's run asks every
-        order_run.PEERS_SECONDS, on its tick's thread: __maybe_sync_ipfs_peers,
+        """The look at the validators' IPFS nodes an order's run, and the
+        node's own closing of an order, asks every order_run.PEERS_SECONDS,
+        on its tick's thread: __maybe_sync_ipfs_peers,
         its interval passed over, which starts the look that reads and dials
         them again, waits for none, and makes the open windows' upkeep."""
         self.__last_ipfs_peer_sync_at = 0
@@ -2928,8 +2929,11 @@ class EtnyPoXNode:
         challenge, the code, the input) of `cids` in order, each by
         Storage.fetch_file within the order's `deadline` (time.monotonic())
         and its bound in `limits` (__file_limits), the validators' IPFS nodes
-        dialled between two tries of Kubo (__look_between_tries); an input the
-        request does not name is not fetched. None once each is fetched;
+        dialled between two tries of Kubo (__look_between_tries) and, with
+        the upkeep of an earlier order's open window, every
+        order_run.PEERS_SECONDS of this thread's waits
+        (__maybe_sync_ipfs_peers); an input the request does not name is not
+        fetched. None once each is fetched;
         otherwise the line the run of order `order_id` ends with, and nothing
         after it is fetched: a fetch whose content the node refuses
         (ArchiveRefused; Storage logged the CID and the reason) a refusal
@@ -2946,7 +2950,8 @@ class EtnyPoXNode:
             if not cid:
                 continue
             try:
-                self.storage.fetch_file(cid, deadline, limits[field], self.__look_between_tries)
+                with asking(self.__maybe_sync_ipfs_peers):
+                    self.storage.fetch_file(cid, deadline, limits[field], self.__look_between_tries)
             except BoundReached as reached:
                 return f"Refusing order {order_id}: {reached}"
             except OtherBytes:
@@ -2968,7 +2973,9 @@ class EtnyPoXNode:
         of the tree (placement.image_record) read until it answers; then the
         compose, where no stored file gives its CID, and the tree, where it
         is not held and the stored compose is in the form, each fetched again
-        (__placement_fetch_compose, __placement_fetch_tree) until it is.
+        (__placement_fetch_compose, __placement_fetch_tree) until it is, the
+        validators' IPFS nodes dialled and an earlier order's open window
+        kept up from the fetches' waits (__maybe_sync_ipfs_peers).
         None where the run goes on (the compose's form is read after it);
         otherwise the line the run ends with: a refusal where the record
         holds no certificate or names another compose, and where the compose
@@ -2993,14 +3000,15 @@ class EtnyPoXNode:
             if record['dockerComposeHash'] != compose:
                 return (f"Refusing order {order_id}: the image registry names another compose of its image tree than "
                         f"metadata1 field 3")
-            while self.__placement_compose(compose) is None:
-                time_left(deadline, step)
-                self.__placement_fetch_compose(compose, deadline)
-            if self.__placement_compose(compose)[1] is not None:
-                return None
-            while not self.__placement_tree_held(tree):
-                time_left(deadline, step)
-                self.__placement_fetch_tree(tree, deadline)
+            with asking(self.__maybe_sync_ipfs_peers):
+                while self.__placement_compose(compose) is None:
+                    time_left(deadline, step)
+                    self.__placement_fetch_compose(compose, deadline)
+                if self.__placement_compose(compose)[1] is not None:
+                    return None
+                while not self.__placement_tree_held(tree):
+                    time_left(deadline, step)
+                    self.__placement_fetch_tree(tree, deadline)
         except BoundReached as reached:
             return f"Refusing order {order_id}: {reached}"
         except ArchiveRefused:
@@ -3021,11 +3029,13 @@ class EtnyPoXNode:
         up (order_run.close_order): `text` its line, logged at ERROR, and the
         node's result asked of the wallet's queue with the cover sessionOf
         answers, where the order is PROCESSING, and looked at with what an
-        order's run ticks beside it (__in_order_tick) until the chain holds
-        the order CLOSED or CANCELED; its end at INFO (__run_ended)."""
+        order's run ticks beside it (__in_order_tick) and the look at the
+        validators' IPFS nodes with the open windows' upkeep
+        (__dial_validators) until the chain holds the order CLOSED or
+        CANCELED; its end at INFO (__run_ended)."""
         end = order_run.close_order(order_id, text, order_run.OrderChain(
             self.__pox_client, self.__etny, self.__pricing, self.__network_config, order_id), self.__sender,
-            self.__params_in_force(), self.logger, heartbeat=self.__in_order_tick)
+            self.__params_in_force(), self.logger, heartbeat=self.__in_order_tick, peers=self.__dial_validators)
         self.__run_ended(order_id, end, logging.INFO)
 
     def __run_ended(self, order_id, end, level):

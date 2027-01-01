@@ -340,6 +340,46 @@ def test_kubos_file_is_taken_while_the_gateways_body_runs_and_the_fetch_returns_
     assert caplog.messages[-1] == f"{CID}: the fetch has ended; the gateway's answer is read no further"
 
 
+@pytest.mark.parametrize("gateway", [None, waits], ids=["Kubo's try runs on", "the gateway's body runs on"])
+def test_a_later_orders_fetch_makes_the_open_windows_upkeep_every_60_s_on_the_runs_thread(agent, monkeypatch, tmp_path,
+                                                                                           socket_shutdown, gateway):
+    """An order's code whose one try of Kubo gives the file once the upkeep
+    was made three times, PEERS_SECONDS cut to 0.3 s: each upkeep on the
+    thread that fetches, which waits for the try or reads the gateway's
+    body, and 0.3 s after the one before it."""
+    upkept, looks = [], []
+
+    def kubo(n, cid, path, limit):
+        ends = time.monotonic() + 20
+        while len(upkept) < 3 and time.monotonic() < ends:
+            time.sleep(0.01)
+        write(path, FILE, limit, cid)
+
+    s = storage(tmp_path, kubo, gateway=gateway and silent)
+    if gateway is not None:
+        body = Body(gateway)
+        del s.fetch_ipfs_content
+        s._http_request_with_retry = lambda method, url, **kwargs: streamed(body)
+    s.reprovide_recent = lambda: None
+    node = object.__new__(agent.EtnyPoXNode)
+    node.logger, node.storage = s.logger, s
+    node._EtnyPoXNode__placement = node._EtnyPoXNode__validators_read = None
+    node._EtnyPoXNode__file_windows = [SimpleNamespace()]
+    node._EtnyPoXNode__file_windows_upkeep = lambda addrs: upkept.append((time.time(), threading.current_thread()))
+    node._EtnyPoXNode__start_peers_look = looks.append
+    monkeypatch.setattr(agent.config, "ipfs_peer_sync_seconds", 300)
+    monkeypatch.setattr(agent.order_run, "PEERS_SECONDS", 0.3)
+    monkeypatch.setattr(utils, "ASK_SECONDS", 0.02)
+    assert node._EtnyPoXNode__fetch_order_files(7, SimpleNamespace(code=CID), ("code",),
+                                                {"code": FetchLimit(2_000_000, "bound")}, time.monotonic() + 30,
+                                                "x") is None
+    assert (tmp_path / CID).read_bytes() == FILE and [call[:2] for call in s.calls] == [("kubo", 1)]
+    assert gateway is None or body.began.is_set()
+    at, threads = zip(*upkept)
+    assert set(threads) == {threading.current_thread()} and len(at) == 3 and looks == [True] * 3
+    assert all(later - before >= 0.25 for before, later in zip(at, at[1:]))
+
+
 def test_the_deadline_of_the_gateways_body_does_not_end_a_fetch_whose_file_kubo_gave(tmp_path):
     given = threading.Event()
 

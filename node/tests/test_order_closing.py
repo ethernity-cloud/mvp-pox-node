@@ -119,6 +119,31 @@ def test_nothing_is_sent_on_an_order_the_chain_holds_closed(agent, monkeypatch, 
     assert closings(node) == []
 
 
+def test_the_nodes_own_closing_makes_the_open_windows_upkeep_and_the_look_at_the_validators_nodes(agent, monkeypatch,
+                                                                                                  tmp_path):
+    """Three ticks of a closing whose chain does not answer the first two,
+    PEERS_SECONDS at 0: the upkeep and the look at each."""
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
+    upkept, looks, header = [], [], Chain.header
+
+    def closing_header(chain, block="latest"):
+        if results and len(upkept) < 2:
+            raise pox_client.NoAnswer("the RPC: Connection refused")
+        return header(chain, block)
+    no_tree(node, base)
+    monkeypatch.setattr(Chain, "header", closing_header)
+    monkeypatch.setattr(order_run, "PEERS_SECONDS", 0)
+    monkeypatch.setattr(agent.config, "ipfs_peer_sync_seconds", 300)
+    node.storage.reprovide_recent = lambda: None
+    node._EtnyPoXNode__placement = node._EtnyPoXNode__validators_read = None
+    node._EtnyPoXNode__file_windows = [SimpleNamespace()]
+    node._EtnyPoXNode__file_windows_upkeep = lambda addrs: upkept.append(len(closings(node)))
+    node._EtnyPoXNode__start_peers_look = looks.append
+    run(node)
+    assert [key for key, *_ in closings(node)] == [f"close:{ORDER}"]
+    assert upkept == [0, 0, 1] and looks == [True] * len(upkept)
+
+
 class Refusing:
     """The wallet's queue as a closing asks it: the first want refused at
     its estimate, the second mined, the chain `chain` then holding the order

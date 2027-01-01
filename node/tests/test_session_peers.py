@@ -229,7 +229,8 @@ def test_the_windows_upkeep_is_made_on_the_ticks_thread_with_what_the_last_look_
     node._EtnyPoXNode__peers_looking.join(10)
 
 
-def test_a_fetchs_call_between_two_tries_starts_a_look_waits_for_none_and_makes_no_upkeep(agent, monkeypatch):
+def test_a_fetchs_call_between_two_tries_starts_a_look_waits_for_none_and_leaves_the_upkeep_to_the_runs_thread(
+        agent, monkeypatch):
     kubo = Stalled()
     node, reads = looking_node(agent, monkeypatch, kubo, VALIDATORS)
     node._EtnyPoXNode__placement = None

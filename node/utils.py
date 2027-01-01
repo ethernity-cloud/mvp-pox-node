@@ -1127,8 +1127,8 @@ class WaitGaveWay(DeadlinePassed):
 
 
 # What the waits of a thread ask while they last (asking), and the most
-# seconds a command (run_ended_at), a call (waited) or a lock (taken_within)
-# is waited for between two asks.
+# seconds a command (run_ended_at), a call (waited), a lock (taken_within) or
+# the end of a file's fetch (_FileFetch.wait) is waited for between two asks.
 _asked = threading.local()
 ASK_SECONDS = 10
 
@@ -1408,7 +1408,14 @@ class _FileFetch:
         return self.event.is_set()
 
     def wait(self, seconds):
-        self.event.wait(seconds)
+        """Waits `seconds`, or until the fetch has ended where that is
+        sooner; what this thread's waits ask (asking) is asked every
+        ASK_SECONDS meanwhile."""
+        until = time.monotonic() + seconds
+        while not self.event.wait(max(0.0, min(ASK_SECONDS, until - time.monotonic()))):
+            if time.monotonic() >= until:
+                return
+            ask_meanwhile()
 
     def reads(self, response):
         """Takes the streamed `response` a try of the gateway began to read,
@@ -4330,7 +4337,9 @@ class Storage:
         nodes again), until
         `deadline`, where DeadlinePassed is raised. A CID whose swarm pin gave
         no count of the bytes Kubo holds of it (PinUncounted) is not asked of
-        Kubo again. Raises ValueError before it forms a path when `cid` is no
+        Kubo again. What the waits of the caller's thread ask (asking) is
+        asked on that thread alone, while it waits for an end and while it
+        reads the gateway's answer. Raises ValueError before it forms a path when `cid` is no
         CID in canonical text (require_cid)."""
         require_cid(cid)
         step = f"the fetch of {cid}"
