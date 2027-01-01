@@ -4547,16 +4547,19 @@ class EtnyPoXNode:
         with, which holds no ':', the store's answer, or the exception the call
         raised, logged with order `order_id`, and the bucket `bucket` held
         back for the step of `kind` (record_bucket_preparation). A deadline
-        that ends the call (utils.DeadlinePassed) says nothing of the store
-        and holds no bucket back: it is raised again; the log tells a store that did not take
-        the call's requests up to the deadline
-        (swift_stream_service.StoreNotReached) from one that answered."""
+        that ends the call (utils.DeadlinePassed) is raised again: where the
+        store did not take the call's requests up to it
+        (swift_stream_service.StoreNotReached) the bucket is held back as
+        for an answer not Ok; where it took them
+        the deadline says nothing of the store and holds no bucket back; the
+        log tells the two apart."""
         try:
             status, answer = call()
         except DeadlinePassed as passed:
             if isinstance(passed.__cause__, StoreNotReached):
                 self.logger.error(f"Order {order_id}: the object store did not take the requests of {step} up to "
                                   f"the order's deadline ({passed.__cause__})")
+                record_bucket_preparation(self.logger, bucket, f"{step} was ended at the deadline", kind)
             else:
                 self.logger.error(f"Order {order_id}: {step} was ended at the order's deadline ({passed})")
             raise

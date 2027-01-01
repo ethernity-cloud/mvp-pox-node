@@ -326,15 +326,17 @@ def test_a_store_that_takes_nothing_up_to_the_deadline_ends_as_not_reached(monke
     assert len(asked) == 5
 
 
-@pytest.mark.parametrize("ended, line", [
-    (swift_stream_service.StoreNotReached("the object store did not take a request up to the deadline "
-                                          "(NewConnectionError)"),
-     "did not take the requests of the clean-up of the order's bucket"),
-    (swift_stream_service.StoreDeadlinePassed("a request of the object store: the deadline passed"),
-     "the clean-up of the order's bucket was ended at the order's deadline")],
-    ids=["not taken by the store", "ended at the deadline"])
-def test_a_preparation_step_the_orders_deadline_ends_is_logged_as_such_and_holds_no_bucket(
-        agent, monkeypatch, tmp_path, caplog, ended, line):
+def not_reached():
+    """What a call of the store raises whose requests it took none of up to
+    the order's deadline."""
+    return swift_stream_service.StoreNotReached(
+        "the object store did not take a request up to the deadline (NewConnectionError)")
+
+
+def ended_by(agent, monkeypatch, tmp_path, caplog, ended):
+    """(the node, its store's client, the lines) of an order whose bucket's
+    clean-up `ended` at the order's deadline: closed as one whose
+    environment did not start."""
     caplog.set_level(logging.INFO)
     client = Client()
     client.failing[("bucket_exists", BUCKET)] = ended
@@ -342,11 +344,42 @@ def test_a_preparation_step_the_orders_deadline_ends_is_logged_as_such_and_holds
     run(node)
     assert results[-1] == (ORDER, f"Order {ORDER}: Task execution failed, the enclave environment did not start "
                                   f"within the order's start time-out of 900 s from its approval")
-    lines = [r.getMessage() for r in caplog.records]
-    assert [said for said in lines if line in said]
-    assert not [said for said in lines if "did not answer Ok" in said]
+    return node, client, [r.getMessage() for r in caplog.records]
+
+
+def test_a_preparation_step_the_store_did_not_take_is_logged_as_such_and_holds_its_bucket(
+        agent, monkeypatch, tmp_path, caplog):
+    node, client, lines = ended_by(agent, monkeypatch, tmp_path, caplog, not_reached())
+    assert [line for line in lines if "did not take the requests of the clean-up of the order's bucket" in line]
+    assert not [line for line in lines if "did not answer Ok" in line]
+    assert agent._buckets_unprepared[BUCKET][0] == "the clean-up of the order's bucket was ended at the deadline"
+    assert agent._buckets_unprepared[BUCKET][2] == agent.STEP_CLEAN_UP and len(held_lines(caplog)) == 1
+
+
+def test_a_preparation_step_the_orders_deadline_ends_is_logged_as_such_and_holds_no_bucket(
+        agent, monkeypatch, tmp_path, caplog):
+    node, client, lines = ended_by(agent, monkeypatch, tmp_path, caplog, swift_stream_service.StoreDeadlinePassed(
+        "a request of the object store: the deadline passed"))
+    assert [line for line in lines if "the clean-up of the order's bucket was ended at the order's deadline" in line]
+    assert not [line for line in lines if "did not answer Ok" in line]
     assert agent._buckets_unprepared == {} and held_lines(caplog) == []
     assert node._EtnyPoXNode__store_holds_back(TRUSTEDZONE) is False
+
+
+def test_after_a_store_that_was_not_reached_no_order_is_taken_until_a_try_answers_ok_and_the_first_ends_the_hold(
+        agent, monkeypatch, tmp_path, caplog):
+    node, client, _ = ended_by(agent, monkeypatch, tmp_path, caplog, not_reached())
+    for _ in range(2):
+        assert node._EtnyPoXNode__store_holds_back(TRUSTEDZONE) is True
+        agent._buckets_unprepared[BUCKET][1] -= agent.STORE_PREPARATION_RETRY_SECONDS
+        assert node._EtnyPoXNode__store_holds_back(TRUSTEDZONE) is True
+    assert agent._buckets_unprepared[BUCKET][3] == 2
+    del client.failing[("bucket_exists", BUCKET)]
+    assert node._EtnyPoXNode__store_holds_back(TRUSTEDZONE) is True
+    agent._buckets_unprepared[BUCKET][1] -= agent.STORE_PREPARATION_RETRY_SECONDS
+    assert node._EtnyPoXNode__store_holds_back(TRUSTEDZONE) is False and agent._buckets_unprepared == {}
+    assert caplog.messages[-1] == (f"The object store prepared the bucket {BUCKET}; the orders it held back are placed "
+                                   f"again")
 
 
 # --------------------------------------------------------- the held buckets
