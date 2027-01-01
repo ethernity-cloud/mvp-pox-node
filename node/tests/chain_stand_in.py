@@ -55,7 +55,8 @@ ZERO_HASH = "0x" + "00" * 32
 # The ABI files of the release by what they are.
 ABIS = {"pox": config.abi_filepath, "matching": config.matching_abi_filepath, "broker": config.broker_abi_filepath,
         "reader": config.reader_abi_filepath, "pricing": config.pricing_abi_filepath,
-        "approvals": config.approvals_abi_filepath, "registry": config.image_registry_abi_filepath}
+        "approvals": config.approvals_abi_filepath, "registry": config.image_registry_abi_filepath,
+        "esr": config.esr_abi_filepath}
 
 
 def abi_of(kind):
@@ -165,9 +166,10 @@ class Chain(BaseProvider):
         (arguments, block) giving either, Revert or CustomError."""
         self.contracts[address.lower()].answers[name] = value
 
-    def emit(self, address, event, block, **arguments):
+    def emit(self, address, event, block, transaction=None, **arguments):
         """A log of `event` of the contract at `address` in `block`, of the
-        arguments by name; returns it."""
+        arguments by name, in the transaction of the hash `transaction`
+        (None: one of its own); returns it."""
         contract = self.contracts[address.lower()]
         entry = contract.events[event]
         topics = ["0x" + keccak(text=signature(entry)).hex()]
@@ -181,7 +183,8 @@ class Chain(BaseProvider):
                 data_values.append(value)
         self.logs.append({"address": contract.address, "topics": topics,
                           "data": "0x" + encode(data_types, data_values).hex(), "blockNumber": int(block),
-                          "logIndex": len(self.logs)})
+                          "logIndex": len(self.logs),
+                          "transactionHash": transaction or "0x" + keccak(len(self.logs).to_bytes(32, "big")).hex()})
         return self.logs[-1]
 
     def time_of(self, number):
@@ -373,11 +376,15 @@ class Chain(BaseProvider):
         return {"address": log["address"], "topics": log["topics"], "data": log["data"],
                 "blockNumber": hex(log["blockNumber"]),
                 "blockHash": "0x" + keccak(log["blockNumber"].to_bytes(32, "big")).hex(),
-                "transactionHash": "0x" + keccak(log["logIndex"].to_bytes(32, "big")).hex(),
+                "transactionHash": log["transactionHash"],
                 "transactionIndex": "0x0", "logIndex": hex(log["logIndex"]), "removed": False}
 
     def _receipt(self, tx_hash):
         transaction = self.receipts.get(str(tx_hash).lower())
+        emitted = [log for log in self.logs if log["transactionHash"] == str(tx_hash).lower()]
+        if transaction is None and emitted:
+            transaction = {"hash": emitted[0]["transactionHash"], "block": emitted[0]["blockNumber"],
+                           "from": "0x" + "00" * 20, "to": emitted[0]["address"], "gas": 0, "price": 0, "status": 1}
         if transaction is None or transaction["block"] > self.rpc_head:
             return None
         return {"transactionHash": transaction["hash"], "transactionIndex": "0x0",
@@ -385,7 +392,7 @@ class Chain(BaseProvider):
                 "blockNumber": hex(transaction["block"]), "from": transaction["from"], "to": transaction["to"],
                 "cumulativeGasUsed": hex(transaction["gas"]), "gasUsed": hex(transaction["gas"]),
                 "effectiveGasPrice": hex(transaction["price"]), "contractAddress": None,
-                "logs": [self._log_answer(log) for log in self.receipt_logs.get(transaction["hash"], [])],
+                "logs": [self._log_answer(log) for log in emitted or self.receipt_logs.get(transaction["hash"], [])],
                 "logsBloom": "0x" + "00" * 256, "status": hex(transaction["status"]), "type": "0x0"}
 
     def _send(self, raw_text):

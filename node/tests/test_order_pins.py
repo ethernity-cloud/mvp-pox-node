@@ -235,7 +235,9 @@ def test_the_frame_of_a_landed_row_the_store_gives_no_answer_for_is_read_again_a
 
 def test_a_run_that_ended_before_its_rows_were_read_leaves_their_pins_not_recorded_to_the_window(tmp_path, monkeypatch):
     """The result's send is mined while no process runs: the next one's
-    first look at the chain ends the run."""
+    first look at the chain ends the run, whose file names the members'
+    window with the row's pin not recorded and the row in the count of the
+    order's files."""
     p = Pinning(tmp_path, monkeypatch)
     net = p.net
     net.queue.take_up(str(tmp_path / "sends_31337.json"))
@@ -245,9 +247,15 @@ def test_a_run_that_ended_before_its_rows_were_read_leaves_their_pins_not_record
     started_again(p, tmp_path)
     net.chain.mine()
     net.queue.step()
+    net.run.window_limit = lambda: 600
     end = net.run.tick()
     assert end is not None and end.kind == order_run.POSTED
     assert [pin.cid for pin in net.run.rows.unpinned] == [CID]
+    done = order_rows.file_done(None, net.chain.time_of(net.session.outputs[0][0]), len(ANSWER), 3)
+    state = order_run.read_run(str(net.run_file), ORDER, POX)
+    assert state["rows"] == {"next": 1, "done": done, "validators": 3, "counted": 1}
+    window = state[order_run.WINDOW_MEMBER]
+    assert window == {"at": window["at"], "size": 0, "limit": 600, "end": None, "bins": "1"}
 
 
 # ------------------------------------------------------------ after the run
@@ -265,6 +273,8 @@ def handle_of(agent, p, tmp_path):
     node._EtnyPoXNode__network = NETWORK
     node._EtnyPoXNode__replication_only = False
     node._EtnyPoXNode__matching = None
+    node._EtnyPoXNode__pox_client = p.net.client
+    node.swift_stream_service = None
     node._EtnyPoXNode__network_config = SimpleNamespace(name=NETWORK, chain_id=31337)
     node._EtnyPoXNode__file_windows = node._EtnyPoXNode__bind_file_windows()
     p.node = node

@@ -3205,7 +3205,8 @@ class EtnyPoXNode:
                                  f"file; nothing is held for it")
             return
         window = file_window(state, None if order_run.posted_file(state) is None else run.result_pin,
-                             [] if run.rows is None else list(run.rows.unpinned))
+                             [] if run.rows is None else list(run.rows.unpinned),
+                             counted=run.rows is None or run.rows.counted)
         self.__file_windows.append(window)
         self.__file_window_end(window)
         self.__last_ipfs_peer_sync_at = 0
@@ -3219,18 +3220,24 @@ class EtnyPoXNode:
         return [] if self.__replication_only else file_windows_of(self.__network)
 
     def __file_window_end(self, window):
-        """The end of `window` once the registry's validatorCount() is read
-        (0 where the network names no registry; the count the rows' running
-        count was made with where it was), and half of it, the end written
-        into the order's run file; logged once with
-        the result's task code, or the rows' files alone."""
-        if window.end is not None:
+        """The end of `window` once the running count holds every output row
+        of the order (__rows_counted) and the registry's validatorCount() is
+        read (0 where the network names no registry; the count the rows'
+        running count was made with where it was), and half of it, the end
+        written with that count into the order's run file; logged once with
+        the result's task code, or the rows' files alone. A window that
+        counts no file is over at once."""
+        if window.end is not None or not self.__rows_counted(window):
             return
-        count = window.validators if window.validators is not None else self.__validator_count()
-        if count is None:
-            return
+        rows = window.state['rows'] or {}
         files = [(window.at, window.size)] if window.cid is not None else []
-        window.end = order_run.files_window(files, count, window.limit, done=window.rows)
+        named = bool(files) or rows.get('done') is not None
+        count = rows.get('validators')
+        if count is None and named:
+            count = self.__validator_count()
+            if count is None:
+                return
+        window.end = order_run.files_window(files, count, window.limit, done=rows.get('done')) if named else window.at
         window.half = window.at + (window.end - window.at) / 2
         window.state[order_run.WINDOW_MEMBER]['end'] = window.end
         try:
@@ -3238,6 +3245,9 @@ class EtnyPoXNode:
         except OSError as e:
             self.logger.warning(f"Order {window.order}: the end of the members' window of its files was not written "
                                 f"into its run file ({e}); a start of the agent before it counts it again")
+        if not named:
+            self.logger.info(f"Order {window.order}: its output rows name no file; nothing is held for it")
+            return
         until = time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime(window.end))
         if window.cid is None:
             self.logger.info(f"Order {window.order}: the members may refund the order for the files of its output "
@@ -3248,6 +3258,34 @@ class EtnyPoXNode:
                          f"refund the order for its file ({window.size} bytes, {window.cid}) until {until}, and Kubo's "
                          f"collection is held and the validators' IPFS nodes looked at every "
                          f"{order_run.PEERS_SECONDS} s until then")
+
+    def __rows_counted(self, window):
+        """Whether the running count of the order of `window` holds every
+        output row the chain holds of it: known from the run that opened it,
+        else once sessionOf, read at the newest header, holds the session
+        running no more and each of its rows is in the count
+        (order_rows.RowsCount.take), the count kept in the window's state. A
+        read that gives no answer is said once and made again at the next
+        look."""
+        if window.counted:
+            return True
+        state = window.state
+        if window.count is None:
+            if state['rows'] is None:
+                state['rows'] = {'next': 0, 'done': None, 'validators': None}
+            window.count = order_rows.RowsCount(window.order, state['rows'])
+        try:
+            head = self.__pox_client.header()
+            session = self.__pox_client.view('sessionOf', window.order, block=head.number)
+            window.counted = int(session.status) not in order_rows.RUNNING_STATUSES and window.count.take(
+                session, head, self.__pox_client, self.__order_rows(window.order, state['bucket'], 0),
+                lambda name, bound: self.swift_stream_service.read_object(state['bucket'], name, bound))
+        except pox_client.ReadEnd as e:
+            if not window.unread:
+                window.unread = True
+                self.logger.warning(f"Order {window.order}: its output rows were not read for the end of the members' "
+                                    f"window of its files ({e}); they are read again at the next look")
+        return window.counted
 
     def __validator_count(self):
         """validatorCount() of the network's ValidatorRegistry, 0 where it
@@ -6694,24 +6732,26 @@ def file_windows_of(network):
         return _file_windows.setdefault(network, [])
 
 
-def file_window(state, pin, unpinned):
+def file_window(state, pin, unpinned, counted=False):
     """The open window of the files of an order whose run ended, as its
     network's handles look after it (EtnyPoXNode.__file_windows_upkeep),
     from the state `state` of the order's run file, which names it
     (order_run.WINDOW_MEMBER), with a hold of Kubo's collection taken:
     `pin` the pin of result.txt, None where the posted result names none,
     and `unpinned` those of the rows' objects not recorded
-    (order_rows.FilePin); `rows` the rows' running count and `validators`
-    the count it was made with, `half` the middle of the window once its end
-    is read, `said` whether the line of that middle is logged."""
-    kept, rows, result = state[order_run.WINDOW_MEMBER], state['rows'] or {}, order_run.posted_file(state)
+    (order_rows.FilePin); `counted` whether the rows' running count, which
+    the state keeps, holds every row of the order, `count` what goes on with
+    it where it does not (order_rows.RowsCount) and `unread` whether a read
+    of it that gave no answer was said; `half` the middle of the window once
+    its end is read, `said` whether the line of that middle is logged."""
+    kept, result = state[order_run.WINDOW_MEMBER], order_run.posted_file(state)
     posted = state['end'][0] == order_run.POSTED
     hold = CollectionHold()
     hold.take()
     return SimpleNamespace(
         order=state['order'], state=state, at=kept['at'], size=kept['size'], limit=kept['limit'], end=kept['end'],
-        half=None if kept['end'] is None else kept['at'] + (kept['end'] - kept['at']) / 2, rows=rows.get('done'),
-        validators=rows.get('validators'), hold=hold, pin=pin, unpinned=unpinned,
+        half=None if kept['end'] is None else kept['at'] + (kept['end'] - kept['at']) / 2, counted=counted, count=None,
+        unread=False, hold=hold, pin=pin, unpinned=unpinned,
         cid=None if result is None else result['cid'], code=state['result']['code'] if posted else None, said=False)
 
 

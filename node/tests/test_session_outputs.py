@@ -366,7 +366,7 @@ def test_the_landed_rows_files_are_counted_from_their_blocks(tmp_path):
     done = order_rows.file_done(None, net.chain.time_of(blocks[0]), len(PIECE[0]), 3)
     done = order_rows.file_done(done, net.chain.time_of(blocks[2]), len(PIECE[2]) * 20_000, 3)
     rows = net.run.state["rows"]
-    assert rows == {"next": 3, "done": done, "validators": 3}
+    assert rows == {"next": 3, "done": done, "validators": 3, "counted": 3}
 
 
 def test_every_answer_within_file_max_bytes_is_pinned_whatever_the_sum_of_the_answers_read(tmp_path, monkeypatch):

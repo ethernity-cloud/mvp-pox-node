@@ -217,9 +217,10 @@ ENDS_MEMBER = 'ends'
 # the run took off their nonce while its gas wait held them (Run._leave_nonces),
 # by key; a file without it is one with none.
 CANCELS_MEMBER = 'cancels'
-# A member a file's `rows` may hold beside its three, a count no part reads:
-# such a file reads, and the state taken from it leaves the member out
-# (run_of).
+# A member a file's `rows` may hold beside its three and
+# order_rows.COUNTED_MEMBER (whose absence has its count made anew), a count
+# no part reads: such a file reads, and the state taken from it leaves the
+# member out (run_of).
 ROWS_BYTES = 'bytes'
 # The member a file holds beside RUN_MEMBERS once its run ended with the
 # members' window of the order's files open (Run._files_window): `at` the time
@@ -415,8 +416,10 @@ def _ends_form(value):
 
 
 def _rows_form(value):
-    return value is None or (isinstance(value, dict) and set(value) - {ROWS_BYTES} == {'next', 'done', 'validators'}
+    return value is None or (isinstance(value, dict)
+                             and set(value) - {ROWS_BYTES, order_rows.COUNTED_MEMBER} == {'next', 'done', 'validators'}
                              and _count(value['next']) and _count(value.get(ROWS_BYTES, 0))
+                             and _count(value.get(order_rows.COUNTED_MEMBER, 0))
                              and _time_or_none(value['done']) and _count_or_none(value['validators']))
 
 
@@ -862,11 +865,14 @@ class Run:
         run's file keeps it (WINDOW_MEMBER), its end not read yet: of
         result.txt where the result is posted naming one, a result.txt that
         does not stand in the order's folder counted with no bytes, and of
-        the output rows' files the state's running count holds. None where
-        neither names a file, or where the run keeps no window
-        (`window_limit` None)."""
+        the output rows' files the state's running count holds, or, where
+        that count does not hold every row on the chain yet
+        (order_rows.Service.counted), will hold. None where neither names a
+        file, or where the run keeps no window (`window_limit` None)."""
         result = posted_file(self.state)
-        if self.window_limit is None or (result is None and (self.state['rows'] or {}).get('done') is None):
+        counted = self.rows is None or self.rows.counted
+        if self.window_limit is None or (result is None and counted
+                                         and (self.state['rows'] or {}).get('done') is None):
             return None
         stands = result is not None and os.path.isfile(self.result_path)
         return {'at': int(time.time()) if result is None else int(self.state['posted_at']),

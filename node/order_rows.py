@@ -70,7 +70,7 @@ from collections import namedtuple
 from eth_utils import keccak, to_checksum_address
 
 import sends
-from constants import RPC_REPLICA_LAG_BLOCKS
+from constants import ORDER_DATA_MAX_BYTES, RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd
 from utils import (BLOCK_SIZE, CID_TEXT_MAX_LENGTH, BoundReached, canonical_cid, cid_raw, shown, unixfs_file_cid,
                    write_beside)
@@ -133,6 +133,9 @@ Frame = namedtuple('Frame', 'row signature kind digest')
 # predecessor's replayed position p.
 OUTPUT_ROW_BYTES = 119
 OUTPUT_VERSION = 0x02
+# The kind of an output row's pointer, its digest the DIGEST_BYTES bytes
+# after it (session-rows.json layouts.outputV2).
+OUTPUT_POINTER_AT = 14
 NO_ACK = (1 << 64) - 1
 REPLAY_ACK_BASE = 1 << 63
 OWN, REPLAY = 'own', 'replay'
@@ -188,6 +191,9 @@ BINS_TEXT = re.compile(r'[0-9a-f]{1,%d}' % (BINS_ROWS // 4))
 # of its block (file_done).
 FILE_CHUNK_BYTES = BLOCK_SIZE
 SEND_SECONDS = 0.5
+# The member of a run file's `rows` that counts the output rows in the
+# running count (RowsCount).
+COUNTED_MEMBER = 'counted'
 # What a read of a row's object found: read and giving its CID, read and
 # giving another CID, above its bound, not in the bucket.
 GIVES, OTHER, ABOVE, ABSENT = 'gives', 'other', 'above', 'absent'
@@ -263,6 +269,19 @@ def input_name(row):
     if pointer is None:
         return None
     return INPUT_OBJECT.format(kind=pointer[0], digest=pointer[1].hex())
+
+
+def output_pointer(row):
+    """(kind, digest) of the stored object the output row `row` (bytes)
+    names: its bytes OUTPUT_POINTER_AT to 46, for a row of OUTPUT_ROW_BYTES
+    bytes whose first byte is OUTPUT_VERSION, its kind one of FILE_KINDS and
+    its digest not zeros (verdict-word.json memberRecords.servedFiles.rule);
+    None for any other row."""
+    row = bytes(row)
+    if len(row) != OUTPUT_ROW_BYTES or row[0] != OUTPUT_VERSION or row[OUTPUT_POINTER_AT] not in FILE_KINDS:
+        return None
+    digest = row[OUTPUT_POINTER_AT + 1:OUTPUT_POINTER_AT + 1 + DIGEST_BYTES]
+    return None if digest == ZERO_HEAD else (row[OUTPUT_POINTER_AT], digest)
 
 
 def frame_of(data, order_id, position):
@@ -497,12 +516,16 @@ class RowLogs:
     chain: `logs(block, at)` the logs of that direction of the session's
     order in own block `block`, own block `at` the newest
     (pox_client.PoxClient.input_rows, output_rows); `rows` the rows held,
-    in their positions from 0, and `head` their fold."""
+    in their positions from `first` on (0 but where the outputs below it
+    are not read, whose fold begins at the previousHead of the row at it),
+    `head` their fold and `block_of` the block of each."""
 
-    def __init__(self, logs, side=INPUT_SIDE):
+    def __init__(self, logs, side=INPUT_SIDE, first=0):
         self.logs = logs
         self.side = side
+        self.first = int(first)
         self.rows = []
+        self.block_of = {}
         self.head = ZERO_HEAD
         # The rows of the order each block answered, {block: [(position,
         # previousBlock, previousHead, row)]}, for the blocks whose logs
@@ -511,7 +534,8 @@ class RowLogs:
 
     @property
     def held(self):
-        return len(self.rows)
+        """The position past the last row held."""
+        return self.first + len(self.rows)
 
     def read(self, session, head):
         """The rows of sessionOf `session` (read at the header `head`) past
@@ -538,7 +562,7 @@ class RowLogs:
             if not mine:
                 return []
             for position, _, previous_head, row in mine:
-                found[position] = (row, previous_head)
+                found[position] = (row, previous_head, block)
             low, previous = min(mine)[:2]
             if low == self.held:
                 break
@@ -547,7 +571,7 @@ class RowLogs:
             block = previous
         if sorted(found) != list(range(self.held, count)):
             return []
-        head_now = found[0][1] if self.held == 0 and self.side.from_first else self.head
+        head_now = found[self.first][1] if not self.rows and self.side.from_first else self.head
         for position in range(self.held, count):
             head_now = fold(head_now, found[position][0])
         if head_now != bytes(getattr(session, self.side.head)):
@@ -555,6 +579,7 @@ class RowLogs:
             return []
         taken = [(position, found[position][0]) for position in range(self.held, count)]
         self.rows.extend(row for _, row in taken)
+        self.block_of.update((position, found[position][2]) for position, _ in taken)
         self.head = head_now
         return taken
 
@@ -1435,6 +1460,130 @@ class Replays:
         return keys[0] == keys[1]
 
 
+class RowsCount:
+    """The members' running count of the files of the output rows of the order
+    `order_id` (file_done; verdict-word.json memberRecords.servedFiles.window):
+    each row's stored object, then its state objects, entered in the order of
+    the rows' positions, each at the time of the block its row landed in.
+    `kept` is what the run's file keeps of the order's rows: `counted`, the
+    rows from position 0 on that are in the count, the count itself (`done`,
+    None while no file is in it) and the validators' count it is made with;
+    one that holds no `counted` is counted anew from position 0. A row the
+    run saw land gives its block's time and its objects' sizes (landed);
+    what it does not know of a row below sessionOf's count is read from the
+    chain and from what the node holds of its objects (take)."""
+
+    def __init__(self, order_id, kept):
+        self.order_id = int(order_id)
+        self.kept = kept
+        if COUNTED_MEMBER not in kept:
+            kept.update({COUNTED_MEMBER: 0, 'done': None})
+        # What is known of the rows not in the count, {position: (the time of
+        # its block or None, its objects' sizes or None)}, and the reader of
+        # the OutputRow logs of the rows whose block is not known.
+        self.rows = {}
+        self.logs = None
+
+    def landed(self, position, at, sizes):
+        """The row at `position`, in a block of the time `at` (None: not
+        known), its objects' sizes `sizes` (None: not known)."""
+        if position >= self.kept[COUNTED_MEMBER]:
+            self.rows[position] = (at, sizes)
+
+    def take(self, session, head, client, node, store):
+        """Whether every output row of sessionOf `session`, read at the
+        header `head`, is in the count once what is missing of them was read,
+        at most INPUT_BLOCKS_A_TICK rows a call: each row's block from the
+        order's OutputRow logs (RowLogs, `client` the run's
+        pox_client.PoxClient) and the time of that block's header, its
+        objects by the row's own pointer and the StateCommitted logs of its
+        transaction (row_states), their sizes by _size. The registry's
+        validatorCount() (`node.validators`) is read for the first file and
+        kept. Raises ReadEnd where the chain gives no answer; the next call
+        goes on from what was read."""
+        outputs = int(session.outputs)
+        missing = [position for position in range(self.kept[COUNTED_MEMBER], outputs)
+                   if None in self.rows.get(position, (None,))]
+        if missing:
+            if self.logs is None:
+                self.logs = RowLogs(lambda block, at: client.output_rows(self.order_id, block, at), OUTPUT_SIDE,
+                                    first=missing[0])
+            self.logs.read(session, head)
+        for position in [p for p in missing if p < self.logs.held][:INPUT_BLOCKS_A_TICK]:
+            block = self.logs.block_of[position]
+            at, sizes = self.rows.get(position, (None, None))
+            if at is None:
+                at = int(client.header(block).timestamp)
+            if sizes is None:
+                sizes = self._sizes(position, block, head, client, node, store)
+            self.rows[position] = (at, sizes)
+        return self._enter(outputs, node)
+
+    def _enter(self, outputs, node):
+        """The rows known whole enter the count in their positions' order;
+        whether every row below `outputs` is in it."""
+        kept = self.kept
+        while kept[COUNTED_MEMBER] < outputs:
+            at, sizes = self.rows.get(kept[COUNTED_MEMBER], (None, None))
+            if at is None or sizes is None:
+                return False
+            if sizes and kept['validators'] is None:
+                count = node.validators()
+                if count is None:
+                    return False
+                kept['validators'] = int(count)
+            for size in sizes:
+                kept['done'] = file_done(kept['done'], at, size, kept['validators'])
+            self.rows.pop(kept[COUNTED_MEMBER])
+            kept[COUNTED_MEMBER] += 1
+        return True
+
+    def _sizes(self, position, block, head, client, node, store):
+        """The sizes of the objects of the row at `position`, landed in
+        `block`, in their order; None where one is not read yet (_size)."""
+        objects = []
+        pointer = output_pointer(self.logs.rows[position - self.logs.first])
+        if pointer is not None:
+            objects.append((OUTPUT_BIN.format(position=position), pointer_cid(*pointer), f"{position}.bin"))
+        for kind, digest in client.row_states(self.order_id, position, block, head.number):
+            cid = pointer_cid(kind, digest) if kind in POINTER_CODECS else None
+            objects.append((STATE_OBJECT.format(cid=cid), cid, f"{position}.{cid}.enc"))
+        sizes = []
+        for name, cid, file in objects:
+            size = self._size(position, name, cid, os.path.join(node.folder, ROWS_FOLDER, file), node, store)
+            if size is None:
+                return None
+            sizes.append(size)
+        return sizes
+
+    def _size(self, position, name, cid, path, node, store):
+        """The size of the object `name` of the row at `position`, its CID
+        `cid`: its file `path` in the order's folder where its bytes give the
+        CID, else the bucket's object while the bucket holds the row's frame
+        of this order, else what its root states (`node.stat`, Kubo's).
+        Where none gives it, None while the store gives no answer, else
+        ORDER_DATA_MAX_BYTES, with which the count ends no sooner than the
+        members'."""
+        try:
+            if unixfs_file_cid(path) == cid:
+                return os.path.getsize(path)
+        except OSError:
+            pass
+        answered = True
+        try:
+            found, data = store(OUTPUT_FRAME.format(position=position), FRAME_BOUND)
+            if found and frame_of(bytes(data), self.order_id, position)[0] is not None:
+                size = node.has(name)
+                if size is not None:
+                    return int(size)
+        except Exception:
+            answered = False
+        try:
+            return int(node.stat(cid))
+        except Exception:
+            return ORDER_DATA_MAX_BYTES if answered else None
+
+
 class Service:
     """The service of the rows of the order of `run` (order_run.Run) while
     its enclaves run, one tick of it at each tick of the run (tick); `node`
@@ -1477,10 +1626,12 @@ class Service:
     each before ended refused or reverted, and no row once it holds it
     closed or once the order's sends ended so sends.ORDER_ENDS_MAX times
     (order_run.Run.rows_stop), nor before a start of the order is recorded
-    (order_run.Run._start_recorded). Each row seen landed enters
-    the members' running count of the order's files (file_done), its block's
-    time and its objects' sizes. The run's file keeps the next position to
-    ask, the running count and the validators' count it was made with; a
+    (order_run.Run._start_recorded). Each row on the chain enters
+    the members' running count of the order's files in its position's order,
+    its block's time and its objects' sizes, a row whose send was mined while
+    no process ran among them (RowsCount). The run's file keeps the next
+    position to ask, the running count, the rows it holds and the
+    validators' count it was made with; a
     run taken up reads the frames of the bucket from sessionOf's count on
     and asks their sends again by their keys."""
 
@@ -1499,7 +1650,8 @@ class Service:
         self.head = None
         self.frame_next = None
         self.pending = {}
-        self.entries = []
+        # The positions of the rows whose objects this process read.
+        self.read = set()
         # The pins of the rows' objects asked and not recorded (FilePin),
         # those of rows that landed among them, and whether those of the rows
         # that landed before the first frame read are taken in
@@ -1510,6 +1662,10 @@ class Service:
         if run.state['rows'] is None:
             run.state['rows'] = {'next': 0, 'done': None, 'validators': None}
         self.kept = run.state['rows']
+        # The running count of the rows' files, and whether it held every row
+        # of the order on the chain at the run's end (stop).
+        self.count = RowsCount(run.order_id, self.kept)
+        self.counted = False
 
     def tick(self, now):
         """sessionOf at the newest header (order_run.Run.saw) and the
@@ -1561,13 +1717,23 @@ class Service:
 
     def stop(self):
         """The run ended: every fetch of the queue and of the states asked
-        for ended; on a run that ended before its rows' session was read, the
-        objects of its rows whose pins are not recorded taken in
-        (_take_earlier), for the window of the order's files."""
+        for ended; for the window of the order's files, the objects whose
+        pins are not recorded of the rows whose objects this process did not
+        read taken in (_take_earlier), every row's on a run that ended before
+        its rows' session was read, and the count of the rows' files gone on
+        with to the last row of the session the run read the order's end
+        with (`counted` whether it holds them all)."""
         self.files.close()
         self.wants.stop()
         if not self.earlier_taken:
             self.earlier_taken = self._take_earlier()
+        else:
+            self._take_earlier(unread=True)
+        if self.run.session is not None:
+            self.session, self.head = self.run.session, self.run.newest
+            for position, row in self.pending.items():
+                self.count.landed(position, None, self._sizes_of(row))
+            self.counted = self._count_files()
 
     def last_pass(self, now):
         """The rows that are read asked of the queue in position order with
@@ -1701,9 +1867,11 @@ class Service:
                     self._read_again(obj, now)
         self._ask_rows(now)
 
-    def _take_earlier(self, landed=None):
+    def _take_earlier(self, landed=None, unread=False):
         """The objects of the order's rows below position `landed` (None:
-        of every row) whose bytes the node holds, into `unpinned`: each file
+        of every row; where `unread`, of those alone from the first frame
+        read on whose objects this process did not read) whose bytes the node holds,
+        into `unpinned`, each file once: each file
         of ROWS_FOLDER (ROW_FILE) whose bytes give the CID of its object, a
         stored object's by the pointer of its row's frame, read from the
         bucket, a state object's by the file's name; then each file of the
@@ -1722,6 +1890,8 @@ class Service:
         for found in filter(None, map(ROW_FILE.fullmatch, names)):
             position, cid = int(found.group(1)), found.group(2)
             if landed is not None and position >= int(landed):
+                continue
+            if unread and (position < self.first_frame or position in self.read):
                 continue
             name = OUTPUT_BIN.format(position=position) if cid is None else STATE_OBJECT.format(cid=cid)
             if cid is None:
@@ -1742,7 +1912,9 @@ class Service:
                 continue
             if gives:
                 taken.append(FilePin(path, cid, PIN_NAME.format(name=name, order=run.order_id)))
-        self.unpinned.extend(_with_spooled(taken, run.order_id, self.node.spooled()))
+        cids, paths = {pin.cid for pin in self.unpinned}, {pin.path for pin in self.unpinned}
+        self.unpinned.extend(pin for pin in _with_spooled(taken, run.order_id, self.node.spooled())
+                             if (pin.cid not in cids if pin.spooled else pin.path not in paths))
         return True
 
     def _objects_of(self, row):
@@ -1820,6 +1992,7 @@ class Service:
             self._found(obj, now)
         row.objects = objects
         row.asked_at = now
+        self.read.add(row.position)
         return True
 
     def _read(self, obj, bound):
@@ -1974,39 +2147,45 @@ class Service:
 
     def _landed(self, row):
         """`row` seen landed: its receipt's block kept among the run's
-        receipts, and its objects into the running count of the order's
-        files at the time of that block (the newest header's where the
-        queue holds no receipt of it)."""
+        receipts, and what the run knows of it given to the count of the
+        order's files (RowsCount.landed), which reads the rest: the time of
+        that block, none where the queue holds no receipt of it or the
+        header is not read, and its objects' sizes."""
         run = self.run
         status = run.sender.status(self._key(row.position))
         block = status.block if status is not None and status.state == sends.MINED else None
-        at = None if self.head is None else int(self.head.timestamp)
+        at = None
         if block is not None:
             run.state['receipt'] = max(int(run.state['receipt'] or 0), int(block))
             try:
                 at = int(run.chain.client.header(block).timestamp)
             except ReadEnd:
                 pass
-        sizes = [obj.size for obj in row.objects or [] if obj.size is not None]
-        if sizes and at is not None:
-            self.entries.append((at, sizes))
+        self.count.landed(row.position, at, self._sizes_of(row))
         run.logger.info(f"Order {run.order_id}: its output row {row.position} is on the chain"
                         f"{f' (block {block})' if block is not None else ''}")
 
+    @staticmethod
+    def _sizes_of(row):
+        """The sizes of the objects of `row` in their order as its reads
+        found them, None where they are not all read."""
+        sizes = None if row.objects is None else [obj.size for obj in row.objects]
+        return None if sizes is None or None in sizes else sizes
+
     def _count_files(self):
-        """The rows' files seen landed into the running count, once the
-        registry's validatorCount() is read (kept for the run)."""
-        if not self.entries:
-            return
-        if self.kept['validators'] is None:
-            count = self.node.validators()
-            if count is None:
-                return
-            self.kept['validators'] = int(count)
-        for at, sizes in self.entries:
-            for size in sizes:
-                self.kept['done'] = file_done(self.kept['done'], at, size, self.kept['validators'])
-        self.entries = []
+        """The rows on the chain into the running count of the order's files
+        (RowsCount.take), those the run did not see land read from it; a read
+        that gives no answer is said once and made again at the next tick.
+        Whether each row of the session last read is in the count."""
+        run = self.run
+        try:
+            counted = self.count.take(self.session, self.head, run.chain.client, self.node, run.store)
+        except ReadEnd as e:
+            run._say('rows count', f"Order {run.order_id}: its output rows on the chain were not read for the count of "
+                                   f"its files ({e}); they are read again")
+            return False
+        run.said.pop('rows count', None)
+        return counted
 
 
 def _remove_file(path):

@@ -1,0 +1,282 @@
+"""The members' running count of the files of an order's output rows
+(order_rows.RowsCount, Service.stop; etny-node.py __rows_counted,
+__file_window_end): every row sessionOf counts is in it, in its position's
+order, the rows whose sends were mined while no process ran among them, each
+from the block of its OutputRow log, its own pointer and the StateCommitted
+logs of its transaction, its objects' sizes as the order's folder, the bucket
+or Kubo gives them. A run file whose rows hold no `counted` is counted anew.
+Where the count is not complete at the run's end the members' window stands
+with no end, its pins asked and Kubo's collection held, until a look whose
+reads answer; one that counts no file is over then. On rows_net's chain and
+test_ended_order_run's processes."""
+import json
+
+import pytest
+
+import order_rows
+import order_run
+import utils
+from rows_net import LOG, ORDER, POX, TASK_WALLET, Net, pointer_of
+from test_ended_order_run import started
+from test_order_run import agent
+from test_run_file import start_state
+from test_session_whole import record, stage_records
+
+ANSWERS = [b"the answer of step %d" % n * (n + 1) for n in range(3)]
+STATE = b"state 0"
+RESULT = b"the result of the session" * 20_000
+LIMIT = order_run.unset_limit(31337)
+VALIDATORS = 3
+
+
+def counted(net, sizes):
+    """The count over the rows of the net's session, each at its block's
+    time, `sizes` the sizes of each one's objects in their order."""
+    done = None
+    for (block, _), of in zip(net.session.outputs, sizes):
+        for size in of:
+            done = order_rows.file_done(done, net.chain.time_of(block), size, VALIDATORS)
+    return done
+
+
+def ticks_until(net, done):
+    for _ in range(40):
+        if done():
+            return
+        net.tick(mine=True)
+    raise AssertionError(f"{net.run.state} {net.run.said}")
+
+
+def one_row_counted_and_two_out(p):
+    """Row 0 landed and counted; row 1, which commits a state, and row 2 out
+    at the process's end, and mined while none runs, in one block."""
+    net = p.net
+    net.stage(0, data=ANSWERS[0])
+    ticks_until(net, lambda: net.run.state["rows"][order_rows.COUNTED_MEMBER] == 1)
+    stage_records(net, 1, order_rows.NO_ACK, [record(0)], data=ANSWERS[1])
+    net.stage(2, data=ANSWERS[2])
+    for _ in range(10):
+        net.run.tick()
+        net.queue.step()
+        net.clock.t += order_run.TICK_SECONDS
+    assert len(net.chain.pool) == 2 and len(net.session.outputs) == 1
+    net.chain.mine()
+    assert len(net.session.outputs) == 3 and p.run_file()["rows"][order_rows.COUNTED_MEMBER] == 1
+
+
+SIZES = [[len(ANSWERS[0])], [len(ANSWERS[1]), len(STATE)], [len(ANSWERS[2])]]
+
+
+@pytest.mark.parametrize("form", ["with the rows counted", "without them"])
+def test_the_rows_mined_while_no_process_ran_are_in_the_count_and_the_window_ends_after_every_row_and_the_result(
+        started, form):
+    p = started
+    one_row_counted_and_two_out(p)
+    if form == "without them":
+        state = json.loads(p.net.run_file.read_text())
+        del state["rows"][order_rows.COUNTED_MEMBER]
+        state["rows"]["done"] += 1000
+        p.net.run_file.write_text(order_run.run_text(state))
+        assert p.run_file()["rows"] == {"next": 3, "done": state["rows"]["done"], "validators": VALIDATORS}
+    p.net.finish(3, result=RESULT)
+    p.again()
+    state = p.run_file()
+    assert state["end"][0] == order_run.POSTED
+    done = counted(p.net, SIZES)
+    assert state["rows"] == {"next": 3, "done": done, "validators": VALIDATORS, "counted": 3}
+    assert state["window"]["end"] == order_rows.file_done(done, state["posted_at"], len(RESULT), VALIDATORS) + LIMIT
+
+
+def test_a_row_mined_in_the_last_block_before_the_orders_end_is_in_the_count(tmp_path):
+    net = Net(tmp_path / "order")
+    net.run.window_limit = lambda: LIMIT
+    net.stage(0, data=ANSWERS[0])
+    for _ in range(3):
+        net.run.tick()
+        net.queue.step()
+        net.clock.t += order_run.TICK_SECONDS
+    net.chain.mine()
+    net.end()
+    net.run.read_at = None
+    assert net.run.tick() is not None
+    assert net.run.state["rows"]["done"] == counted(net, SIZES[:1]) and net.run.state["rows"]["counted"] == 1
+    assert net.run.state["window"]["end"] is None
+
+
+def test_a_row_seen_to_land_waits_for_the_rows_before_it_whose_logs_give_no_answer(tmp_path):
+    """Rows 0 and 1 landed while no process ran; row 2 lands while their logs
+    are not read: the count stands until they are, and enters the three in
+    their order."""
+    net = Net(tmp_path / "order")
+    rows = [net.stage(0, data=ANSWERS[0]), stage_records(net, 1, order_rows.NO_ACK, [record(0)], data=ANSWERS[1])]
+    net.add_output(rows[0], 990)
+    net.add_output(rows[1], 995)
+    net.chain.logs[-1]["transactionHash"] = net.chain.logs[-2]["transactionHash"]
+    kind, digest = pointer_of(STATE)
+    net.chain.emit("0x" + "e5" * 20, "StateCommitted", 995, transaction=net.chain.logs[-1]["transactionHash"],
+                   enclave=TASK_WALLET, key=bytes(32), kind=kind, digest=digest, version=1, sequence=0,
+                   previousKeyBlock=0, previousCommitBlock=0)
+    net.stage(2, data=ANSWERS[2])
+    net.chain.log_lag, net.chain.logs_past_head = 100, "error"
+    ticks_until(net, lambda: len(net.session.outputs) == 3)
+    net.tick(mine=True)
+    assert net.run.state["rows"]["counted"] == 0 and net.run.state["rows"]["done"] is None
+    net.chain.log_lag = 0
+    net.tick(mine=True)
+    assert net.run.state["rows"] == {"next": 3, "done": counted(net, SIZES), "validators": VALIDATORS, "counted": 3}
+
+
+# ------------------------------------- a run that ended before the reads
+
+def ended_unread(p):
+    """The process started again on the order, CANCELED since, whose row
+    logs the RPC gives no answer for: the placement's look ends the run."""
+    p.net.end()
+    p.net.chain.log_lag, p.net.chain.logs_past_head = 100, "error"
+    p.start()
+    p.placement.tick()
+    assert p.run_file()["end"][0] == order_run.CLOSED_BY_CHAIN
+
+
+def test_a_run_that_ends_before_its_rows_are_read_has_its_pins_asked_and_its_windows_end_read_at_the_first_answer(
+        started, caplog):
+    p = started
+    one_row_counted_and_two_out(p)
+    ended_unread(p)
+    window, = p.windows
+    cids = [utils.unixfs_cid(data) for data in (ANSWERS[0], ANSWERS[1], STATE, ANSWERS[2])]
+    assert window.end is None and sorted(pin.cid for pin in window.unpinned) == sorted(cids)
+    p.upkeep()
+    assert window.end is None and utils.collection_held()
+    assert sorted(cid for cid, _ in p.net.node.pins) == sorted(cids)
+    assert p.run_file()["window"] == {"at": window.at, "size": 0, "limit": LIMIT, "end": None, "bins": "7"}
+    p.net.chain.log_lag = 0
+    p.upkeep()
+    done = counted(p.net, SIZES)
+    assert window.end == done + LIMIT and p.windows == [window] and utils.collection_held()
+    state = p.run_file()
+    assert state["window"]["end"] == window.end
+    assert state["rows"] == {"next": 3, "done": done, "validators": VALIDATORS, "counted": 3}
+    assert len([r for r in caplog.records if "were not read for the end of the members' window" in r.getMessage()]) == 1
+
+
+def test_a_window_whose_rows_name_no_file_is_closed_at_the_look_that_reads_it_and_holds_nothing(started):
+    p = started
+    net = p.net
+    net.stage(0)
+    for _ in range(3):
+        net.run.tick()
+        net.queue.step()
+        net.clock.t += order_run.TICK_SECONDS
+    net.chain.mine()
+    ended_unread(p)
+    window, = p.windows
+    assert window.end is None and utils.collection_held()
+    net.chain.log_lag = 0
+    p.upkeep()
+    assert p.windows == [] and not utils.collection_held() and window.end == window.at
+    assert p.run_file()["rows"]["done"] is None and p.run_file()["rows"]["counted"] == 1
+
+
+def test_a_session_read_running_behind_the_orders_end_completes_no_count(started):
+    """A replica behind the block that ended the order answers its session
+    running: a row may land above what it holds."""
+    p = started
+    one_row_counted_and_two_out(p)
+    ended_unread(p)
+    window, = p.windows
+    p.net.chain.log_lag = 0
+    closed_at, p.net.session.closed_at = p.net.session.closed_at, None
+    p.upkeep()
+    assert window.end is None
+    p.net.session.closed_at = closed_at
+    p.upkeep()
+    assert window.end == counted(p.net, SIZES) + LIMIT
+
+
+# --------------------------------------------------------- the objects' sizes
+
+def one_row_on_the_chain(tmp_path):
+    net = Net(tmp_path / "order")
+    net.add_output(net.stage(0, data=ANSWERS[0]), 990)
+    return net
+
+
+def take(net, kept):
+    head = net.client.header()
+    return order_rows.RowsCount(ORDER, kept).take(net.client.view("sessionOf", ORDER, block=head.number), head,
+                                                  net.client, net.node, net.store)
+
+
+@pytest.mark.parametrize("held, size", [
+    ("the order's folder", len(ANSWERS[0])), ("the bucket", len(ANSWERS[0])), ("Kubo", 500_000),
+    ("another order's bucket", utils.BLOCK_SIZE * 400), ("nowhere", utils.BLOCK_SIZE * 400)])
+def test_a_rows_object_counts_with_the_size_the_node_reads_of_it_and_with_the_most_bytes_where_it_reads_none(
+        tmp_path, held, size):
+    net = one_row_on_the_chain(tmp_path)
+    name = order_rows.OUTPUT_BIN.format(position=0)
+    if held == "the order's folder":
+        path = tmp_path / "order" / order_rows.ROWS_FOLDER / "0.bin"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(ANSWERS[0])
+    if held != "the bucket":
+        del net.store.objects[name]
+    if held == "Kubo":
+        net.node.stated[net.node.file(ANSWERS[0])] = 500_000
+    if held == "another order's bucket":
+        frame = order_rows.OUTPUT_FRAME.format(position=0)
+        net.store.objects[frame] = net.store.objects[frame].replace(b"v2:7:", b"v2:8:")
+        net.store.objects[name] = b"another order's answer"
+    kept = {"next": 1, "done": None, "validators": None}
+    assert take(net, kept)
+    assert kept == {"next": 1, "done": counted(net, [[size]]), "validators": VALIDATORS, "counted": 1}
+
+
+def test_a_file_of_the_folder_that_does_not_give_the_rows_pointer_is_not_the_rows_object(tmp_path):
+    net = one_row_on_the_chain(tmp_path)
+    path = tmp_path / "order" / order_rows.ROWS_FOLDER / "0.bin"
+    path.parent.mkdir(parents=True)
+    path.write_bytes(ANSWERS[0][:3])
+    kept = {"next": 1, "done": None, "validators": None}
+    assert take(net, kept) and kept["done"] == counted(net, SIZES[:1])
+
+
+def test_a_store_that_gives_no_answer_leaves_the_row_out_of_the_count_until_one_does(tmp_path):
+    net = one_row_on_the_chain(tmp_path)
+    net.store.down = True
+    kept = {"next": 1, "done": None, "validators": None}
+    assert not take(net, kept) and kept["counted"] == 0
+    net.store.down = False
+    assert take(net, kept) and kept["done"] == counted(net, SIZES[:1])
+
+
+def test_a_call_reads_the_logs_of_64_blocks_at_most_and_the_next_goes_on(tmp_path):
+    net = Net(tmp_path / "order")
+    for position in range(70):
+        net.add_output(net.stage(position), 910 + position)
+    kept = {"next": 70, "done": None, "validators": None}
+    count = order_rows.RowsCount(ORDER, kept)
+    head = net.client.header()
+    session = net.client.view("sessionOf", ORDER, block=head.number)
+    calls = 0
+    while not count.take(session, head, net.client, net.node, net.store):
+        calls += 1
+        assert calls < 5 and len(net.log_reads()) <= 64 * calls + 64 * (calls - 1)
+    assert kept["counted"] == 70 and kept["done"] is None and calls >= 1
+
+
+def test_the_states_of_a_row_are_those_its_transactions_receipt_names(tmp_path):
+    net = Net(tmp_path / "order")
+    stage_records(net, 0, order_rows.NO_ACK, [record(0), record(1)])
+    ticks_until(net, lambda: net.session.outputs)
+    block = net.session.outputs[0][0]
+    assert net.client.row_states(ORDER, 0, block, net.chain.head) == [pointer_of(b"state 0"), pointer_of(b"state 1")]
+
+
+@pytest.mark.parametrize("value", [-1, "1", None, 1.5])
+def test_a_run_file_whose_rows_counted_is_no_count_does_not_read(tmp_path, value):
+    state = order_run.run_state(ORDER, "bucket", POX)
+    state["rows"] = {"next": 1, "done": None, "validators": None, "counted": 1}
+    assert order_run.run_of(order_run.run_text(state), ORDER, POX) == state
+    state["rows"]["counted"] = value
+    assert order_run.run_of(order_run.run_text(state), ORDER, POX) is None

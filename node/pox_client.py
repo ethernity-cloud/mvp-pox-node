@@ -63,6 +63,9 @@ REASON_SELECTOR = bytes.fromhex('08c379a0')
 # The DO requests whose strings are kept, the oldest read dropped first (and
 # read again when it is asked for).
 STRINGS_KEPT = 4096
+# The topic of the enclave state registry's StateCommitted log (esr.abi),
+# whose data begins with the pointer's kind and digest.
+STATE_COMMITTED = keccak(text='StateCommitted(address,bytes32,uint8,bytes32,uint64,uint256,uint64,uint64)')
 
 # The views of the client, each with the contract it is read of: the PoX's
 # of a node, of a request, of an order, of its verdict, of the gas table, an
@@ -383,6 +386,26 @@ class PoxClient:
             return []
         return self._logs('pox', 'OutputRow', (int(order_id),), blocks)
 
+    def row_states(self, order_id, position, block, at):
+        """[(kind, digest)] of the state objects of the output row at
+        `position` of order `order_id`, which landed in own block `block`,
+        read with own block `at` as the newest: the pointers the
+        StateCommitted logs of the row's transaction name, in the logs'
+        order (verdict-word.json memberRecords.servedFiles.rule), from the
+        transaction's receipt. NoAnswer where the block's logs hold no such
+        row or the RPC no such receipt."""
+        what = f"the state objects of output row {position} of order {order_id} in block {block}"
+        bound, blocks = self.contracts['pox'], own_range(block, at)
+        for log in self._logs_of(bound, 'pox', 'OutputRow', (int(order_id),), blocks) if blocks is not None else []:
+            if int(bound.events.OutputRow().process_log(log)['args']['position']) != int(position):
+                continue
+            self._wait()
+            receipt = _asked(lambda: self.w3.eth.get_transaction_receipt(log['transactionHash']), what)
+            named = [bytes(entry['data']) for entry in receipt['logs']
+                     if entry['topics'] and bytes(entry['topics'][0]) == STATE_COMMITTED]
+            return [(int.from_bytes(data[:32], 'big'), data[32:64]) for data in named]
+        raise NoAnswer(f"{what}: no log of the row is read")
+
     def acceptances_voided(self, reservation_id, order_id, node, first, last, at):
         """The args (id, orderId, successorNode) of the HandoverAcceptanceVoided
         logs of the broker at `at` of the hand-over of order `order_id` of
@@ -554,15 +577,19 @@ class PoxClient:
         if bound is None:
             raise NoAnswer(f"{event}: the PoX names no {contract} contract" if at is None
                            else f"{event}: the zero address holds no contract")
+        out = []
+        for log in self._logs_of(bound, contract, event, ids, blocks):
+            args = dict(getattr(bound.events, event)().process_log(log)['args'])
+            out.append((args, int(log['blockNumber']), int(log['logIndex'])) if placed else args)
+        return out
+
+    def _logs_of(self, bound, contract, event, ids, blocks):
+        """The logs _logs reads, as the RPC answers them, of `event` of the
+        bound contract `bound` under the ABI of `contract`."""
         entry = self._entry(contract, event, 'event')
         topics = ['0x' + _topic(entry).hex()] + ['0x' + int(i).to_bytes(32, 'big').hex() for i in ids]
         query = {'fromBlock': int(blocks[0]), 'toBlock': int(blocks[1]), 'address': bound.address, 'topics': topics}
         self._wait()
         found = _asked(lambda: self.w3.eth.get_logs(query), f"{event} of blocks {blocks[0]} to {blocks[1]}")
-        out = []
-        for log in found:
-            if log.get('removed') or str(log['address']).lower() != str(bound.address).lower():
-                continue
-            args = dict(getattr(bound.events, event)().process_log(log)['args'])
-            out.append((args, int(log['blockNumber']), int(log['logIndex'])) if placed else args)
-        return out
+        return [log for log in found
+                if not log.get('removed') and str(log['address']).lower() == str(bound.address).lower()]

@@ -36,6 +36,8 @@ OWNER = "0x" + "b0" * 20
 NO_WINDOW = {"found": True, "predecessor": 0, "successorPlaced": False, "successor": 0, "fromBlock": 0, "toBlock": 0}
 POX = "0x5fc8d32690cc91d4c39d9d3abcbd16989f875707"
 PRICING = "0x" + "c4" * 20
+# The enclave state registry, which logs the states a row commits.
+ESR = "0x" + "e5" * 20
 NAMED = {"matching": "0x" + "c2" * 20, "broker": "0x" + "00" * 20, "pricing": PRICING}
 ABIS = {"pox": abi_of("pox"), "matching": abi_of("matching"), "broker": abi_of("broker"),
         "pricing": abi_of("pricing")}
@@ -257,6 +259,7 @@ class Net:
         self.chain = Chain(chain_id=31337, head=head, block_seconds=5, start_time=TIME0 - 5000)
         self.pox = self.chain.deploy(POX, "pox")
         self.pricing = self.chain.deploy(PRICING, "pricing")
+        self.chain.deploy(ESR, "esr")
         self.w3 = Web3(self.chain)
         self.client = pox_client.PoxClient(self.w3, POX, NAMED, ABIS)
         self.clock = Clock()
@@ -345,7 +348,12 @@ class Net:
             self.session.start_block = transaction["block"]
         if transaction["name"] in ("addOutput", "addOutputWithCommits"):
             args = list(self.decoded(transaction).values())
-            self.add_output(args[1], transaction["block"], signature=args[2])
+            self.add_output(args[1], transaction["block"], signature=args[2], transaction=transaction["hash"])
+            for version, commit in enumerate(args[3] if len(args) > 3 else []):
+                enclave, key, kind, digest = (list(commit.values()) if isinstance(commit, dict) else list(commit))[:4]
+                self.chain.emit(ESR, "StateCommitted", transaction["block"], transaction=transaction["hash"],
+                                enclave=enclave, key=key, kind=kind, digest=digest, version=version, sequence=0,
+                                previousKeyBlock=0, previousCommitBlock=0)
         if transaction["name"] == "_addResultToOrderV2" and self.result_block is None:
             self.result_block = transaction["block"]
             self.result_text = list(self.decoded(transaction).values())[1]
@@ -371,12 +379,13 @@ class Net:
     def stage(self, position, ack=order_rows.NO_ACK, data=None, commits=None):
         """The trustedzone's objects of the output row at `position`: its
         row (of 119 bytes, of its own for the position), signed for the
-        position; its .bin of the bytes `data` where given, its frame naming
-        their pointer; its .commits object `commits` where given. The row."""
-        row = (b"\x02" + ack.to_bytes(8, "big") + b"\x00" * 70 + position.to_bytes(8, "big")
-               + keccak(b"row %d" % position))
-        self.signed[row] = position
+        position; its .bin of the bytes `data` where given, its frame and
+        its row naming their pointer; its .commits object `commits` where
+        given. The row."""
         kind, digest = (0, bytes(32)) if data is None else pointer_of(data)
+        row = (b"\x02" + ack.to_bytes(8, "big") + b"\x00" * 5 + bytes([kind]) + digest + b"\x00" * 32
+               + position.to_bytes(8, "big") + keccak(b"row %d" % position))
+        self.signed[row] = position
         if data is not None:
             self.store.objects[order_rows.OUTPUT_BIN.format(position=position)] = data
         if commits is not None:
@@ -482,17 +491,18 @@ class Net:
                         previousHead=head, row=bytes(row))
         rows.append((block, bytes(row)))
 
-    def add_output(self, row, block, order=ORDER, signature=b"\x1b" * 65):
+    def add_output(self, row, block, order=ORDER, signature=b"\x1b" * 65, transaction=None):
         """The output row `row` of `order` landed in `block`: its OutputRow
-        log and its place in the session."""
+        log, in the transaction of the hash `transaction` (None: one of its
+        own), and its place in the session."""
         session = self.sessions[order]
         rows = session.outputs
         previous = rows[-1][0] if rows else session.start_block
         head = session.start_head
         for _, earlier in rows:
             head = order_rows.fold(head, earlier)
-        self.chain.emit(POX, "OutputRow", block, orderId=order, position=len(rows), previousBlock=previous,
-                        previousHead=head, row=bytes(row), signature=bytes(signature))
+        self.chain.emit(POX, "OutputRow", block, transaction=transaction, orderId=order, position=len(rows),
+                        previousBlock=previous, previousHead=head, row=bytes(row), signature=bytes(signature))
         rows.append((block, bytes(row)))
 
     def predecessor(self, order, start_block=800):
