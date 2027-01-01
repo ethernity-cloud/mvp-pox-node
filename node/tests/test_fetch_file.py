@@ -2,23 +2,28 @@
 node's own Kubo at once and of the gateway beside it from
 FILE_GATEWAY_FROM_SECONDS on, one try of the gateway at a time, each waiting
 FILE_GATEWAY_WAIT_SECONDS; the first whole file whose bytes give its CID is
-taken; a refusal of content, a bound in bytes and Kubo's own copy of other
-bytes end the fetch; every other end is tried again over each source until
-the deadline, the validators' nodes dialled between two tries of Kubo. The
-Storage is built without its network setup; its Kubo get
-(_download_through_kubo), its gateway try (fetch_ipfs_content) and the add
-and pin of a gateway's file (_post_download_processing) are stand-ins, and
-the figures of time are cut to fractions of a second. An order whose get
-times out three times and then answers starts (the run of test_order_run
-with this Storage)."""
+taken, and the body of the gateway's answer is read no further then; Kubo's
+refusal of content, its bound in bytes and its own copy of other bytes end
+the fetch; every other end, the gateway's refusals among them, is tried again
+over each source until the deadline, the validators' nodes dialled between
+two tries of Kubo. The Storage is built without its network setup; its Kubo
+get (_download_through_kubo), its gateway try (fetch_ipfs_content, or, where
+a test says so, the request under it) and the add and pin of a gateway's file
+(_post_download_processing) are stand-ins, and the figures of time are cut to
+fractions of a second. An order whose get times out three times and then
+answers starts (the run of test_order_run with this Storage)."""
 import logging
+import tarfile
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 import requests
 
 import utils
+from tar_answers import Response
+from test_order_bounds import socket_shutdown, streamed
 from test_order_run import CHALLENGE_TEXT, CODE, CODE_BYTES, INPUT, agent, order_node, run
 from utils import FILE_KIND, ArchiveRefused, BoundReached, DeadlinePassed, FetchLimit, OtherBytes, Storage
 
@@ -61,7 +66,7 @@ def storage(tmp_path, kubo, gateway=None, cached=()):
         assert kind == FILE_KIND and timed_out == set()
         kubo(tries["kubo"], cid, path, limit)
 
-    def through_gateway(cid, output, kind, tries=5, deadline=None, limit=None, wait=60):
+    def through_gateway(cid, output, kind, tries=5, deadline=None, limit=None, wait=60, reads=None):
         tries_ = tries_of["gateway"] = tries_of.get("gateway", 0) + 1
         s.calls.append(("gateway", tries_, time.monotonic() - s.began))
         assert kind == FILE_KIND and tries == 1 and wait == s.FILE_GATEWAY_WAIT_SECONDS
@@ -214,16 +219,165 @@ def test_kubos_own_copy_of_other_bytes_ends_the_fetch(tmp_path):
 @pytest.mark.parametrize("refusal", [ArchiveRefused(CID, f"{CID} is a directory, and a file is asked"),
                                      BoundReached(CID, "its code holds more than 1000 bytes")],
                          ids=["content refused", "a bound reached"])
-def test_a_refusal_and_a_bound_of_either_source_end_the_fetch(tmp_path, source, refusal):
+def test_a_refusal_and_a_bound_of_kubo_end_the_fetch_and_the_gateways_are_asked_again(tmp_path, caplog, source,
+                                                                                       refusal):
+    """The gateway's: its tries go on beside Kubo's, and the file is taken
+    from whichever gives it first."""
+    caplog.set_level(logging.INFO, logger="fetch-file")
+
     def refusing(*args):
         raise refusal
 
-    s = storage(tmp_path, refusing if source == "kubo" else (lambda *a: silent(*a)),
-                gateway=refusing if source == "gateway" else silent)
-    with pytest.raises(type(refusal)):
-        s.fetch_file(CID, time.monotonic() + 5, FetchLimit(1000, "bound"))
-    assert not (tmp_path / CID).exists()
-    assert len([call for call in s.calls if call[0] == source]) == 1
+    def kubo(n, cid, path, limit):
+        time.sleep(0.6)
+        write(path, FILE, limit, cid)
+
+    s = storage(tmp_path, refusing if source == "kubo" else kubo, gateway=refusing if source == "gateway" else silent)
+    if source == "kubo":
+        with pytest.raises(type(refusal)):
+            s.fetch_file(CID, time.monotonic() + 5, FetchLimit(1000, "bound"))
+        assert not (tmp_path / CID).exists() and [call[:2] for call in s.calls] == [("kubo", 1)]
+        assert caplog.messages == [f"{CID}: the node refuses this content: {refusal}"]
+        return
+    s.fetch_file(CID, time.monotonic() + 5, FetchLimit(1000, "bound"))
+    assert (tmp_path / CID).read_bytes() == FILE and s.pinned == [] and s.cache.contains(CID)
+    assert len([call for call in s.calls if call[0] == "gateway"]) >= 2
+    assert set(caplog.messages) == {f"{CID}: downloading the file from the IPFS gateway https://gateway.example",
+                                    f"{CID}: the gateway's try did not give the file ({refusal})"}
+
+
+def test_an_archive_of_the_gateway_that_is_not_the_cids_content_does_not_end_the_fetch_kubo_serves(tmp_path):
+    """The gateway's answers through the real fetch_ipfs_content: a
+    directory's archive, a file above the bound, the media type of a
+    symbolic link, and again."""
+    directory = tarfile.TarInfo(CID)
+    directory.type = tarfile.DIRTYPE
+    long_file = tarfile.TarInfo(CID)
+    long_file.size = 2000
+    answers = [Response(directory.tobuf(format=tarfile.USTAR_FORMAT) + bytes(1024)),
+               Response(long_file.tobuf(format=tarfile.USTAR_FORMAT) + b"x" * 2048 + bytes(1024)),
+               Response(b"/etc/hosts", headers={"Content-Type": "inode/symlink"})]
+    asked = []
+
+    def kubo(n, cid, path, limit):
+        ends = time.monotonic() + 4
+        while len(asked) < 3 and time.monotonic() < ends:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        write(path, FILE, limit, cid)
+
+    s = storage(tmp_path, kubo, gateway=silent)
+    del s.fetch_ipfs_content
+
+    def gateway(method, url, **kwargs):
+        asked.append(url)
+        return answers[(len(asked) - 1) % 3]
+    s._http_request_with_retry = gateway
+    s.fetch_file(CID, time.monotonic() + 10, FetchLimit(1000, "bound"))
+    assert (tmp_path / CID).read_bytes() == FILE and s.pinned == [] and len(asked) >= 3
+    assert set(asked) == {f"https://gateway.example/ipfs/{CID}?format=tar"}
+
+
+class Body:
+    """The answer of a gateway for CID: the header of a file of 1,000,000
+    bytes, then `rest()` at each read; its connection's socket a stand-in
+    whose shutdown `down` holds."""
+
+    def __init__(self, rest):
+        info = tarfile.TarInfo(CID)
+        info.size = 1_000_000
+        self.head = info.tobuf(format=tarfile.USTAR_FORMAT)
+        self.rest = rest
+        self.began, self.down = threading.Event(), threading.Event()
+        self.connection = SimpleNamespace(sock=self)
+        self.decode_content = False
+
+    def read(self, size):
+        if self.head:
+            head, self.head = self.head, b""
+            return head
+        self.began.set()
+        return self.rest(self)
+
+    def shutdown(self, how):
+        self.down.set()
+
+
+def keeps_arriving(body):
+    """64 bytes every 10 ms, and the body's end once its socket is shut."""
+    time.sleep(0.01)
+    return b"" if body.down.is_set() else b"x" * 64
+
+
+def waits(body):
+    """A read that waits on its socket until it is shut."""
+    assert body.down.wait(20), "the read was not ended"
+    return b""
+
+
+@pytest.mark.parametrize("rest", [keeps_arriving, waits])
+def test_kubos_file_is_taken_while_the_gateways_body_runs_and_the_fetch_returns_at_once(tmp_path, caplog,
+                                                                                         socket_shutdown, rest):
+    caplog.set_level(logging.INFO, logger="fetch-file")
+    body, taken = Body(rest), []
+
+    def kubo(n, cid, path, limit):
+        assert body.began.wait(5)
+        write(path, FILE, limit, cid)
+        taken.append(time.monotonic())
+
+    s = storage(tmp_path, kubo, gateway=silent)
+    del s.fetch_ipfs_content
+    s._http_request_with_retry = lambda method, url, **kwargs: streamed(body)
+    s.fetch_file(CID, time.monotonic() + 30, FetchLimit(2_000_000, "bound"))
+    assert time.monotonic() - taken[0] < 2 and body.down.is_set()
+    assert (tmp_path / CID).read_bytes() == FILE and s.cache.contains(CID) and s.pinned == []
+    assert caplog.messages[-1] == f"{CID}: the fetch has ended; the gateway's answer is read no further"
+
+
+def test_the_deadline_of_the_gateways_body_does_not_end_a_fetch_whose_file_kubo_gave(tmp_path):
+    given = threading.Event()
+
+    def kubo(n, cid, path, limit):
+        assert given.wait(5)
+        write(path, FILE, limit, cid)
+
+    def gateway(n, cid, path, limit, wait):
+        given.set()
+        ends = time.monotonic() + 5
+        while not s.cache.contains(CID) and time.monotonic() < ends:
+            time.sleep(0.01)
+        raise DeadlinePassed("the get's body: the deadline passed")
+
+    s = storage(tmp_path, kubo, gateway=gateway)
+    s.fetch_file(CID, time.monotonic() + 30, FetchLimit(1000, "bound"))
+    assert (tmp_path / CID).read_bytes() == FILE and s.cache.contains(CID)
+
+
+def test_the_take_ends_the_fetch_under_its_lock_and_no_later_end_is_the_fetchs(tmp_path, socket_shutdown):
+    """A response a try begins to read after the end is shut at once, and
+    what the record of the take raises is raised with the fetch ended."""
+    fetch, source, place = utils._FileFetch(), tmp_path / "staged", tmp_path / CID
+    source.write_bytes(FILE)
+    first, later = Body(waits), Body(waits)
+    fetch.reads(streamed(first))
+    seen = []
+    assert fetch.take(str(source), str(place), logging.getLogger("fetch-file"),
+                      record=lambda: seen.append((fetch.ended(), first.down.is_set())))
+    assert seen == [(False, False)] and fetch.ended() and fetch.taken and first.down.is_set()
+    fetch.end(ArchiveRefused(CID, "a later refusal"))
+    assert fetch.refusal is None
+    source.write_bytes(OTHER)
+    assert not fetch.take(str(source), str(place), logging.getLogger("fetch-file")) and place.read_bytes() == FILE
+    fetch.reads(streamed(later))
+    assert later.down.is_set()
+
+    def full():
+        raise OSError("no space left on the device")
+    other = utils._FileFetch()
+    with pytest.raises(OSError, match="no space left"):
+        other.take(str(source), str(tmp_path / "other"), logging.getLogger("fetch-file"), record=full)
+    assert other.ended() and other.taken
 
 
 def test_neither_source_answering_ends_the_fetch_at_the_deadline(tmp_path):

@@ -1323,15 +1323,17 @@ class OtherBytes(ArchiveRefused):
 
 class _FileFetch:
     """The end the sources of one Storage.fetch_file share: set once a file
-    is taken (`taken`), once a source ended it with an exception
+    is taken (`taken`), once Kubo's source ended it with an exception
     (`refusal`), or once the caller gave it up; each change under one
-    lock."""
+    lock. The end shuts the gateway's response the fetch reads (reads), so
+    that a read of its body returns then."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.event = threading.Event()
         self.taken = False
         self.refusal = None
+        self.response = None
 
     def ended(self):
         return self.event.is_set()
@@ -1339,26 +1341,44 @@ class _FileFetch:
     def wait(self, seconds):
         self.event.wait(seconds)
 
+    def reads(self, response):
+        """Takes the streamed `response` a try of the gateway began to read,
+        the one before it let go; shut at once where the fetch has ended."""
+        with self.lock:
+            self.response = response
+            if self.event.is_set():
+                _shut_response(response)
+
+    def _set_ended(self):
+        self.event.set()
+        if self.response is not None:
+            _shut_response(self.response)
+
     def end(self, refusal):
         """Ends the fetch with `refusal` (None for none) where it has not
         ended."""
         with self.lock:
             if not self.event.is_set():
                 self.refusal = refusal
-                self.event.set()
+                self._set_ended()
 
-    def take(self, path, destination, logger):
+    def take(self, path, destination, logger, record=None):
         """Renames the file `path` to `destination` (_replace_path) where the
-        fetch has neither ended nor taken a file; whether it did. The source
-        that took it ends the fetch (end) once its staging is removed. An
-        OSError of the rename is raised as AnswerNotStored, the fetch going
-        on."""
+        fetch has not ended, calls `record()` where it is given, and ends the
+        fetch, all under its lock; whether it did. An OSError of the rename
+        is raised as AnswerNotStored, the fetch going on; what `record`
+        raises is raised once the fetch has ended."""
         with self.lock:
-            if self.event.is_set() or self.taken:
+            if self.event.is_set():
                 return False
             with _on_disk(os.path.basename(destination)):
                 _replace_path(path, destination, logger)
             self.taken = True
+            try:
+                if record is not None:
+                    record()
+            finally:
+                self._set_ended()
         return True
 
 
@@ -3088,18 +3108,22 @@ class AddBody:
         return block.tobytes()
 
 
-def _end_response(resp, ended):
-    """Sets `ended` (threading.Event) and shuts the socket of the streamed
-    response `resp` down for reading and writing (socket.socket.shutdown,
-    which takes no lock of the reader), so that a read waiting on it in
-    another thread returns at once; no socket is shut where urllib3's
-    response holds no connection with one. An OSError of the shutdown (a
-    socket closed meanwhile) is passed over."""
-    ended.set()
+def _shut_response(resp):
+    """Shuts the socket of the streamed response `resp` down for reading and
+    writing (socket.socket.shutdown, which takes no lock of the reader), so
+    that a read waiting on it in another thread returns at once; no socket
+    is shut where urllib3's response holds no connection with one. An
+    OSError of the shutdown (a socket closed meanwhile) is passed over."""
     sock = getattr(getattr(resp.raw, 'connection', None), 'sock', None)
     if sock is not None:
         with contextlib.suppress(OSError):
             socket.socket.shutdown(sock, socket.SHUT_RDWR)
+
+
+def _end_response(resp, ended):
+    """Sets `ended` (threading.Event) and shuts `resp` (_shut_response)."""
+    ended.set()
+    _shut_response(resp)
 
 
 def _closing_reads(resp, deadline=None):
@@ -4143,18 +4167,21 @@ class Storage:
         time, each try waiting FILE_GATEWAY_WAIT_SECONDS for its connection
         and for each piece of its answer (fetch_ipfs_content). The first
         whole file whose bytes give `cid` (file_gives_cid) is renamed to
-        target/<cid> and taken (_FileFetch.take): recorded in the cache and,
-        where the gateway served it, added to Kubo and pinned
-        (_post_download_processing); nothing the other source fetches after
-        it is used.
+        target/<cid> and taken, which ends the fetch (_FileFetch.take):
+        recorded in the cache and, where the gateway served it, added to Kubo
+        and pinned (_post_download_processing); nothing the other source
+        fetches after it is used, and the body of the gateway's answer is
+        read no further (_FileFetch.reads).
 
-        The fetch ends with no file, the exception raised, where content is
-        refused (ArchiveRefused, logged once: an archive unpack_archive does
-        not unpack, a bound in bytes reached, BoundReached) and where Kubo's
-        own copy is a whole file whose bytes give another CID (OtherBytes): no
-        bytes Kubo holds under `cid` give it. A file of the gateway whose
-        bytes give another CID is not used, its try logged, and the gateway
-        asked again. Every other end of a try (a get that timed out, a broken
+        The fetch ends with no file, the exception raised, where Kubo's
+        content is refused (ArchiveRefused, logged once: an archive
+        unpack_archive does not unpack, a bound in bytes reached,
+        BoundReached) and where Kubo's own copy is a whole file whose bytes
+        give another CID (OtherBytes): no bytes Kubo holds under `cid` give
+        it. What the gateway answers is held to no CID before its bytes are:
+        an archive of it that is refused, like a file of it whose bytes give
+        another CID, is not used, its try logged, and the gateway asked
+        again. Every other end of a try (a get that timed out, a broken
         answer, an answer the node's disk did not take, no Kubo connected, an
         error of the gateway) is logged at INFO and its source asked again
         FILE_AGAIN_SECONDS later, `dial()` called before each further try of
@@ -4184,6 +4211,10 @@ class Storage:
                         fetch.wait(min(self.FILE_AGAIN_SECONDS, time_left(deadline, step)))
             while not fetch.ended():
                 fetch.wait(time_left(deadline, step))
+        except DeadlinePassed:
+            fetch.end(None)
+            if not fetch.taken:
+                raise
         finally:
             fetch.end(None)
         if fetch.refusal is not None:
@@ -4216,12 +4247,10 @@ class Storage:
                             self._download_through_kubo(cid, path, FILE_KIND, made, set(), deadline, asked)
                             with _on_disk(cid):
                                 gives = file_gives_cid(path, cid)
-                            took = gives and fetch.take(path, out_path, self.logger)
+                            if gives:
+                                fetch.take(path, out_path, self.logger, record=lambda: self.cache.add(cid))
                         if not gives:
                             fetch.end(OtherBytes(cid, f"Kubo's copy of {cid} is a file whose bytes give another CID"))
-                        elif took:
-                            self.cache.add(cid)
-                            fetch.end(None)
                         return
                     except ArchiveRefused as refused:
                         self._log_refusal(refused)
@@ -4236,14 +4265,17 @@ class Storage:
             return
 
     def _file_from_gateway(self, cid, out_path, deadline, limit, fetch):
-        """One try of the gateway of fetch_file. DeadlinePassed is raised."""
+        """One try of the gateway of fetch_file, whose every end but
+        DeadlinePassed, a refusal of what it answered (ArchiveRefused) among
+        them, is logged and nothing raised."""
+        took = False
         try:
             with _staging(out_path, cid, self.logger) as staging:
                 path = os.path.join(staging, cid)
                 self.logger.info(f"{cid}: downloading the file from the IPFS gateway {self.gateway}")
                 self.fetch_ipfs_content(cid, path, FILE_KIND, tries=1, deadline=deadline,
                                         limit=FetchLimit(limit.bound, limit.refusal),
-                                        wait=self.FILE_GATEWAY_WAIT_SECONDS)
+                                        wait=self.FILE_GATEWAY_WAIT_SECONDS, reads=fetch.reads)
                 with _on_disk(cid):
                     gives = file_gives_cid(path, cid)
                 took = gives and fetch.take(path, out_path, self.logger)
@@ -4251,12 +4283,13 @@ class Storage:
                 self.logger.info(f"{cid}: the gateway served a file whose bytes give another CID; it is not used")
             elif took:
                 self._post_download_processing(cid, out_path)
-                fetch.end(None)
-        except ArchiveRefused as refused:
-            self._log_refusal(refused)
-            fetch.end(refused)
         except Exception as e:
-            self.logger.info(f"{cid}: the gateway's try did not give the file ({e})")
+            if took:
+                self.logger.warning(f"{cid}: the gateway's file is taken, and what follows its take failed ({e})")
+            elif fetch.ended():
+                self.logger.info(f"{cid}: the fetch has ended; the gateway's answer is read no further")
+            else:
+                self.logger.info(f"{cid}: the gateway's try did not give the file ({e})")
 
     def _download_through_kubo(self, data, out_path, kind, made=None, timed_out=None, deadline=None, limit=None):
         """Read `data` from the connected Kubo: pinned already, or pinned now
@@ -5063,7 +5096,7 @@ class Storage:
             self.logger.warning("Please make sure your IPFS host is working properly")
         raise e
 
-    def fetch_ipfs_content(self, cid, output, kind, tries=5, deadline=None, limit=None, wait=60):
+    def fetch_ipfs_content(self, cid, output, kind, tries=5, deadline=None, limit=None, wait=60, reads=None):
         """Fetch the CID `cid` from the IPFS gateway to the path `output`:
         for a file as for a directory, the gateway is asked for the plain tar
         archive (GET /ipfs/<cid>?format=tar), in at most `tries` tries
@@ -5086,13 +5119,17 @@ class Storage:
         the connection and the response by what is left of it, and the body
         is read until it alone (_closing_reads), DeadlinePassed raised once
         it has passed; `limit` (FetchLimit) bounds the bytes written
-        (unpack_archive). Raises ValueError before it forms a path or a URL
-        when `cid` is no CID in canonical text (require_cid)."""
+        (unpack_archive); `reads(response)`, where it is given, is called
+        with the streamed response before its body is read. Raises ValueError
+        before it forms a path or a URL when `cid` is no CID in canonical
+        text (require_cid)."""
         require_cid(cid)
         resp = self._http_request_with_retry("get", f"{self.gateway}/ipfs/{cid}?format=tar", max_retries=tries,
                                              deadline=deadline, stream=True, timeout=wait,
                                              headers={'Accept-Encoding': 'identity'})
         try:
+            if reads is not None:
+                reads(resp)
             resp.raise_for_status()
             refuse_symlink_answer(cid, resp)
             coding = resp.headers.get('Content-Encoding')
