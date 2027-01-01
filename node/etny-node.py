@@ -7453,10 +7453,22 @@ class EtnyPoXNode:
                 if metadata[i][4] is None:
                     logger.debug(f"Fetching DO request and metadata for index {i}")
 
+                    # True once the request and its metadata are read, False
+                    # for a request one of whose metadata strings is not
+                    # UTF-8, for which web3 raises UnicodeDecodeError. An
+                    # HTTP answer whose body is not UTF-8 raises it too: the
+                    # bytes the exception holds are then not in the
+                    # contract's answer, and the read is tried again.
                     def _fetch_once() -> bool:
                         raw = self.__etny.caller()._getDORequest(i)
                         doreq[i] = DORequest(raw)
-                        meta = self.__etny.caller()._getDORequestMetadata(i)
+                        try:
+                            meta = self.__etny.caller()._getDORequestMetadata(i)
+                        except UnicodeDecodeError as e:
+                            call = self.__etny.encode_abi('_getDORequestMetadata', args=[i])
+                            if e.object not in self.__w3.eth.call({'to': self.__etny.address, 'data': call}):
+                                raise
+                            return False
                         if meta[4] is None:
                             raise ValueError("metadata field[4] is still None")
                         metadata[i] = meta
@@ -7465,7 +7477,7 @@ class EtnyPoXNode:
                     attempts = 20
                     delay_s = self.__network_config.rpc_delay / 1000.0
 
-                    success, _ = retry(_fetch_once, attempts=attempts, delay=delay_s)
+                    success, decoded = retry(_fetch_once, attempts=attempts, delay=delay_s)
 
                     if not success:
                         logger.info(
@@ -7474,6 +7486,11 @@ class EtnyPoXNode:
                         next_dp_request = True
                         release_task_slot(self.__network)
                         break
+
+                    if not decoded:
+                        logger.info(f"Skipping DO Request {i}: one of its metadata strings is not UTF-8")
+                        self.doreq_cache.add(i)
+                        continue
 
                     logger.debug("Fetch succeeded; proceeding with DO request processing.")
 
