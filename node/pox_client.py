@@ -399,6 +399,15 @@ class PoxClient:
         the own blocks `first` to `last`, in one eth_getLogs."""
         return self._logs('pox', event, (int(account, 16),), (int(first), int(last)), placed=True)
 
+    def money_moved_by(self, event, account, receipt):
+        """The args of the PoX's logs of `event` whose indexed address is
+        `account` (money_moved) that `receipt`, a transaction's with its
+        logs, holds."""
+        bound, topic = self.contracts['pox'], _topic(self._entry('pox', event, 'event'))
+        return [dict(getattr(bound.events, event)().process_log(log)['args']) for log in receipt['logs']
+                if str(log['address']).lower() == str(bound.address).lower() and len(log['topics']) > 1
+                and bytes(log['topics'][0]) == topic and int(bytes(log['topics'][1]).hex(), 16) == int(account, 16)]
+
     def input_rows(self, order_id, block, at):
         """The args (orderId, position, previousBlock, previousHead, row) of
         the PoX's InputRow logs of order `order_id` in own block `block`,

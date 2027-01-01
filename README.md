@@ -1015,14 +1015,19 @@ the agent ticks the node's standing there as below.
   `withdrawFor` of the node's ledger balance and of its payout address's
   (`payoutAddressOf`, where it names another address than the node) where
   each is above 0, each on the state the one before left; its answer
-  states each amount in token weis, as the reading its send was decided
-  on showed it, and an amount being unbonded whose time has not come,
-  with that time. A send of either command mined and gone from the queue
-  between two looks is read by the PoX's log of it, `BondUnbonding` and
-  `BondWithdrawn` of the node and `Withdrawn` of the payee, which another
-  wallet's `withdrawFor` and the payee's own `withdraw` leave too, from the
-  block after the one its reading was made at, and the amount stated is the
-  log's; where no such log stands the answer says that it ended `unknown`,
+  states each amount in token weis, and an amount being unbonded whose time
+  has not come, with that time. The amount stated of a send of either
+  command is the PoX's log's in the receipt of it, `BondUnbonding` and
+  `BondWithdrawn` of the node and `Withdrawn` of the payee, and where the
+  receipt holds none (another wallet's `withdrawFor` or the payee's own
+  `withdraw` took the balance first) the answer says that the send `moved
+  nothing`. A send mined whose receipt was not read, or is the queue file's,
+  and one gone from the queue
+  between two looks is read by that log on the chain, which those two
+  leave too, from the
+  block after the one its reading was made at. Where no such log stands the
+  answer says of a send mined that `its amount is not read`, and of one gone
+  that it ended `unknown`,
   or, where the agent was started again since the send was asked, the next
   look decides on the chain's state anew. `--unbond` is refused while the node holds an offer (the
   leave cancels it, a BOOKED one after its order) or where the running

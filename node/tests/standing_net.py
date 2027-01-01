@@ -346,6 +346,9 @@ class Net:
         kind = e["kind"]
         if kind == "draw":
             s["bond"] -= e["amount"]
+        elif kind == "draw unbonding":
+            # A fault's draw on the amount being unbonded.
+            s["unbonding"] -= e["amount"]
         elif kind == "drop":
             for offer_id, o in list(s["offers"].items()):
                 if o["status"] == standing.AVAILABLE:

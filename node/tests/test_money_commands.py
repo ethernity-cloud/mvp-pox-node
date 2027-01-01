@@ -7,7 +7,8 @@ withdraw; an amount being unbonded whose time has not come, said with that
 time and withdrawn once it has; a withdrawal while the read of the tip
 fails; --unbond refused while an offer stands and where no --leave was
 taken, then sent once neither stands; a send that ends unmined ends its
-command; decide's place of the commands, first; the
+command; the amount said of a send mined, its receipt's log's or, with no
+receipt or one without logs, the chain's; decide's place of the commands, first; the
 answers' texts; and the commands of etny-node.py, which write the request
 where none stands and print the running agent's answer."""
 import importlib.util
@@ -485,6 +486,102 @@ def test_a_process_started_again_past_the_queues_keep_reads_the_money_send_by_it
     assert found["sent"][0]["block"] == mined_blocks(net, name)[0]
 
 
+# ------------------------------------- the amount of a send mined
+
+def handed_out(net, command, event=None, **values):
+    """The command's first send decided, asked and handed; then a block of
+    the chain that holds `event` (standing_net.Net.at) and not the send."""
+    ask(net, command)
+    net.standing.requests_tick(lambda: ())
+    net.queue.step()
+    assert len(net.chain.handed) == 1
+    if event is not None:
+        net.at(event, **values)
+        net.chain.mine(take=False)
+
+
+def sent_of(found):
+    return [(e["send"], e["amount"], e["block"]) for e in found["sent"]]
+
+
+@pytest.mark.parametrize("between, amount, says", [
+    (None, LEDGER, f"the PoX paid {LEDGER} to the node's wallet {NODE} from its ledger balance (block "),
+    (("credit", dict(to="node", amount=5)), LEDGER + 5,
+     f"the PoX paid {LEDGER + 5} to the node's wallet {NODE} from its ledger balance (block "),
+    (("debit", dict(to="node")), 0, f"withdrawFor({NODE}) is mined (block ")],
+    ids=["nothing", "a credit", "another wallet's withdrawFor"])
+def test_the_amount_said_of_a_withdraw_is_its_receipts_log_whatever_happened_since_its_reading(tmp_path, between,
+                                                                                              amount, says):
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, ledger=LEDGER)
+    net.run(3)
+    handed_out(net, standing.WITHDRAW, *(between[:1] if between else ()), **(between[1] if between else {}))
+    if amount == 0:
+        net.chain.emit(POX, "Withdrawn", net.chain.head, account=NODE, amount=LEDGER)
+    found = answered(net, standing.WITHDRAW)
+    (block,) = mined_blocks(net, "withdrawFor")
+    assert sent_of(found) == [("withdrawFor", amount, block)] and "by" not in found["sent"][0]
+    text = standing.answer_text(standing.WITHDRAW, NETWORK, found)
+    assert f"{says}{block})" in text and text.endswith("and moved nothing") is (amount == 0)
+    assert standing.StandingFile(tmp_path / "standing.json", POX).state["commands"] == 1
+
+
+def test_the_amount_said_of_a_withdraw_bond_after_a_draw_on_the_amount_being_unbonded_is_its_receipts_log(tmp_path):
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, unbonding=UNBONDING, withdrawable_at=START)
+    net.run(3)
+    handed_out(net, standing.WITHDRAW, "draw unbonding", amount=10**18)
+    found = answered(net, standing.WITHDRAW)
+    assert sent_of(found)[0] == ("withdrawBond", UNBONDING - 10**18, mined_blocks(net, "withdrawBond")[0])
+
+
+def test_the_amount_said_of_an_unbond_is_its_receipts_log(tmp_path, leaves, monkeypatch):
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, post_bond=False, unbond_seconds=WEEK)
+    net.run(3)
+    leave_taken(net)
+    monkeypatch.setattr(net.standing.client, "money_moved", None)
+    ask(net, standing.UNBOND)
+    found = answered(net, standing.UNBOND)
+    assert sent_of(found) == [("unbond", BOND_PER_OFFER, mined_blocks(net, "unbond")[0])]
+
+
+@pytest.mark.parametrize("receipt", ["the queue file's", "none read"])
+@pytest.mark.parametrize("logs", [True, False], ids=["its log on the chain", "no log read"])
+@pytest.mark.parametrize("command", [standing.WITHDRAW, standing.UNBOND])
+def test_a_money_send_mined_whose_receipt_holds_no_logs_is_read_by_its_log_on_the_chain_or_said_as_not_read(
+        tmp_path, leaves, monkeypatch, command, receipt, logs):
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, post_bond=False, unbond_seconds=WEEK, ledger=LEDGER)
+    net.run(3)
+    name, amount = ("withdrawFor", LEDGER + 5) if command == standing.WITHDRAW else ("unbond", BOND_PER_OFFER)
+    if command == standing.UNBOND:
+        leave_taken(net)
+    handed_out(net, command, "credit", to="node", amount=5)
+    net.chain.mine()
+    net.queue.step()
+    if receipt == "the queue file's":
+        net.restart()
+    else:
+        status = net.queue.status
+        monkeypatch.setattr(net.queue, "status", lambda key: status(key) and status(key)._replace(receipt=None))
+    client, asked = net.standing.client, []
+
+    def moved(*args):
+        asked.append(args)
+        if logs and len(asked) == 1:
+            raise NoAnswer("no answer")
+        return read(*args) if logs else []
+    read = client.money_moved
+    monkeypatch.setattr(client, "money_moved", moved)
+    found = answered(net, command)
+    (block,) = mined_blocks(net, name)
+    assert sent_of(found) == [(name, amount if logs else None, block)] and len(asked) == (2 if logs else 1)
+    # A send with no receipt read is mined by the block its log or its test
+    # names.
+    assert found["sent"][0].get("by", False) is (receipt == "none read" and not logs)
+    said = standing.answer_text(command, NETWORK, found)
+    what = f"withdrawFor({NODE})" if command == standing.WITHDRAW else "unbond"
+    by = "by " if receipt == "none read" else ""
+    assert (f"{what} is mined ({by}block {block}) and its amount is not read" in said) is not logs
+
+
 # -------------------------------------------------------------- the table
 
 def test_a_money_command_is_decided_before_every_other_step_on_the_state():
@@ -528,6 +625,9 @@ def test_the_answers_texts():
         f"7 to the payout address {PAYOUT} from its ledger balance (block 1014)")
     assert standing.sent_text(dict(sent[0], by=True)) == (
         "withdrawBond credited the 5 unbonded to the node's ledger balance (by block 1010)")
+    assert standing.sent_text(dict(sent[1], amount=0)) == f"withdrawFor({NODE}) is mined (block 1012) and moved nothing"
+    assert standing.sent_text(dict(sent[0], amount=None, by=True)) == (
+        "withdrawBond is mined (by block 1010) and its amount is not read")
     assert standing.answer_text(standing.WITHDRAW, NETWORK, {"sent": sent[1:2], "unbonding": 3,
                                                              "withdrawableAt": 1_800_000_000}) == (
         f"withdrawn on bloxberg_testnet_pox20: the PoX paid 8 to the node's wallet {NODE} from its ledger balance "

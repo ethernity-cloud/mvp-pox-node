@@ -1059,9 +1059,9 @@ class Standing:
                     return 'sent'
             else:
                 out = self.out
-                if status is None and out.step.kind in MONEY_SENDS + HANDOVER_SENDS:
+                if out.step.kind in MONEY_SENDS + HANDOVER_SENDS:
                     try:
-                        status = self._landed()
+                        status = self._landed() if status is None else self._moved(status)
                     except ReadEnd as e:
                         self._say('read', f"The standing waits: what its send {out.key} carried was not read ({e})")
                         return 'wait'
@@ -1114,6 +1114,11 @@ class Standing:
         key, status = self._ask(step, reading)
         self.out = Out(step, key, reading)
         if status.state == sends.MINED:
+            try:
+                status = self._moved(status)
+            except ReadEnd as e:
+                self._say('read', f"The standing waits: what its send {key} carried was not read ({e})")
+                return 'wait'
             self.out = None
             self._mined(Out(step, key, reading), status)
         return step.kind
@@ -1632,8 +1637,7 @@ class Standing:
         status = self.sender.status(self.asked.out['key'])
         if status is not None and status.state in (sends.WAITING, sends.OUT):
             return True
-        if status is None:
-            status = self._landed()
+        status = self._landed() if status is None else self._moved(status)
         if status is not None and status.state == sends.MINED:
             self._count_out(status)
         else:
@@ -1693,6 +1697,31 @@ class Standing:
                    out=dict(out, amount=sum(int(args['amount']) for args, _, _ in moved)))
         block = moved[-1][1]
         return sends.Status(sends.MINED, None, None, block, {'blockNumber': block, 'status': 1}, None)
+
+    def _moved(self, status):
+        """`status` of the send the command's request file names out; where
+        it is a money command's and mined, the amount the PoX's logs name is
+        written there as the send's: the sum of its logs (MONEY_LOGS) of the
+        node, or of the withdrawFor's payee, in its receipt, 0 where that
+        holds none (the payee's balance paid by another send first). With no
+        receipt read, or the one of the queue's file, which holds no logs,
+        they are read from the chain (_money_landed), whose Status is
+        answered, and the amount is None where none stands. A read that gives
+        no answer raises its ReadEnd, the file as it stood."""
+        record = None if self.asked is None else read_request(self._path(self.asked.command))
+        out = None if record is None else record.get('out')
+        if status.state != sends.MINED or not isinstance(out, dict) or out.get('send') not in MONEY_LOGS:
+            return status
+        amount = None
+        if status.receipt is None or 'logs' not in status.receipt:
+            landed = self._money_landed(out)
+            if landed is not None:
+                return landed
+        else:
+            amount = sum(int(args['amount']) for args in self.client.money_moved_by(
+                MONEY_LOGS[out['send']], out.get('payee') or self.node, status.receipt))
+        write_into(self._path(self.asked.command), out=dict(out, amount=amount))
+        return status
 
     def _money_key(self, step, r):
         """The key of a money command's send: its kind, a withdrawFor's payee
@@ -1940,9 +1969,13 @@ def mined_text(entry):
 
 
 def sent_text(entry):
-    """What a money command's send mined (Asked's sent entry) did; of one
-    read by its log alone, what the log states (Standing._money_landed)."""
+    """What a money command's send mined (Asked's sent entry) did, as the
+    PoX's logs of it state (Standing._moved, _money_landed): the amount 0
+    where its receipt holds none, None where none was read."""
     amount, block = entry['amount'], f"{'by ' if entry.get('by') else ''}block {entry['block']}"
+    if not amount:
+        what = f"withdrawFor({entry['payee']})" if entry['send'] == 'withdrawFor' else entry['send']
+        return f"{what} is mined ({block}) and {'its amount is not read' if amount is None else 'moved nothing'}"
     if entry['send'] == 'unbond':
         return f"unbond moved {amount} of the bonded amount to the amount being unbonded ({block})"
     if entry['send'] == 'withdrawBond':
