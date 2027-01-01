@@ -13,6 +13,7 @@ a test says so, the request under it) and the add and pin of a gateway's file
 fractions of a second. An order whose get times out three times and then
 answers starts (the run of test_order_run with this Storage)."""
 import logging
+import socket
 import tarfile
 import threading
 import time
@@ -25,6 +26,7 @@ import utils
 from tar_answers import Response
 from test_order_bounds import socket_shutdown, streamed
 from test_order_run import CHALLENGE_TEXT, CODE, CODE_BYTES, INPUT, agent, order_node, run
+from test_registry_answers import Listener, loopback
 from utils import FILE_KIND, ArchiveRefused, BoundReached, DeadlinePassed, FetchLimit, OtherBytes, Storage
 
 FILE = b"the sealed code of an order"
@@ -338,6 +340,81 @@ def test_kubos_file_is_taken_while_the_gateways_body_runs_and_the_fetch_returns_
     assert time.monotonic() - taken[0] < 2 and body.down.is_set()
     assert (tmp_path / CID).read_bytes() == FILE and s.cache.contains(CID) and s.pinned == []
     assert caplog.messages[-1] == f"{CID}: the fetch has ended; the gateway's answer is read no further"
+
+
+def slow_gateway(connection_header, left):
+    """What a Listener does with a connection: answers its request with the
+    header `Connection: <connection_header>` and a tar of CID of 1,000,000
+    bytes, 64 of them every 10 ms, until the other side ends the connection,
+    whose second is appended to `left`, or for 8 s."""
+    def answer(connection):
+        with connection:
+            connection.settimeout(5)
+            request = b""
+            while b"\r\n\r\n" not in request:
+                request += connection.recv(65536)
+            info = tarfile.TarInfo(CID)
+            info.size = 1_000_000
+            connection.sendall(f"HTTP/1.1 200 OK\r\nContent-Type: application/x-tar\r\nContent-Length: 1001984\r\n"
+                               f"Connection: {connection_header}\r\n\r\n".encode()
+                               + info.tobuf(format=tarfile.USTAR_FORMAT))
+            connection.settimeout(0.01)
+            ends = time.monotonic() + 8
+            while time.monotonic() < ends:
+                try:
+                    if not connection.recv(1):
+                        break
+                except socket.timeout:
+                    connection.sendall(b"x" * 64)
+                except OSError:
+                    break
+            else:
+                return
+            left.append(time.monotonic())
+    return answer
+
+
+@pytest.mark.parametrize("connection", ["close", "keep-alive"])
+@pytest.mark.parametrize("end", ["the fetch's end", "the deadline"])
+def test_the_body_of_a_gateway_that_closes_its_connection_is_read_no_further_than_the_fetch(
+        tmp_path, monkeypatch, loopback, connection, end):
+    """A real connection to a local server: the answer that closes its
+    connection leaves urllib3's response no connection with a socket."""
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    left, over = [], []
+    listener = Listener(loopback, slow_gateway(connection, left))
+    began = threading.Event()
+
+    def kubo(n, cid, path, limit):
+        assert began.wait(5)
+        time.sleep(0.3)
+        write(path, FILE, limit, cid)
+        over.append(time.monotonic())
+
+    s = storage(tmp_path, kubo, gateway=silent)
+    del s.fetch_ipfs_content
+    s.gateway, s.session = f"http://127.0.0.1:{listener.port}", requests.Session()
+    s.FILE_GATEWAY_WAIT_SECONDS = 5
+    closing_reads = utils._closing_reads
+
+    def reads(resp, deadline=None):
+        assert (resp.raw.connection.sock is None) == (connection == "close")
+        began.set()
+        return closing_reads(resp, deadline)
+    monkeypatch.setattr(utils, "_closing_reads", reads)
+    try:
+        if end == "the fetch's end":
+            s.fetch_file(CID, time.monotonic() + 30, FetchLimit(2_000_000, "bound"))
+            assert (tmp_path / CID).read_bytes() == FILE and s.pinned == []
+        else:
+            over.append(time.monotonic() + 0.5)
+            with pytest.raises(DeadlinePassed):
+                s.fetch_ipfs_content(CID, str(tmp_path / "out" / CID), FILE_KIND, tries=1, deadline=over[0], wait=5)
+            assert not (tmp_path / "out" / CID).exists()
+        ended = time.monotonic()
+    finally:
+        listener.close()
+    assert ended - over[0] < 2 and len(left) == 1 and left[0] - over[0] < 2
 
 
 @pytest.mark.parametrize("gateway", [None, waits], ids=["Kubo's try runs on", "the gateway's body runs on"])

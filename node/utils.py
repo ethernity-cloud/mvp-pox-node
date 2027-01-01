@@ -3274,10 +3274,15 @@ class AddBody:
 def _shut_response(resp):
     """Shuts the socket of the streamed response `resp` down for reading and
     writing (socket.socket.shutdown, which takes no lock of the reader), so
-    that a read waiting on it in another thread returns at once; no socket
-    is shut where urllib3's response holds no connection with one. An
+    that a read waiting on it in another thread returns at once. The socket
+    is that of the connection urllib3's response holds; where the answer
+    closes its connection (`Connection: close`), http.client has taken it off
+    the connection, and the file its response reads from alone holds it. An
     OSError of the shutdown (a socket closed meanwhile) is passed over."""
     sock = getattr(getattr(resp.raw, 'connection', None), 'sock', None)
+    if sock is None:
+        body = getattr(getattr(resp.raw, '_fp', None), 'fp', None)
+        sock = getattr(getattr(body, 'raw', None), '_sock', None)
     if sock is not None:
         with contextlib.suppress(OSError):
             socket.socket.shutdown(sock, socket.SHUT_RDWR)
