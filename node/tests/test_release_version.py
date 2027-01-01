@@ -31,7 +31,22 @@ def entries():
 
 def test_the_changelog_opens_with_the_release():
     top, _ = entries()[0]
-    assert top == "3.8.26"
+    assert top == "3.8.27"
+
+
+def test_the_3827_entry_names_the_texts_that_are_not_utf8_and_the_installers_check_of_the_key():
+    # The entry's text with each line break and indent as one space.
+    text = " ".join(dict(entries())["3.8.27"].split())
+    for item in ('is skipped at its first read and not judged again: "Skipping DO Request <id>: one of its metadata '
+                 'strings is not UTF-8"',
+                 "an Enclave State Registry record whose CID is not UTF-8 is set aside, with one log line where the "
+                 "registry is read by getEntriesFrom",
+                 "the scan of the registry's StateCommitted logs leaves out a log whose CID is not UTF-8",
+                 "the tasks that read the config file and check its PRIVATE_KEY with no_log",
+                 '"No address was derived from the PRIVATE_KEY line of the config file: its value is no private key of '
+                 '64 hexadecimal digits, or roles/validate_config_file/files/ethkey did not run on this host."',
+                 "no setting and no state file of an earlier release changes its name, its form or its default"):
+        assert item in text, item
 
 
 def test_the_3826_entry_names_its_rules_their_limits_and_texts_and_the_new_state_files():
