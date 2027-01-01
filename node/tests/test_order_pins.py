@@ -541,6 +541,28 @@ def test_a_window_whose_end_was_not_read_is_taken_up_and_its_end_read_then(agent
         window.hold.give()
 
 
+def test_a_validator_seated_before_the_windows_end_moves_the_end_of_a_results_file_alone(agent, monkeypatch, tmp_path):
+    """The result's window counted with 3 validators and read with 9 at its
+    end, by the next process too."""
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__validator_count", lambda self: 3)
+    p = ended_order(agent, monkeypatch, tmp_path, lambda net: net.finish(0, result=RESULT))
+    assert p.window.end == p.window.at + 0.5 * 4 + p.window.limit
+    window, = next_process(agent, p, tmp_path)
+    try:
+        monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__validator_count", lambda self: 9)
+        p.net.clock.t = 1000 + window.end - TIME0
+        p.upkeep()
+        assert p.node._EtnyPoXNode__file_windows == [window] and utils.collection_held()
+        assert window.end == window.at + 0.5 * 10 + window.limit
+        kept = order_run.read_run(str(p.net.run_file), ORDER, POX)[order_run.WINDOW_MEMBER]
+        assert kept["end"] == window.end
+        p.net.clock.t = 1000 + window.end - TIME0
+        p.upkeep()
+        assert p.node._EtnyPoXNode__file_windows == [] and not utils.collection_held()
+    finally:
+        window.hold.give()
+
+
 def test_the_write_of_the_runs_end_carries_its_window(agent, monkeypatch, tmp_path):
     written = []
 

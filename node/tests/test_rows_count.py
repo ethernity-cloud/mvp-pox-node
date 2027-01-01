@@ -32,13 +32,14 @@ LIMIT = order_run.unset_limit(31337)
 VALIDATORS = 3
 
 
-def counted(net, sizes):
-    """The count over the rows of the net's session, each at its block's
-    time, `sizes` the sizes of each one's objects in their order."""
+def counted(net, sizes, validators=VALIDATORS):
+    """The count over the rows of the net's session with `validators`, each
+    at its block's time, `sizes` the sizes of each one's objects in their
+    order."""
     done = None
     for (block, _), of in zip(net.session.outputs, sizes):
         for size in of:
-            done = order_rows.file_done(done, net.chain.time_of(block), size, VALIDATORS)
+            done = order_rows.file_done(done, net.chain.time_of(block), size, validators)
     return done
 
 
@@ -221,6 +222,67 @@ def test_a_session_read_running_behind_the_orders_end_completes_no_count(started
     p.net.session.closed_at = closed_at
     p.upkeep()
     assert window.end == counted(p.net, SIZES) + LIMIT
+
+
+# --------------------------------------------- a validator seated meanwhile
+
+def validators_answer(p, count):
+    """The registry's validatorCount() as the node's handle reads it."""
+    p.monkeypatch.setattr(p.agent.EtnyPoXNode, "_EtnyPoXNode__validator_count", lambda self: count)
+
+
+def until_the_end_of(p, window):
+    while p.agent.time.time() < window.end:
+        p.net.chain.mine()
+
+
+def test_a_validator_seated_after_the_first_file_moves_the_windows_end_as_it_moves_the_members(started):
+    """The rows counted with 3 validators, 50 at the window's end: the rows
+    counted anew with 50, the window open to that end, its pins asked and
+    the collection held; the chain's logs not read at the first look, the
+    run file holds the window with no end."""
+    p = started
+    one_row_counted_and_two_out(p)
+    ended_unread(p)
+    window, = p.windows
+    p.net.chain.log_lag = 0
+    p.upkeep()
+    first = window.end
+    assert first == counted(p.net, SIZES) + LIMIT
+    validators_answer(p, 50)
+    p.upkeep()
+    assert window.end == first
+    until_the_end_of(p, window)
+    p.net.chain.log_lag = 1000
+    p.upkeep()
+    assert p.windows == [window] and window.end is None and utils.collection_held()
+    assert p.run_file()["window"]["end"] is None
+    p.net.chain.log_lag = 0
+    p.upkeep()
+    done = counted(p.net, SIZES, 50)
+    assert window.end == done + LIMIT > p.agent.time.time() and p.windows == [window] and utils.collection_held()
+    assert p.run_file()["rows"] == {"next": 3, "done": done, "validators": 50, "counted": 3}
+    assert p.run_file()["window"]["end"] == window.end
+    until_the_end_of(p, window)
+    p.upkeep()
+    assert p.windows == [] and not utils.collection_held()
+
+
+@pytest.mark.parametrize("count", [0, 2, 3])
+def test_a_window_whose_network_counts_no_more_validators_at_its_end_is_over_then(started, count):
+    p = started
+    one_row_counted_and_two_out(p)
+    ended_unread(p)
+    window, = p.windows
+    p.net.chain.log_lag = 0
+    p.upkeep()
+    until_the_end_of(p, window)
+    validators_answer(p, None)
+    p.upkeep()
+    assert p.windows == [window] and utils.collection_held()
+    validators_answer(p, count)
+    p.upkeep()
+    assert p.windows == [] and not utils.collection_held() and window.end == counted(p.net, SIZES) + LIMIT
 
 
 # --------------------------------------------------------- the objects' sizes

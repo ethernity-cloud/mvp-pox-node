@@ -3550,32 +3550,28 @@ class EtnyPoXNode:
         handle, which runs no order, a list of its own that stays empty."""
         return [] if self.__replication_only else file_windows_of(self.__network)
 
-    def __file_window_end(self, window):
+    def __file_window_end(self, window, validators=None):
         """The end of `window` once the running count holds every output row
         of the order (__rows_counted) and the registry's validatorCount() is
-        read (0 where the network names no registry; the count the rows'
-        running count was made with where it was), and half of it, the end
-        written with that count into the order's run file; logged once with
-        the result's task code, or the rows' files alone. A window that
-        counts no file is over at once."""
+        read (`validators` where the caller read it; 0 where the network
+        names no registry; the count the rows' running count was made with
+        where it was), and half of it, the end written with that count into
+        the order's run file (__keep_window); logged with the result's task
+        code, or the rows' files alone. A window that counts no file is over
+        at once."""
         if window.end is not None or not self.__rows_counted(window):
             return
         rows = window.state['rows'] or {}
         files = [(window.at, window.size)] if window.cid is not None else []
         named = bool(files) or rows.get('done') is not None
-        count = rows.get('validators')
+        count = validators if rows.get('validators') is None else rows['validators']
         if count is None and named:
             count = self.__validator_count()
             if count is None:
                 return
         window.end = order_run.files_window(files, count, window.limit, done=rows.get('done')) if named else window.at
         window.half = window.at + (window.end - window.at) / 2
-        window.state[order_run.WINDOW_MEMBER]['end'] = window.end
-        try:
-            self.__run_keep(window.order)(order_run.run_text(window.state))
-        except OSError as e:
-            self.logger.warning(f"Order {window.order}: the end of the members' window of its files was not written "
-                                f"into its run file ({e}); a start of the agent before it counts it again")
+        self.__keep_window(window)
         if not named:
             self.logger.info(f"Order {window.order}: its output rows name no file; nothing is held for it")
             return
@@ -3589,6 +3585,47 @@ class EtnyPoXNode:
                          f"refund the order for its file ({window.size} bytes, {window.cid}) until {until}, and Kubo's "
                          f"collection is held and the validators' IPFS nodes looked at every "
                          f"{order_run.PEERS_SECONDS} s until then")
+
+    def __keep_window(self, window):
+        """Writes the run file of the order of `window` with the window's
+        end, None while it is not read; a write that fails is logged."""
+        window.state[order_run.WINDOW_MEMBER]['end'] = window.end
+        try:
+            self.__run_keep(window.order)(order_run.run_text(window.state))
+        except OSError as e:
+            self.logger.warning(f"Order {window.order}: the end of the members' window of its files was not written "
+                                f"into its run file ({e}); a start of the agent before it counts it again")
+
+    def __window_goes_on(self, window):
+        """Whether `window`, its end reached, goes on: the registry's
+        validatorCount() is read once more, since a file's time grows with
+        it and the members count an order's files with the one at the block
+        they judge the order at. Where it is above the one the rows' files
+        were counted with, the rows are counted anew with it from position 0
+        (order_rows.RowsCount, at this look and the next ones), the window
+        with no end until they are; the end of a result's file alone is
+        counted anew at once. A read that gives no answer leaves the window
+        open to the next look."""
+        rows = window.state['rows'] or {}
+        counted = rows.get('done') is not None
+        if not counted and window.cid is None:
+            return False
+        validators = self.__validator_count()
+        if validators is None:
+            return True
+        if counted:
+            if validators <= (rows['validators'] or 0):
+                return False
+            rows.update({order_rows.COUNTED_MEMBER: 0, 'done': None, 'validators': validators})
+            window.counted, window.count = False, None
+        elif order_run.files_window([(window.at, window.size)], validators, window.limit) <= window.end:
+            return False
+        self.logger.info(f"Order {window.order}: the network counts {validators} validators at the end of the members' "
+                         f"window of its files, more than its files were counted with; the window is counted anew")
+        window.end = window.half = None
+        self.__keep_window(window)
+        self.__file_window_end(window, validators)
+        return window.end is None or time.time() < window.end
 
     def __rows_counted(self, window):
         """Whether the running count of the order of `window` holds every
@@ -3639,8 +3676,9 @@ class EtnyPoXNode:
 
     def __file_windows_upkeep(self, validators):
         """Each open window of an order's files (__open_file_window): its end
-        read where it is not yet; past its end its collection hold given back
-        and the window closed; before it, a result.txt this process has not
+        read where it is not yet; past its end, unless the validators' count
+        has grown (__window_goes_on), its collection hold given back and the
+        window closed; before it, a result.txt this process has not
         looked for and whose pin is not recorded looked for
         (__window_result), the pin of result.txt and that of
         each row's object not recorded tried on (order_rows.FilePin), an
@@ -3650,7 +3688,7 @@ class EtnyPoXNode:
         pins = self.__pins()
         for window in list(self.__file_windows):
             self.__file_window_end(window)
-            if window.end is not None and time.time() >= window.end:
+            if window.end is not None and time.time() >= window.end and not self.__window_goes_on(window):
                 window.hold.give()
                 self.__file_windows.remove(window)
                 self.logger.info(f"Order {window.order}: the members' window of its result's file is over")
