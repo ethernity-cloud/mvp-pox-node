@@ -1127,7 +1127,8 @@ class WaitGaveWay(DeadlinePassed):
 
 
 # What the waits of a thread ask while they last (asking), and the most
-# seconds a command's wait lasts between two asks (run_ended_at).
+# seconds a command (run_ended_at), a call (waited) or a lock (taken_within)
+# is waited for between two asks.
 _asked = threading.local()
 ASK_SECONDS = 10
 
@@ -1135,10 +1136,12 @@ ASK_SECONDS = 10
 @contextlib.contextmanager
 def asking(meanwhile):
     """While it stands, what this thread waits for in a fetch (Storage.
-    download_many) and in a command (run_ended_at) asks `meanwhile()` from
-    its waits and reads (ask_meanwhile): before each try, as each line of a
-    swarm pin's progress and each piece of an answer's body is read, and
-    every ASK_SECONDS of a command. `meanwhile` paces its own work and
+    download_many), in a call of Kubo's API, of a gateway or of the object
+    store (waited), for a lock (taken_within) and in a command
+    (run_ended_at) asks `meanwhile()` from its waits and reads
+    (ask_meanwhile): before each try, as each line of a swarm pin's progress
+    and each piece of an answer's body is read, and every ASK_SECONDS of a
+    command, a call or a lock's wait. `meanwhile` paces its own work and
     raises WaitGaveWay to end the wait; anything else it raises is its
     caller's. None asks nothing."""
     before = getattr(_asked, 'meanwhile', None)
@@ -1151,10 +1154,70 @@ def asking(meanwhile):
 
 def ask_meanwhile():
     """Asks what the waits of this thread ask (asking), nothing where they
-    ask nothing."""
+    ask nothing; the waits of what is asked ask nothing themselves."""
     meanwhile = getattr(_asked, 'meanwhile', None)
     if meanwhile is not None:
-        meanwhile()
+        with asking(None):
+            meanwhile()
+
+
+def waits_ask():
+    """Whether the waits of this thread ask something (asking)."""
+    return getattr(_asked, 'meanwhile', None) is not None
+
+
+def waited(call):
+    """What `call()`, which ends by its own bounds, returns or raises. Where
+    the waits of this thread ask something (asking), the call runs on a
+    daemon thread of its own and this thread asks every ASK_SECONDS until it
+    ended; an ask that raises is the last one of the call, whose outcome is
+    the caller's all the same, and what it raised is raised by each ask the
+    thread makes after it while the same asking() stands."""
+    if not waits_ask():
+        return call()
+    outcome = {}
+    ended = threading.Event()
+
+    def calling():
+        try:
+            outcome['value'] = call()
+        except BaseException as e:
+            outcome['error'] = e
+        finally:
+            ended.set()
+
+    threading.Thread(target=calling, name="waited", daemon=True).start()
+    while not ended.wait(ASK_SECONDS):
+        try:
+            ask_meanwhile()
+        except BaseException as e:
+            _asked.meanwhile = _raising(e)
+            ended.wait()
+            break
+    if 'error' in outcome:
+        raise outcome['error']
+    return outcome['value']
+
+
+def _raising(error):
+    """What raises `error` each time it is asked."""
+    def asked():
+        raise error
+    return asked
+
+
+def taken_within(lock, seconds):
+    """Whether `lock` was acquired by this thread within `seconds`
+    (math.inf: waited for until it is); what the thread's waits ask (asking)
+    is asked every ASK_SECONDS meanwhile."""
+    if not waits_ask():
+        return lock.acquire(timeout=-1 if seconds == math.inf else seconds)
+    until = time.monotonic() + seconds
+    while not lock.acquire(timeout=max(0.0, min(ASK_SECONDS, until - time.monotonic()))):
+        if time.monotonic() >= until:
+            return False
+        ask_meanwhile()
+    return True
 
 
 def time_left(deadline, step):
@@ -2106,7 +2169,7 @@ def run_ended_at(args, timeout, errors, env=None):
     except (OSError, ValueError, subprocess.SubprocessError):
         return None, ''
     code = gave_way = None
-    asks = getattr(_asked, 'meanwhile', None) is not None
+    asks = waits_ask()
     until = time.monotonic() + timeout
     while True:
         left = until - time.monotonic()
@@ -2387,6 +2450,7 @@ def await_enclave_runtime(name, timeout, states=None, log_tail=None, sleep=time.
     a line from inside the enclave (enclave_runtime_up), reading its state and
     output every ENCLAVE_RUNTIME_POLL_SECONDS. Returns (up, waited): `up` is
     False when the container is not running any more or the timeout passes.
+    What the thread's waits ask meanwhile (asking) is asked at each reading.
     `states` and `log_tail` default to docker_container_states and
     docker_container_log_tail."""
     states = states or docker_container_states
@@ -2400,7 +2464,8 @@ def await_enclave_runtime(name, timeout, states=None, log_tail=None, sleep=time.
             return True, now() - started
         if now() - started >= timeout:
             return False, now() - started
-        sleep(min(ENCLAVE_RUNTIME_POLL_SECONDS, timeout - (now() - started)))
+        ask_meanwhile()
+        sleep(min(ENCLAVE_RUNTIME_POLL_SECONDS, max(0.0, timeout - (now() - started))))
 
 
 def block_ranges(from_block, to_block, chunk):
@@ -3208,7 +3273,8 @@ def _closing_reads(resp, deadline=None):
     timer has ended the response, or past the deadline, raises
     DeadlinePassed in place of what it gave. The timer is cancelled when
     the reads end, whatever the outcome. What the thread's waits ask
-    meanwhile (asking) is asked before each read."""
+    meanwhile (asking) is asked before each read and while it lasts
+    (waited)."""
     timer = None
     ended = threading.Event()
     step = "the get's body"
@@ -3221,7 +3287,7 @@ def _closing_reads(resp, deadline=None):
             time_left(deadline, step)
             ask_meanwhile()
             try:
-                block = resp.raw.read(1 << 20)
+                block = waited(lambda: resp.raw.read(1 << 20))
             except BaseException:
                 resp.close()
                 if ended.is_set():
@@ -3666,9 +3732,10 @@ class Storage:
         return self._api_call('id', timeout=10)['ID']
 
     def connect(self, attempts=3, restart=True):
-        """Whether Kubo's API answers `id` and `swarm/peering/ls` within
-        `attempts` tries 1 s apart; the configured swarm peers missing from
-        the peering list are added on the way. After a try that fails, a
+        """Whether Kubo's API answers `id`, asked with the probe's time-out
+        IPFS_PROBE_SECONDS, and `swarm/peering/ls` within `attempts` tries
+        1 s apart; the configured swarm peers missing from the peering list
+        are added on the way. After a try that fails, a
         local daemon is restarted (restart_ipfs_service) where `restart`;
         restart_ipfs_service's own reconnect passes restart=False and asks
         no restart, and sets self.api_up. self.api_up is set False
@@ -3682,7 +3749,7 @@ class Storage:
         while attempt < attempts:
             try:
                 # Verify IPFS node is responsive
-                self._api_call('id')
+                self._api_call('id', timeout=self.IPFS_PROBE_SECONDS)
                 # peering/ls reports transport addresses without the /p2p/<id>
                 # suffix the add call takes; the comparison puts it back.
                 peering_list = self._api_call('swarm/peering/ls')
@@ -3966,7 +4033,8 @@ class Storage:
         is None: the response where `stream`, else its JSON or its text. A
         response of an error status raises Exception quoting its status and
         its text; what the call or the read of that text raises is raised as
-        it is."""
+        it is. What the thread's waits ask (asking) is asked while the call
+        lasts (waited)."""
         if params is None:
             params = {}
         url = f"{self.api_base}/api/v0/{command}"
@@ -3979,9 +4047,13 @@ class Storage:
             kwargs['headers'] = headers
         if stream:
             kwargs['stream'] = True
-        resp = (self.session if session is None else session).post(url, **kwargs)
-        if not resp.ok:
-            raise Exception(f"IPFS API error: {url} {resp.status_code} - {resp.text}")
+
+        def answered():
+            resp = (self.session if session is None else session).post(url, **kwargs)
+            if not resp.ok:
+                raise Exception(f"IPFS API error: {url} {resp.status_code} - {resp.text}")
+            return resp
+        resp = waited(answered)
         if stream:
             return resp
         try:
@@ -4006,7 +4078,7 @@ class Storage:
         status. Where `deadline` (time.monotonic()) is given, no try is begun
         and no wait made past it (DeadlinePassed), and each try's `timeout`
         is at most what is left of it. What the thread's waits ask meanwhile
-        (asking) is asked before each try."""
+        (asking) is asked before each try and while it lasts (waited)."""
         import http.client
         from requests.exceptions import ConnectionError, Timeout
         delay = backoff_factor
@@ -4017,7 +4089,7 @@ class Storage:
             if deadline is not None:
                 kwargs['timeout'] = min(kwargs.get('timeout') or left, left)
             try:
-                resp = getattr(self.session, method)(url, **kwargs)
+                resp = waited(lambda: getattr(self.session, method)(url, **kwargs))
                 if resp.status_code not in retry_on_status:
                     resp.raise_for_status()
                     return resp
@@ -4839,7 +4911,7 @@ class Storage:
         """Whether _tree_holds_lock was taken, waited for at most
         TREE_HOLDS_PASS_SECONDS; where it was not, one line says so and
         `otherwise`, what the caller does then."""
-        if _tree_holds_lock.acquire(timeout=TREE_HOLDS_PASS_SECONDS):
+        if taken_within(_tree_holds_lock, TREE_HOLDS_PASS_SECONDS):
             return True
         self.logger.warning(f"The holds of trees were not free within {TREE_HOLDS_PASS_SECONDS} s: {otherwise}")
         return False
@@ -5521,7 +5593,8 @@ class Storage:
         CID's pin removed (_unpin_stray_add). Before the spools are listed,
         the files of spooled_read that no read of this process is writing
         are removed (_remove_stopped_reads); no such file is taken for a
-        spool."""
+        spool. What the thread's waits ask (asking) is asked before each
+        add."""
         try:
             d = self._pending_pin_dir()
             self._remove_stopped_reads(d)
@@ -5551,6 +5624,7 @@ class Storage:
                 return 0
         done = 0
         for cid in names[:limit]:
+            ask_meanwhile()
             path = os.path.join(d, cid)
             try:
                 content_cid = unixfs_file_cid(path)
@@ -6006,8 +6080,9 @@ class Storage:
         decision reads the unit's ActiveState (unit_state) first and issues
         no command while it is one of IPFS_UNIT_IN_PROGRESS or is not read:
         that decision is stamped as a restart's, and the reconnect follows
-        as within the cooldown."""
-        if not _ipfs_restart_lock.acquire(timeout=IPFS_RESTART_LOCK_WAIT_SECONDS):
+        as within the cooldown. What the thread's waits ask (asking) is
+        asked while the lock is waited for."""
+        if not taken_within(_ipfs_restart_lock, IPFS_RESTART_LOCK_WAIT_SECONDS):
             self.logger.warning(f"IPFS restart: the restart of another thread held the lock for more than "
                                 f"{IPFS_RESTART_LOCK_WAIT_SECONDS} s; IPFS is taken as not answering")
             self.api_up = False
@@ -6451,7 +6526,8 @@ class Storage:
         under way, which ends at the read's own time-out (IPFS_TIMEOUT), so
         the call ends at most COLLECTION_SECONDS and one read's time-out
         after it began, and False is returned then. True once the answer was
-        read to its end. What the call raises is logged and raised."""
+        read to its end. What the call raises is logged and raised. What the
+        thread's waits ask (asking) is asked while the answer is read."""
         if not self.api_up:
             return False
         if collection_held():
@@ -6482,8 +6558,7 @@ class Storage:
         ended.daemon = True
         ended.start()
         try:
-            for _ in resp.iter_lines():
-                pass
+            waited(lambda: deque(resp.iter_lines(), maxlen=0))
         except Exception as e:
             if not closed:
                 self.logger.info(f'error while performing garbage collect')

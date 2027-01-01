@@ -28,6 +28,7 @@ from web3.gas_strategies.rpc import rpc_gas_price_strategy
 from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, pin_reasons, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
 from utils import container_look, trustedzone_refused, CollectionHold, shown, spooled_pins, asking, WaitGaveWay
+from utils import ask_meanwhile, taken_within
 import scone_image
 import compose_form
 import pox20
@@ -77,9 +78,12 @@ task_lock = threading.Lock()
 # state is keyed by name alone. It outlives the EtnyPoXNode handles, which
 # process_network rebuilds.
 #
-#   integration_test_lock     Reentrant. Held across a whole test, so one test
+#   integration_test_lock     Held across a whole test, so one test
 #                             runs at a time: the tests share the docker and
 #                             swift-stream scaffolding and the SGX device.
+#                             The state below is read and written without it,
+#                             the entries of an image by the loop of its
+#                             network alone.
 #   integration_test_passed   {image name: IPFS hash of the registry's latest
 #                             trustedzone image of that name whose test
 #                             passed}.
@@ -104,7 +108,7 @@ task_lock = threading.Lock()
 #   unsafe_only_said          Set while the unsafe-only rule held at its last
 #                             look (platform_is_unsafe_only), which logs the
 #                             looks at which it begins and ends to hold.
-integration_test_lock = threading.RLock()
+integration_test_lock = threading.Lock()
 integration_test_passed = {}
 integration_test_retry = {}
 integration_test_remeasure = set()
@@ -112,6 +116,20 @@ integration_tests_settled = {}
 platform_test_images = {}
 unsafe_only_said = threading.Event()
 unsafe_only_lock = threading.Lock()
+
+
+@contextlib.contextmanager
+def one_test_at_a_time():
+    """integration_test_lock held while the block runs, waited for as long as
+    the test of another network lasts; what the waits of this thread ask
+    (utils.asking) is asked meanwhile (utils.taken_within)."""
+    taken_within(integration_test_lock, math.inf)
+    try:
+        yield
+    finally:
+        integration_test_lock.release()
+
+
 # How often a handle the unsafe-only rule stops reads the rule again
 # (resume_processing), in seconds: a chosen value.
 UNSAFE_ONLY_LOOK_SECONDS = 60
@@ -243,8 +261,13 @@ PLACEMENT_PULL_CLOSING_SECONDS = 2 * DOCKER_CHANGE_SECONDS + 3 * DOCKER_INSPECT_
 # image registry and of a validator's seat and the removals of its environment
 # and its bucket stand in no term of it.
 OWN_RUN_SECONDS = REGISTRY_PULL_SECONDS + ORDER_FETCH_SECONDS + ORDER_START_SECONDS + INTEGRATION_TEST_SECONDS
+# How long the read of one object an integration test or a memory probe
+# wrote, and the removal of the integration bucket after one, take at most
+# (__test_object, __clean_up_integration_test), in seconds: a chosen value.
+TEST_STORE_SECONDS = 120
 # The registry image the agent holds, shared by the network threads, one
-# docker serving them all (held_registry_image, under registry_image_lock):
+# docker serving them all (held_registry_image, under registry_image_lock,
+# reentrant: the tick a docker command under it asks reads `held`):
 #   id          the image ID last read for REGISTRY_IMAGE, None before one is
 #               read; kept while docker holds it, and no argument of any
 #               removal (__drop_enclave_images).
@@ -253,7 +276,7 @@ OWN_RUN_SECONDS = REGISTRY_PULL_SECONDS + ORDER_FETCH_SECONDS + ORDER_START_SECO
 #               tried (REGISTRY_PULL_INTERVAL_SECONDS after the last one).
 #   said        the last line `docker pull` of REGISTRY_IMAGE printed, or how
 #               it ended, '' before one.
-registry_image_lock = threading.Lock()
+registry_image_lock = threading.RLock()
 registry_image = {'id': None, 'held': None, 'pull_after': 0.0, 'said': ''}
 # The file under node/ in which the agent keeps the image ID of
 # REGISTRY_IMAGE it read last (held_registry_image), written beside and
@@ -2340,8 +2363,10 @@ class EtnyPoXNode:
         pass runs in one batch of the pin cache (ListCacheWithTimestamp.batch):
         what it removes from and records in the cache asks for no write, and
         the pass's end asks for one; a write another thread asks for
-        meanwhile carries them to the file earlier."""
-        with self.ipfs_cache.batch():
+        meanwhile carries them to the file earlier. The tick beside the pass
+        (__tick_meanwhile) is asked from its waits and before each read of
+        the image registry, each tree and each entry it judges."""
+        with self.__waiting(self.__tick_meanwhile), self.ipfs_cache.batch():
             self.__clean_up_ipfs()
 
     def __clean_up_ipfs(self):
@@ -2387,6 +2412,7 @@ class EtnyPoXNode:
             # Five attempts at the registry; a round that cannot read it is
             # skipped, so a transient RPC failure unpins nothing in use.
             for _attempt in range(5):
+                ask_meanwhile()
                 try:
                     found = self.__latest_trustedzone_image(image)
                     if found is None:
@@ -2437,7 +2463,8 @@ class EtnyPoXNode:
         in canonical text dropped, with no call to Kubo and no removal for
         it; a hash of `keep` (a current trustedzone image) pinned where it is
         not and its entry refreshed once Kubo answered the pin; a current
-        state (`states`) refreshed where Kubo holds it pinned, its pin the
+        state (`states`) refreshed where Kubo holds it pinned
+        (Storage.recursive_pins, read once a pass), its pin the
         replication's; any other older than `retention_seconds` taken out of
         the cache, with its files where `files` (Storage.rm), once Kubo
         unpinned it, or with no unpin where another record of the process
@@ -2447,17 +2474,21 @@ class EtnyPoXNode:
         logger = self.logger
         retention_hours = retention_seconds / 3600
         now = time.time()
-        removed, unpinned = 0, False
+        removed, unpinned, pins = 0, False, None
         for cid in list(self.ipfs_cache.get_values):
+            ask_meanwhile()
             if not canonical_cid(cid):
                 logger.warning(f"Dropping {str(cid)[:80]!r} from the pin cache: not a CID in canonical text")
                 self.ipfs_cache.rem(cid)
                 continue
             if cid in keep or cid in states:
                 # A pin that raises is logged, and the pass goes on to the
-                # next entry.
+                # next entry; so is the read of Kubo's pins, made once.
                 try:
-                    pinned = self.storage.pin_add(cid) if cid in keep else self.storage.is_pinned(cid)
+                    if cid not in keep and pins is None:
+                        pins = set()
+                        pins = self.storage.recursive_pins() if self.storage.api_up else pins
+                    pinned = self.storage.pin_add(cid) if cid in keep else cid in pins
                 except Exception as e:
                     logger.warning(f"The pin of {cid}, a hash to keep, failed ({e}); its entry is not refreshed")
                     continue
@@ -2662,6 +2693,7 @@ class EtnyPoXNode:
                                  f"canonical text; it is no image tree and is left")
         removed = freed = 0
         for cid in stale:
+            ask_meanwhile()
             path = os.path.join(base_path, cid)
             age_days = (time.time() - max(trees[cid], PROCESS_START)) / 86400
             try:
@@ -2712,6 +2744,7 @@ class EtnyPoXNode:
         for name in sorted(names):
             if not canonical_cid(name) or name in keep or name in trees or self.ipfs_cache.contains(name):
                 continue
+            ask_meanwhile()
             path = os.path.join(base_path, name)
             try:
                 status = os.lstat(path)
@@ -3278,8 +3311,7 @@ class EtnyPoXNode:
         # signs what the order ends with, and the placement takes no further
         # request of the image tree in this process.
         try:
-            with integration_test_lock:
-                passed = dict(integration_test_passed)
+            passed = dict(integration_test_passed)
             unstarted = self.__start_enclave_environment(
                 enclave_image_hash, compose, start_deadline,
                 candidate_las_names(enclave_image_name, self.__trustedzones, passed),
@@ -3314,7 +3346,9 @@ class EtnyPoXNode:
         (__restart_trustedzone) where the compose `compose` names a CAS (None:
         the image is not held, and it is not started again). The windows of
         a reserved order are read (order_windows.Windows). Its heartbeat is
-        what an order's run ticks (__in_order_tick). A run whose result is
+        what an order's run ticks (__in_order_tick), asked meanwhile by what
+        a tick waits for, a call of the store or a docker command (__waiting,
+        order_run.Run.beat). A run whose result is
         posted ends at INFO, and the members' window of its files, which the
         write of its end puts into its run file with its limitSeconds
         (__file_window_limit), is opened (__open_file_window); any other end of an order the chain
@@ -3336,10 +3370,11 @@ class EtnyPoXNode:
                             file_max_bytes=self.__file_max_bytes(approved_at), pins=self.__pins(),
                             keep=keep, rows=self.__order_rows(order_id, bucket_name, approved_at), windows=True,
                             window_limit=lambda: self.__file_window_limit(approved_at))
-        end = run.tick()
-        while end is None:
-            time.sleep(order_run.TICK_SECONDS)
+        with self.__waiting(run.beat):
             end = run.tick()
+            while end is None:
+                time.sleep(order_run.TICK_SECONDS)
+                end = run.tick()
         self.__run_ended(order_id, end, logging.INFO if end.kind == order_run.POSTED else logging.WARNING)
         self.__open_file_window(run)
         self.__enclave_environment_down()
@@ -4361,10 +4396,9 @@ class EtnyPoXNode:
                 return name, tested[1]
             self.logger.info(f"The tested LAS of {name} ({tested[1]}) is not held by docker; its integration "
                              f"test runs again")
-            with integration_test_lock:
-                if name not in integration_test_remeasure:
-                    integration_test_remeasure.add(name)
-                    integration_test_retry[name] = (0, 0.0)
+            if name not in integration_test_remeasure:
+                integration_test_remeasure.add(name)
+                integration_test_retry[name] = (0, 0.0)
         return None
 
     def __tested_las_file(self, trustedzone):
@@ -4665,16 +4699,25 @@ class EtnyPoXNode:
         (EnclaveFailed), the object looked for once more first. Every
         ENCLAVE_CONTAINER_POLL_SECONDS, before the containers are looked at,
         a run that takes the task slot itself gives way to an order of the
-        node that appeared (__give_way: GaveWay)."""
+        node that appeared (__give_way: GaveWay). A look at the store ends
+        with the wait too (SwiftStreamService.within): one that did not
+        answer by then saw no object."""
         logger = self.logger
         deadline = time.time() + timeout
+        store, until = self.swift_stream_service, time.monotonic() + timeout
+
+        def exists():
+            try:
+                with store.within(until):
+                    return store.is_object_in_bucket(bucket_name, object_name)[0]
+            except DeadlinePassed:
+                return False
         logger.info(f'Checking if object {object_name} exists in bucket {bucket_name} for {timeout} seconds')
         # The first container poll comes one interval after compose up, once
         # the containers have left 'created'.
         last_container_poll = time.time()
         while time.time() < deadline:
-            exists, msg = self.swift_stream_service.is_object_in_bucket(bucket_name, object_name)
-            if exists:
+            if exists():
                 logger.info('Enclave execution finished!')
                 return True
             # An enclave container that will not finish the task ends the wait
@@ -4686,8 +4729,7 @@ class EtnyPoXNode:
                 self.__give_way()
                 reason = self.__enclave_failure()
                 if reason:
-                    exists, msg = self.swift_stream_service.is_object_in_bucket(bucket_name, object_name)
-                    if exists:
+                    if exists():
                         logger.info('Enclave execution finished!')
                         return True
                     logger.error(f'Enclave failed while waiting for {object_name} in {bucket_name}: {reason}')
@@ -4726,6 +4768,23 @@ class EtnyPoXNode:
             return self.swift_stream_service.read_object(bucket_name, name, max_bytes, path)
         except Exception as e:
             self.logger.debug(f"{name} of {bucket_name} was not read ({e})")
+            return False, "was not read"
+
+    def __test_object(self, name, max_bytes, deadline=None):
+        """__bucket_object of the object `name` of the integration bucket,
+        read within TEST_STORE_SECONDS and, where given, `deadline`
+        (time.monotonic(), the order's whose backstop runs the test;
+        SwiftStreamService.within): a read its own bound ends "was not read",
+        and utils.DeadlinePassed is raised where `deadline` has passed."""
+        bound = time.monotonic() + TEST_STORE_SECONDS
+        try:
+            with self.swift_stream_service.within(bound if deadline is None else min(bound, deadline)):
+                return self.__bucket_object(self.integration_bucket_name, name, max_bytes)
+        except DeadlinePassed as passed:
+            if deadline is not None and time.monotonic() >= deadline:
+                raise
+            self.logger.warning(f"{name} of {self.integration_bucket_name} was not read within {TEST_STORE_SECONDS} s "
+                                f"({passed})")
             return False, "was not read"
 
     def create_folder_v1(self, order_directory):
@@ -5776,9 +5835,8 @@ class EtnyPoXNode:
         if image is None:
             return
         self.__record_store.drop_for_retest(image)
-        with integration_test_lock:
-            integration_test_remeasure.add(image)
-            integration_test_retry[image] = (0, 0.0)
+        integration_test_remeasure.add(image)
+        integration_test_retry[image] = (0, 0.0)
         self.logger.info(f"The capability record of {image} is dropped: its integration test runs again")
 
     def __record_tick(self, renew=False):
@@ -5798,12 +5856,15 @@ class EtnyPoXNode:
         acceptance of its own announced hand-overs (__own_handover_tick), the
         farm's join (__farm_tick),
         the minute's read of the ended
-        orders' outcomes (__verdicts_tick), the IPFS
+        orders' outcomes (__verdicts_tick), and the duties on the node's own
+        machine (__local_duties): the IPFS
         cleanup and peering, the storage's connection state and,
         while no task runs, the holds of the enclave environment and of the
         object store's buckets tried again (__retry_holds), then the start's integration tests where the slot
         held them back (__run_start_integration_tests), else those that are
-        due (__maybe_retry_integration_tests). No duty waits for the task
+        due (__maybe_retry_integration_tests). The tick beside what runs
+        (__tick_meanwhile) is made after each of the first and from the waits
+        of the others (__waiting). No duty waits for the task
         slot. A duty that raises is logged and the next pass runs it
         again."""
         stop = stop_of(self.__network)
@@ -5820,34 +5881,44 @@ class EtnyPoXNode:
                 continue
 
             try:
-                if self.__matching is not None:
-                    self.__matching_tick()
-                if self.__placement is not None:
-                    self.__placement_tick()
-                if self.__acceptor_place is not None:
-                    self.__keeper_tick()
-                if self.__own_handover is not None:
-                    self.__own_handover_tick()
-                self.__farm_tick()
-                self.__verdicts_tick()
-                # Reclaim expired pins, at most once per
-                # IPFS_CLEANUP_INTERVAL_MINUTES, make the collection the
-                # free disk or a removed image tree asks, and peer with the validators'
-                # IPFS nodes, at most once per IPFS_PEER_SYNC_SECONDS.
-                self.__maybe_clear_ipfs_cache()
-                self.__collect_asked_garbage()
-                self.__maybe_sync_ipfs_peers()
-                # The Storage's connection state follows the daemon's answer.
-                self.storage.api_up = self.storage.connect(1)
-                if not get_task_running_on():
-                    self.__retry_holds()
-                    if self.__start_tests_pending:
-                        self.__start_tests_pending = not self.__run_start_integration_tests()
-                    else:
-                        self.__maybe_retry_integration_tests()
+                for bound, duty in ((self.__matching, self.__matching_tick), (self.__placement, self.__placement_tick),
+                                    (self.__acceptor_place, self.__keeper_tick),
+                                    (self.__own_handover, self.__own_handover_tick), (True, self.__farm_tick),
+                                    (True, self.__verdicts_tick)):
+                    if bound is not None:
+                        duty()
+                        self.__tick_meanwhile()
+                with self.__waiting(self.__tick_meanwhile):
+                    self.__local_duties()
             except Exception as e:
                 self.logger.warning(f"An idle duty failed ({e}); next pass")
             stop.wait(int(self.__network_config.block_time))
+
+    def __local_duties(self):
+        """The duties of an idle pass on the node's own machine, Kubo, docker
+        and the object store (resume_processing), what the pass's waits ask
+        asked between them: the expired pins reclaimed, at most once per
+        IPFS_CLEANUP_INTERVAL_MINUTES; the collection the free disk or a
+        removed image tree asks; the peering with the validators' IPFS nodes,
+        at most once per IPFS_PEER_SYNC_SECONDS; the Storage's connection
+        state, which follows the daemon's answer; and, while no task runs,
+        the holds tried again, then the start's integration tests while they
+        are pending, else those that are due."""
+        self.__maybe_clear_ipfs_cache()
+        ask_meanwhile()
+        self.__collect_asked_garbage()
+        ask_meanwhile()
+        self.__maybe_sync_ipfs_peers()
+        self.storage.api_up = self.storage.connect(1)
+        ask_meanwhile()
+        if get_task_running_on():
+            return
+        self.__retry_holds()
+        ask_meanwhile()
+        if self.__start_tests_pending:
+            self.__start_tests_pending = not self.__run_start_integration_tests()
+        else:
+            self.__maybe_retry_integration_tests()
 
     def get_env_for_integration_test(self):
         """The integration test's .env (utils.integration_env): the
@@ -6028,7 +6099,8 @@ class EtnyPoXNode:
 
     def __clean_up_integration_test(self):
         """Removes the environment of the integration test or memory probe
-        that ran (__enclave_environment_down) and the integration bucket;
+        that ran (__enclave_environment_down) and the integration bucket,
+        within TEST_STORE_SECONDS (SwiftStreamService.within);
         nothing for a run that takes the task slot itself and has not taken
         it, whose environment and bucket are the slot holder's."""
         if self.__own_slot_run and not self.__run_slot_taken:
@@ -6037,8 +6109,9 @@ class EtnyPoXNode:
         try:
             self.__enclave_environment_down()
             logger.debug('Cleaning up swift-stream integration bucket.')
-            self.swift_stream_service.delete_bucket(self.integration_bucket_name)
-        except Exception as e:
+            with self.swift_stream_service.within(time.monotonic() + TEST_STORE_SECONDS):
+                self.swift_stream_service.delete_bucket(self.integration_bucket_name)
+        except (Exception, DeadlinePassed) as e:
             logger.warning(f"Unable to clean container: {e}")
 
     def __run_integration_test(self, image, deadline=None):
@@ -6185,9 +6258,7 @@ class EtnyPoXNode:
         # written is; "this platform does not run it" is said of a test
         # whose enclaves were started.
         if status_enclave == True:
-            with self.swift_stream_service.within(deadline):
-                status, _ = self.__bucket_object(self.integration_bucket_name, integration_test_file,
-                                                 CONTEXT_TEST_OBJECT_MAX_BYTES)
+            status, _ = self.__test_object(integration_test_file, CONTEXT_TEST_OBJECT_MAX_BYTES, deadline)
         else:
             status = None
 
@@ -6236,8 +6307,7 @@ class EtnyPoXNode:
         texts = []
         for name, max_bytes in ((capability.CAPABILITY_OBJECT, CAPABILITY_OBJECT_MAX_BYTES),
                                 (capability.CAPABILITY_TIME_OBJECT, CAPABILITY_TIME_OBJECT_MAX_BYTES)):
-            with self.swift_stream_service.within(deadline):
-                found, raw = self.__bucket_object(self.integration_bucket_name, name, max_bytes)
+            found, raw = self.__test_object(name, max_bytes, deadline)
             try:
                 texts.append(raw.decode('utf-8') if found else None)
             except UnicodeDecodeError:
@@ -6282,9 +6352,11 @@ class EtnyPoXNode:
         that did not pass once the deadline has passed) removes its
         environment and its bucket, as a test that raises does, and leaves
         the test's failure count and retry time as they stood; those
-        removals have their own bounds."""
+        removals have their own bounds. From the wait for another network's
+        test on, what the test waits for asks the tick beside it
+        (__waiting, __tick_meanwhile)."""
         logger = self.logger
-        with integration_test_lock:
+        with self.__waiting(self.__tick_meanwhile), one_test_at_a_time():
             if image in integration_test_passed and image not in integration_test_remeasure:
                 return True
             failures, due_at = integration_test_retry.get(image, (0, 0.0))
@@ -6298,9 +6370,7 @@ class EtnyPoXNode:
                 try:
                     pull_seconds = min(REGISTRY_PULL_SECONDS,
                                        time_left(deadline, "the integration test's registry image"))
-                    with self.__waiting(self.__tick_meanwhile):
-                        held = held_registry_image(pull_seconds)
-                    if held is None:
+                    if held_registry_image(pull_seconds) is None:
                         integration_test_retry[image] = (failures, time.monotonic() + REGISTRY_TEST_WAIT_SECONDS)
                         logger.warning(f"Integration test of {image} waits: docker holds no registry image (the "
                                        f"last pull: {registry_image['said'] or 'none yet'}); it is tried again in "
@@ -6424,31 +6494,30 @@ class EtnyPoXNode:
         that reached CU_TTL_SECONDS; then marks the loaded tests the image
         registry's latest made stale."""
         now = time.time()
-        with integration_test_lock:
-            for image in self.__integration_images:
-                entry = self.__record_store.get(image)
-                if entry is None:
-                    continue
-                if entry.get('record') is not None and capability.record_expired(entry['record']['t1'], now):
-                    self.logger.info(f"The capability record of {image} reached CU_TTL_SECONDS; dropped")
-                    self.__record_store.drop_record(image)
-                integration_test_passed[image] = entry['image_hash']
-                self.logger.info(f"Integration test of {image} passed at {entry['passed_at']} on {entry['image_hash']}"
-                                 f"{' with a capability record' if entry.get('record') else ''}; loaded")
-                if self.__record_store.retest_pending(image) and image not in integration_test_remeasure:
-                    self.logger.info(f"Integration test of {image}: its last pass admitted no capability record, or "
-                                     f"the stored one is dropped (below CU_VERSION_MIN {CU_VERSION_MIN} or without "
-                                     f"gflops); it runs again")
-                    integration_test_remeasure.add(image)
-                    integration_test_retry[image] = (0, 0.0)
-                elif capability.remeasure_due(entry['passed_at'], now) and image not in integration_test_remeasure:
-                    self.logger.info(f"Integration test of {image}: its re-measure is due: it runs again")
-                    integration_test_remeasure.add(image)
-                    integration_test_retry[image] = (0, 0.0)
-                elif image not in integration_test_remeasure and not self.__tested_las_kept(image, entry['image_hash']):
-                    self.logger.info(f"Integration test of {image}: its tested LAS is not kept; it runs again")
-                    integration_test_remeasure.add(image)
-                    integration_test_retry[image] = (0, 0.0)
+        for image in self.__integration_images:
+            entry = self.__record_store.get(image)
+            if entry is None:
+                continue
+            if entry.get('record') is not None and capability.record_expired(entry['record']['t1'], now):
+                self.logger.info(f"The capability record of {image} reached CU_TTL_SECONDS; dropped")
+                self.__record_store.drop_record(image)
+            integration_test_passed[image] = entry['image_hash']
+            self.logger.info(f"Integration test of {image} passed at {entry['passed_at']} on {entry['image_hash']}"
+                             f"{' with a capability record' if entry.get('record') else ''}; loaded")
+            if self.__record_store.retest_pending(image) and image not in integration_test_remeasure:
+                self.logger.info(f"Integration test of {image}: its last pass admitted no capability record, or "
+                                 f"the stored one is dropped (below CU_VERSION_MIN {CU_VERSION_MIN} or without "
+                                 f"gflops); it runs again")
+                integration_test_remeasure.add(image)
+                integration_test_retry[image] = (0, 0.0)
+            elif capability.remeasure_due(entry['passed_at'], now) and image not in integration_test_remeasure:
+                self.logger.info(f"Integration test of {image}: its re-measure is due: it runs again")
+                integration_test_remeasure.add(image)
+                integration_test_retry[image] = (0, 0.0)
+            elif image not in integration_test_remeasure and not self.__tested_las_kept(image, entry['image_hash']):
+                self.logger.info(f"Integration test of {image}: its tested LAS is not kept; it runs again")
+                integration_test_remeasure.add(image)
+                integration_test_retry[image] = (0, 0.0)
         self.__mark_stale_integration_tests(self.__integration_images)
 
     def __maybe_retry_integration_tests(self):
@@ -6472,9 +6541,8 @@ class EtnyPoXNode:
         if now - self.__last_registry_check_at >= INTEGRATION_TEST_REGISTRY_CHECK_SECONDS:
             self.__last_registry_check_at = now
             self.__mark_stale_integration_tests(self.__integration_images)
-        with integration_test_lock:
-            due = integration_tests_due(self.__integration_images, integration_test_passed, integration_test_remeasure,
-                                        integration_test_retry, now)
+        due = integration_tests_due(self.__integration_images, integration_test_passed, integration_test_remeasure,
+                                    integration_test_retry, now)
         probe = self.__probe_due(time.time(), now)
         if not (due or probe) or self.__own_runs_wait():
             return
@@ -6532,9 +6600,7 @@ class EtnyPoXNode:
         now = time.time()
         if not self.__probe_due(now, time.monotonic()):
             return
-        with self.__waiting(self.__tick_meanwhile):
-            held = held_registry_image()
-        if held is None:
+        if held_registry_image() is None:
             self.__probe_retry = (self.__probe_retry[0], time.monotonic() + REGISTRY_TEST_WAIT_SECONDS)
             logger.warning(f"The memory probe waits: docker holds no registry image (the last pull: "
                            f"{registry_image['said'] or 'none yet'}); it is tried again in "
@@ -6720,7 +6786,7 @@ class EtnyPoXNode:
             texts = []
             for name, max_bytes in ((object_name, CAPABILITY_OBJECT_MAX_BYTES),
                                     (time_name, CAPABILITY_TIME_OBJECT_MAX_BYTES)):
-                found, raw = self.__bucket_object(INTEGRATION_BUCKET, name, max_bytes)
+                found, raw = self.__test_object(name, max_bytes)
                 try:
                     texts.append(raw.decode('utf-8') if found else None)
                 except UnicodeDecodeError:
@@ -6771,9 +6837,8 @@ class EtnyPoXNode:
         for image in images:
             if image in integration_test_passed:
                 continue
-            with integration_test_lock:
-                failures, _ = integration_test_retry.get(image, (0, 0.0))
-                integration_test_retry[image] = (failures, 0.0)
+            failures, _ = integration_test_retry.get(image, (0, 0.0))
+            integration_test_retry[image] = (failures, 0.0)
             self.__run_integration_test_if_due(image, deadline)
 
     def __latest_trustedzone_image(self, image):
@@ -6800,8 +6865,7 @@ class EtnyPoXNode:
         CU_TTL_SECONDS, when the record alone is dropped. Returns the names
         whose test runs again."""
         now = time.time()
-        with integration_test_lock:
-            passed = {image: integration_test_passed[image] for image in images if image in integration_test_passed}
+        passed = {image: integration_test_passed[image] for image in images if image in integration_test_passed}
         latest = {}
         for image in passed:
             try:
@@ -6814,19 +6878,17 @@ class EtnyPoXNode:
         for image in stale:
             self.logger.info(f"Integration test of {image} ran on {passed[image]}; the image registry now "
                              f"certifies {latest[image] or 'no image'}: it runs again")
-            with integration_test_lock:
-                if integration_test_passed.get(image) == passed[image]:
-                    del integration_test_passed[image]
-                    integration_test_remeasure.discard(image)
-                    integration_test_retry[image] = (0, 0.0)
-                    self.__record_store.drop(image)
+            if integration_test_passed.get(image) == passed[image]:
+                del integration_test_passed[image]
+                integration_test_remeasure.discard(image)
+                integration_test_retry[image] = (0, 0.0)
+                self.__record_store.drop(image)
         due = (self.__record_store.remeasure_due(now) & passed.keys()) - stale
         for image in due:
-            with integration_test_lock:
-                if image in integration_test_remeasure or integration_test_passed.get(image) != passed[image]:
-                    continue
-                integration_test_remeasure.add(image)
-                integration_test_retry[image] = (0, 0.0)
+            if image in integration_test_remeasure or integration_test_passed.get(image) != passed[image]:
+                continue
+            integration_test_remeasure.add(image)
+            integration_test_retry[image] = (0, 0.0)
             self.logger.info(f"Integration test of {image} passed {int(now - self.__record_store.get(image)['passed_at'])} s "
                              f"ago; its re-measure is due: it runs again")
         for image in self.__record_store.expired(now) & set(images):

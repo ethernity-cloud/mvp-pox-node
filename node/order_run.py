@@ -956,9 +956,7 @@ class Run:
             self._look_trustedzone(now)
         if self.end is None and closing:
             self._want_closing()
-        if self.end is None and self.heartbeat is not None and now - self.beat_at >= BEAT_SECONDS:
-            self.beat_at = now
-            self.heartbeat(self)
+        self.beat()
         if self.end is None and self.peers is not None and (self.peers_at is None
                                                              or now - self.peers_at >= PEERS_SECONDS):
             self.peers_at = now
@@ -969,6 +967,15 @@ class Run:
             self.close(f"Order {self.order_id}: Task execution failed, {missing} by the end of the wait for it, "
                        f"{WAIT_BEFORE_DEADLINE_SECONDS} s before the order's result deadline")
         return self.end
+
+    def beat(self):
+        """The heartbeat's tick, BEAT_SECONDS after its last one, until the
+        run has its end: every tick of the run makes it, and a step of a
+        tick that waits asks it meanwhile (EtnyPoXNode.__run_enclaves)."""
+        now = self.clock()
+        if self.end is None and self.heartbeat is not None and now - self.beat_at >= BEAT_SECONDS:
+            self.beat_at = now
+            self.heartbeat(self)
 
     def wait_over(self, now):
         """Whether the wait for transaction.call is over at the run's clock

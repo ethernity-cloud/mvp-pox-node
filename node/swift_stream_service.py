@@ -3,7 +3,7 @@ from minio.error import S3Error
 import urllib3
 from urllib3.exceptions import ConnectTimeoutError, NewConnectionError, ProtocolError
 from urllib3.util import Retry, Timeout
-from utils import DeadlinePassed, run_subprocess_status, time_left
+from utils import DeadlinePassed, run_subprocess_status, time_left, waited, waits_ask
 import contextlib
 import functools
 import math
@@ -86,11 +86,20 @@ def one_call(method):
     count into it. An exception the call raises while the thread's deadline
     (SwiftStreamService.within) has passed, a StoreDeadlinePassed among
     them, is raised as utils.DeadlinePassed from it, in the thread that made
-    the call."""
+    the call. Where the waits of that thread ask something (utils.asking),
+    the outermost call is made on a thread of its own under the same
+    deadline, what they ask asked while it lasts (utils.waited)."""
     @functools.wraps(method)
     def call(self, *args, **kwargs):
         calls = self._calls()
         depth = getattr(calls, 'depth', 0)
+        if depth == 0 and waits_ask():
+            deadline = self.deadline
+
+            def made():
+                with self.within(deadline):
+                    return call(self, *args, **kwargs)
+            return waited(made)
         if depth == 0:
             calls.restarts = 0
         calls.depth = depth + 1
@@ -178,14 +187,18 @@ class SwiftStreamService:
         removes, each request of the client (_StorePool) and each step of a
         restart of the store (restart_etny_swift_stream_and_reconnect) takes
         what is left of it as its bound, none is begun once it has passed,
-        and utils.DeadlinePassed is raised then (one_call). The deadline is
-        the thread's: the calls other threads make meanwhile hold none."""
+        and utils.DeadlinePassed is raised then (one_call); None sets none.
+        The deadline is the thread's: the calls other threads make meanwhile
+        hold none. Inside a block that holds one the earlier of the two
+        stands, and the outer block's stands again at the inner one's
+        end."""
         calls = self._calls()
-        calls.deadline = deadline
+        before = self.deadline
+        calls.deadline = min((at for at in (before, deadline) if at is not None), default=None)
         try:
             yield
         finally:
-            calls.deadline = None
+            calls.deadline = before
 
     @property
     def deadline(self):

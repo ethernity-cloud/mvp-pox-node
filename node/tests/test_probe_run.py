@@ -457,7 +457,8 @@ def test_a_probe_that_raises_removes_its_environment_before_its_slot_is_given_ba
     node = probe_node(agent, monkeypatch, tmp_path)
     made = []
     node.integration_bucket_name = agent.INTEGRATION_BUCKET
-    node.swift_stream_service = SimpleNamespace(delete_bucket=lambda name: made.append("bucket deleted"))
+    node.swift_stream_service = SimpleNamespace(within=lambda deadline: contextlib.nullcontext(),
+                                                delete_bucket=lambda name: made.append("bucket deleted"))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__enclave_environment_down",
                         lambda self: made.append("environment down"))
     monkeypatch.setattr(agent, "release_task_slot", lambda name: made.append("slot given back"))
