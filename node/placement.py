@@ -64,7 +64,8 @@ request out for good and frees the slot. A request pinned to this node is
 approved by its placement. The placement in flight and the order held
 stand in placement.json, and at the process's start an OPEN order of the
 node takes the slot by the same clock, and a PROCESSING one takes it and
-runs. Where others place orders on the node's offer (standing.others_place:
+runs. An order the chain holds CLOSED or CANCELED then whose run file holds
+no end has its run gone on to its end before the slot is free. Where others place orders on the node's offer (standing.others_place:
 an offer that accepts reserved orders, a set with claims), each tick that
 holds neither a placement nor an order looks for an order of the node
 another party placed (ordersOfNode, _getOrder of its last order) and holds
@@ -552,12 +553,17 @@ class Placement:
     gives it back), `run(order_id, strings)` the run of an approved order
     of the request whose strings are `strings`, `others()` whether
     others place orders on the node's offer (standing.Standing.others),
-    and `held_back(seconds, now)` why an order of `seconds` placed at time
+    `held_back(seconds, now)` why an order of `seconds` placed at time
     `now` is not placed now (an acceptance of a hand-over whose successor
-    falls due before its result deadline), None where nothing holds it."""
+    falls due before its result deadline), None where nothing holds it, and
+    `ended(order_id, take)` what the run of an order the chain holds CLOSED
+    or CANCELED leaves to do once no process runs it, the slot taken by
+    `take()` where it needs it: whether that is done, False where the slot
+    is not taken."""
 
     def __init__(self, node, client, sender, pox, file, logger, max_age, logs_chunk, offer, params,
-                 trustedzone, registry, images, slot, run, others=lambda: False, held_back=lambda seconds, now: None):
+                 trustedzone, registry, images, slot, run, others=lambda: False, held_back=lambda seconds, now: None,
+                 ended=lambda order_id, take: True):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
@@ -575,6 +581,7 @@ class Placement:
         self.run = run
         self.others = others
         self.held_back = held_back
+        self.ended = ended
         self.facts = {}
         self.booked = {}
         self.uncovered = {}
@@ -923,7 +930,9 @@ class Placement:
         rejected from its placement plus the start time-out frozen on it
         (orderPlacedAt, orderDeclared) by the head's time, the time of the
         ask kept in placement.json first (`rejectAt`), the reject's end
-        deciding nothing (the status read at the next tick does); CANCELED
+        deciding nothing (the status read at the next tick does); CLOSED and
+        CANCELED first finish what its run left (ended), looked at again at
+        the next tick where that waits for the slot; CANCELED
         (rejected by either, or ended otherwise unapproved) makes its request
         out for good and gives the slot back, the order counted for its data
         owner at the time of the node's ask, or, where the node asked none
@@ -964,6 +973,8 @@ class Placement:
                 self.run(order_id, strings)
             finally:
                 self._end_order()
+            return
+        if not self.ended(order_id, self._take_slot):
             return
         if status == ORDER_CANCELED:
             self._settle(o['request'], o['created'], OUT, f"its order {order_id} with this node ended unapproved")

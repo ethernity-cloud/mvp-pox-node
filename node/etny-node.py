@@ -3099,18 +3099,21 @@ class EtnyPoXNode:
                     said = True
             time.sleep(max(1, int(self.__network_config.block_time)))
 
-    def __go_on(self, order_id, metadata, state):
+    def __go_on(self, order_id, metadata, state, ended=False):
         """The run of order `order_id` from its run file's state `state`: a
-        run the process's start took up (take_up_runs), or one whose file or
+        run the process's start took up (take_up_runs), one whose file or
         whose bucket holds its transaction.call (__run_order), which needs no
-        container. Nothing of it is fetched, removed, cleaned or started, and
+        container, or one of an order the chain holds CLOSED or CANCELED
+        (`ended`, __placement_ended). Nothing of it is fetched, removed,
+        cleaned or started, and
         no test runs before it; its run goes on (__run_enclaves) from `state`
         with the order's reads, each made until it answers (__read_until):
         the order, its request's strings (`metadata`, read where none are
         given), its start window (__order_deadline), its request's hours and
         its placement. Whether it ran: False where the bucket of the order's
         strings is not the file's, whose run then begins as one with no run
-        file."""
+        file, but where the order has `ended`, whose run ends from the
+        file whatever its strings name."""
         logger = self.logger
         order = self.__read_until(lambda: Order(self.__etny.caller()._getOrder(order_id)), f"Order {order_id}")
         if not metadata:
@@ -3121,7 +3124,7 @@ class EtnyPoXNode:
         if not refusal:
             v3, _, enclave_image_name = metadata[1].split(':')[:3]
             bucket_name = order_bucket_name(enclave_image_name, v3)
-        if bucket_name != state['bucket']:
+        if bucket_name != state['bucket'] and not ended:
             logger.warning(f"Order {order_id}: its run file names the bucket {state['bucket']}, not the bucket of "
                            f"its strings; its run begins as one with no run file")
             return False
@@ -3135,7 +3138,7 @@ class EtnyPoXNode:
                 raise pox_client.ReadEnd("orderPlacedAt reads 0")
             return at
         placed_at = self.__read_until(placed, f"Order {order_id}: its placement")
-        held = self.__placement_compose(cids.compose)
+        held = None if refusal else self.__placement_compose(cids.compose)
         compose = held[0] if held is not None else None
         self.order_folder = self.order_path(order_id, f'etny-order-{order_id}')
         self.order_docker_compose_file = self.order_path(order_id, 'docker-compose.yml')
@@ -3147,8 +3150,8 @@ class EtnyPoXNode:
                     f", {'its' if state['call'] else 'no'} {order_run.CALL_OBJECT} read, "
                     f"{'its' if state['result'] else 'no'} result taken, {len(state['sends'])} send(s) asked, "
                     f"{state['restarts']} restart(s))")
-        self.__run_enclaves(order_id, bucket_name, deadline, placed_at + int(do_req.duration) * 3600, order.do_req,
-                            compose, approved_at, state, self.__run_keep(order_id))
+        self.__run_enclaves(order_id, state['bucket'], deadline, placed_at + int(do_req.duration) * 3600,
+                            order.do_req, compose, approved_at, state, self.__run_keep(order_id))
         return True
 
     def __start_stands(self, order_id, state):
@@ -4922,8 +4925,10 @@ class EtnyPoXNode:
         (__placement_trustedzone), the image registry, the network's images
         (placement.images_of), which fetch and read through this handle, the
         task slot of the network (try_acquire_task_slot, release_task_slot),
-        the run of an approved order (__placement_run) and whether others
-        place orders on the node's offer (standing.Standing.others). From the slot's
+        the run of an approved order (__placement_run), whether others
+        place orders on the node's offer (standing.Standing.others) and the
+        run of an order that ended while no process ran it
+        (__placement_ended). From the slot's
         taking for a placement to its release at the order's end, Kubo's
         garbage collection of the process, every network's, is held off
         (utils.CollectionHold), or to the handle's end where it comes first
@@ -4958,7 +4963,8 @@ class EtnyPoXNode:
             placement.PlacementFile(self.cache_config.placement_filepath, network.contract_address), self.logger,
             network.do_request_max_age_seconds, network.logs_chunk_blocks, lambda: self.__standing.offer,
             self.__matching.params, self.__placement_trustedzone, self.__image_registry, images, slot,
-            self.__placement_run, others=lambda: self.__standing.others, held_back=self.__held_back)
+            self.__placement_run, others=lambda: self.__standing.others, held_back=self.__held_back,
+            ended=self.__placement_ended)
 
     def __epoch_seconds(self):
         """The pricing's params().epochSeconds; pox_client.NoAnswer where the
@@ -4992,6 +4998,33 @@ class EtnyPoXNode:
         except Exception as e:
             self.logger.error(f"Order {order_id}: its run raised ({e})")
             self.__enclave_environment_down()
+
+    def __placement_ended(self, order_id, take):
+        """The order `order_id` the placement holds, read CLOSED or CANCELED
+        (placement.Placement's `ended`): where its run file holds no end (the
+        process that ran it stopped before its run read the chain's end), its
+        run goes on from the file (__go_on) under the task slot, which
+        `take()` takes: its first read of the chain ends it, and the members'
+        window of its files is opened as at any run's end. A run that raises
+        is logged and its enclave environment removed. Nothing is run for an
+        order with no run file or with one that holds its end. Whether it is
+        done: False where the slot is not taken."""
+        state = take_up_run(self.__network, order_id)
+        if state is None:
+            state = order_run.read_run(self.order_path(order_id, order_run.RUN_FILE), order_id,
+                                       self.__network_config.contract_address)
+        if state is None or state['end'] is not None:
+            return True
+        if not take():
+            return False
+        self.logger.info(f"Order {order_id}: the chain holds its end and its run file holds none: its run goes on from "
+                         f"the file to its end")
+        try:
+            self.__go_on(order_id, None, state, ended=True)
+        except Exception as e:
+            self.logger.error(f"Order {order_id}: its run raised ({e})")
+            self.__enclave_environment_down()
+        return True
 
     def __placement_fetch_compose(self, cid, deadline):
         """Fetches the compose `cid` as a file under the network's base path

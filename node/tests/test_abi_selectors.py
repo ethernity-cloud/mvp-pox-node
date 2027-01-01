@@ -95,6 +95,7 @@ CALLS = {
         "orderReport(uint256)",
         "orderTerminatedAt(uint256)",
         "orderResultAt(uint256)",
+        "orderResultDigest(uint256)",
         "settlementOutcome(uint256)",
         "verdictOf(uint256)",
         "orderPaidUntil(uint256)",

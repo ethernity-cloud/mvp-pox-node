@@ -105,6 +105,8 @@ import threading
 import time
 from collections import namedtuple
 
+from eth_utils import keccak
+
 import missed_window
 import order_rows
 import order_windows
@@ -883,7 +885,9 @@ class Run:
         and the look at a missed window it succeeds
         (missed_window.MissedWindow.look); the end of the wait for
         transaction.call set anew from them where the order's end is known.
-        CLOSED or CANCELED ends the run."""
+        CLOSED or CANCELED ends the run, once its result's and its closing's
+        sends are settled and, where neither was read mined, the result the
+        chain holds is read (_read_own_result)."""
         if self.read_at is not None and now - self.read_at < READ_SECONDS:
             return
         try:
@@ -913,6 +917,13 @@ class Run:
         if any(self._state_of(key) in (sends.WAITING, sends.OUT) for key in (self.result_key, self.close_key)):
             self.read_at = None
             return
+        if self.state['posted'] is None and self.state['closed'] is None:
+            try:
+                self._read_own_result(head)
+            except ReadEnd as e:
+                self._say('chain', f"Order {self.order_id}: the result the chain holds was not read ({e}); next tick")
+                self.read_at = None
+                return
         try:
             outcome = int(self.chain.view('settlementOutcome', head.number))
         except ReadEnd:
@@ -933,6 +944,30 @@ class Run:
             return
         self._ended(CLOSED_BY_CHAIN, f"Order {self.order_id}: the order is {STATUS_NAMES[status]} on the chain "
                                      f"(outcome {outcome}); its run ends and nothing is sent")
+
+    def _read_own_result(self, head):
+        """The result the chain holds of the ended order, read at `head`,
+        where no send of the run was read mined: in the block the PoX
+        records it in (orderResultAt), the run's stored result (`posted`) or
+        the node's own closing (`closed`), whichever text's keccak256 the
+        PoX keeps as the result's digest (orderResultDigest). Nothing is
+        read where the run holds neither text, and neither is noted where
+        the chain holds no result or another's. Raises ReadEnd where a read
+        gives no answer."""
+        result = self.state['result']
+        texts = {'posted': None if result is None else result['stored'], 'closed': self.state['closing']}
+        if not any(texts.values()):
+            return
+        found = self.chain.view('orderResultAt', head.number)
+        if not int(found.at):
+            return
+        digest = bytes(self.chain.view('orderResultDigest', head.number))
+        for name, text in texts.items():
+            if text is not None and keccak(text=text) == digest:
+                self.state[name] = int(found.blockNumber)
+                self.logger.info(f"Order {self.order_id}: its {'result' if name == 'posted' else 'closing'} is on the "
+                                 f"chain, mined in block {found.blockNumber}")
+                return
 
     # ----------------------------------------------------------- the store
 
@@ -1128,7 +1163,11 @@ class Run:
         Status, None where it waits or is not asked (_may_ask). A send the
         queue holds that this run did not ask itself (one a process started
         again took up from the queue's file) is asked once all the same,
-        which gives it its call and its test and sends nothing again."""
+        which gives it its call and its test and sends nothing again. None
+        is asked of an order the chain was read to hold CLOSED or
+        CANCELED."""
+        if self.status in (CLOSED, CANCELED):
+            return None
         facts = self._order_facts()
         if facts is None:
             return None

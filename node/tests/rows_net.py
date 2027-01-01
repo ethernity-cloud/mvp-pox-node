@@ -269,7 +269,11 @@ class Net:
         self.sessions = {ORDER: self.session}
         self.is_session = session
         self.signed = {}
+        # The block the order's result was mined in and its text; the block
+        # from which the order is CANCELED, its session closed (cancel).
         self.result_block = None
+        self.result_text = None
+        self.canceled_at = None
         self.answer()
         self.chain.outcome = self.outcome
         self.chain.included = self.included
@@ -307,9 +311,11 @@ class Net:
         """Why the PoX refuses `name` with `args` at `block`, None where it
         takes it: a row signed for another position than the session's
         count, or a closed session's; a result whose cover is not the
-        session's."""
+        session's, or of an order that has ended."""
         session = self.session.view(None, block)
         if name == "_addResultToOrderV2":
+            if self.status(block) != 1:
+                return "order must be processing"
             cover = tuple(args[2].values()) if isinstance(args[2], dict) else tuple(args[2])
             return None if (cover[0], cover[2]) == (session["outputs"], session["outputHead"]) else \
                 "result does not cover the outputs"
@@ -341,7 +347,20 @@ class Net:
             self.add_output(args[1], transaction["block"], signature=args[2])
         if transaction["name"] == "_addResultToOrderV2" and self.result_block is None:
             self.result_block = transaction["block"]
+            self.result_text = list(self.decoded(transaction).values())[1]
             self.session.closed_at = transaction["block"]
+
+    def status(self, block):
+        """The order's status at `block`: CANCELED from `canceled_at` on,
+        CLOSED from its result's block on, PROCESSING before."""
+        if self.canceled_at is not None and block >= self.canceled_at:
+            return 3
+        return 2 if self.result_block is not None and block >= self.result_block else 1
+
+    def cancel(self):
+        """The order CANCELED in a new block, its session closed with it."""
+        self.chain.mine(take=False)
+        self.canceled_at = self.session.closed_at = self.chain.head
 
     def sent(self, name):
         """The transactions of `name` mined with status 1, in their order."""
@@ -425,7 +444,7 @@ class Net:
         self.downer = REQUESTER
         chain.answer(pox, "_getOrder", lambda args, block: {"downer": self.downer, "dproc": ACCOUNT.address,
                                                             "doRequest": 3, "dpRequest": 0,
-                                                            "status": 2 if posted(block) else 1})
+                                                            "status": self.status(block)})
         chain.answer(pox, "orderReport", {"reserved": False, "recorded": True, "commits": 0, "newKeys": 0})
         chain.answer(pox, "gasTableCount", 1)
         chain.answer(pox, "gasTableOf", gas_words())
@@ -440,6 +459,8 @@ class Net:
         chain.answer(pox, "orderResultAt", lambda args, block: {
             "at": chain.time_of(self.result_block) if posted(block) else 0,
             "blockNumber": self.result_block if posted(block) else 0})
+        chain.answer(pox, "orderResultDigest",
+                     lambda args, block: keccak(text=self.result_text) if posted(block) else ZERO)
         chain.answer(pox, "settlementOutcome", 0)
         params = {e["name"]: 0 for e in next(f for f in abi_of("pricing") if f.get("name") == "params")["outputs"][0][
             "components"]}
