@@ -1420,6 +1420,31 @@ def test_an_entry_of_the_queues_file_without_calldata_keeps_its_bytes_until_its_
     assert len(stand.queue.sends["pause:3"].versions) == 2
 
 
+def test_an_entry_of_the_queues_file_without_calldata_priced_anew_is_signed_once_its_key_is_asked(monkeypatch,
+                                                                                                  tmp_path):
+    stand = rising()
+    restarted(stand, monkeypatch, tmp_path)
+    stand.want("notice:7", bound(stand, "broker", BROKER, "notice", 5, 7, 8), "notice", fees=CAPPED)
+    stand.step()
+    path = tmp_path / "sends_8995.json"
+    held = json.loads(path.read_text())
+    del held["sends"][0]["data"]
+    path.write_text(json.dumps(held))
+    restarted(stand, monkeypatch, tmp_path)
+    block(stand, 40 * GWEI)
+    assert stand.queue.reprice("notice:7", None) is True
+    signatures = []
+    sign = stand.queue._signed
+    monkeypatch.setattr(stand.queue, "_signed", lambda transaction: signatures.append(transaction) or sign(transaction))
+    for _ in range(2):
+        stand.step()
+    send = stand.queue.sends["notice:7"]
+    assert signatures == [] and len(send.versions) == 1 and "holds no calldata" in send.note
+    stand.want("notice:7", bound(stand, "broker", BROKER, "notice", 5, 7, 8), "notice")
+    stand.step()
+    assert len(signatures) == 1 and len(send.versions) == 2 and state(stand, "notice:7") == sends.OUT
+
+
 def test_a_pool_that_refuses_the_second_bytes_is_noted_and_they_are_handed_again_and_nothing_more():
     stand = rising()
     stand.want("pause:3", stand.matching.functions.pause(), "pause")

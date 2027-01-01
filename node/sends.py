@@ -668,7 +668,12 @@ class Sends:
         fee (that block left as it is). Nothing where that price, or the
         maxFeePerGas so stepped, stands above its network's ceiling, noted:
         _follow_base_fee looks again at the next pass. A header not read is
-        tried at the next pass."""
+        tried at the next pass, and a send whose bytes cannot be signed
+        again (_Send.signable) is noted and priced so once its key is asked
+        with its call."""
+        if not send.signable():
+            send.note = "its entry of the queue's file holds no calldata; it is not signed again before its key is asked"
+            return
         try:
             fields = self._price(send, head)
         except Exception as e:
