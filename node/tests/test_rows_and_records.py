@@ -647,10 +647,10 @@ def test_a_private_copy_holds_the_bytes_of_its_one_open_and_leaves_nothing_besid
 
 def esr_of(*records):
     """An Enclave State Registry enumerating `records`, (key, cid) of
-    ENCLAVE, version 1 each."""
+    ENCLAVE, version 1 each, the CIDs as bytes (esr.abi)."""
     caller = SimpleNamespace(entryCount=lambda: len(records),
                              getEntriesFrom=lambda start, page: ([ENCLAVE] * len(records), [k for k, _ in records],
-                                                                 [c for _, c in records], [1] * len(records),
+                                                                 [c.encode() for _, c in records], [1] * len(records),
                                                                  [0] * len(records), len(records)))
     return SimpleNamespace(caller=lambda: caller)
 
@@ -679,10 +679,10 @@ def test_an_esr_record_the_log_scan_reads_whose_cid_is_no_canonical_cid_is_set_a
     node, kubo, store = node_on(agent, monkeypatch, tmp_path)
     cids = {KEYS[0]: bad, KEYS[1]: GOOD}
     logs = [{"args": {"enclave": ENCLAVE, "key": key}} for key in KEYS]
-    events = SimpleNamespace(StateCommitted=lambda: SimpleNamespace(get_logs=lambda from_block, to_block: logs))
-    node._EtnyPoXNode__esr = SimpleNamespace(events=events, caller=lambda: SimpleNamespace(
+    events = SimpleNamespace(StateCommitted=lambda: SimpleNamespace(process_log=lambda raw: raw))
+    node._EtnyPoXNode__esr = SimpleNamespace(address="0x" + "99" * 20, events=events, caller=lambda: SimpleNamespace(
         getState=lambda enclave, key: (cids[key], 1, 0)))
-    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(block_number=100))
+    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(block_number=100, get_logs=lambda query: logs))
     node._EtnyPoXNode__esr_last_block = 0
     node.esr_progress = utils.Cache(1000, str(tmp_path / "esr_progress.json"))
     records = node._EtnyPoXNode__esr_records_via_log_scan()

@@ -182,9 +182,10 @@ def cas_session_registry_of(token):
 
 
 def esr_of(token):
-    """An Enclave State Registry of one record, version 1, naming `token`."""
+    """An Enclave State Registry of one record, version 1, naming `token`,
+    its text as bytes (esr.abi)."""
     caller = SimpleNamespace(entryCount=lambda: 1,
-                             getEntriesFrom=lambda start, page: ([ENCLAVE], [KEY], [token], [1], [0], 1))
+                             getEntriesFrom=lambda start, page: ([ENCLAVE], [KEY], [token.encode()], [1], [0], 1))
     return SimpleNamespace(caller=lambda: caller)
 
 

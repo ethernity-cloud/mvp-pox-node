@@ -1098,7 +1098,14 @@ class EtnyPoXNode:
             if got == 0:
                 break
             for i in range(got):
+                # esr.abi declares the page's CIDs as bytes, so each text is
+                # decoded on its own; one that is not UTF-8 stays bytes, which
+                # __esr_record_cid sets aside.
                 cid = cids[i]
+                try:
+                    cid = cid.decode()
+                except UnicodeDecodeError:
+                    pass
                 version = int(versions[i])
                 key = keys[i]
                 key = key.hex() if hasattr(key, 'hex') else str(key)
@@ -1114,7 +1121,8 @@ class EtnyPoXNode:
 
     def __esr_record_cid(self, enclave, key, cid):
         """Whether the ESR record of (`enclave`, `key`) names a CID in
-        canonical text (canonical_cid). A record that does not is set aside,
+        canonical text (canonical_cid); `cid` is the record's text, or its
+        bytes where they are not UTF-8. A record that does not is set aside,
         as a record of no version is: nothing of the agent pins it, stages it
         or names an object after it. One log line where the record's text
         differs from the last one logged for its (enclave, key) in this
@@ -1176,11 +1184,18 @@ class EtnyPoXNode:
         """StateCommitted logs for [from_block, to_block], read one range of
         the network's logs_chunk_blocks at a time (utils.block_ranges): an
         RPC bounds the range of one eth_getLogs (the LiteForge RPC at 3000
-        blocks) and times out on a wide one (-32002)."""
+        blocks) and times out on a wide one (-32002). Each log is decoded on
+        its own, and one whose CID is not UTF-8 is left out."""
         out = []
+        event = self.__esr.events.StateCommitted()
+        topic = Web3.keccak(text="StateCommitted(address,bytes32,string,uint256,uint256,uint256)")
         for start, stop in block_ranges(from_block, to_block, self.__network_config.logs_chunk_blocks):
-            out.extend(self.__esr.events.StateCommitted().get_logs(
-                from_block=start, to_block=stop))
+            for raw in self.__w3.eth.get_logs({'address': self.__esr.address, 'fromBlock': start, 'toBlock': stop,
+                                               'topics': [topic]}):
+                try:
+                    out.append(event.process_log(raw))
+                except UnicodeDecodeError:
+                    self.logger.debug(f"ESR commit in block {raw['blockNumber']}: its CID is not UTF-8; left out")
         return out
 
     # Pin bookkeeping shared by the result, DO input, ESR session row and CAS
@@ -5059,7 +5074,10 @@ class EtnyPoXNode:
         key with no commit at or before the bound resolves to nothing). A
         CID that is no CID in canonical text (canonical_cid) is set aside,
         with one log line, before Kubo is asked or an object is named after
-        it; its pair is resolved and not read again."""
+        it; its pair is resolved and not read again. A commit whose CID is
+        not UTF-8 is not among the logs read (__esr_state_committed_logs): it
+        names no pair after `bound`, and at or before it the last of the
+        others is taken."""
         st = self.__order_handover
         if self.__esr is None:
             st['fence_done'] = True
