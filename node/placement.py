@@ -37,8 +37,13 @@ stands, nor, while an acceptance of a hand-over of the node stands in the
 process, where the order's result deadline (its hours and the pricing's
 epochSeconds from the pass's time) is after the successor's due moment
 (held_back); then the placement's eth_call at the pass's block answers for
-the price and the escrow. Only of a request the PoX takes so is anything of
-its image named or asked for: its compose and its image tree are held
+the price and the escrow. Only of a request the PoX takes so is its stored
+challenge (metadata1 field 4) asked for: it is held before the node places,
+fetched as an order's run fetches it and held to the form the members take
+as a stored challenge by every test that needs no key (Challenges,
+utils.order_challenge); one that fails makes the request out for good, and
+one not fetched is asked for again. Only once it is held is anything of the
+request's image named or asked for: its compose and its image tree are held
 (Images) before the node places on it, fetched by a thread of their own
 outside the task slot, one image at a time, while the passes go on, no tree
 while the free disk is under the agent's floor nor a further one while
@@ -111,7 +116,8 @@ import node_record
 import sends
 from constants import ORDER_FETCH_SECONDS, RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd, Refused
-from utils import ArchiveRefused, BoundReached, DeadlinePassed, block_ranges, request_cids, suite_of, write_beside
+from utils import (ArchiveRefused, BoundReached, DeadlinePassed, OtherBytes, block_ranges, request_cids, suite_of,
+                   write_beside)
 
 # The states of a DO request (getDORequestStamp's status) and of an order
 # (_getOrder's status).
@@ -274,7 +280,8 @@ class PlacementFile:
                                             'declined': self.declined}))
 
 
-# The states of an image (Images.state): its compose and its tree held, the
+# The states of an image (Images.state), and of a challenge
+# (Challenges.state) alike: its compose and its tree held, the
 # compose in the form; asked for, or being fetched; refused (a compose outside
 # the form, content the node refuses, a bound in bytes passed, an image docker
 # refuses); and, kept with the time from which it is asked for again, an
@@ -549,8 +556,117 @@ class Images:
         return AGAIN, self.clock() + IMAGE_AGAIN_SECONDS
 
 
-# The images of each network in the process (images_of).
+# How many challenges of a network's requests are fetched at once, and how long
+# one try of a challenge's fetch lasts, in seconds, within the
+# ORDER_FETCH_SECONDS a fetch of an image has: chosen values. A challenge is
+# one block of at most utils.CHALLENGE_MAX_BYTES bytes.
+CHALLENGES_AT_ONCE = 4
+CHALLENGE_TRY_SECONDS = 120
+
+
+class Challenges:
+    """The stored challenges of one network's requests (metadata1 field 4),
+    each held before the node places on its request: the file whose bytes
+    give its CID, of the form the members take as an order's stored
+    challenge by every test that needs no key (utils.order_challenge, which
+    the order's run holds it to again before its enclaves start). They are
+    fetched as the order's run fetches one, each on a thread of its own,
+    CHALLENGES_AT_ONCE at a time, a try within CHALLENGE_TRY_SECONDS and
+    made again IMAGE_AGAIN_SECONDS after one that did not give the file, a
+    challenge not tried yet before those tried, so that one nobody serves
+    holds no other back; through what the newest handle attached (attach).
+    `clock` is time.monotonic in the agent."""
+
+    def __init__(self, logger, clock=time.monotonic):
+        self.logger = logger
+        self.clock = clock
+        self.lock = threading.Lock()
+        # Of each challenge asked for and not held, by its CID: (WANTED,
+        # None) while it is waited for or fetched, (REFUSED, why), or (AGAIN,
+        # the time from which it is asked for again).
+        self.known = {}
+        # The challenges that wait for a thread, those of the first try apart
+        # from those tried before, and how many threads fetch.
+        self.untried = []
+        self.tried = []
+        self.fetching = 0
+        self.fetch = self.read = None
+
+    def attach(self, fetch, read):
+        """What a handle fetches and reads with: `fetch(cid, deadline)`
+        fetches the file, raising what Storage.fetch_file raises; `read(cid)`
+        the challenge stored as `cid`: (its text, None), (None, why) for one
+        outside the form, None where no stored file gives the CID."""
+        with self.lock:
+            self.fetch, self.read = fetch, read
+
+    def state(self, cid):
+        """(HELD, None) where the stored file of `cid` is a challenge of the
+        form, (REFUSED, why) where it is none, or where its content is
+        refused; else (WANTED, None), the challenge asked for where it is
+        not: first, and again IMAGE_AGAIN_SECONDS after a try that ended
+        without it."""
+        with self.lock:
+            read = self.read(cid)
+            if read is not None:
+                return (HELD, None) if read[1] is None else (REFUSED, read[1])
+            known = self.known.get(cid)
+            if known is not None and known[0] == REFUSED:
+                return self.known.pop(cid)
+            if known is None or (known[0] == AGAIN and self.clock() >= known[1]):
+                (self.untried if known is None else self.tried).append(cid)
+                self.known[cid] = (WANTED, None)
+            while self.fetching < CHALLENGES_AT_ONCE and (self.untried or self.tried):
+                self.fetching += 1
+                threading.Thread(target=self._work, args=(self._next(),), name='challenge', daemon=True).start()
+            return WANTED, None
+
+    def _next(self):
+        return (self.untried or self.tried).pop(0)
+
+    def _work(self, cid):
+        """Fetches the challenge `cid`, then those that wait, until none
+        does. One not asked for IMAGE_AGAIN_SECONDS after its time came is
+        known no more."""
+        while True:
+            found = self._fetch(cid)
+            with self.lock:
+                now = self.clock()
+                self.known = {c: held for c, held in self.known.items()
+                              if held[0] != AGAIN or now < held[1] + IMAGE_AGAIN_SECONDS}
+                self.known.pop(cid, None)
+                if found is not None:
+                    self.known[cid] = found
+                if not (self.untried or self.tried):
+                    self.fetching -= 1
+                    return
+                cid = self._next()
+
+    def _fetch(self, cid):
+        """One try of `cid`: None where its file was fetched, else its state
+        (known)."""
+        field = "its challenge (metadata1 field 4)"
+        try:
+            self.fetch(cid, self.clock() + CHALLENGE_TRY_SECONDS)
+            return None
+        except BoundReached as reached:
+            return REFUSED, str(reached)
+        except OtherBytes:
+            return REFUSED, f"no bytes of {field} give its CID"
+        except ArchiveRefused:
+            return REFUSED, f"{field} names content the node refuses"
+        except DeadlinePassed as passed:
+            why = str(passed)
+        except Exception as e:
+            why = f"its fetch raised {e!r}"
+        self.logger.info(f"The challenge {cid} is not held ({why}); it is fetched again in {IMAGE_AGAIN_SECONDS} s")
+        return AGAIN, self.clock() + IMAGE_AGAIN_SECONDS
+
+
+# The images and the challenges of each network in the process (images_of,
+# challenges_of).
 _images = {}
+_challenges = {}
 _images_lock = threading.Lock()
 
 
@@ -562,6 +678,15 @@ def images_of(network, logger):
         if network not in _images:
             _images[network] = Images(logger)
         return _images[network]
+
+
+def challenges_of(network, logger):
+    """The Challenges of the network `network`, one in the process, as
+    images_of's."""
+    with _images_lock:
+        if network not in _challenges:
+            _challenges[network] = Challenges(logger)
+        return _challenges[network]
 
 
 class Placement:
@@ -576,7 +701,8 @@ class Placement:
     (matching_node.MatchingNode.params), `trustedzone(metadata1)` why the
     node does not run the trustedzone a request names, (kind, why), None
     where it runs it, `registry` the image registry (a web3 contract under
-    image_registry.abi), `images` the images the node holds (Images), `slot`
+    image_registry.abi), `images` the images the node holds (Images),
+    `challenges` the requests' challenges it holds (Challenges), `slot`
     the task slot (take() tries it and answers whether it was taken, free()
     gives it back), `run(order_id, strings)` the run of an approved order
     of the request whose strings are `strings`, `others()` whether
@@ -590,8 +716,8 @@ class Placement:
     is not taken."""
 
     def __init__(self, node, client, sender, pox, file, logger, max_age, logs_chunk, offer, params,
-                 trustedzone, registry, images, slot, run, others=lambda: False, held_back=lambda seconds, now: None,
-                 ended=lambda order_id, take: True):
+                 trustedzone, registry, images, challenges, slot, run, others=lambda: False,
+                 held_back=lambda seconds, now: None, ended=lambda order_id, take: True):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
@@ -605,6 +731,7 @@ class Placement:
         self.trustedzone = trustedzone
         self.registry = registry
         self.images = images
+        self.challenges = challenges
         self.slot = slot
         self.run = run
         self.others = others
@@ -796,14 +923,17 @@ class Placement:
 
     def _ask_placement(self, block):
         """The placement's send asked of the queue, which holds none of its
-        key, once docker holds an image for every reference of the request's
+        key, once the request's challenge is held (Challenges.state) and
+        docker holds an image for every reference of the request's
         compose (Images.pull), pulled here under the task slot where it does
         not; the strings of the request read at `block` where they are not
         kept. Where anything was pulled the send is asked at the next tick,
-        which judges the request again first (_look_placing); where docker
-        does not hold them the placement is forgotten (_forget_placing), and
-        the image's state decides what the next pass makes of its
-        requests."""
+        which judges the request again first (_look_placing); where the
+        challenge is not held, as of a placement.json written before it was
+        asked for, or docker
+        does not hold the images the placement is forgotten (_forget_placing),
+        and the challenge's and the image's state decide what the next pass
+        makes of its requests."""
         try:
             strings = self.client.request_strings(self.placing['request'], block)
         except ReadEnd as e:
@@ -811,6 +941,10 @@ class Placement:
                                        f"answer ({e})")
             return
         cids, _ = request_cids(strings)
+        state, why = self.challenges.state(cids.challenge)
+        if state != HELD:
+            self._forget_placing(why or "its challenge is not held")
+            return
         state, what = self.images.pull(cids.tree, cids.compose)
         if state != HELD:
             self._forget_placing(f"docker does not hold its images ({what})")
@@ -1193,9 +1327,10 @@ class Placement:
         now where the node takes no order (`placing` false), before anything
         of its image is asked; not now where its order placed at `now` is
         held back (held_back); the placement's eth_call at `block`; and, only
-        where the PoX takes it, its image, whose tree is named for the pass
-        (Images.passed) and asked for (Images.state): out for good where it
-        is refused, not now while it is not held. A read that gives no answer
+        where the PoX takes it, its challenge (Challenges.state), then, once
+        that is held, its image, whose tree is named for the pass
+        (Images.passed) and asked for (Images.state): out for good where
+        either is refused, not now while it is not held. A read that gives no answer
         is not now, and leaves the tree named as the last pass that answered
         for the request left it (_unread)."""
         status = int(stamp.status)
@@ -1223,6 +1358,11 @@ class Placement:
         except ReadEnd as e:
             return self._unread(request_id, f"a read gave no answer ({e})")
         cids, _ = request_cids(self.facts[request_id].strings)
+        state, why = self.challenges.state(cids.challenge)
+        if state == REFUSED:
+            return OUT, why
+        if state != HELD:
+            return NOT_NOW, "its challenge is not held: it is fetched before the node places"
         self.named[request_id] = cids.tree
         state, what = self.images.state(cids.tree, cids.compose)
         if state == REFUSED:

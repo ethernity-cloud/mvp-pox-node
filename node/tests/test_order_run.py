@@ -6,8 +6,10 @@ by the newest block's time; nothing of the image is fetched, and an image
 not held ends the run. The challenge is fetched first; its stored
 bytes are the value of ETNY_CLIENT_CHALLENGE, byte for byte, on one line of
 the order's .env where they hold clause 1 of the validators' form of a
-stored challenge and the request names them by their raw CIDv1
-(utils.order_challenge), and any other bytes, or a CID of another form,
+stored challenge, the request names them by their raw CIDv1 and they decode
+to the envelope of a suite 2 challenge by the tests that need no key
+(utils.order_challenge; test_challenge_envelope), and any other bytes, or a
+CID of another form,
 refuse the order, the run's end logged at ERROR with the refusal, before
 anything else of it is fetched and before the object store or docker is
 asked anything for it. The cases of the CID are the table's cid_cases. The
@@ -46,6 +48,7 @@ import order_run
 import pox_client
 import sends
 import utils
+from stored_challenges import envelope, line
 
 NODE = Path(__file__).resolve().parents[1]
 # The cases of clause 1 of the validators' form of a stored challenge, copied
@@ -64,10 +67,10 @@ COMPOSE_TEXT = ("services:\n  etny-securelock:\n    image: localhost:5000/etny-s
 WRITTEN_COMPOSE = compose_form.compose_file_text(compose_form.compose_values(COMPOSE_TEXT.encode())[0], 16)
 CODE_BYTES, INPUT_BYTES = b"the sealed code", b"the sealed input"
 COMPOSE, CODE, INPUT = (utils.unixfs_cid(content) for content in (COMPOSE_TEXT.encode(), CODE_BYTES, INPUT_BYTES))
-# A stored challenge of clause 1 and the CID a runner names it by: its raw
-# CIDv1, as the runners' add (and utils.unixfs_cid) names bytes of at most
-# one block.
-CHALLENGE_TEXT = "eyJjaXBoZXJ0ZXh0IjoiYWIifQ=="
+# A stored challenge of suite 2 whose line ends in two '=' and the CID a
+# runner names it by: its raw CIDv1, as the runners' add (and
+# utils.unixfs_cid) names bytes of at most one block.
+CHALLENGE_TEXT = line(81).decode("ascii")
 CHALLENGE = utils.unixfs_cid(CHALLENGE_TEXT.encode())
 METADATA = (CLIENT, f"v3:{TREE}:{TRUSTEDZONE}:{COMPOSE}:{CHALLENGE}:cert", f"v3:{CODE}", f"v3:{INPUT}",
             "0x" + "00" * 20)
@@ -80,6 +83,7 @@ START_TIMEOUT = 900
 REFUSED = f"Refusing order {ORDER}: "
 NOT_BASE64 = REFUSED + "its challenge (metadata1 field 4) is not standard base64"
 LONGER = REFUSED + "its challenge (metadata1 field 4) is longer than 65536 bytes"
+NO_ENVELOPE = REFUSED + "its challenge (metadata1 field 4) is no envelope of a suite 2 challenge ({})"
 
 
 class EnvironmentStarted(BaseException):
@@ -593,20 +597,16 @@ CLAUSE1_REFUSALS = {"challenge is not base64": NOT_BASE64, "challenge is longer 
 
 
 @pytest.mark.parametrize("case", CLAUSE1["cases"], ids=[case["name"] for case in CLAUSE1["cases"]])
-def test_each_case_of_clause_1_of_the_validators_table_is_written_byte_for_byte_or_refused(
+def test_each_case_of_clause_1_of_the_validators_table_is_refused_by_it_or_after_it_for_its_envelope(
         agent, monkeypatch, tmp_path, case):
+    """A text that holds clause 1 is today's JSON envelope in base64, which
+    is no challenge of a suite 2 order."""
     stored = stored_text(case)
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, stored)
     run(node)
-    if case["answer"] == "written":
-        assert case["refusal"] is None
-        assert results == []
-        assert written_challenge(events) == stored
-        assert events[-1][0] == "start"
-    else:
-        assert case["answer"] == "refused"
-        assert_refused_before_anything_else(base, events, results, CLAUSE1_REFUSALS[case["refusal"]],
-                                            utils.unixfs_cid(stored))
+    assert case["answer"] == ("no envelope" if case["refusal"] is None else "refused")
+    refusal = NO_ENVELOPE.format("form") if case["refusal"] is None else CLAUSE1_REFUSALS[case["refusal"]]
+    assert_refused_before_anything_else(base, events, results, refusal, utils.unixfs_cid(stored))
 
 
 def test_the_table_holds_the_29_cases_of_clause_1():
@@ -627,9 +627,9 @@ def test_standard_base64_takes_and_refuses_the_texts_the_validators_base64_stric
         assert not utils.standard_base64(text.encode()), repr(text)
 
 
-# A stored text of clause 1, 28 bytes of standard base64; each case below
-# changes it in place, so that its length stays a multiple of 4 and the
-# change alone is what the rule refuses.
+# A stored challenge the agent takes, standard base64 that ends in two '=';
+# each case below changes it in place, so that its length stays a multiple of
+# 4 and the change alone is what the rule refuses.
 VALID = CHALLENGE_TEXT.encode()
 
 
@@ -662,34 +662,49 @@ def test_a_challenge_of_another_length_or_padding_closes_the_order_before_anythi
     assert_refused_before_anything_else(base, events, results, NOT_BASE64, utils.unixfs_cid(stored))
 
 
-def genuine_shaped(length, seed):
+def random_text(length, seed):
     """Standard base64 of `length` random bytes: no '=' at its end where
     `length` is a multiple of 3, one where it leaves 2, two where it leaves
     1."""
     return base64.b64encode(random.Random(seed).getrandbits(8 * length).to_bytes(length, "big"))
 
 
-@pytest.mark.parametrize("stored", [genuine_shaped(441, 1), genuine_shaped(452, 2), genuine_shaped(451, 3),
-                                    genuine_shaped(3, 4), genuine_shaped(2, 5), genuine_shaped(1, 6),
-                                    b"+/+/" * 150, b""],
-                         ids=["no '='", "one '='", "two '='", "4 bytes", "one '=' in 4 bytes", "two '=' in 4 bytes",
-                              "+ and /", "the empty text"])
-def test_a_challenge_of_the_genuine_vectors_shape_is_written_byte_for_byte(agent, monkeypatch, tmp_path, stored):
-    """The validators' 64 genuine vectors are standard base64 of 468 to 604
-    bytes, 13 with no '=' at their end, 24 with one and 27 with two; the
-    empty text holds clause 1 as well."""
+@pytest.mark.parametrize("ciphertext, padding", [(80, 0), (82, 1), (81, 2), (17, 0), (4112, 0)],
+                         ids=["no '='", "one '='", "two '='", "a plaintext of one byte", "a plaintext of 4,096 bytes"])
+def test_a_suite_2_challenge_is_written_byte_for_byte(agent, monkeypatch, tmp_path, ciphertext, padding):
+    stored = line(ciphertext, seed=ciphertext)
+    assert len(stored) - len(stored.rstrip(b"=")) == padding and b"+" in stored and b"/" in stored
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, stored)
     run(node)
     assert results == []
     assert written_challenge(events) == stored
 
 
-def test_a_challenge_of_at_most_65536_bytes_is_written_and_a_longer_one_refused(agent, monkeypatch, tmp_path):
-    longest = genuine_shaped(65536 // 4 * 3, 7)
+@pytest.mark.parametrize("why, stored", [
+    ("form", b"AAAA"), ("form", b""), ("form", random_text(1776, 7)), ("suite", line(suite="005100020001")),
+    ("kind", line(kind=2)), ("orderId", line(order=ORDER)), ("lengths", line(16)),
+    ("point", line(point=b"\x04" + bytes(96)))],
+    ids=["AAAA", "the empty text", "bytes of no envelope", "another suite", "a payload's kind", "the order's own id",
+         "a ciphertext of its tag alone", "no point of the curve"])
+def test_a_line_that_is_no_envelope_of_a_suite_2_challenge_closes_the_order_before_anything_else_is_fetched(
+        agent, monkeypatch, tmp_path, why, stored):
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, stored)
+    run(node)
+    assert_refused_before_anything_else(base, events, results, NO_ENVELOPE.format(why), utils.unixfs_cid(stored))
+
+
+@pytest.mark.parametrize("length, padding", [(49152, b""), (49151, b"="), (49150, b"==")],
+                         ids=["no '='", "one '='", "two '='"])
+def test_a_line_of_65536_bytes_is_judged_as_an_envelope_and_a_longer_one_by_its_length(agent, monkeypatch, tmp_path,
+                                                                                       length, padding):
+    """An envelope of a challenge is at most 5,808 bytes."""
+    longest = base64.b64encode(envelope(length - 1696))
     assert len(longest) == utils.CHALLENGE_MAX_BYTES == 65536
+    assert longest.endswith(padding) and not longest[:len(longest) - len(padding)].endswith(b"=")
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, longest)
     run(node)
-    assert results == [] and written_challenge(events) == longest
+    assert_refused_before_anything_else(base, events, results, NO_ENVELOPE.format("lengths"),
+                                        utils.unixfs_cid(longest))
     other = tmp_path / "other"
     other.mkdir()
     node, base, events, results = order_node(agent, monkeypatch, other, longest + b"AAAA")
@@ -697,53 +712,41 @@ def test_a_challenge_of_at_most_65536_bytes_is_written_and_a_longer_one_refused(
     assert_refused_before_anything_else(base, events, results, LONGER, utils.unixfs_cid(longest + b"AAAA"))
 
 
-@pytest.mark.parametrize("length, padding", [(49151, b"="), (49150, b"==")], ids=["one '='", "two '='"])
-def test_a_challenge_of_65536_bytes_with_padding_is_written_byte_for_byte(agent, monkeypatch, tmp_path, length,
-                                                                          padding):
-    longest = genuine_shaped(length, 7)
-    assert len(longest) == utils.CHALLENGE_MAX_BYTES and longest.endswith(padding)
-    assert not longest[:len(longest) - len(padding)].endswith(b"=")
-    node, base, events, results = order_node(agent, monkeypatch, tmp_path, longest)
-    run(node)
-    assert results == [] and written_challenge(events) == longest
-
-
 @pytest.mark.parametrize("case", CLAUSE1["cid_cases"], ids=[case["name"] for case in CLAUSE1["cid_cases"]])
-def test_a_challenge_is_written_only_where_the_request_names_it_by_a_cid_its_network_takes(
+def test_a_challenge_named_by_a_cid_its_network_does_not_take_is_refused_for_it(
         agent, monkeypatch, tmp_path, case):
     """The table's cid_cases on a PoX 2.0 network: a CID in canonical text
     the network does not take, or of other bytes, is refused after the
     challenge's fetch, before anything else of the order is fetched; a text
     that is no CID in canonical text is refused with the request's strings,
-    before anything is fetched."""
+    before anything is fetched; of one named by its raw CIDv1 the envelope
+    decides."""
     stored = case["stored"].encode()
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, stored, named=case["cid"])
     run(node)
     refusal = case["refusal_pox20"]
-    if refusal is None:
-        assert case["cid"] == utils.unixfs_cid(stored)
-        assert results == [] and written_challenge(events) == stored
-        assert events[-1][0] == "start"
-    elif refusal.endswith("is not a CID in canonical text"):
+    assert refusal.endswith("(form)") == (case["cid"] == utils.unixfs_cid(stored))
+    if refusal.endswith("is not a CID in canonical text"):
         assert results == [(ORDER, REFUSED + refusal)]
         assert events == []
     else:
         assert_refused_before_anything_else(base, events, results, REFUSED + refusal, case["cid"])
 
 
-@pytest.mark.parametrize("length", [1, 2, 3, 441, 451, 452, 604, 49150, 49151, 49152])
+@pytest.mark.parametrize("ciphertext", [17, 18, 19, 1730, 4110, 4111, 4112])
 def test_every_challenge_a_runner_stores_is_named_by_the_cid_of_its_add_and_written(
-        agent, monkeypatch, tmp_path, length):
+        agent, monkeypatch, tmp_path, ciphertext):
     """The runners of both lines (ethernity-cloud-runner-js ipfs.js and
     ethernity-cloud-runner-py ipfs.py, main and pox-1.0) store a challenge,
     the base64 text of the sealed client challenge, with Kubo's add
     --cid-version=1 --raw-leaves and the chunker size-262144, and name it by
     the CID that add answers, or, through the intake, by unixfsCid /
     unixfs_cid of the bytes, the computation utils.unixfs_cid holds: for at
-    most 262,144 bytes the raw CIDv1. A text of clause 1 is at most 65,536
-    bytes, one block: every such text, base64 of 1 to 49,152 bytes, is
-    written."""
-    stored = genuine_shaped(length, length)
+    most 262,144 bytes the raw CIDv1. A challenge of 1 to 4,096 bytes of
+    plaintext is a line of 2,284 to 7,744 characters, one block: every such
+    line is written."""
+    stored = line(ciphertext, seed=ciphertext)
+    assert 2284 <= len(stored) <= 7744
     named = utils.unixfs_cid(stored)
     assert len(stored) <= utils.CHALLENGE_MAX_BYTES <= utils.BLOCK_SIZE
     assert named.startswith("bafkrei") and len(named) == 59
@@ -752,7 +755,7 @@ def test_every_challenge_a_runner_stores_is_named_by_the_cid_of_its_add_and_writ
     assert results == [] and written_challenge(events) == stored
 
 
-@pytest.mark.parametrize("stored", [genuine_shaped(49152, 8) + b"A", b"\n" * 65537, b"#" * 65540],
+@pytest.mark.parametrize("stored", [random_text(49152, 8) + b"A", b"\n" * 65537, b"#" * 65540],
                          ids=["65537 bytes", "65537 line feeds", "65540 bytes of '#'"])
 def test_a_challenge_longer_than_65536_bytes_that_is_no_standard_base64_is_refused_as_longer(
         agent, monkeypatch, tmp_path, stored):

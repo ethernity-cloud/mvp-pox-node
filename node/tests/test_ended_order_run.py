@@ -52,7 +52,7 @@ class Started(Processes):
         net.node.pins.clear()
         self.placement = placement.Placement(
             ACCOUNT.address, net.client, sends.Sender(net.queue, net.network), net.run.chain.pox, file, LOG, DAY, 9000,
-            lambda: None, lambda t: None, lambda metadata1: None, None, None,
+            lambda: None, lambda t: None, lambda metadata1: None, None, None, None,
             SimpleNamespace(take=self.take, free=lambda: self.agent.release_task_slot(NETWORK)), None,
             ended=self.node._EtnyPoXNode__placement_ended)
 

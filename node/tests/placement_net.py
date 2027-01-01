@@ -107,6 +107,17 @@ class Held:
         self.named = set(named)
 
 
+class HeldChallenges:
+    """Challenges that are all held; those asked for in `asked`."""
+
+    def __init__(self):
+        self.asked = []
+
+    def state(self, cid):
+        self.asked.append(cid)
+        return placement.HELD, None
+
+
 class Slot:
     """The task slot of the process: its holder, None while it is free."""
 
@@ -164,8 +175,10 @@ class Net:
         # trustedzone (None: it runs it).
         self.images = {TREE: dict(certPublicKey="certificate", dockerComposeHash=COMPOSE)}
         self.trustedzone = lambda metadata1: None
-        # The node's images: every image held unless a test gives its own.
+        # The node's images and the requests' challenges: each held unless a
+        # test gives its own.
         self.held = Held()
+        self.challenges = HeldChallenges()
         # The task slot, the runs of the orders approved ((order, strings)),
         # whether a receipt carries its _orderPlacedEV.
         self.slot = Slot()
@@ -192,7 +205,7 @@ class Net:
                                    placement.PlacementFile(self.folder / "placement.json", POX), LOG, DAY, 9000,
                                    lambda: self.offer, lambda t: self.params,
                                    lambda metadata1: self.trustedzone(metadata1), REGISTRY_CONTRACT, self.held,
-                                   self.slot.of("this network"), self.run, others=lambda: self.others,
+                                   self.challenges, self.slot.of("this network"), self.run, others=lambda: self.others,
                                    held_back=lambda seconds, now: self.held_back(seconds, now))
 
     def run(self, order_id, strings):

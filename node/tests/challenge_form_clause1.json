@@ -1,5 +1,5 @@
 {
-  "about": "The cases of clause 1 of the validators' form of a stored client challenge: every case of the source file whose clause is 1, in its order, with the case's name, stored text and refusal as the source gives them, and the answer the agent gives to the stored text as an order's challenge: written (the stored text, byte for byte, the value of ETNY_CLIENT_CHALLENGE in the order's .env) where the refusal is null, refused otherwise, with the refusal's text of the agent that the source's names (challenge is not base64: is not standard base64; challenge is longer than 65536 bytes: is longer than 65536 bytes). A case's stored text is its 'stored' followed, where it has 'stored_tail', by the tail's 'text' 'times' times. cid_cases are the agent's own, of no source file: a stored text of clause 1 named in the request (metadata1 field 4) by 'cid', the CID of the form 'named_by' says, with the agent's answer on a PoX 2.0 network ('refusal_pox20': a network whose PoX answers pricingVersion()) and on every other network ('refusal_pox10'), written where it is null, refused otherwise with the agent's refusal text. On a PoX 2.0 network the agent takes a challenge named by its raw CIDv1 alone; on every other network also one named by the CIDv0 Kubo's default add gives its bytes as one chunk, as runner releases before 2026-10-01 name it (ethernity-cloud-runner-js f760548's parent). A raw CIDv1 is 'b' and the lowercase base32 of 0x01 0x55 0x12 0x20 and the sha2-256 digest of the bytes; every CID here was computed from the bytes with hashlib, base32 and base58 alone. test_order_run reads this file.",
+  "about": "The cases of clause 1 of the validators' form of a stored client challenge: every case of the source file whose clause is 1, in its order, with the case's name, stored text and refusal as the source gives them, and the answer the agent gives to the stored text as an order's challenge: no envelope where the refusal is null (the text holds clause 1, and its bytes, the JSON envelope of suite 1, are refused after it as no envelope of a suite 2 challenge), refused otherwise, with the refusal's text of the agent that the source's names (challenge is not base64: is not standard base64; challenge is longer than 65536 bytes: is longer than 65536 bytes). A case's stored text is its 'stored' followed, where it has 'stored_tail', by the tail's 'text' 'times' times. cid_cases are the agent's own, of no source file: a stored text of clause 1 named in the request (metadata1 field 4) by 'cid', the CID of the form 'named_by' says, with the agent's answer on a PoX 2.0 network ('refusal_pox20': a network whose PoX answers pricingVersion()) and on every other network ('refusal_pox10'), written where it is null, refused otherwise with the agent's refusal text. On a PoX 2.0 network the agent takes a challenge named by its raw CIDv1 alone, and of it a suite 2 envelope alone, which no stored text here decodes to; on every other network also one named by the CIDv0 Kubo's default add gives its bytes as one chunk, as runner releases before 2026-10-01 name it (ethernity-cloud-runner-js f760548's parent). A raw CIDv1 is 'b' and the lowercase base32 of 0x01 0x55 0x12 0x20 and the sha2-256 digest of the bytes; every CID here was computed from the bytes with hashlib, base32 and base58 alone. test_order_run reads this file.",
   "source": {
     "repository": "ethernity-cas",
     "path": "rust/src/fixtures/client_challenge_form.json"
@@ -9,19 +9,19 @@
       "name": "the stored text ends in two padding characters",
       "stored": "eyJjaXBoZXJ0ZXh0IjoiNTE4NTZlMmQ2ZTIxMDNmOThlNWUxOWVkYzJjMzBlODg5YjlkYmM1ZWY4ZWM4MDY1MWEyOWI5MDU1N2IxMmZjNWYyYjk3ZTE5ZjM1YzE2NGRhMTQzZTNjMTgzOGQxNjMzODJjZGQ0N2EzOWM0NmJiN2Y4NTgwZGIxNzJiZTNmODAiLCJub25jZSI6IjlkMWFjYzBhYTRiMjZhZGQ3YmNmN2NjNmUzMTIyYTA1IiwiYXV0aFRhZyI6IjhkNWFiN2MyODA3Mzg4Yjg2NWJlYWFiZjFiOTM0ZGMwIiwieCI6IjQ0MTY5ODM2OTNmY2U5OWNmNDBkNWRlNWIwMzljMjQzOTM3OGFkYjgxODRhNmVlYmY2NTlmNTAxZjE2MzYwNDhlZDdkMmM2ZGNkM2FmY2I0NjNkMDBhMWNhZWE4ODg1NSIsInkiOiI1ZmVhNzg0Mzk4NzNlZTkyYjFkZDRjN2I3Zjc4OWY1MzNhZWE2NTFjZWY5ZWY0OWM4MTc4ZDc3ZGY4YzExOGFlN2I5NWExYTE0N2IxMmY0MWQzMjU0OGI4NDJlMzE4MjQifQ==",
       "refusal": null,
-      "answer": "written"
+      "answer": "no envelope"
     },
     {
       "name": "the stored text ends in one padding character",
       "stored": "eyJjaXBoZXJ0ZXh0IjoiZmQ3YzhkMDdlY2M4N2RkOGNlNjA0NjcyYzE0Mzg0NDk2NzZlNjYzYTBiMzIwYTYxMjc5MjFiNDk5MmE1ZDRkYjZiYjUyMGE0YmNjMDEwZWU4Mjc1OTU2ZjVlNWYyOWUxNGM5ZDUzNzkyNzE0MWU1ZDE2MzhhMTA2ZTcwYzY0NjgiLCJub25jZSI6IjNkNjA3YTRiNWZiNGUxZjA5NmZiNmUyNDdmNzZmNTYzIiwiYXV0aFRhZyI6IjJhMGNlNDBiM2UzY2JmNjY5ZWJkOGNkMTVmYWZlNzNhIiwieCI6IjVlYzk4YzIzMDUwMTRkNGM0MjA0YzIzYjY4YzU4MWQ1OWU3OGQ0NDA0MGE2YWQwYzc5OGMxMjhmZjAyMjViNTI5MmQzZWEwNWMzYWZkYzg3NmVjZWYzOWNhNDMyZmFkIiwieSI6IjcxNjk1YmYyYWE2YWJjYmMwNDdkODhkYmVhNjdhNmUwY2E4MzlhYmE1NWM1OWE1OGU3NjIzMmYxNDhjODZkYTcyNzQyMGQ0NWMyZjFhMmY0MWE2ZmFjODAwMjhhMzY2In0=",
       "refusal": null,
-      "answer": "written"
+      "answer": "no envelope"
     },
     {
       "name": "the stored text has no padding character",
       "stored": "eyJjaXBoZXJ0ZXh0IjoiMzIxNjA4MjAwMDI1NjdlOWZkODdlNzI2ODk3NDU4MzdhMTUyMzg0N2YzNzFiYjY5NjQ5MzRjYzA0YWQwN2Q3ZDA2NjRjY2VjZGI3ZDFjNmFiMDc3ZjE2ZTk2YWY5MzE3YjI4MzhiOGU3MDBiYjc4MzE2MGE5MmVmNWFiNzQ3ZWIiLCJub25jZSI6IjhhYTM5NzNmNmIyYzhmYTA3ZDJjYmVhOGVhZmRmYzRjIiwiYXV0aFRhZyI6IjI5MmMwZjNjZWUwMjlhZWM1ZTQxMTRiZDAyY2Q3MzM5IiwieCI6IjMxOWQxOTA0MjlhMmM5NDQxNjkwN2Q1NWYwMDcyZDk3ZWZhYTcwMmQ2N2VhN2FmMmU0ZmRiNjc0YTA4ZTE2YjU1ZjkzMTc5NmZhYzU3ZDc1ZjE3YjUzMTc0ZjliYmQ5IiwieSI6ImU5NWE5NDFkNGM5ZjI5MzU4ODI1MzlkYTY3YWFhNTljYzY3NzNkNzNmZWNjNDM0NWNjOGJmZTUzMjUzYTY5YjhiMzdmZmI5MmUwNWQ1ZjYwMDE3Y2RjM2FlYzE1OWQ4OCJ9",
       "refusal": null,
-      "answer": "written"
+      "answer": "no envelope"
     },
     {
       "name": "one padding character missing",
@@ -117,14 +117,14 @@
       "name": "+ and / in the text, the JSON naming x twice, the earlier \">>>???~~~>>?\"",
       "stored": "eyJ4IjoiPj4+Pz8/fn5+Pj4/IiwiY2lwaGVydGV4dCI6IjJiNWQ0YjQyNjdkMGQyMjQyMmFkMmFkNTk1NjgyOTIwYmU2YTg0OTIwNCIsIm5vbmNlIjoiN2ZiYTYzYzEwMzA3ZDUxZDVhMTMyOTMzOTY3Mjk5YTUiLCJhdXRoVGFnIjoiZGNjNDA4YzAzNzBiNWY1NzFmMGY1ZDFiYzIyYTNiZTEiLCJ4IjoiYzExMjcxOGZjZGFhZTRhMjlhNDlmMTU0YTQ1MDQ5ZDc3ZWZmNWVkMjA1M2U2NGZkMmYyMDc5MjYxMWQ0N2IwYTUxOGRlYzBiODU5NmI4YTE0YmExMDY3NGUxMTExMzI2IiwieSI6IjE1ZmQwYWI4YWE0MjkwYTYzZjk5Y2Q5ODliMDk0ZWZmNmRlMTY2YzZkOGMwZDA4MGIyNWIxZjZhYWM2ZmQ2MmI5OGExODEwZDdlMjk3OTljNWViZmQ3MDk4OWI5ZjIzOCJ9",
       "refusal": null,
-      "answer": "written"
+      "answer": "no envelope"
     },
     {
       "name": "65,536 bytes stored, the JSON ending in spaces",
       "stored": "eyJjaXBoZXJ0ZXh0IjoiNTM3ZDc1ZDExYTRjNzc2NmU2MzgxYWY1ZTYyYjk3NGYiLCJub25jZSI6ImQ3ZjEzZTllNzZjNmZlYjEyMTRmNDRhNTljZGEzNjJiIiwiYXV0aFRhZyI6IjUzMGU3YzJkMGJkY2JiZjBkMmE1YmFmYmQ4M2ExMDk0IiwieCI6ImFhNTYxMDYzYzIzODVlODUyM2ExNmJhNTk2ZTM1NDliYWNlYjQ3MmIxMWM1OGMxYzljMjI2MjhiN2Q4OWYxNDkzMmZlNzIxZWY5OTQ5OWMwMzc0ZDI1Y2EyZTQ1YjU5YiIsInkiOiJlMjhkZTJiZTA0OGFiNDRjZTQ1NjU4ZjgxMjJlNjBlYTQwMmFlNTQ3ODZhNTY0YmE1MzExMjdlYzIwN2FiZDU0Y2Q5ZGIzZmRkNjY0MWI4ZjcwODMwN2Q0OGY0Nzk1YjkifSAg",
       "stored_tail": {"text": "ICAg", "times": 16269},
       "refusal": null,
-      "answer": "written"
+      "answer": "no envelope"
     },
     {
       "name": "65,540 bytes stored, the text of case 86 and ICAg after it",
@@ -188,7 +188,7 @@
       "stored": "eyJjaXBoZXJ0ZXh0IjoiNTE4NTZlMmQ2ZTIxMDNm",
       "named_by": "CIDv1, codec raw (0x55), sha2-256, base32 lower case",
       "cid": "bafkreigip2ogwnxf5uiy7nhkfg4gemjfi6n3hjj5d2n63vmnw5rlwf5oxm",
-      "refusal_pox20": null,
+      "refusal_pox20": "its challenge (metadata1 field 4) is no envelope of a suite 2 challenge (form)",
       "refusal_pox10": null
     },
     {
@@ -196,7 +196,7 @@
       "stored": "",
       "named_by": "CIDv1, codec raw (0x55), sha2-256, base32 lower case",
       "cid": "bafkreihdwdcefgh4dqkjv67uzcmw7ojee6xedzdetojuzjevtenxquvyku",
-      "refusal_pox20": null,
+      "refusal_pox20": "its challenge (metadata1 field 4) is no envelope of a suite 2 challenge (form)",
       "refusal_pox10": null
     },
     {

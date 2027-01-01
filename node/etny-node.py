@@ -2915,9 +2915,13 @@ class EtnyPoXNode:
 
         # The challenge's stored bytes, nothing trimmed, cut or changed, are
         # the value of ETNY_CLIENT_CHALLENGE in the order's .env only where
-        # they hold clause 1 of the validators' form of a stored challenge
-        # and the request names them by their raw CIDv1
-        # (utils.order_challenge). Any other bytes, and bytes named by
+        # the validators take them as the order's stored challenge: strict
+        # base64 within its bound, named by the request by its raw CIDv1, of
+        # a suite 2 challenge's envelope by every test that needs no key
+        # (utils.order_challenge), as the placement holds a request's before
+        # it places (placement.Challenges); an order another party placed on
+        # the node's offer is held to it here first. Any other bytes, and
+        # bytes named by
         # another CID, refuse the order, its refusal logged, as the check of
         # the request's strings above refuses one, before the code or the
         # input is fetched and before the object store or docker is asked
@@ -3525,14 +3529,19 @@ class EtnyPoXNode:
         }
 
     @staticmethod
-    def __file_limits(file_max):
+    def __challenge_limit():
+        """The utils.FetchLimit of a challenge, a request's before the node
+        places and an order's: CHALLENGE_MAX_BYTES and one
+        (utils.order_challenge refuses a longer one by its own text)."""
+        return FetchLimit(CHALLENGE_MAX_BYTES + 1, f"its challenge (metadata1 field 4) holds more than "
+                                                   f"{CHALLENGE_MAX_BYTES + 1} bytes")
+
+    def __file_limits(self, file_max):
         """{object: utils.FetchLimit} of an order's files, each its own: the
-        challenge CHALLENGE_MAX_BYTES and one (utils.order_challenge refuses
-        a longer one by its own text), the code and the input `file_max`
+        challenge's (__challenge_limit), the code and the input `file_max`
         each (__file_max_bytes)."""
         return {
-            'challenge': FetchLimit(CHALLENGE_MAX_BYTES + 1, f"its challenge (metadata1 field 4) holds more than "
-                                                             f"{CHALLENGE_MAX_BYTES + 1} bytes"),
+            'challenge': self.__challenge_limit(),
             'code': FetchLimit(file_max, f"its code (metadata2 field 1) holds more than {file_max} bytes"),
             'input': FetchLimit(file_max, f"its input (metadata3 field 1) holds more than {file_max} bytes"),
         }
@@ -5019,7 +5028,8 @@ class EtnyPoXNode:
         logs_chunk_blocks, the offer the standing keeps, the parameter set in
         force of the matching standing, the trustedzones the node runs
         (__placement_trustedzone), the image registry, the network's images
-        (placement.images_of), which fetch and read through this handle, the
+        (placement.images_of) and the requests' challenges
+        (placement.challenges_of), which fetch and read through this handle, the
         task slot of the network (try_acquire_task_slot, release_task_slot),
         the run of an approved order (__placement_run), whether others
         place orders on the node's offer (standing.Standing.others) and the
@@ -5036,6 +5046,8 @@ class EtnyPoXNode:
         images.attach(self.__placement_fetch_compose, self.__placement_compose, self.__placement_fetch_tree,
                       self.__placement_tree_held, self.__disk_short, self.__unplaced_trees,
                       self.__remove_unplaced_tree, self.__placement_pull)
+        challenges = placement.challenges_of(self.__network, self.logger)
+        challenges.attach(self.__placement_fetch_challenge, self.__placement_challenge)
         name = self.__network
         hold = self.__placement_hold = CollectionHold()
 
@@ -5058,7 +5070,7 @@ class EtnyPoXNode:
             self.__address, self.__pox_client, self.__sender, self.__etny,
             placement.PlacementFile(self.cache_config.placement_filepath, network.contract_address), self.logger,
             network.do_request_max_age_seconds, network.logs_chunk_blocks, lambda: self.__standing.offer,
-            self.__matching.params, self.__placement_trustedzone, self.__image_registry, images, slot,
+            self.__matching.params, self.__placement_trustedzone, self.__image_registry, images, challenges, slot,
             self.__placement_run, others=lambda: self.__standing.others, held_back=self.__held_back,
             ended=self.__placement_ended)
 
@@ -5144,6 +5156,28 @@ class EtnyPoXNode:
         except OSError:
             return None
         return self.__order_compose(path)
+
+    def __placement_fetch_challenge(self, cid, deadline):
+        """Fetches the challenge `cid` of a request under the network's base
+        path by `deadline` (time.monotonic()) as an order's run fetches one
+        (__fetch_order_files: Storage.fetch_file within __challenge_limit,
+        the validators' IPFS nodes dialled between two tries of Kubo);
+        raises what the fetch raises."""
+        self.storage.fetch_file(cid, deadline, self.__challenge_limit(), self.__look_between_tries)
+
+    def __placement_challenge(self, cid):
+        """The challenge stored as `cid` under the network's base path
+        (utils.order_challenge): (its text, None) or (None, why); None where
+        no regular file there gives the CID (utils.file_gives_cid) or its
+        read raises an OSError."""
+        path = os.path.join(str(self.cache_config.base_path), cid)
+        try:
+            stored = self.read_file(path)
+            if stored is None or not file_gives_cid(path, cid):
+                return None
+        except OSError:
+            return None
+        return order_challenge(stored, cid)
 
     def __placement_fetch_tree(self, cid, deadline):
         """Fetches the image tree `cid` (__fetch_image_tree) within `deadline`

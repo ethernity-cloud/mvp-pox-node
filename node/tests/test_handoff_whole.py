@@ -121,7 +121,7 @@ def broker_placement(net, folder, runs):
     return placement.Placement(ACCOUNT.address, net.client, sends.Sender(net.queue, net.network),
                                pox20.bind(net.w3, POX, ABIS["pox"]),
                                placement.PlacementFile(folder / "placement.json", POX), LOG, 86400, 9000,
-                               lambda: None, lambda t: None, lambda metadata1: None, None, None, slot,
+                               lambda: None, lambda t: None, lambda metadata1: None, None, None, None, slot,
                                lambda order_id, strings: runs.append((order_id, net.chain.head)), others=lambda: True)
 
 

@@ -2641,22 +2641,86 @@ def standard_base64(text):
     return padding == 0 or (BASE64_ALPHABET.index(body[-1]) & ((1 << (2 * padding)) - 1)) == 0
 
 
+# The envelope of a suite 2 client challenge (pox-smart-contract-litvm
+# spec/suite2-envelope.json layout, kinds; suite2_envelope.rs): the header of
+# ENVELOPE_HEADER_BYTES bytes, ENVELOPE_MAGIC and the format
+# ENVELOPE_FORMAT, the identifiers ENVELOPE_SUITE (kem_id, kdf_id, aead_id),
+# the mode of the kind (ENVELOPE_MODES), the kind, the recipient's key
+# version, the order id, encLen and ctLen; the encapsulation of
+# ENVELOPE_ENC_BYTES bytes, whose last ENVELOPE_POINT_BYTES are an
+# uncompressed P-384 point; the ciphertext, of CHALLENGE_CT_MIN to
+# CHALLENGE_CT_MAX bytes for a challenge (1 to 4,096 of plaintext and the
+# tag's 16).
+ENVELOPE_HEADER_BYTES = 31
+ENVELOPE_MAGIC = b'ECE2'
+ENVELOPE_FORMAT = 0x01
+ENVELOPE_SUITE = bytes.fromhex('005100020002')
+ENVELOPE_MODES = {0x01: 0x00, 0x02: 0x00, 0x03: 0x00, 0x04: 0x00, 0x05: 0x00, 0x06: 0x01}
+ENVELOPE_CHALLENGE_KIND = 0x01
+ENVELOPE_ENC_BYTES = 1665
+ENVELOPE_POINT_BYTES = 97
+CHALLENGE_CT_MIN = 17
+CHALLENGE_CT_MAX = 4112
+# The field prime and the coefficient b of P-384 (FIPS 186-4 D.1.2.4), whose
+# points hold y^2 = x^3 - 3x + b.
+P384_PRIME = 2 ** 384 - 2 ** 128 - 2 ** 96 + 2 ** 32 - 1
+P384_B = int('b3312fa7e23ee7e4988e056be3f82d19181d9c6efe814112'
+             '0314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef', 16)
+
+
+def challenge_envelope_fault(envelope):
+    """The first of the opener's tests that need no key
+    (spec/suite2-envelope.json opener.tests, by the names it gives them) the
+    bytes `envelope` fail, read as a client challenge's: 'form' (the header,
+    the magic and the format), 'suite' (the three identifiers, and the mode
+    of the kind its kind byte names; a byte of no kind has none), 'kind',
+    'orderId' (zero, the challenge being sealed before an order exists),
+    'lengths' (encLen, the lengths adding up to the envelope's, and ctLen
+    within a challenge's bounds), 'point' (0x04 and two coordinates below the
+    field prime of a point on P-384); None where they pass them all, as the
+    validators hold a stored challenge (client_challenge.rs suite2_line,
+    suite2_envelope.rs keyless). Whether it opens takes the enclave's key."""
+    header = ENVELOPE_HEADER_BYTES
+    if len(envelope) < header or envelope[:4] != ENVELOPE_MAGIC or envelope[4] != ENVELOPE_FORMAT:
+        return 'form'
+    if envelope[5:11] != ENVELOPE_SUITE or ENVELOPE_MODES.get(envelope[12]) != envelope[11]:
+        return 'suite'
+    if envelope[12] != ENVELOPE_CHALLENGE_KIND:
+        return 'kind'
+    if any(envelope[17:25]):
+        return 'orderId'
+    enc, ct = int.from_bytes(envelope[25:27], 'big'), int.from_bytes(envelope[27:31], 'big')
+    if (enc != ENVELOPE_ENC_BYTES or header + enc + ct != len(envelope)
+            or not CHALLENGE_CT_MIN <= ct <= CHALLENGE_CT_MAX):
+        return 'lengths'
+    point = envelope[header + enc - ENVELOPE_POINT_BYTES:header + enc]
+    half = ENVELOPE_POINT_BYTES // 2
+    x, y = int.from_bytes(point[1:1 + half], 'big'), int.from_bytes(point[1 + half:], 'big')
+    if (point[0] != 0x04 or x >= P384_PRIME or y >= P384_PRIME
+            or (y * y - x * x * x + 3 * x - P384_B) % P384_PRIME):
+        return 'point'
+    return None
+
+
 def order_challenge(stored, cid, read_error=None):
     """(challenge, None): the bytes `stored` of an order's challenge file,
     nothing trimmed, cut or changed, as the text of the value of
-    ETNY_CLIENT_CHALLENGE in the order's .env, where they hold clause 1 of
-    the validators' form of a stored challenge (client_challenge.rs
-    parse_stored): at most CHALLENGE_MAX_BYTES bytes of strict standard
-    base64 (standard_base64), and where `cid`, the challenge's field of the
-    request (metadata1 field 4), is the raw CIDv1 of the bytes: the CIDv1
-    of the bytes as one raw block with their sha2-256 digest, 'b' and the
-    lowercase base32 of 0x01 0x55 0x12 0x20 and the digest. `cid` is
+    ETNY_CLIENT_CHALLENGE in the order's .env, where the validators take
+    them as the order's stored challenge. They hold clause 1 of its form
+    (client_challenge.rs stored_json): at most CHALLENGE_MAX_BYTES bytes of
+    strict standard base64 (standard_base64); `cid`, the challenge's field
+    of the request (metadata1 field 4), is the raw CIDv1 of the bytes: the
+    CIDv1 of the bytes as one raw block with their sha2-256 digest, 'b' and
+    the lowercase base32 of 0x01 0x55 0x12 0x20 and the digest; and what
+    they decode to passes the tests of a suite 2 challenge's envelope that
+    need no key (challenge_envelope_fault). `cid` is
     compared whole: a CID with anything around it is refused (request_cids
     refuses it before the fetch). Such a text is ASCII and holds no white
     space, line end, NUL, '#' or quote.
-    (None, why) for any other bytes, in the order parse_stored judges them:
-    more than CHALLENGE_MAX_BYTES bytes, then any text that is no such
-    base64; then for a `cid` of any other form, or of other bytes; for
+    (None, why) for any other bytes, judged in this order: more than
+    CHALLENGE_MAX_BYTES bytes, then any text that is no such
+    base64; then for a `cid` of any other form, or of other bytes; then for
+    an envelope that fails a test, its name in `why`; for
     `read_error`, the OSError the read of the challenge file raised, a file
     that was not read; and for `stored` None, a name at which os.lstat reads
     no regular file. `why` names the field as REQUEST_CID_FIELDS does and
@@ -2670,9 +2734,12 @@ def order_challenge(stored, cid, read_error=None):
         return None, f"its {field} is longer than {CHALLENGE_MAX_BYTES} bytes"
     if not standard_base64(stored):
         return None, f"its {field} is not standard base64"
-    if cid == _cid_b32(_pb_raw_cid(stored)):
-        return stored.decode('ascii'), None
-    return None, f"its {field} is not the raw CIDv1 of its bytes"
+    if cid != _cid_b32(_pb_raw_cid(stored)):
+        return None, f"its {field} is not the raw CIDv1 of its bytes"
+    fault = challenge_envelope_fault(base64.b64decode(stored))
+    if fault is not None:
+        return None, f"its {field} is no envelope of a suite 2 challenge ({fault})"
+    return stored.decode('ascii'), None
 
 
 # What no value of an enclave's .env holds: the characters at which

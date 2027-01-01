@@ -391,6 +391,9 @@ def test_the_agent_binds_the_placement_and_its_idle_loop_ticks_it_with_the_reaso
     bound = node._EtnyPoXNode__bind_placement()
     assert bound.images is placement.images_of("bloxberg_testnet_pox20", node.logger)
     assert bound.images.tree_held.__name__ == "__placement_tree_held"
+    assert bound.challenges is placement.challenges_of("bloxberg_testnet_pox20", node.logger)
+    assert (bound.challenges.fetch.__name__, bound.challenges.read.__name__) == ("__placement_fetch_challenge",
+                                                                                 "__placement_challenge")
     assert isinstance(bound, placement.Placement)
     assert bound.node == NODE.lower() and bound.client == "client" and bound.sender == "sender"
     assert bound.pox.address == POX and bound.file.path == str(tmp_path / "placement.json") and bound.file.pox == POX
