@@ -160,10 +160,12 @@ class Net:
         self.record_ticks = 0
         self.renews = []
         self.holding = ()
-        # The word the node states, whether a task runs, the settings a
-        # record's word is made of.
+        # The word the node states, whether a task runs, whether the tests of
+        # the node's start are still to run, the settings a record's word is
+        # made of.
         self.stated = WORD
         self.busy = False
+        self.tests_pending = False
         self.settings = (255, 0, 0)
         # What the offer's tip is computed from (standing.TipFacts).
         self.tip_facts = standing.TipFacts(0, 0, 0, 0)
@@ -182,7 +184,8 @@ class Net:
                                  standing.StandingFile(self.folder / "standing.json", POX), lambda: set(NAMES),
                                  lambda: self.tip_facts, LOG, self.clock, post_bond=self.post_bond,
                                  stated=lambda t: self.stated,
-                                 busy=lambda: self.busy, settings=lambda: self.settings,
+                                 busy=lambda: self.busy, tests_pending=lambda: self.tests_pending,
+                                 settings=lambda: self.settings,
                                  request_folder=self.folder, broker=BROKER_SENDS if self.broker else None,
                                  accept_reserved=self.accept_reserved, withdraw_above=self.withdraw_above,
                                  handover_file=self.handover_file)

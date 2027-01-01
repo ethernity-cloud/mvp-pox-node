@@ -5319,8 +5319,9 @@ class EtnyPoXNode:
         from (__offer_tip_facts), the network's <NETWORK>_TIP_KEEP_PERCENT
         and <NETWORK>_POST_BOND; for a renewal
         the word the record step states, whether an order or a test runs (the
-        task slot held) or the start's integration tests have not run yet,
-        whose passes name the templates the offer serves, and the settings a
+        task slot held), whether the start's integration tests have not run
+        yet, whose passes name the templates the offer serves (no offer is
+        replaced for its templates before), and the settings a
         record's word is made of (the
         bandwidth, ENCLAVE_MEMORY_GIB, EPC_MIB); the network's folder, where
         the request files of --leave, --withdraw and --unbond stand
@@ -5339,7 +5340,7 @@ class EtnyPoXNode:
             self.__record_tick, standing.StandingFile(self.cache_config.standing_filepath, network.contract_address),
             self.__runnable_trustedzones, self.__offer_tip_facts, self.logger, post_bond=network.post_bond,
             stated=None if self.__record_step is None else self.__record_step.stated_word,
-            busy=lambda: get_task_running_on() is not None or self.__start_tests_pending,
+            busy=lambda: get_task_running_on() is not None, tests_pending=lambda: self.__start_tests_pending,
             settings=lambda: (int(self.__bandwidth or 0), int(network.enclave_memory_gib), int(network.epc_mib)),
             request_folder=self.cache_config.base_path, keep_percent=network.tip_keep_percent,
             broker=self.__broker, accept_reserved=network.accept_reserved,

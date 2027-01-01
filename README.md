@@ -672,7 +672,8 @@ the agent ticks the node's standing there as below.
   one before (a BOOKED offer after its order); free memory or disk replaces
   no offer; an offer whose templates are not those PoxMatching registers
   of the node's trustedzones (read every hour) is cancelled, added and
-  announced again; and `announce` where no period is open on it,
+  announced again, once the integration tests of the node's start have
+  run; and `announce` where no period is open on it,
   after a pause not before `minPauseSeconds`. An offer the validators
   cancelled is not added again under the same record and templates (one
   line says so); after a drop (`dropNode`) the node posts its bond, adds and

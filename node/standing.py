@@ -23,7 +23,8 @@ or after a changed setting, with no order and no test running (setRecord
 alone where the word the node states covers the offer, else the offer's
 cancel, setRecord, the add and the announce, each on the state of the one
 before; a BOOKED offer's after its order) and the offer replaced where the
-templates PoxMatching registers are not its own, or whose flag of reserved
+templates PoxMatching registers are not its own, once the integration tests
+of the node's start have run, or whose flag of reserved
 orders (offerOf's acceptsReservedOrders) is not the node's (<NETWORK>_
 ACCEPT_RESERVED where the PoX names a broker, false where it names none);
 the node's commitment to reserved orders where its offers accept them
@@ -214,11 +215,13 @@ HandoverReading = namedtuple('HandoverReading', 'order owner id reservation temp
 # (<NETWORK>_ACCEPT_RESERVED where the PoX names a broker), the broker's
 # refusal of its commitment with the state it was refused on
 # (standing.json, None for none), what its own withdrawal is decided on
-# (Withdrawal, None for none), and what its acceptance of a hand-over asks
-# of it (Accepting, None for none).
+# (Withdrawal, None for none), what its acceptance of a hand-over asks
+# of it (Accepting, None for none), and whether the integration tests of the
+# node's start, whose passes name the templates its offer serves, are still
+# to run.
 Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts due free stated renewing leaving '
-                          'keep tip_slot slot command reserved commit_refused withdrawal accepting',
-                  defaults=(False, True, None, None, False, 10, None, None, None, False, None, None, None))
+                          'keep tip_slot slot command reserved commit_refused withdrawal accepting tests_pending',
+                  defaults=(False, True, None, None, False, 10, None, None, None, False, None, None, None, False))
 # What the node's acceptance of a hand-over asks of its standing
 # (acceptance.Acceptance.facts; Held's `accepting`, None for none): the
 # GFLOPS the offer states at most, the announced order's (None once an
@@ -671,7 +674,8 @@ def renewal_step(r, held, kept, lines):
     states does not cover the offer, its cancel ('renew', the record set and
     the offer added and announced after it, each on the state of the one
     before), a BOOKED one after its order; where the templates PoxMatching
-    registers of the node's trustedzones are not the offer's, or its flag
+    registers of the node's trustedzones are not the offer's and the tests
+    of the node's start have run (held.tests_pending), or where its flag
     of reserved orders is not the node's (held.reserved), its cancel, then
     the add and the announce. Of an acceptance of a hand-over
     (held.accepting): while its record stands every renewal and replacement
@@ -690,8 +694,8 @@ def renewal_step(r, held, kept, lines):
     if not held.free:
         return None
     accepting, gflops = held.accepting, node_record.fields_of(int(offer.resources))['gflops']
+    templates = not held.tests_pending and held.templates and int(offer.templates) != int(held.templates)
     if accepting is not None and accepting.stands:
-        templates = held.templates and int(offer.templates) != int(held.templates)
         if held.due or (available and (templates or bool(offer.acceptsReservedOrders) != bool(held.reserved))):
             lines.append(Line('renewal', f"The renewal or replacement of offer {offer_id} waits for the end of the "
                                          f"node's acceptance of a hand-over"))
@@ -710,7 +714,7 @@ def renewal_step(r, held, kept, lines):
         lines.append(Line('renewal', f"Record version {r.record.version} is renewed after the order of offer "
                                      f"{offer_id}"))
         return None
-    if available and held.templates and int(offer.templates) != int(held.templates):
+    if available and templates:
         lines.append(Line('replace', f"Offer {offer_id} serves templates {offer.templates} and PoxMatching registers "
                                      f"{held.templates} of the node's trustedzones: it is cancelled, added and "
                                      f"announced again"))
@@ -935,8 +939,10 @@ class Standing:
     that fails raises), `keep_percent` <NETWORK>_TIP_KEEP_PERCENT and
     `post_bond` <NETWORK>_POST_BOND; for a renewal
     `stated(t)` the word the node states at time `t` (None for none),
-    `busy()` whether a task runs (an order or a test) and `settings()` the
-    settings a record's word is made of; `request_folder` the network's
+    `busy()` whether a task runs (an order or a test), `tests_pending()`
+    whether the integration tests of the node's start are still to run and
+    `settings()` the settings a record's word is made of; `request_folder`
+    the network's
     folder, where the operator's request files stand (request_path; None:
     no request is taken); `broker` the reservation broker the PoX names (a
     web3 contract under the broker's ABI, None for none) and
@@ -954,7 +960,7 @@ class Standing:
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
                  clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple,
                  request_folder=None, keep_percent=10, broker=None, accept_reserved=False, withdraw_above=0,
-                 accepting=lambda: None, handover_file=None, logs_chunk=9000):
+                 accepting=lambda: None, handover_file=None, logs_chunk=9000, tests_pending=lambda: False):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -969,6 +975,7 @@ class Standing:
         self.post_bond = bool(post_bond)
         self.stated = stated
         self.busy = busy
+        self.tests_pending = tests_pending
         self.settings = settings
         self.request_folder = None if request_folder is None else str(request_folder)
         self.broker = broker
@@ -1324,9 +1331,10 @@ class Standing:
         (matching_rules.slot_of the matching's slot length), the money
         command the look found standing, whether the node's offers accept
         reserved orders (_reserved), standing.json's refusal of its
-        commitment, and what its own withdrawal is decided on (Withdrawal:
+        commitment, what its own withdrawal is decided on (Withdrawal:
         WITHDRAW_ABOVE_WEI, the caller's facts, standing.json's refusal of
-        one where it is of its form)."""
+        one where it is of its form), what its acceptance of a hand-over
+        asks of it, and whether the tests of its start are still to run."""
         of, now = (int(r.record.version), sorted(self.names())), self.clock()
         if self.templates is None or self.templates[0] != of or now - self.templates[2] >= TEMPLATES_READ_SECONDS:
             self.templates = (of, self.matching.template_mask(of[1]), now)
@@ -1344,7 +1352,8 @@ class Standing:
         return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], tip,
                     self.holding, self.post_bond, tuple(tuple(post) for post in self.file['posts']), due, free,
                     stated, renewing, self.leaving, self.keep_percent, self.file['tipSlot'], slot, self.asked,
-                    self._reserved(), self.file['commitRefused'], withdrawal, self.accepting())
+                    self._reserved(), self.file['commitRefused'], withdrawal, self.accepting(),
+                    bool(self.tests_pending()))
 
     def _changed(self, r):
         """Whether a setting a record's word is made of changed since the

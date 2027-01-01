@@ -195,12 +195,14 @@ def test_a_cancel_of_the_validators_adds_no_offer_under_the_same_record_and_temp
     assert net.sent()[4:] == ["addDPRequestV2", "announce"]
 
 
-@pytest.mark.parametrize("busy", [False, True], ids=["nothing runs", "a test runs or has not run yet"])
-def test_the_offer_serves_a_template_from_the_look_after_its_trustedzones_test_passed(tmp_path, busy):
+@pytest.mark.parametrize("busy, pending", [(False, False), (True, False), (False, True)],
+                         ids=["nothing runs", "a test runs", "the start's tests are still to run"])
+def test_the_offer_serves_a_template_from_the_look_after_its_trustedzones_test_passed(tmp_path, busy, pending):
     """The node runs a second trustedzone PoxMatching registers once its
     integration test passed: the template bits are read again at the next
     look, and the offer is replaced by one that serves both, not while an
-    order or a test runs."""
+    order or a test runs, nor before the tests of the node's start have
+    run."""
     net = Net(tmp_path)
     running = list(NAMES)
     net.template_bits["another trustedzone"] = 5
@@ -208,13 +210,13 @@ def test_the_offer_serves_a_template_from_the_look_after_its_trustedzones_test_p
     stands(net)
     assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"]
     running.append("another trustedzone")
-    net.busy = busy
+    net.busy, net.tests_pending = busy, pending
     for _ in range(4):
         net.clock.t += 61
         net.run(4)
     offers = net.state(net.chain.head)["offers"].values()
     served = [int(o["templates"]) for o in offers if o["status"] == standing.AVAILABLE]
-    assert served == [MASK if busy else MASK | 1 << 5]
+    assert served == [MASK if busy or pending else MASK | 1 << 5]
 
 
 def test_a_second_available_offer_is_cancelled(tmp_path):
@@ -598,6 +600,35 @@ def test_a_renewal_waits_for_the_order_and_the_test_and_a_booked_offer_is_renewe
     assert net.sent()[4:] == ["_cancelDPRequest"]
 
 
+@pytest.mark.parametrize("covers", [True, False], ids=["its word covers the offer", "its word does not cover the offer"])
+def test_a_renewal_is_made_while_the_tests_of_the_start_are_still_to_run(tmp_path, covers):
+    """The renewal of the record waits for no test that is still to run: the
+    record is set again where its word covers the offer, and the offer
+    cancelled for it where it does not."""
+    net = renewal_net(tmp_path)
+    net.tests_pending = True
+    if not covers:
+        net.stated = LOWER
+    ticks = net.record_ticks
+    net.run(10)
+    assert net.sent()[4:] == ([] if covers else ["_cancelDPRequest"])
+    assert net.record_ticks > ticks
+
+
+def test_an_offers_flag_is_replaced_while_the_tests_of_the_start_are_still_to_run():
+    """The tests still to run hold back the replacement for the templates
+    alone: not the one for the flag of reserved orders, nor the one for an
+    announced hand-over that waits for the offer to state its GFLOPS."""
+    import matching
+    listed = reading(period=matching.Period(4, 1, 0, 0, 0, 7, 8, 32, 37, 255, 250, 2, MASK, 0, 0, 16))
+    pending = HELD._replace(tests_pending=True)
+    cancel = standing.Step("cancel", (7,))
+    assert standing.decide(listed, pending._replace(templates=MASK | 1 << 5))[0] is None
+    assert standing.decide(listed, HELD._replace(templates=MASK | 1 << 5))[0] == cancel
+    assert standing.decide(listed, pending._replace(reserved=True))[0] == cancel
+    assert standing.decide(listed, pending._replace(accepting=standing.Accepting(1, False)))[0] == cancel
+
+
 def test_a_changed_template_replaces_the_offer_and_free_memory_or_disk_replaces_nothing(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     net = Net(tmp_path)
@@ -799,7 +830,7 @@ def agent():
 
 @pytest.mark.parametrize("accept", [True, False])
 def test_a_handle_binds_its_standing_with_its_broker_and_its_setting_of_reserved_orders(agent, tmp_path, caplog,
-                                                                                         accept):
+                                                                                         monkeypatch, accept):
     caplog.set_level(logging.INFO)
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test-standing-agent")
@@ -834,6 +865,15 @@ def test_a_handle_binds_its_standing_with_its_broker_and_its_setting_of_reserved
     assert bound.broker is node._EtnyPoXNode__broker and bound.accept_reserved is accept
     assert bound._reserved() is accept and bound.withdraw_above == 7 * 10**18 and bound.logs_chunk == 3000
     assert not [m for m in caplog.messages if "ACCEPT_RESERVED" in m]
+    # The task slot alone is what runs: the tests of the handle's start that
+    # are still to run are told beside it.
+    running = {"on": None}
+    monkeypatch.setattr(agent, "get_task_running_on", lambda: running["on"])
+    for pending in (True, False):
+        node._EtnyPoXNode__start_tests_pending = pending
+        assert (bound.busy(), bound.tests_pending()) == (False, pending)
+    running["on"] = "another network"
+    assert bound.busy()
 
 
 # ------------------------------------------------------------ the table
