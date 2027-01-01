@@ -150,7 +150,7 @@ def test_the_restart_keeps_the_running_networks_images_in_the_unsafe_only_rule(a
     manager.start_threads(networks)
     try:
         agent.platform_test_images.update({"A": ["a-tz"], "B": ["b-tz"]})
-        restart =threading.Thread(target=agent.initiate_restart, args=(networks, manager), daemon=True)
+        restart = threading.Thread(target=agent.initiate_restart, args=(networks, manager), daemon=True)
         restart.start()
         # B is started again and leaves the rule until its handle counts
         # itself; A, still in its order, stays in it.

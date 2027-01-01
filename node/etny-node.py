@@ -5052,7 +5052,7 @@ class EtnyPoXNode:
         # record_bucket_preparation): the first step that does not answer Ok
         # holds back the orders of its bucket's trustedzone, every
         # trustedzone's for the integration bucket; one the deadline ends
-        # holds back none.
+        # holds back none where the store took its requests.
         steps = [("the clean-up of the order's bucket", bucket_name, STEP_CLEAN_UP,
                   lambda: store.delete_bucket(bucket_name)),
                  ("the clean-up of the integration bucket", INTEGRATION_BUCKET, STEP_CLEAN_UP,
@@ -6142,10 +6142,11 @@ class EtnyPoXNode:
         this call made) and the upload of .env; otherwise the text of the
         first call that did not (__object_store_step), nothing after it
         asked of the store. The answers are recorded for the bucket
-        (record_bucket_preparation), but for a step the deadline ends. The
-        store's calls and the compose's CAS resolution end by `deadline`
-        (time.monotonic(); SwiftStreamService.within, __write_order_compose),
-        and utils.DeadlinePassed is raised where it passes among them."""
+        (record_bucket_preparation), but for a step the deadline ends where
+        the store took its requests. The store's calls and the compose's CAS
+        resolution end by `deadline` (time.monotonic();
+        SwiftStreamService.within, __write_order_compose), and
+        utils.DeadlinePassed is raised where it passes among them."""
         # The test's .env is written first: a value of it that holds a line
         # end or a NUL (utils.env_file_text) raises before the object store
         # is asked anything for the test.

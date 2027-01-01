@@ -1753,9 +1753,10 @@ def close_order(order_id, text, chain, sender, params, logger, heartbeat=None, p
     """The node's own closing of order `order_id` before its enclaves are
     up: a Run whose closing is `text` (Run.close, logged at ERROR), its
     closing asked of the queue `sender` while the order is PROCESSING and
-    looked at every TICK_SECONDS, the heartbeat and the validators' IPFS
-    nodes ticked meanwhile, until the chain holds the order CLOSED or
-    CANCELED; the run's End, whose line its caller logs."""
+    looked at every TICK_SECONDS, `heartbeat` and `peers`, the look at the
+    validators' IPFS nodes, asked meanwhile as in an order's run (Run),
+    until the chain holds the order CLOSED or CANCELED; the run's End,
+    whose line its caller logs."""
     run = Run(order_id, None, 0, None, chain, None, None, sender, params, logger, heartbeat=heartbeat, peers=peers,
               clock=clock)
     logger.error(text)
