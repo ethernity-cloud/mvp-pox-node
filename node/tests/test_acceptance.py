@@ -1037,12 +1037,12 @@ def started_again(h):
     assert h.net.sender.last_mined(BROKER) is None and h.net.standing.offer is not None
 
 
-@pytest.mark.parametrize("process", ["the process that asked it", "the next process"])
-def test_a_look_at_a_head_below_the_acceptances_block_waits_and_the_record_stands(tmp_path, caplog, process):
+@pytest.mark.parametrize("looked_by", ["the process that asked it", "the next process"])
+def test_a_look_at_a_head_below_the_acceptances_block_waits_and_the_record_stands(tmp_path, caplog, looked_by):
     caplog.set_level(logging.INFO)
     h = mined_acceptance(tmp_path)
     block = h.net.chain.head
-    if process == "the next process":
+    if looked_by == "the next process":
         assert look(h) == "held"
         started_again(h)
     h.net.chain.lag = h.net.chain.head - block + 1
