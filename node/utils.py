@@ -1109,6 +1109,43 @@ class DeadlinePassed(BaseException):
     names the step."""
 
 
+class WaitGaveWay(DeadlinePassed):
+    """A wait ended by what its thread asks while it lasts (asking), which
+    raised it: it ends a fetch as the fetch's deadline does and a command as
+    its time limit does. str() says to what it gave way."""
+
+
+# What the waits of a thread ask while they last (asking), and the most
+# seconds a command's wait lasts between two asks (run_ended_at).
+_asked = threading.local()
+ASK_SECONDS = 10
+
+
+@contextlib.contextmanager
+def asking(meanwhile):
+    """While it stands, what this thread waits for in a fetch (Storage.
+    download_many) and in a command (run_ended_at) asks `meanwhile()` from
+    its waits and reads (ask_meanwhile): before each try, as each line of a
+    swarm pin's progress and each piece of an answer's body is read, and
+    every ASK_SECONDS of a command. `meanwhile` paces its own work and
+    raises WaitGaveWay to end the wait; anything else it raises is its
+    caller's. None asks nothing."""
+    before = getattr(_asked, 'meanwhile', None)
+    _asked.meanwhile = meanwhile
+    try:
+        yield
+    finally:
+        _asked.meanwhile = before
+
+
+def ask_meanwhile():
+    """Asks what the waits of this thread ask (asking), nothing where they
+    ask nothing."""
+    meanwhile = getattr(_asked, 'meanwhile', None)
+    if meanwhile is not None:
+        meanwhile()
+
+
 def time_left(deadline, step):
     """The seconds left before `deadline` (time.monotonic()), math.inf where
     `deadline` is None. Raises DeadlinePassed naming `step` where none is
@@ -2026,7 +2063,9 @@ def run_ended_at(args, timeout, errors, env=None):
     after it. (None, '')
     for a command that cannot be started and for a `timeout` of 0 or less,
     which starts nothing. `env` is the command's environment, the process's
-    own when None. Its standard input is the null device."""
+    own when None. Its standard input is the null device. Where the thread's
+    waits ask something meanwhile (asking) it is asked every ASK_SECONDS;
+    what that raises ends the command as `timeout` does and is raised on."""
     if timeout <= 0:
         return None, ''
     try:
@@ -2035,11 +2074,22 @@ def run_ended_at(args, timeout, errors, env=None):
                                    start_new_session=True)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None, ''
-    code = None
-    try:
-        out, _ = process.communicate(timeout=timeout)
-        code = process.returncode
-    except subprocess.TimeoutExpired:
+    code = gave_way = None
+    asks = getattr(_asked, 'meanwhile', None) is not None
+    until = time.monotonic() + timeout
+    while True:
+        left = until - time.monotonic()
+        try:
+            out, _ = process.communicate(timeout=min(left, ASK_SECONDS) if asks else left)
+            code = process.returncode
+            break
+        except subprocess.TimeoutExpired:
+            if asks and until - time.monotonic() > 0:
+                try:
+                    ask_meanwhile()
+                    continue
+                except BaseException as way:
+                    gave_way = way
         _signal_group(process, kill=False)
         try:
             out, _ = process.communicate(timeout=COMMAND_KILL_SECONDS)
@@ -2049,6 +2099,9 @@ def run_ended_at(args, timeout, errors, env=None):
                 out, _ = process.communicate(timeout=COMMAND_KILL_SECONDS)
             except subprocess.TimeoutExpired:
                 out = b''
+        break
+    if gave_way is not None:
+        raise gave_way
     return code, out.decode(errors='replace') if out else ''
 
 
@@ -3056,7 +3109,8 @@ def _closing_reads(resp, deadline=None):
     before each read, and a read that raises or ends the body once the
     timer has ended the response, or past the deadline, raises
     DeadlinePassed in place of what it gave. The timer is cancelled when
-    the reads end, whatever the outcome."""
+    the reads end, whatever the outcome. What the thread's waits ask
+    meanwhile (asking) is asked before each read."""
     timer = None
     ended = threading.Event()
     step = "the get's body"
@@ -3067,6 +3121,7 @@ def _closing_reads(resp, deadline=None):
     try:
         while True:
             time_left(deadline, step)
+            ask_meanwhile()
             try:
                 block = resp.raw.read(1 << 20)
             except BaseException:
@@ -3852,12 +3907,14 @@ class Storage:
         last try, the exception that try met is raised, or HTTPError for its
         status. Where `deadline` (time.monotonic()) is given, no try is begun
         and no wait made past it (DeadlinePassed), and each try's `timeout`
-        is at most what is left of it."""
+        is at most what is left of it. What the thread's waits ask meanwhile
+        (asking) is asked before each try."""
         import http.client
         from requests.exceptions import ConnectionError, Timeout
         delay = backoff_factor
         last_exc = None
         for attempt in range(1, max_retries + 1):
+            ask_meanwhile()
             left = time_left(deadline, url)
             if deadline is not None:
                 kwargs['timeout'] = min(kwargs.get('timeout') or left, left)
@@ -5910,7 +5967,10 @@ class Storage:
         (`made.held`); a later fetch of the tree fetches only the blocks the
         hold kept. The end of any other fetch of the CID, of either kind and
         whatever that end, ends the tree's holds (fetch_of,
-        release_tree_hold). No hold holds a garbage collection off."""
+        release_tree_hold). No hold holds a garbage collection off. What the
+        thread's waits ask meanwhile (asking) is asked before each attempt
+        and in each one's waits; a WaitGaveWay it raises ends the call as the
+        deadline does."""
         if not all(canonical_cid(data) for data in lst):
             self.logger.warning("A string to fetch is no CID in canonical text; nothing is fetched")
             return False
@@ -5922,6 +5982,7 @@ class Storage:
             with self.fetch_of(data) as made:
                 for attempt in range(1, attempts + 1):
                     try:
+                        ask_meanwhile()
                         if attempt > 1:
                             time.sleep(min(delay, time_left(deadline, f"the fetch of {data}")))
                         time_left(deadline, f"the fetch of {data}")
@@ -6094,8 +6155,10 @@ class Storage:
         `reported`, a threading.Event where given, is set once Kubo reported
         the pin's first progress count: measured on Kubo 0.43.1, the pin of
         a root no daemon holds streams lines with no
-        progress count. Raises ValueError, before Kubo is asked, when `cid`
-        is no CID in canonical text (require_cid)."""
+        progress count. What the thread's waits ask meanwhile (asking) is
+        asked at each line Kubo reports, every half second; what that raises
+        closes the request. Raises ValueError, before Kubo is asked, when
+        `cid` is no CID in canonical text (require_cid)."""
         require_cid(cid, KUBO_NOT_ASKED)
         resp = self._api_call('pin/add', params={'arg': cid, 'progress': 'true', 'timeout': f'{timeout}s'},
                               stream=True, timeout=interval + 120)
@@ -6125,6 +6188,7 @@ class Storage:
         pinned = False
         try:
             for line in resp.iter_lines():
+                ask_meanwhile()
                 if not line:
                     continue
                 message = json.loads(line)

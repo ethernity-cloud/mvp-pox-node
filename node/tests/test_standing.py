@@ -195,6 +195,28 @@ def test_a_cancel_of_the_validators_adds_no_offer_under_the_same_record_and_temp
     assert net.sent()[4:] == ["addDPRequestV2", "announce"]
 
 
+@pytest.mark.parametrize("busy", [False, True], ids=["nothing runs", "a test runs or has not run yet"])
+def test_the_offer_serves_a_template_from_the_look_after_its_trustedzones_test_passed(tmp_path, busy):
+    """The node runs a second trustedzone PoxMatching registers once its
+    integration test passed: the template bits are read again at the next
+    look, and the offer is replaced by one that serves both, not while an
+    order or a test runs."""
+    net = Net(tmp_path)
+    running = list(NAMES)
+    net.template_bits["another trustedzone"] = 5
+    net.standing.names = lambda: set(running)
+    stands(net)
+    assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"]
+    running.append("another trustedzone")
+    net.busy = busy
+    for _ in range(4):
+        net.clock.t += 61
+        net.run(4)
+    offers = net.state(net.chain.head)["offers"].values()
+    served = [int(o["templates"]) for o in offers if o["status"] == standing.AVAILABLE]
+    assert served == [MASK if busy else MASK | 1 << 5]
+
+
 def test_a_second_available_offer_is_cancelled(tmp_path):
     resources = WORD
     offers = {7: dict(status=standing.AVAILABLE, resources=resources, tip=0, templates=MASK),

@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 
 import io, os, re, time, json, sys, argparse, threading
+import contextlib
 import http.client
 import math
 import stat
@@ -26,7 +27,7 @@ from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
 from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
-from utils import container_look, trustedzone_refused, CollectionHold, shown, spooled_pins
+from utils import container_look, trustedzone_refused, CollectionHold, shown, spooled_pins, asking, WaitGaveWay
 import scone_image
 import compose_form
 import pox20
@@ -615,6 +616,11 @@ class EtnyPoXNode:
     # the slot (an order's backstop); and whether it has taken the slot.
     __own_slot_run = False
     __run_slot_taken = False
+    # The time by which the bounds of the integration test or memory probe
+    # that runs are over (OWN_RUN_SECONDS), None while none does.
+    __own_run_until = None
+    # The time.monotonic() of matching's last tick (__matching_tick).
+    __ticked_at = -math.inf
     # The last order whose .env forces its probe plan, None before one
     # (__prepare_order_bucket).
     __probe_forced = None
@@ -971,17 +977,13 @@ class EtnyPoXNode:
         # free, unless it passed already or its retry is not yet due
         # (__run_start_integration_tests); where a test gives way (the slot
         # held, an order of the node) the idle loop runs them once the slot
-        # is free (__start_tests_pending). A replication-only handle executes
-        # no task and runs no test.
+        # is free (__start_tests_pending). On a node whose heartbeat counts,
+        # or that holds an acceptance of a hand-over, they are left to the
+        # idle loop from here (__tests_wait_for_the_heartbeat): matching is
+        # not started yet, and no tick is made while they would run. A
+        # replication-only handle executes no task and runs no test.
         self.__last_registry_check_at = time.monotonic()
-        self.__start_tests_pending = False
-        if self.__replication_only:
-            pass
-        elif config.skip_integration_test:
-            logger.warning('Agent skipped SGX integration test, SGX capabilitties overwritten by configuration')
-        elif not self.__run_start_integration_tests():
-            self.__start_tests_pending = True
-            logger.info("This network's start integration tests gave way: they run once the task slot is free")
+        self.__start_tests_pending = self.__start_tests_left()
 
         # The farm's join on a contract with a reservation broker
         # (__farm_tick, its send looked at in the idle loop) and the
@@ -3882,7 +3884,7 @@ class EtnyPoXNode:
             return False
         return True
 
-    def __pull_enclave_images(self, images, enclave_image_hash, deadline, bounded=False):
+    def __pull_enclave_images(self, images, enclave_image_hash, deadline, bounded=False, asks=None):
         """Runs a docker registry serving the image tree `enclave_image_hash`
         on localhost:5000 and, once it answers `GET /v2/` there with status
         200 (registry_answers), pulls the compose's images `images` (its
@@ -3926,12 +3928,21 @@ class EtnyPoXNode:
         `deadline` (__within), the removal of the registry container for
         DOCKER_CHANGE_SECONDS whatever the deadline. Where `bounded` (the
         pull before a placement, __placement_pull) the tags and the drop of
-        earlier images end by `deadline` too."""
+        earlier images end by `deadline` too. `asks()` (__give_way where
+        None) is asked before each pull and, every
+        ENCLAVE_CONTAINER_POLL_SECONDS, while the tree's fetch or a pull
+        runs (__waiting): the GaveWay it raises ends what runs and is raised
+        from here, the registry container removed and the references pulled
+        before it recorded as at a failure. The registry image's pull, which
+        every order needs, makes the tick alone meanwhile
+        (__tick_meanwhile)."""
         logger = self.logger
         last = deadline if bounded else math.inf
+        asks = self.__give_way if asks is None else asks
         try:
-            fetched = self.__fetch_image_tree(enclave_image_hash, attempts=5, delay=3, deadline=deadline,
-                                              limit=self.__image_limits()['tree'])
+            with self.__waiting(asks):
+                fetched = self.__fetch_image_tree(enclave_image_hash, attempts=5, delay=3, deadline=deadline,
+                                                  limit=self.__image_limits()['tree'])
         except BoundReached as reached:
             raise EnclaveFailed(str(reached)) from None
         except ArchiveRefused:
@@ -3944,7 +3955,8 @@ class EtnyPoXNode:
         logger.debug(f'Running the docker registry on {registry_tree}')
         pulled = {}
         try:
-            registry_image_id = held_registry_image(self.__within(deadline, REGISTRY_PULL_SECONDS))
+            with self.__waiting(self.__tick_meanwhile):
+                registry_image_id = held_registry_image(self.__within(deadline, REGISTRY_PULL_SECONDS))
             if registry_image_id is None:
                 raise EnclaveFailed(environment_failure('the docker registry did not start',
                                                         'docker holds no registry image'))
@@ -3968,15 +3980,18 @@ class EtnyPoXNode:
             logger.info(f'Pulling the enclave images of {enclave_image_hash} from the registry, which answered '
                         f'{time.monotonic() - begun:.2f} s after its start')
             for image in images:
+                asks()
                 timeout = self.__within(deadline, math.inf)
-                code, output = run_subprocess_status(['docker', 'pull', '--', image], timeout, logger)
+                with self.__waiting(asks):
+                    code, output = run_subprocess_status(['docker', 'pull', '--', image], timeout, logger)
                 if code is not None and code != 0:
                     logger.warning(f"The pull of {image} exited {code} "
                                    f"({environment_failure('docker pull', output)}); it is run once more in "
                                    f"{ENCLAVE_PULL_RETRY_SECONDS} s")
                     time.sleep(min(ENCLAVE_PULL_RETRY_SECONDS, max(0.0, deadline - time.monotonic())))
                     timeout = self.__within(deadline, math.inf)
-                    code, output = run_subprocess_status(['docker', 'pull', '--', image], timeout, logger)
+                    with self.__waiting(asks):
+                        code, output = run_subprocess_status(['docker', 'pull', '--', image], timeout, logger)
                 if code != 0:
                     kind = None
                     if code is not None:
@@ -3986,7 +4001,7 @@ class EtnyPoXNode:
                         'the enclave images were not pulled',
                         output if code is not None else f"docker pull was ended after {timeout:.0f} s"), kind)
                 pulled[image] = self.__image_id_read(image)[1]
-        except EnclaveFailed:
+        except (EnclaveFailed, GaveWay):
             if pulled:
                 self.__keep_pulled(enclave_image_hash, pulled, last)
                 self.__drop_enclave_images(record_enclave_image_tree(
@@ -4901,6 +4916,7 @@ class EtnyPoXNode:
         (standing.RunFacts, None for none), and the heartbeat. A duty
         that raises is logged and the next tick runs it again."""
         matching = self.__matching
+        self.__ticked_at = time.monotonic()
         try:
             matching.read_sets()
             announcing, held = None, False
@@ -4923,8 +4939,10 @@ class EtnyPoXNode:
         folder, the runnable trustedzones, what the offer's tip is computed
         from (__offer_tip_facts), the network's <NETWORK>_TIP_KEEP_PERCENT
         and <NETWORK>_POST_BOND; for a renewal
-        the word the record step states, the task slot held (an order or a
-        test runs) and the settings a record's word is made of (the
+        the word the record step states, whether an order or a test runs (the
+        task slot held) or the start's integration tests have not run yet,
+        whose passes name the templates the offer serves, and the settings a
+        record's word is made of (the
         bandwidth, ENCLAVE_MEMORY_GIB, EPC_MIB); the network's folder, where
         the request files of --leave, --withdraw and --unbond stand
         (standing.request_path); the reservation broker the PoX names (None
@@ -4942,7 +4960,7 @@ class EtnyPoXNode:
             self.__record_tick, standing.StandingFile(self.cache_config.standing_filepath, network.contract_address),
             self.__runnable_trustedzones, self.__offer_tip_facts, self.logger, post_bond=network.post_bond,
             stated=None if self.__record_step is None else self.__record_step.stated_word,
-            busy=lambda: get_task_running_on() is not None,
+            busy=lambda: get_task_running_on() is not None or self.__start_tests_pending,
             settings=lambda: (int(self.__bandwidth or 0), int(network.enclave_memory_gib), int(network.epc_mib)),
             request_folder=self.cache_config.base_path, keep_percent=network.tip_keep_percent,
             broker=self.__broker, accept_reserved=network.accept_reserved,
@@ -5124,7 +5142,10 @@ class EtnyPoXNode:
         other end: the disk short, the tree not fetched, no registry image,
         a registry that does not start, does not answer or is still listed
         after its removal, a pull ended at its bound, an ID not read, the
-        bound of the whole (PLACEMENT_PULL_SECONDS). It changes neither the
+        bound of the whole (PLACEMENT_PULL_SECONDS), or an order of the node
+        that appeared meanwhile (__pull_gives_way, asked between the pull's
+        commands and while one runs), which ends the pull within a poll. It
+        changes neither the
         process's working directory nor anything of the order's folder."""
         deadline = time.monotonic() + PLACEMENT_PULL_SECONDS - PLACEMENT_PULL_CLOSING_SECONDS
         base_path = str(self.cache_config.base_path)
@@ -5138,7 +5159,9 @@ class EtnyPoXNode:
         self.logger.info(f"The enclave images of {tree} are pulled before the node places on a request of it")
         run_subprocess_status(['docker', 'rm', '-f', '-v', REGISTRY_CONTAINER], DOCKER_CHANGE_SECONDS, self.logger)
         try:
-            pulled = self.__pull_enclave_images(images, tree, deadline, bounded=True)
+            pulled = self.__pull_enclave_images(images, tree, deadline, bounded=True, asks=self.__pull_gives_way)
+        except GaveWay as way:
+            return placement.AGAIN, f"the pull of its enclave images gave way: {way}"
         except EnclaveFailed as failed:
             if failed.kind == DEADLINE_FAILURE:
                 return placement.AGAIN, f"its enclave images were not pulled within {PLACEMENT_PULL_SECONDS} s"
@@ -5150,6 +5173,16 @@ class EtnyPoXNode:
         if unread:
             return placement.AGAIN, f"docker gave no image ID of {', '.join(unread)} after its pull"
         return placement.HELD, True
+
+    def __pull_gives_way(self):
+        """What the pull before a placement asks meanwhile: the tick beside
+        it (__tick_meanwhile), then GaveWay naming an order of the node that
+        appeared on a network of the process (order_appeared). A network's
+        orders not read end nothing."""
+        self.__tick_meanwhile()
+        appeared = order_appeared(self.logger)
+        if appeared is not None and appeared[1] is not None:
+            raise GaveWay(f"order {appeared[1]} of the node appeared on {appeared[0]}")
 
     def __disk_short(self):
         """Why the node fetches no image tree of a request and pulls no
@@ -5525,15 +5558,68 @@ class EtnyPoXNode:
         orders = self.__pox_client.view('ordersOfNode', self.__address, block=head.number)
         return int(orders.lastOrderId) if int(orders.liveOrders) and orders.found else None
 
+    def __tick_meanwhile(self):
+        """What the idle loop's pass makes at its own pace, made while
+        something longer runs on its thread (an integration test, a memory
+        probe, the steps of an enclave environment's start, the pull before a
+        placement): the tick an order's run makes, with no run
+        (__in_order_tick: the slot's heartbeat), order_run.BEAT_SECONDS after
+        matching's last, once the standing and the acceptance are bound; and,
+        while the members' window of an order's files is open, its upkeep
+        with the validators' IPFS nodes (__maybe_sync_ipfs_peers). Nothing it
+        raises goes on."""
+        try:
+            if (self.__matching is not None and self.__standing is not None and self.__acceptance is not None
+                    and time.monotonic() - self.__ticked_at >= order_run.BEAT_SECONDS):
+                self.__in_order_tick()
+            if self.__file_windows:
+                self.__maybe_sync_ipfs_peers()
+        except Exception as e:
+            self.logger.warning(f"The tick beside a test, a probe or a pull failed ({e}); it is made again in "
+                                f"{order_run.BEAT_SECONDS} s")
+
+    @contextlib.contextmanager
+    def __waiting(self, asks):
+        """While it stands, the fetches and the docker commands this thread
+        waits for ask `asks()` ENCLAVE_CONTAINER_POLL_SECONDS after it last
+        returned (utils.asking): where it raises GaveWay the wait ends, a
+        fetch as at its deadline and a command as at its time limit
+        (utils.WaitGaveWay), and GaveWay is raised from here once it
+        returned."""
+        asked_at = time.monotonic()
+
+        def meanwhile():
+            nonlocal asked_at
+            if time.monotonic() - asked_at < ENCLAVE_CONTAINER_POLL_SECONDS:
+                return
+            try:
+                asks()
+            except GaveWay as way:
+                raise WaitGaveWay(str(way)) from way
+            asked_at = time.monotonic()
+        try:
+            with asking(meanwhile):
+                yield
+        except WaitGaveWay as way:
+            raise GaveWay(str(way)) from None
+
     def __give_way(self, taking=False):
-        """Where the integration test or memory probe that runs takes the
+        """The tick beside what runs (__tick_meanwhile); then, where the
+        integration test or memory probe that runs takes the
         task slot itself (__own_slot_run), raises GaveWay naming an order of
         the node that appeared on a network of the process
-        (order_appeared); where it is about to take the slot (`taking`), also
+        (order_appeared), or the successor of a hand-over the node accepted
+        since the run began that falls due before its bounds
+        (OWN_RUN_SECONDS) are over; where it is about to take the slot
+        (`taking`), also
         where a network's orders were not read: no slot is taken, and nothing
         of an order's enclaves removed, on a read that failed."""
+        self.__tick_meanwhile()
         if not self.__own_slot_run:
             return
+        due = acceptance.earliest_due()
+        if due is not None and self.__own_run_until is not None and due < self.__own_run_until:
+            raise GaveWay(f"the successor of a hand-over the node accepted falls due at {standing.utc(due)}")
         appeared = order_appeared(self.logger)
         if appeared is None:
             return
@@ -5580,6 +5666,7 @@ class EtnyPoXNode:
             release_task_slot(self.__network)
         self.__run_slot_taken = False
         self.__own_slot_run = False
+        self.__own_run_until = None
         self.__test_tree = None
 
     def __clean_up_integration_test(self):
@@ -5650,8 +5737,9 @@ class EtnyPoXNode:
         limits = self.__integration_limits()
         compose = None
         try:
-            fetched = self.storage.download_many([docker_compose_hash], kind=FILE_KIND, attempts=10, delay=3,
-                                                 deadline=fetch_deadline, limit=limits['compose'])
+            with self.__waiting(self.__give_way):
+                fetched = self.storage.download_many([docker_compose_hash], kind=FILE_KIND, attempts=10, delay=3,
+                                                     deadline=fetch_deadline, limit=limits['compose'])
             if fetched:
                 compose, refusal = self.__order_compose(f'{self.cache_config.base_path}/{docker_compose_hash}',
                                                         "its registered compose")
@@ -5659,8 +5747,9 @@ class EtnyPoXNode:
                     logger.warning(f'Integration test of {image}: {refusal}')
                     self.__clean_up_integration_test()
                     return None
-                fetched = self.__fetch_image_tree(enclave_image_hash, attempts=10, delay=3, deadline=fetch_deadline,
-                                                  limit=limits['tree'])
+                with self.__waiting(self.__give_way):
+                    fetched = self.__fetch_image_tree(enclave_image_hash, attempts=10, delay=3,
+                                                      deadline=fetch_deadline, limit=limits['tree'])
         except BoundReached as reached:
             logger.warning(f'Integration test of {image}: {reached}')
             self.__clean_up_integration_test()
@@ -5815,7 +5904,7 @@ class EtnyPoXNode:
         slot. With it the test fetches its files without the slot, takes the
         slot then (__take_slot_for_run) and gives it back at its end; where
         the slot is held, or an order of the node appears on a network of
-        the process after its fetches, in its start or in its wait, it gives
+        the process in its fetches, its start or its wait, it gives
         way (GaveWay): its environment and the integration bucket are removed
         where it had taken the slot, nothing of the test is recorded (no
         failure, no backoff), one line says so and None is returned; it runs
@@ -5842,11 +5931,14 @@ class EtnyPoXNode:
             if own_slot and self.__acceptance_near():
                 return None
             self.__own_slot_run = bool(own_slot)
+            self.__own_run_until = time.time() + OWN_RUN_SECONDS
             try:
                 try:
                     pull_seconds = min(REGISTRY_PULL_SECONDS,
                                        time_left(deadline, "the integration test's registry image"))
-                    if held_registry_image(pull_seconds) is None:
+                    with self.__waiting(self.__tick_meanwhile):
+                        held = held_registry_image(pull_seconds)
+                    if held is None:
                         integration_test_retry[image] = (failures, time.monotonic() + REGISTRY_TEST_WAIT_SECONDS)
                         logger.warning(f"Integration test of {image} waits: docker holds no registry image (the "
                                        f"last pull: {registry_image['said'] or 'none yet'}); it is tried again in "
@@ -6052,7 +6144,7 @@ class EtnyPoXNode:
         The run of each size fetches its files without the task slot and
         takes the slot then (__take_slot_for_run), giving it back at its
         end; a run that gives way (GaveWay: the slot held, or an order of the
-        node that appeared after its fetches, in its start or in its wait)
+        node that appeared in its fetches, its start or its wait)
         removes its environment and the integration bucket where it had taken
         the slot, ends the probe with one line and leaves its backoff as it
         is: the next pass runs it again."""
@@ -6060,7 +6152,9 @@ class EtnyPoXNode:
         now = time.time()
         if not self.__probe_due(now, time.monotonic()):
             return
-        if held_registry_image() is None:
+        with self.__waiting(self.__tick_meanwhile):
+            held = held_registry_image()
+        if held is None:
             self.__probe_retry = (self.__probe_retry[0], time.monotonic() + REGISTRY_TEST_WAIT_SECONDS)
             logger.warning(f"The memory probe waits: docker holds no registry image (the last pull: "
                            f"{registry_image['said'] or 'none yet'}); it is tried again in "
@@ -6110,6 +6204,7 @@ class EtnyPoXNode:
         if self.__acceptance_near():
             raise GaveWay("the successor of a hand-over the node accepted falls due")
         self.__own_slot_run = True
+        self.__own_run_until = time.time() + OWN_RUN_SECONDS
         try:
             return self.__run_probe(probe, claim)
         except GaveWay:
@@ -6180,16 +6275,18 @@ class EtnyPoXNode:
         limits = self.__integration_limits()
         compose = None
         try:
-            fetched = self.storage.download_many([probe.compose_hash], kind=FILE_KIND, attempts=10, delay=3,
-                                                 deadline=fetch_deadline, limit=limits['compose'])
+            with self.__waiting(self.__give_way):
+                fetched = self.storage.download_many([probe.compose_hash], kind=FILE_KIND, attempts=10, delay=3,
+                                                     deadline=fetch_deadline, limit=limits['compose'])
             if fetched:
                 compose, refusal = self.__order_compose(f'{base_path}/{probe.compose_hash}', "its registered compose")
                 if refusal:
                     logger.warning(f"Probe {size} GiB: {refusal}")
                     self.__clean_up_integration_test()
                     return None
-                fetched = self.__fetch_image_tree(probe.image_hash, attempts=10, delay=3, deadline=fetch_deadline,
-                                                  limit=limits['tree'])
+                with self.__waiting(self.__give_way):
+                    fetched = self.__fetch_image_tree(probe.image_hash, attempts=10, delay=3, deadline=fetch_deadline,
+                                                      limit=limits['tree'])
         except BoundReached as reached:
             logger.warning(f"Probe {size} GiB: {reached}")
             self.__clean_up_integration_test()
@@ -6362,6 +6459,48 @@ class EtnyPoXNode:
         if config.skip_integration_test:
             return set(self.__trustedzones)
         return runnable_trustedzones(self.__trustedzones, self.__integration_images, integration_test_passed)
+
+    def __start_tests_left(self):
+        """The integration tests of the handle's construction: whether they
+        are left to the idle loop (__start_tests_pending). None runs on a
+        replication-only handle and under SKIP_INTEGRATION_TEST. Where they
+        wait for the heartbeat (__tests_wait_for_the_heartbeat) the passed
+        ones are loaded alone; else they run here
+        (__run_start_integration_tests), and are left where one gave way."""
+        if self.__replication_only:
+            return False
+        if config.skip_integration_test:
+            self.logger.warning('Agent skipped SGX integration test, SGX capabilitties overwritten by configuration')
+            return False
+        if self.__tests_wait_for_the_heartbeat():
+            self.__load_passed_integration_tests()
+            self.__passes_loaded = True
+            self.logger.info("The node holds an offer or an acceptance of a hand-over on this network: its start "
+                             "integration tests run in the idle loop, the slot's heartbeat asked before and while "
+                             "they run")
+            return True
+        if not self.__run_start_integration_tests():
+            self.logger.info("This network's start integration tests gave way: they run once the task slot is free")
+            return True
+        return False
+
+    def __tests_wait_for_the_heartbeat(self):
+        """Whether the start's integration tests are left to the idle loop,
+        whose first pass makes the tick of matching before them and whose
+        ticks go on while they run (__give_way): PoxMatching counts the
+        node's heartbeats (beatCounts: it holds an offer and no ban; a read
+        that gives no answer counts as it), or an acceptance of a hand-over
+        stands on this network. A node with neither sends no heartbeat, and
+        its tests run in the construction."""
+        if acceptance.accepted_on(self.__network):
+            return True
+        if self.__matching is None:
+            return False
+        try:
+            return self.__matching.chain.beat_counts()
+        except Exception as e:
+            self.logger.debug(f"beatCounts was not read ({e})")
+            return True
 
     def __run_start_integration_tests(self):
         """The integration tests of the handle's start: the passed ones

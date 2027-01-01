@@ -238,6 +238,12 @@ def earliest_due():
         return min(_accepted.values()) if _accepted else None
 
 
+def accepted_on(network):
+    """Whether an acceptance of the node stands on `network`."""
+    with _lock:
+        return network in _accepted
+
+
 def accepted_elsewhere(network):
     """Whether an acceptance of the node stands on another network than
     `network`."""

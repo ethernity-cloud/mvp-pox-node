@@ -655,6 +655,7 @@ class Placement:
                 return None
         if self.placing is not None:
             self._look_placing(holding)
+            self._look_on()
             return None
         if self.order is not None:
             self._look_order()
@@ -664,7 +665,16 @@ class Placement:
         found = self.pass_(placing=not holding)
         if found is not None and found.taken and not holding:
             self._place(found, found.taken[0])
+            self._look_on()
         return found
+
+    def _look_on(self):
+        """At a tick that forgot its placement, an order of the node another
+        party placed, which ended the placement's pull (Images.pull) or is
+        the node's last one (_judge_placing), held and looked at at once
+        (_look_others, _look_order): a reserved order runs at this tick."""
+        if self.placing is None and self.order is None and self.others() and self._look_others():
+            self._look_order()
 
     def trees(self):
         """The image trees of the placement in flight and of the order held,
@@ -868,7 +878,9 @@ class Placement:
         otherwise. Where the queue holds
         none the node's last order is read first: one on the placement's
         request and offer, whose send was mined and has left the queue, is
-        held. Where the request is not placed on any more (_stops) the
+        held. Where the request is not placed on any more (_stops, or the
+        node's last order a live one of another request, which the PoX takes
+        no second beside) the
         waiting send is taken out (sends.Sender.drop; one signed meanwhile is
         left to its end) and the placement forgotten. A read that gives no
         answer changes nothing at the tick, said once."""
@@ -877,6 +889,9 @@ class Placement:
             head = self._head()
             order_id = None if waiting else self._order_of(p['request'], p['offer'], head.number)
             why = None if order_id is not None else self._stops(p, head, holding)
+            live = self._node_order() if order_id is None and why is None else None
+            if live is not None and live['request'] != int(p['request']):
+                why = f"the node holds order {live['id']} of DO request {live['request']}"
         except ReadEnd as e:
             self._say('placing', None, f"The placement of DO request {p['request']} waits: a read gave no answer "
                                        f"({e})")

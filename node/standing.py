@@ -1302,8 +1302,9 @@ class Standing:
     def held(self, r):
         """The Held of the reading `r`: standing.json's offer, refusal,
         posts and renewal, the template bits of the trustedzones the node
-        runs (read again at a new record version and every
-        TEMPLATES_READ_SECONDS), what the tip is computed from (tip(), None
+        runs (read again at a new record version, where those it runs are
+        others than at the last read, an integration test having passed or a
+        pass having ended since, and every TEMPLATES_READ_SECONDS), what the tip is computed from (tip(), None
         while a money command stands, whose step is decided without it), the
         hold reasons, POST_BOND, and
         whether a renewal is due (renewal_due), whether no order and no test
@@ -1315,9 +1316,9 @@ class Standing:
         commitment, and what its own withdrawal is decided on (Withdrawal:
         WITHDRAW_ABOVE_WEI, the caller's facts, standing.json's refusal of
         one where it is of its form)."""
-        version, now = int(r.record.version), self.clock()
-        if self.templates is None or self.templates[0] != version or now - self.templates[2] >= TEMPLATES_READ_SECONDS:
-            self.templates = (version, self.matching.template_mask(sorted(self.names())), now)
+        of, now = (int(r.record.version), sorted(self.names())), self.clock()
+        if self.templates is None or self.templates[0] != of or now - self.templates[2] >= TEMPLATES_READ_SECONDS:
+            self.templates = (of, self.matching.template_mask(of[1]), now)
         refused = self.file['refused']
         renewing = self.file['renewing']
         due = renewal_due(r, self._changed(r), renewing)

@@ -3,9 +3,10 @@
 __take_slot_for_run, __give_way, order_appeared; the idle loop's
 __maybe_retry_integration_tests and the start's tests run them so). The
 test's compose and image tree are fetched before the task slot is tried;
-from then on an order of the node that appears on any network of the process
+an order of the node that appears on any network of the process
 (each bound handle's look, ordersOfNode at the newest header: a live order)
-ends it within one poll: after the fetches, in the start (before its `up`s)
+ends it within one poll: in the fetches (test_tick_meanwhile) and after them,
+in the start (before its `up`s)
 and in the wait (every ENCLAVE_CONTAINER_POLL_SECONDS). Its environment and
 the integration bucket go where it had taken the slot, the slot is given
 back for the order, the test counts as no failed run and doubles no backoff,
