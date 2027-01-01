@@ -201,7 +201,7 @@ class Docker:
     time.monotonic()) of each pull. `inspect_answers` ({name: (exit code, stdout)}) replaces the
     answer of `docker image inspect --format {{.Id}} -- <name>`; `at_start`
     ({service: function(docker)}) runs as a service's container starts;
-    `during_pull` (function(docker, reference)) runs as each `docker pull`
+    `docker info` answers `data_dir`, exit 1 for None; `during_pull` (function(docker, reference)) runs as each `docker pull`
     begins."""
 
     def __init__(self, registries, hub=None):
@@ -232,6 +232,7 @@ class Docker:
         self.failing_listings = set()
         self.inspect_answers = {}
         self.at_start = {}
+        self.data_dir = None
         self.during_pull = None
         # The node holds the stock registry as registry:2 and the object
         # store's image under its earlier tag.
@@ -347,6 +348,8 @@ class Docker:
                 return 1, f"Error response from daemon: No such image: {source}"
             self.names[target] = found
             return 0, ""
+        if args == ["docker", "info", "--format", "{{.DockerRootDir}}"]:
+            return (1, "") if self.data_dir is None else (0, f"{self.data_dir}\n")
         if args[:3] == ["docker", "image", "inspect"]:
             options, refs = split_options(args[3:], valued=("--format",))
             if unknown_option(options, ("--format",)):

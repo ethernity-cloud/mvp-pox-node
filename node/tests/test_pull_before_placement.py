@@ -99,6 +99,32 @@ def test_a_reference_docker_refuses_twice_while_the_registry_answers_refuses_the
     assert utils.enclave_image_ids(str(tmp_path), TREE_A) == {LAS: tree_images(TREE_A)[LAS]}
 
 
+@pytest.mark.parametrize("answers, free, state", [
+    (True, 5, placement.AGAIN), (True, 100, placement.REFUSED), (False, 5, placement.REFUSED)],
+    ids=["its filesystem short", "its filesystem not short", "docker gives none still"])
+def test_dockers_data_directory_not_read_at_the_start_is_asked_for_before_a_refusal_is_taken_as_the_images(
+        agent, monkeypatch, tmp_path, disk, answers, free, state):
+    """Docker gave its data directory at no start of the process: the pull
+    it refuses leaves the image to be asked for again where the directory,
+    asked for then, stands on a filesystem under the floor, and the next
+    pull is not made while it does."""
+    docker = Docker({TREE_A: tree_images(TREE_A)})
+    docker.failing_pulls = {SECURELOCK}
+    node = node_on(agent, monkeypatch, tmp_path, docker)
+    monkeypatch.setattr(agent, "_docker_data_dir", None)
+    monkeypatch.setattr(agent.HardwareInfoProvider, "get_storage_bytes", staticmethod(
+        lambda path: (10 ** 13, (free if str(path) == "/srv/docker" else 100) * 1024 ** 3)))
+    agent.read_docker_data_dir(node.logger)
+    docker.data_dir = "/srv/docker" if answers else None
+    assert pull(node)[0] == state
+    asked = [command for command in docker.commands if command[:2] == ["docker", "info"]]
+    assert len(asked) == 2 and agent._docker_data_dir == docker.data_dir
+    del docker.commands[:]
+    assert pull(node)[0] == (placement.PUT_OFF if state == placement.AGAIN else state)
+    assert pulls(docker.commands) == ([] if state == placement.AGAIN else [LAS, SECURELOCK, SECURELOCK])
+    assert (["docker", "info", "--format", "{{.DockerRootDir}}"] in docker.commands) is not answers
+
+
 def registry_silent_after_the_second_pull(agent, docker, node, disk):
     docker.failing_pulls = {SECURELOCK}
 

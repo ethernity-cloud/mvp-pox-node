@@ -250,9 +250,10 @@ ENCLAVE_PULL_RETRY_SECONDS = 2
 # (__placement_pull) takes in all, in seconds: a chosen value. Its commands
 # end PLACEMENT_PULL_CLOSING_SECONDS before that, which are left for those
 # that keep their own bound alone: the registry container's removal, and the
-# reads and the tag of the registry image (held_registry_image). A command
-# ended at its bound that takes no SIGTERM adds its end's grace
-# (utils.run_ended_at).
+# reads and the tag of the registry image (held_registry_image), or, after a
+# pull docker refused, the read of docker's data directory
+# (read_docker_data_dir). A command ended at its bound that takes no SIGTERM
+# adds its end's grace (utils.run_ended_at).
 PLACEMENT_PULL_SECONDS = 600
 PLACEMENT_PULL_CLOSING_SECONDS = 2 * DOCKER_CHANGE_SECONDS + 3 * DOCKER_INSPECT_SECONDS
 # The longest steps of one integration test, or of the memory probe of one
@@ -5697,7 +5698,8 @@ class EtnyPoXNode:
         record dropped (__drop_enclave_images): the order's start then finds
         them by their IDs. Otherwise (placement.REFUSED, why) where docker
         refused a reference twice while the registry answers and the free
-        disk is not short (__disk_short); (placement.BOUND, why) where a
+        disk is not short (__disk_short, docker's data directory asked of it
+        again where none was read: read_docker_data_dir); (placement.BOUND, why) where a
         pull, or the whole, was ended at its bound (PLACEMENT_PULL_SECONDS
         less PLACEMENT_PULL_CLOSING_SECONDS); (placement.PUT_OFF, why) where
         no pull is made, the disk short, and where an order of the node
@@ -5729,6 +5731,8 @@ class EtnyPoXNode:
                 return placement.BOUND, f"its enclave images were not pulled within {seconds} s"
             if failed.kind == PULL_ENDED:
                 return placement.BOUND, str(failed)
+            if failed.kind == PULL_REFUSED and _docker_data_dir is None:
+                read_docker_data_dir(self.logger)
             refused = failed.kind == PULL_REFUSED and self.__disk_short() is None
             return (placement.REFUSED if refused else placement.AGAIN), str(failed)
         self.__drop_enclave_images(record_enclave_image_tree(base_path, tree, config.enclave_image_trees_kept, pulled),
@@ -8047,14 +8051,15 @@ def terminate_stale_enclave_containers(orders_dirs=(), keep=None):
         logger.warning(f"Startup enclave-container cleanup skipped: {e}")
 
 
-# Docker's own data directory (`docker info`'s DockerRootDir), read once at
-# the process's start (read_docker_data_dir); None before that and where
-# docker gave none.
+# Docker's own data directory (`docker info`'s DockerRootDir), read at the
+# process's start (read_docker_data_dir), and, while none was read, again
+# before a pull docker refuses is taken as its image's (__placement_pull);
+# None before that and where docker gave none.
 _docker_data_dir = None
 
 
 def read_docker_data_dir(logger):
-    """Reads docker's own data directory once: `docker info --format
+    """Reads docker's own data directory: `docker info --format
     {{.DockerRootDir}}`, for at most DOCKER_INSPECT_SECONDS, sets
     _docker_data_dir from the answer, None where docker gives no answer or
     the process reads no filesystem there, which one line says."""

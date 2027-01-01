@@ -213,6 +213,32 @@ def test_challenges_nobody_serves_hold_no_other_back(tmp_path, lodged):
     lodged.settle()
 
 
+def test_challenges_whose_threads_do_not_start_are_fetched_at_a_later_ask(monkeypatch, lodged):
+    """No thread starts for five challenges, more than are fetched at once:
+    each ask raises what the start raised, and the first ask once threads
+    start fetches them all."""
+    challenges, stored = lodged.challenges, [line(seed=n) for n in range(5)]
+    cids = [utils.unixfs_cid(data) for data in stored]
+    lodged.serve(*stored)
+
+    class Unstarted:
+        def __init__(self, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("can't start new thread")
+    with monkeypatch.context() as patched:
+        patched.setattr(placement, "threading", SimpleNamespace(Thread=Unstarted))
+        for cid in cids:
+            with pytest.raises(RuntimeError, match="can't start new thread"):
+                challenges.state(cid)
+    assert lodged.asked() == [] and challenges.fetching == 0
+    assert challenges.state(cids[4]) == (placement.WANTED, None)
+    lodged.settle()
+    assert sorted(lodged.asked()) == sorted(cids)
+    assert [challenges.state(cid) for cid in cids] == [(placement.HELD, None)] * 5
+
+
 def test_at_most_four_are_fetched_at_once_and_those_not_tried_yet_go_before_those_tried(lodged):
     challenges, cids = lodged.challenges, [utils.unixfs_cid(line(seed=n)) for n in range(7)]
     for cid in cids[:2]:

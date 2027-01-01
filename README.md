@@ -1167,8 +1167,10 @@ bound, make the request out for good; an image whose fetch ended without
 it is fetched again 300 s later, the next image fetched meanwhile. No image
 tree is fetched while the free disk is under `ESR_MIN_FREE_STORAGE_GB` (10),
 the least of that of the network's folder's filesystem, of `/` and of the
-filesystem of docker's own data directory (`docker info`, asked once at the
-agent's start; where docker gives none, of the first two): the
+filesystem of docker's own data directory (`docker info`, asked at the
+agent's start and, while docker gave none, again before a pull docker
+refuses is taken as the image's; where docker gives none, of the first
+two): the
 image is looked at again every 300 s, a collection of Kubo's is asked, and
 one line says so; the image of an order the node holds is fetched whatever
 the free disk. At most five image trees of a network stand for requests the

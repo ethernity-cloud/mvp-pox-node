@@ -657,7 +657,8 @@ class Challenges:
         form, (REFUSED, why) where it is none, or where its content is
         refused; else (WANTED, None), the challenge asked for where it is
         not: first, and again IMAGE_AGAIN_SECONDS after a try that ended
-        without it."""
+        without it. Where no thread starts for one that waits, that is raised
+        on, and it waits for the next ask of any."""
         with self.lock:
             read = self.read(cid)
             if read is not None:
@@ -669,12 +670,11 @@ class Challenges:
                 (self.untried if known is None else self.tried).append(cid)
                 self.known[cid] = (WANTED, None)
             while self.fetching < CHALLENGES_AT_ONCE and (self.untried or self.tried):
+                waiting = self.untried or self.tried
+                threading.Thread(target=self._work, args=(waiting[0],), name='challenge', daemon=True).start()
+                waiting.pop(0)
                 self.fetching += 1
-                threading.Thread(target=self._work, args=(self._next(),), name='challenge', daemon=True).start()
             return WANTED, None
-
-    def _next(self):
-        return (self.untried or self.tried).pop(0)
 
     def _work(self, cid):
         """Fetches the challenge `cid`, then those that wait, until none
@@ -692,7 +692,7 @@ class Challenges:
                 if not (self.untried or self.tried):
                     self.fetching -= 1
                     return
-                cid = self._next()
+                cid = (self.untried or self.tried).pop(0)
 
     def _fetch(self, cid):
         """One try of `cid`: None where its file was fetched, else its state
