@@ -4215,7 +4215,7 @@ class Storage:
                 fetch.wait(time_left(deadline, step))
         except DeadlinePassed:
             fetch.end(None)
-            if not fetch.taken:
+            if not fetch.taken and fetch.refusal is None:
                 raise
         finally:
             fetch.end(None)

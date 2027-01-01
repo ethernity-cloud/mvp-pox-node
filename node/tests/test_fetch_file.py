@@ -359,6 +359,26 @@ def test_the_deadline_of_the_gateways_body_does_not_end_a_fetch_whose_file_kubo_
     assert (tmp_path / CID).read_bytes() == FILE and s.cache.contains(CID)
 
 
+def test_the_deadline_of_the_gateways_body_does_not_take_the_place_of_kubos_refusal(tmp_path, caplog):
+    given = threading.Event()
+
+    def kubo(n, cid, path, limit):
+        assert given.wait(5)
+        raise BoundReached(CID, "its code holds more than 1000 bytes")
+
+    def gateway(n, cid, path, limit, wait):
+        given.set()
+        ends = time.monotonic() + 5
+        while "the node refuses this content" not in caplog.text and time.monotonic() < ends:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        raise DeadlinePassed("the get's body: the deadline passed")
+
+    s = storage(tmp_path, kubo, gateway=gateway)
+    with pytest.raises(BoundReached):
+        s.fetch_file(CID, time.monotonic() + 30, FetchLimit(1000, "bound"))
+
+
 def test_the_take_ends_the_fetch_under_its_lock_and_no_later_end_is_the_fetchs(tmp_path, socket_shutdown):
     """A response a try begins to read after the end is shut at once, and
     what the record of the take raises is raised with the fetch ended."""
