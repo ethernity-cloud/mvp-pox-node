@@ -205,6 +205,34 @@ def test_a_send_out_at_the_waits_end_is_signed_again_at_the_networks_price_and_m
     assert order_run.CANCELS_MEMBER not in net.run.state
 
 
+def test_a_header_that_sets_the_time_back_across_the_waits_end_holds_no_send_at_the_cap_again(net):
+    """The chain's time between two headers is the last one's carried on by
+    the node's clock: it passes the wait's end, and the next header stands
+    before it. A row out then keeps its nonce and the network's price, and
+    one first asked then takes that price."""
+    a_row(net)
+    until_out(net, ROW)
+    net.run.read_at = None
+    net.run.tick()
+    base_fee(net, 10)
+    wait_ends(net, seconds=20)
+    net.clock.t += 30
+    net.run.tick()
+    assert net.run.past_the_wait
+    net.run.read_at = None
+    net.run.tick()
+    assert net.run._chain_time(net.run.clock()) < net.run.order_end - order_run.HARD_DEADLINE_SECONDS
+    second = net.stage(1)
+    net.queue.step()
+    net.run.tick()
+    net.queue.step()
+    assert net.queue.sends[ROW].cancel is None and order_run.CANCELS_MEMBER not in net.run.state
+    net.chain.mine()
+    net.queue.step()
+    net.chain.mine()
+    assert signed(net, "addOutput") == [CAP, NETWORK_PRICE, NETWORK_PRICE] and net.session.outputs[-1][1] == second
+
+
 def terminate(net):
     """The order terminated by its data owner at the time of the newest
     block, 7,000 s and more before its end."""

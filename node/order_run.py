@@ -1255,14 +1255,21 @@ class Run:
             return time.time()
         return self.head_at[1] + (now - self.head_at[0])
 
+    def _gas_wait_until(self, order_end, session):
+        """The end of the gas wait of the rows and of the result of the order
+        that ends at `order_end` (_wait_end); 0 once it was taken
+        (_price_past_the_wait): a later header may set the chain's time
+        (_chain_time) back before it."""
+        return 0 if self.past_the_wait else _wait_end(order_end, session, self.terminated_at)
+
     def _want(self, key, call, kind, test, gas_end=None, records=(), after=None):
         """Asks the queue for the send `key` of `kind`, its gas limit the
         newest gas table's figure for a plain task or a session request
         (sends.Table; a row's by its `records`) and its fees the order's
         (OrderChain.fees, the network's price inside the order's own
         window), where no gas wait holds it: a wait that ends (`gas_end` the
-        order's end, _wait_end; None: it has none) holds nothing from then
-        on, and the send takes the network's price. It is asked once the
+        order's end, _gas_wait_until; None: it has none) holds nothing from
+        then on, and the send takes the network's price. It is asked once the
         run's file names it (_keep: its key,
         a row its position, which the service of the rows names), behind
         the send `after` of the order it follows (sends.Sends.want); its
@@ -1285,7 +1292,7 @@ class Run:
         if not held and not self._may_ask(key, kind, status):
             return None
         if gas_end is not None:
-            gas_end = _wait_end(gas_end, session, self.terminated_at)
+            gas_end = self._gas_wait_until(gas_end, session)
         now = self._chain_time(self.clock())
         if not held and self._held(cap, pricing, now, gas_end):
             return None
@@ -1324,8 +1331,8 @@ class Run:
 
     def _leave_nonces(self):
         """Each send of the order that is out at its capped fields while the
-        gas wait holds its kind (a row and the result until _wait_end, the
-        start and the closing with no end) taken off its nonce
+        gas wait holds its kind (a row and the result until
+        _gas_wait_until, the start and the closing with no end) taken off its nonce
         (sends.Sender.cancel, `behind`: its own bytes may be mined until the
         base fee stands above them), so that the wallet's later sends do not
         wait behind it, and one waiting taken out of the queue
@@ -1349,7 +1356,7 @@ class Run:
         now, cancels = self._chain_time(self.clock()), self.state.get(CANCELS_MEMBER, {})
         for key in out:
             ends = key not in (self.start_key, self.close_key) and self.order_end is not None
-            until = _wait_end(self.order_end, session, self.terminated_at) if ends else None
+            until = self._gas_wait_until(self.order_end, session) if ends else None
             if not gas_wait_active(base_fee, pricing, cap, now, until):
                 continue
             if self._state_of(key) == sends.WAITING and self.sender.drop(key):
