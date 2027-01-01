@@ -13,7 +13,9 @@ answer is asked again, and nothing is closed meanwhile. A start read and not
 recorded, output rows below the call's cover not sent and a stored result,
 all in one run file, go to the chain in that order, each once, whether the
 pins of the rows' objects are recorded or not and where the rows name no
-object. result.txt is on disk before the run file names the stored result,
+object. The values the next process starts an order's trustedzone again from are
+those its file was written from, where the node holds both composes they
+are of. result.txt is on disk before the run file names the stored result,
 and one missing or short at the next process's start is read again from the
 bucket before its pin is asked; where the bucket holds none the result is
 posted without it. On rows_net's chain, bucket and rows, with a real queue
@@ -26,6 +28,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import certified_builds
 import order_rows
 import order_run
 import placement
@@ -34,7 +37,8 @@ import sends
 import utils
 from litvm_spec import spec_json
 from rows_net import ACCOUNT, LOG, ORDER, POX, REQUESTER, Net
-from test_order_run import METADATA, TRUSTEDZONE, RunLogger, agent
+from test_order_run import (BUILD, CAS_BUILD_TEXT, COMPOSE, COMPOSE_TEXT, METADATA, TREE, TRUSTEDZONE, RunLogger, agent,
+                            service_lines)
 from test_order_run_tick import vector
 from test_run_file import start_state
 
@@ -69,6 +73,8 @@ class Processes:
         if not started:
             self.net.session.start_block = None
         self.net.store.objects[order_run.START_OBJECT] = vector()["object"].encode()
+        # The certified builds the node knows, none at first.
+        self.builds = certified_builds.CertifiedBuilds(self.base / "certified_builds.json", POX, LOG)
         # The lines at ERROR of the process started again, its sleeps, what
         # runs at each, and what the start answered and took up.
         self.errors = []
@@ -131,7 +137,8 @@ class Processes:
         for name, value in (("network", NETWORK), ("network_config", net.network), ("pox_client", chain.client),
                             ("etny", chain.pox), ("pricing", chain.pricing), ("matching", None),
                             ("sender", sends.Sender(net.queue, net.network)), ("file_windows", []),
-                            ("enclave_up", False), ("dial_validators", lambda: None)):
+                            ("enclave_up", False), ("dial_validators", lambda: None),
+                            ("number_of_cpus", 8), ("certified_builds", self.builds)):
             setattr(node, f"_EtnyPoXNode__{name}", value)
         node.storage = SimpleNamespace(
             stated_size=net.node.stat, own_file=net.node.fetch, cache=SimpleNamespace(contains=net.node.pinned),
@@ -228,6 +235,46 @@ def test_a_run_file_that_holds_its_call_goes_on_where_the_start_took_no_run_up(a
     p.again(named=False)
     assert p.taken == {}
     posted_once(p, start_state, ["_addResultToOrderV2"])
+
+
+@pytest.mark.parametrize("missing", [None, "the request's compose", "the build's compose", "the build"])
+def test_the_next_process_starts_the_trustedzone_again_from_its_certified_build_where_the_node_holds_it(
+        agent, monkeypatch, tmp_path, start_state, missing):
+    """The run the next process goes on with has the values the order's file
+    was written from: a trustedzone its CAS refused is started again from
+    the compose of its certified build, with the request's securelock; with
+    a compose of theirs not held it has none, and is not started again."""
+    p = Processes(agent, monkeypatch, tmp_path)
+    the_result_taken_and_its_send_waiting(p)
+    build = utils.unixfs_cid(CAS_BUILD_TEXT.encode())
+    if missing != "the build":
+        p.builds.found[TREE] = {TRUSTEDZONE: [BUILD.tree, build, "sha256:" + "ab" * 32]}
+    for cid, text in ((COMPOSE, COMPOSE_TEXT), (build, CAS_BUILD_TEXT)):
+        if missing != {COMPOSE: "the request's compose", build: "the build's compose"}[cid]:
+            (p.base / cid).write_bytes(text.encode())
+    handed, commands = [], []
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_enclaves",
+                        lambda node, *args: handed.append((node, args[5])))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__next_cas_for_task", lambda node, refused: {
+        "scone_cas_addr": "cas2.example:19765", "address": "0x" + "01" * 20})
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__enclave_up_run",
+                        lambda node, services, *args, **kwargs: commands.append(services))
+    monkeypatch.setattr(agent, "held_device_nodes", lambda paths: list(paths)[:1])
+    p.again()
+    (node, compose), = handed
+    if missing is not None:
+        assert compose is None
+        return
+    node._EtnyPoXNode__cas_selection = None
+    assert node._EtnyPoXNode__names_cas(compose) is True
+    assert node._EtnyPoXNode__restart_trustedzone(ORDER, compose, time.monotonic() + 60) is True
+    assert commands == [["etny-trustedzone"]]
+    written = (p.base / "orders" / str(ORDER) / "docker-compose.yml").read_text()
+    trustedzone = service_lines(written, "etny-trustedzone")
+    assert '      - "SCONE_CONFIG_ID=etny-pynithy-trustedzone-v3-0.0.2/application"' in trustedzone
+    assert '      - "SCONE_CAS_ADDR=cas2.example:19765"' in trustedzone
+    assert "\n  las:\n" in written
+    assert not any("SCONE_" in line for line in service_lines(written, "etny-securelock"))
 
 
 def test_an_object_store_that_gives_no_answer_is_asked_again_and_nothing_is_closed_meanwhile(

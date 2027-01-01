@@ -3,11 +3,14 @@
 compose_values is the one function over a compose's bytes: it reads them
 with the agent's own reader (no YAML library), holds what it read to the
 form, and answers the values the agent takes from the compose, or the rule
-that refuses it. compose_file_text writes an order's docker-compose.yml from
-those values, each service with the device nodes of the host that
-service_devices gives it and none of them privileged, whatever the compose
-holds of either, and the memory probe's with EDMM off and the memory limit
-of its size, which no compose of the form holds. The cases of
+that refuses it. order_values puts together what an order's file is written
+from: the etny-securelock of the request's compose, and the etny-trustedzone
+and the las of the compose of the certified build its image tree holds.
+compose_file_text writes a docker-compose.yml from such values, each service
+with the device nodes of the host that service_devices gives it and none of
+them privileged, whatever the compose holds of either, and the memory
+probe's with EDMM off and the memory limit of its size, which no compose of
+the form holds. The cases of
 node/tests/compose_form_cases.json give the answer of compose_values: for
 each rule cases it is the first rule to refuse; for each of the 14 rules
 that refuse at a line, pairs of a case refused at a line and a case the
@@ -535,6 +538,21 @@ def probe_memory_limit(size):
     """The memory limit of the probe of `size` GiB as the file writes it:
     the size and PROBE_MEMORY_ABOVE_SIZE_GIB, in GiB (`<n>G`)."""
     return f"{int(size) + PROBE_MEMORY_ABOVE_SIZE_GIB}G"
+
+
+def order_values(request, certified):
+    """The values an order's docker-compose.yml is written from
+    (ComposeValues): of `request`, the request's compose, its etny-securelock
+    where it has one; of `certified`, the compose of the certified build the
+    request's image tree holds, its etny-trustedzone and, where it has one,
+    its las. An enclave depends on las where the file has one and nowhere
+    else, whatever its own compose holds. Nothing else of either is taken."""
+    taken = {LAS: certified.services.get(LAS), SECURELOCK: request.services.get(SECURELOCK),
+             TRUSTEDZONE: certified.services[TRUSTEDZONE]}
+    with_las = taken[LAS] is not None
+    return ComposeValues(OrderedDict(
+        (name, taken[name] if name == LAS else taken[name]._replace(depends_on=with_las))
+        for name in SERVICES if taken[name] is not None))
 
 
 def service_devices(name, held):

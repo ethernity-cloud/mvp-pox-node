@@ -66,13 +66,47 @@ COMPOSE_TEXT = ("services:\n  etny-securelock:\n    image: localhost:5000/etny-s
                 "networks:\n  ethernity:\n    external: true\n")
 # The SGX device nodes of the node's host (order_node).
 DEVICES = [compose_form.SGX_ENCLAVE, compose_form.SGX_PROVISION]
-# The compose the agent writes for COMPOSE_TEXT on a node of 8 CPUs.
+# The compose the agent writes for COMPOSE_TEXT, an integration test's own, on
+# a node of 8 CPUs.
 WRITTEN_COMPOSE = compose_form.compose_file_text(compose_form.compose_values(COMPOSE_TEXT.encode())[0], 16, DEVICES)
 # The compose of the certified build of TRUSTEDZONE whose image TREE holds,
 # and that build.
-BUILD_TEXT = ("services:\n  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n"
+BUILD_TEXT = ("services:\n  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n    entrypoint: \"\"\n"
+              "    command: [ \"/usr/local/bin/python\", \"-I\", \"/etny-trustedzone/trustedzone.py\" ]\n"
+              "    environment:\n      - SCONE_HEAP=128M\n      - SCONE_LOG=DEBUG\n"
               "networks:\n  ethernity:\n    external: true\n")
 BUILD = certified_builds.Build(utils.unixfs_cid(b"the certified build's tree"), utils.unixfs_cid(BUILD_TEXT.encode()))
+# The compose the agent writes for an order whose request's compose is
+# COMPOSE_TEXT on that node.
+ORDER_COMPOSE = (
+    "version: '3.2'\n"
+    "services:\n"
+    "  etny-securelock:\n"
+    "    container_name: etny-securelock\n"
+    "    image: localhost:5000/etny-securelock:latest\n"
+    "    restart: on-failure:20\n"
+    "    networks:\n"
+    "      - ethernity\n"
+    "    devices:\n"
+    "      - \"/dev/sgx_enclave:/dev/sgx_enclave\"\n"
+    "    cap_drop: [ \"ALL\" ]\n"
+    "    security_opt: [ \"no-new-privileges:true\" ]\n"
+    "  etny-trustedzone:\n"
+    "    container_name: etny-trustedzone\n"
+    "    image: localhost:5000/etny-trustedzone:latest\n"
+    "    entrypoint: \"\"\n"
+    "    command: [ \"/usr/local/bin/python\", \"-I\", \"/etny-trustedzone/trustedzone.py\" ]\n"
+    "    environment:\n"
+    "      - \"SCONE_HEAP=128M\"\n"
+    "      - \"SCONE_LOG=DEBUG\"\n"
+    "    restart: on-failure:20\n"
+    "    networks:\n"
+    "      - ethernity\n"
+    "    devices:\n"
+    "      - \"/dev/sgx_enclave:/dev/sgx_enclave\"\n"
+    "networks:\n"
+    "  ethernity:\n"
+    "    external: true\n")
 CODE_BYTES, INPUT_BYTES = b"the sealed code", b"the sealed input"
 COMPOSE, CODE, INPUT = (utils.unixfs_cid(content) for content in (COMPOSE_TEXT.encode(), CODE_BYTES, INPUT_BYTES))
 # A stored challenge of suite 2 whose line ends in two '=' and the CID a
@@ -403,7 +437,114 @@ def test_an_order_with_canonical_strings_runs_to_the_start_of_its_environment_wi
         ("start", TREE, (TRUSTEDZONE,), os.path.join(folder, "docker-compose.yml"), str(base)),
     ]
     assert utils.extracted_image_trees(str(base)) == [TREE]
-    assert (Path(folder) / "docker-compose.yml").read_bytes() == WRITTEN_COMPOSE.encode()
+    assert (Path(folder) / "docker-compose.yml").read_bytes() == ORDER_COMPOSE.encode()
+
+
+# Two enclaves provisioned by a CAS, as the SDKs' composes hold them (no
+# entrypoint and no command), and the trustedzone's with a command, a session
+# and sizes of its own; the compose of the certified build of each.
+SDK_TEXT = ("services:\n"
+            "  las:\n    image: localhost:5000/etny-las\n"
+            "  etny-securelock:\n    image: localhost:5000/etny-securelock\n    environment:\n"
+            "      - SCONE_CAS_ADDR=cas.example\n      - SCONE_LAS_ADDR=las\n"
+            "      - SCONE_CONFIG_ID=dapp_SECURELOCK_V3_testnet_1/application\n      - SCONE_HEAP=1G\n"
+            "    depends_on:\n      - las\n"
+            "  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n    environment:\n"
+            "      - SCONE_CAS_ADDR=cas.example\n      - SCONE_LAS_ADDR=las\n"
+            "      - SCONE_CONFIG_ID=etny-pynithy-trustedzone-v3-0.0.1/application\n      - SCONE_LOG=FATAL\n"
+            "    depends_on:\n      - las\n"
+            "networks:\n  ethernity:\n    external: true\n")
+OWN_TEXT = SDK_TEXT.replace(
+    "  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n",
+    "  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n    entrypoint: \"\"\n"
+    "    command: [ \"/usr/local/bin/python\", \"/other.py\" ]\n").replace(
+    "etny-pynithy-trustedzone-v3-0.0.1/", "another-session/").replace("SCONE_LOG=FATAL", "SCONE_HEAP=4G")
+CAS_BUILD_TEXT = ("services:\n"
+                  "  las:\n    image: localhost:5000/etny-las\n    ports:\n      - target: 18766\n"
+                  "        published: 18766\n        protocol: tcp\n        mode: host\n"
+                  "  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n    entrypoint: \"\"\n"
+                  "    command: [ \"/usr/local/bin/python\", \"-I\", \"/etny-trustedzone/trustedzone.py\" ]\n"
+                  "    environment:\n"
+                  "      - SCONE_CAS_ADDR=cas.example\n      - SCONE_LAS_ADDR=las\n"
+                  "      - SCONE_CONFIG_ID=etny-pynithy-trustedzone-v3-0.0.2/application\n"
+                  "      - SCONE_HEAP=128M\n      - SCONE_LOG=DEBUG\n"
+                  "    depends_on:\n      - las\n"
+                  "networks:\n  ethernity:\n    external: true\n")
+
+
+def hold_build(node, base, text):
+    """The certified build found for TREE given the compose `text`, held
+    under the base path."""
+    cid = utils.unixfs_cid(text.encode())
+    (base / cid).write_bytes(text.encode())
+    node._EtnyPoXNode__certified_builds.found[TREE] = {
+        TRUSTEDZONE: [BUILD.tree, cid, "sha256:" + "ab" * 32]}
+
+
+def service_lines(text, service):
+    """The lines of the block of `service` in a file the agent wrote."""
+    block = text.split(f"  {service}:\n", 1)[1].splitlines()
+    return block[:next((at for at, line in enumerate(block) if not line.startswith("    ")), len(block))]
+
+
+@pytest.mark.parametrize("text", [SDK_TEXT, OWN_TEXT, COMPOSE_TEXT],
+                         ids=["the SDK's compose", "a trustedzone of its own", "no las and no environment"])
+def test_an_orders_trustedzone_and_las_are_written_from_its_certified_build_and_its_securelock_from_its_request(
+        agent, monkeypatch, tmp_path, text):
+    compose = utils.unixfs_cid(text.encode())
+    monkeypatch.setattr(Chain, "metadata", lambda chain, request_id: (
+        METADATA[0], METADATA[1].replace(COMPOSE, compose), *METADATA[2:]))
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode(),
+                                             held={compose: text.encode()})
+    hold_build(node, base, CAS_BUILD_TEXT)
+    resolved = []
+    node._EtnyPoXNode__resolve_cas_for_task = lambda: resolved.append(1) or {
+        "scone_cas_addr": "cas2.example:19765", "address": "0x" + "01" * 20}
+    run(node)
+    assert results == [] and resolved == [1] and events[-1][0] == "start"
+    written = (base / "orders" / str(ORDER) / "docker-compose.yml").read_text()
+    assert service_lines(written, "etny-trustedzone") == [
+        "    container_name: etny-trustedzone",
+        "    image: localhost:5000/etny-trustedzone:latest",
+        '    entrypoint: ""',
+        '    command: [ "/usr/local/bin/python", "-I", "/etny-trustedzone/trustedzone.py" ]',
+        "    environment:",
+        '      - "SCONE_CAS_ADDR=cas2.example:19765"',
+        '      - "SCONE_LAS_ADDR=las"',
+        '      - "SCONE_CONFIG_ID=etny-pynithy-trustedzone-v3-0.0.2/application"',
+        '      - "SCONE_HEAP=128M"',
+        '      - "SCONE_LOG=DEBUG"',
+        "    restart: on-failure:20",
+        "    networks:",
+        "      - ethernity",
+        "    devices:",
+        '      - "/dev/sgx_enclave:/dev/sgx_enclave"',
+        "    depends_on:",
+        "      - las"]
+    assert "        published: 18766" in service_lines(written, "las")
+    securelock = service_lines(written, "etny-securelock")
+    assert securelock[-2:] == ["    depends_on:", "      - las"]
+    assert [line for line in securelock if "SCONE_" in line] == ([] if text == COMPOSE_TEXT else [
+        '      - "SCONE_CAS_ADDR=cas2.example:19765"', '      - "SCONE_LAS_ADDR=las"',
+        '      - "SCONE_CONFIG_ID=dapp_SECURELOCK_V3_testnet_1/application"', '      - "SCONE_HEAP=1G"'])
+
+
+def test_an_order_whose_certified_build_has_no_las_is_written_without_one_and_contacts_no_cas(
+        agent, monkeypatch, tmp_path):
+    """The request's compose has a las and its enclaves name a CAS; the
+    certified build's has neither: its trustedzone decides whether a CAS is
+    resolved."""
+    compose = utils.unixfs_cid(SDK_TEXT.encode())
+    monkeypatch.setattr(Chain, "metadata", lambda chain, request_id: (
+        METADATA[0], METADATA[1].replace(COMPOSE, compose), *METADATA[2:]))
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode(),
+                                             held={compose: SDK_TEXT.encode()})
+    node._EtnyPoXNode__resolve_cas_for_task = lambda: pytest.fail("no CAS is resolved")
+    run(node)
+    assert results == [] and events[-1][0] == "start"
+    written = (base / "orders" / str(ORDER) / "docker-compose.yml").read_text()
+    assert "\n  las:\n" not in written and "depends_on" not in written
+    assert service_lines(written, "etny-trustedzone") == service_lines(ORDER_COMPOSE, "etny-trustedzone")
 
 
 # Composes outside the form, each with the rule that refuses it: a service of

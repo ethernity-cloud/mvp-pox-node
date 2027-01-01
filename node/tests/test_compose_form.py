@@ -1,5 +1,6 @@
-"""The compose's reader and form (compose_form.compose_values) and the file
-the agent writes (compose_form.compose_file_text).
+"""The compose's reader and form (compose_form.compose_values), what an
+order's file is written from (compose_form.order_values) and the file the
+agent writes (compose_form.compose_file_text).
 
 compose_form_cases.json is the table of cases of the compose's form: each
 case's bytes and its answer, the values the agent takes or the first rule
@@ -349,6 +350,64 @@ def test_no_compose_of_the_form_gives_the_securelock_a_right_of_its_own(line):
             "networks:\n  ethernity:\n    external: true\n")
     values, refusal = compose_form.compose_values(text.encode())
     assert values is None and refusal.rule == "service-key"
+
+
+def values_of(case_id):
+    return compose_form.compose_values(case_bytes(table_case(case_id)))[0]
+
+
+@pytest.mark.parametrize("request_style", ["style-js-sdk", "style-python-sdk-sorted-crlf", "style-unsafe"])
+@pytest.mark.parametrize("build_style", ["style-nodenithy", "style-pynithy-indentation", "style-js-sdk",
+                                         "style-python-sdk-sorted-crlf"])
+def test_an_orders_values_are_the_requests_securelock_and_the_trustedzone_and_las_of_its_certified_build(
+        request_style, build_style):
+    """Whichever of the two composes holds a las or another securelock: the
+    request's las and trustedzone and the build's securelock are in no
+    file."""
+    asked, build = values_of(request_style), values_of(build_style)
+    values = compose_form.order_values(asked, build)
+    assert list(values.services) == ["las", "etny-securelock", "etny-trustedzone"]
+    assert values.services["las"] == build.services["las"]
+    assert values.services["etny-trustedzone"] == build.services["etny-trustedzone"]._replace(depends_on=True)
+    assert values.services["etny-securelock"] == asked.services["etny-securelock"]._replace(depends_on=True)
+    written = blocks(compose_form.compose_file_text(values, 8, HOST))
+    assert written["etny-trustedzone"] == blocks(compose_form.compose_file_text(build, 8, HOST))["etny-trustedzone"]
+    assert written["las"] == blocks(compose_form.compose_file_text(build, 8, HOST))["las"]
+    assert written["etny-securelock"][-2:] == ["    depends_on:", "      - las"]
+
+
+@pytest.mark.parametrize("request_style", ["style-js-sdk", "style-python-sdk-sorted-crlf", "style-unsafe"])
+def test_an_orders_file_has_no_las_where_its_certified_builds_compose_has_none(request_style):
+    asked, build = values_of(request_style), values_of("style-unsafe")
+    values = compose_form.order_values(asked, build)
+    assert list(values.services) == ["etny-securelock", "etny-trustedzone"]
+    assert not any(service.depends_on for service in values.services.values())
+    written = blocks(compose_form.compose_file_text(values, 8, HOST))
+    assert list(written) == ["etny-securelock", "etny-trustedzone"]
+    assert not any("depends_on" in line for block in written.values() for line in block)
+
+
+@pytest.mark.parametrize("build_style", ["style-js-sdk", "style-unsafe"])
+def test_an_orders_file_has_no_securelock_where_the_requests_compose_has_none_whatever_its_builds_has(build_style):
+    values = compose_form.order_values(values_of("style-nodenithy"), values_of(build_style))
+    assert "etny-securelock" not in values.services
+    assert values.services["etny-trustedzone"] == values_of(build_style).services["etny-trustedzone"]
+
+
+def test_an_orders_file_holds_the_ports_and_the_healthcheck_of_its_builds_las():
+    for request_style, build_style, healthcheck in (("style-js-sdk", "style-nodenithy", False),
+                                                    ("style-nodenithy", "style-js-sdk", True)):
+        written = blocks(compose_form.compose_file_text(
+            compose_form.order_values(values_of(request_style), values_of(build_style)), 8, HOST))
+        assert "    ports:" in written["las"]
+        assert ("    healthcheck:" in written["las"]) == healthcheck
+    without = compose_form.compose_values(
+        b"services:\n  las:\n    image: localhost:5000/etny-las\n"
+        b"  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n"
+        b"networks:\n  ethernity:\n    external: true\n")[0]
+    written = blocks(compose_form.compose_file_text(
+        compose_form.order_values(values_of("style-js-sdk"), without), 8, HOST))
+    assert "    ports:" not in written["las"] and "    healthcheck:" not in written["las"]
 
 
 def test_the_agents_file_writes_its_queue_count_and_its_healthcheck_and_holds_no_dollar():

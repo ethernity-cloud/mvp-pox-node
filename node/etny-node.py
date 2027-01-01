@@ -3387,10 +3387,13 @@ class EtnyPoXNode:
             return self.__close_order(order_id, f"Refusing order {order_id}: {refusal}")
         # The certified build of the request's trustedzone the tree holds,
         # known from the placement, else found within the order's start
-        # deadline (__order_build).
-        _, ended = self.__order_build(order_id, enclave_image_hash, enclave_image_name, fetch_deadline, fetch_passed)
+        # deadline (__order_build): the order's file is written from its
+        # compose's trustedzone and las and the request's securelock.
+        certified, ended = self.__order_build(order_id, enclave_image_hash, enclave_image_name, fetch_deadline,
+                                              fetch_passed)
         if ended is not None:
             return self.__close_order(order_id, ended)
+        compose = compose_form.order_values(compose, certified)
 
         # The challenge, the code and the input were delivered to the
         # public intake, which the validators' and the gateway's nodes
@@ -3568,8 +3571,9 @@ class EtnyPoXNode:
         result.txt. A read of the bucket `bucket_name` that raises is one the
         store did not answer (SwiftStreamService.read_object). A trustedzone
         the CAS refused is started again for the registry's next member
-        (__restart_trustedzone) where the compose `compose` names a CAS (None:
-        the image is not held, and it is not started again). The windows of
+        (__restart_trustedzone) where the trustedzone of `compose` (the
+        values the order's file was written from) names a CAS (None: a
+        compose they are of is not held, and it is not started again). The windows of
         a reserved order are read (order_windows.Windows). Its heartbeat is
         what an order's run ticks (__in_order_tick), asked meanwhile by what
         a tick waits for, a call of the store or a docker command (__waiting,
@@ -3649,10 +3653,15 @@ class EtnyPoXNode:
             metadata = self.__read_until(lambda: self.__pox_client.request_strings(
                 order.do_req, self.__pox_client.header().number), f"Order {order_id}: its request's strings")
         cids, refusal = request_cids(metadata)
-        bucket_name = None
+        bucket_name = compose = None
         if not refusal:
             v3, _, enclave_image_name = metadata[1].split(':')[:3]
             bucket_name = order_bucket_name(enclave_image_name, v3)
+            # The values the order's file was written from, of files the node
+            # holds; without them its trustedzone is not started again.
+            held, certified = self.__placement_compose(cids.compose), self.__kept_build(cids.tree, enclave_image_name)
+            if held is not None and held[0] is not None and certified is not None:
+                compose = compose_form.order_values(held[0], certified)
         if bucket_name != state['bucket'] and not ended:
             logger.warning(f"Order {order_id}: its run file names the bucket {state['bucket']}, not the bucket of "
                            f"its strings; its run begins as one with no run file")
@@ -3667,8 +3676,6 @@ class EtnyPoXNode:
                 raise pox_client.ReadEnd("orderPlacedAt reads 0")
             return at
         placed_at = self.__read_until(placed, f"Order {order_id}: its placement")
-        held = None if refusal else self.__placement_compose(cids.compose)
-        compose = held[0] if held is not None else None
         self.order_folder = self.order_path(order_id, f'etny-order-{order_id}')
         self.order_docker_compose_file = self.order_path(order_id, 'docker-compose.yml')
         self.__compose_limited = False
@@ -4142,9 +4149,11 @@ class EtnyPoXNode:
     def __start_enclave_environment(self, enclave_image_hash, compose, deadline, trustedzones=(), prepare=None):
         """Starts the enclave environment of the order whose compose the
         agent wrote as self.order_docker_compose_file from the values
-        `compose` (compose_form.ComposeValues) the form took from the
-        customer's compose, by `deadline` (time.monotonic(), the order's or
-        the test's start deadline, __order_start_deadline).
+        `compose` (compose_form.ComposeValues; of an order
+        compose_form.order_values, of the integration test and the memory
+        probe those of their tree's own compose), by `deadline`
+        (time.monotonic(), the order's or the test's start deadline,
+        __order_start_deadline).
 
         The docker and docker-compose commands of the start run for at most
         their own bound (DOCKER_INSPECT_SECONDS, DOCKER_CHANGE_SECONDS,
@@ -5223,25 +5232,27 @@ class EtnyPoXNode:
 
     @staticmethod
     def __names_cas(compose):
-        """Whether an enclave's environment of `compose`
+        """Whether the etny-trustedzone of `compose`
         (compose_form.ComposeValues) names SCONE_CAS_ADDR: a trustedzone
         provisioned by a CAS (an -unsafe trustedzone's names none)."""
-        return any(name == 'SCONE_CAS_ADDR' for service in compose.services.values()
-                   for name, _ in service.environment)
+        return any(name == 'SCONE_CAS_ADDR' for name, _ in compose.services[compose_form.TRUSTEDZONE].environment)
 
     def __write_order_compose(self, order_id, compose, deadline=None, resolve=None, probe_size=None):
         """Writes orders/<order id>/docker-compose.yml under the base path
         (self.order_docker_compose_file) for order `order_id` (or the
         integration test, or the memory probe of `probe_size` GiB, whose file
-        holds EDMM off and the memory limit of the size, __compose_limited) from `compose` (compose_form.ComposeValues;
-        compose_form.compose_file_text): SCONE_QUEUES at this node's count (utils.scone_queues), and
-        SCONE_CAS_ADDR, where an enclave's environment names one, at the CAS
-        resolved from the chain (`resolve()`, __resolve_cas_for_task by
-        default); without a
+        holds EDMM off and the memory limit of the size, __compose_limited)
+        from `compose` (compose_form.ComposeValues: an order's those of
+        compose_form.order_values, a test's or a probe's those of its tree's
+        own registered compose) by compose_form.compose_file_text:
+        SCONE_QUEUES at this node's count (utils.scone_queues), and, where
+        the trustedzone names a CAS (__names_cas), the SCONE_CAS_ADDR of each
+        enclave that names one at the CAS resolved from the chain
+        (`resolve()`, __resolve_cas_for_task by default); without a
         resolution, or with a resolved address outside the form's pattern
-        of a CAS address, the compose's own address stands. A compose whose
-        enclaves name no SCONE_CAS_ADDR (an -unsafe trustedzone's) contacts
-        no CAS, and none is resolved for it. Each service is given the device
+        of a CAS address, the compose's own address stands. For a
+        trustedzone that names none (an -unsafe one) no CAS is contacted and
+        none is resolved. Each service is given the device
         nodes the host holds as the file is written (utils.held_device_nodes
         over compose_form.DEVICE_NODES): the script the process's start runs
         (SGX_PROVISION_SCRIPT) or a later load of the driver may bring them.
