@@ -49,8 +49,9 @@ asks the rows that are read with no wait for their pins
 _addResultToOrderV2(orderId,
 stored, the call's cover) asked of the queue under result:<order>, held by
 the gas wait alone (none from the order's end on, from a session's hard
-deadline on for a session), asked again at every tick, late too, until the
-PoX holds another status. A start, a row, a result or a closing that ended
+deadline on for a session, from the order's termination on where that is
+earlier), asked again at every tick, late too, until the PoX holds another
+status. A start, a row, a result or a closing that ended
 refused or reverted is asked again at most twice, sends.SENDS_OF_ONE_MAX
 sends of it in all, the ends counted by key in the run's file (ends); once
 the order's sends ended so sends.ORDER_ENDS_MAX times, or one row's
@@ -314,12 +315,15 @@ def files_window(files, validators, limit_seconds, done=None):
     return None if done is None else done + int(limit_seconds)
 
 
-def _wait_end(order_end, session):
+def _wait_end(order_end, session, terminated_at):
     """The chain's time at which the gas wait of an order's rows and of its
     result ends (result-fields.json v6.limits.gasWait): the order's end
     `order_end`, for a `session` its hard deadline HARD_DEADLINE_SECONDS
-    before it."""
-    return int(order_end) - (HARD_DEADLINE_SECONDS if session else 0)
+    before it, or its termination `terminated_at` (orderTerminatedAt, 0 for
+    none, None while it is not read) where that is earlier, as the members
+    end it."""
+    end = int(order_end) - (HARD_DEADLINE_SECONDS if session else 0)
+    return min(end, int(terminated_at)) if terminated_at else end
 
 
 def unset_limit(chain_id):
@@ -1281,7 +1285,7 @@ class Run:
         if not held and not self._may_ask(key, kind, status):
             return None
         if gas_end is not None:
-            gas_end = _wait_end(gas_end, session)
+            gas_end = _wait_end(gas_end, session, self.terminated_at)
         now = self._chain_time(self.clock())
         if not held and self._held(cap, pricing, now, gas_end):
             return None
@@ -1345,7 +1349,8 @@ class Run:
         now, cancels = self._chain_time(self.clock()), self.state.get(CANCELS_MEMBER, {})
         for key in out:
             ends = key not in (self.start_key, self.close_key) and self.order_end is not None
-            if not gas_wait_active(base_fee, pricing, cap, now, _wait_end(self.order_end, session) if ends else None):
+            until = _wait_end(self.order_end, session, self.terminated_at) if ends else None
+            if not gas_wait_active(base_fee, pricing, cap, now, until):
                 continue
             if self._state_of(key) == sends.WAITING and self.sender.drop(key):
                 continue
@@ -1363,10 +1368,10 @@ class Run:
         if self.past_the_wait or self.order_end is None or self.status in (CLOSED, CANCELED):
             return
         now = self._chain_time(self.clock())
-        if now < _wait_end(self.order_end, True):
+        if now < _wait_end(self.order_end, True, self.terminated_at):
             return
         facts = self._order_facts()
-        if facts is None or now < _wait_end(self.order_end, facts[1]):
+        if facts is None or now < _wait_end(self.order_end, facts[1], self.terminated_at):
             return
         self.past_the_wait = True
         if self.chain.fees(facts[0], int(facts[3].priorityFeeWei)) is None:

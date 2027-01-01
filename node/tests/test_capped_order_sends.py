@@ -205,6 +205,56 @@ def test_a_send_out_at_the_waits_end_is_signed_again_at_the_networks_price_and_m
     assert order_run.CANCELS_MEMBER not in net.run.state
 
 
+def terminate(net):
+    """The order terminated by its data owner at the time of the newest
+    block, 7,000 s and more before its end."""
+    at = net.chain.time_of(net.chain.head)
+    assert net.run.order_end - at > 7000
+    net.chain.answer(POX, "orderTerminatedAt", lambda args, block: at if net.chain.time_of(block) >= at else 0)
+
+
+@pytest.mark.parametrize("session", [False, True], ids=["a plain task", "a session"])
+@pytest.mark.parametrize("asked", [a_row, a_result], ids=["a row", "a result"])
+def test_a_send_out_at_its_cap_is_signed_again_at_the_networks_price_once_the_order_is_read_terminated(net, asked,
+                                                                                                       session):
+    """The members' gas wait ends at the earlier of the order's end and its
+    termination: hours before its end, the send is priced anew at the next
+    read of the chain."""
+    net.is_session = session
+    key = asked(net)
+    until_out(net, key)
+    base_fee(net, 10)
+    terminate(net)
+    for _ in range(40):
+        net.tick(mine=True)
+        if net.run.terminated_at:
+            break
+        assert signed(net, NAMES[key]) == [CAP]
+    assert net.run.terminated_at
+    ticks(net, 3)
+    assert signed(net, NAMES[key]) == [CAP, NETWORK_PRICE] and mined(net)[-1] == NAMES[key]
+
+
+@pytest.mark.parametrize("asked", [a_row, a_result], ids=["a row", "a result"])
+def test_a_send_first_asked_once_the_order_is_terminated_is_signed_at_the_networks_price(net, asked):
+    base_fee(net, 10)
+    terminate(net)
+    key = asked(net)
+    ticks(net, 6)
+    assert signed(net, NAMES[key]) == [NETWORK_PRICE] and mined(net) == [NAMES[key]]
+
+
+@pytest.mark.parametrize("asked", [a_start, a_closing], ids=["a start", "a closing"])
+def test_the_start_and_the_closing_keep_their_cap_past_a_termination(net, asked):
+    key = asked(net)
+    until_out(net, key)
+    base_fee(net, 10)
+    terminate(net)
+    net.run.read_at = None
+    ticks(net, 4)
+    assert signed(net, NAMES[key]) == [CAP] and net.queue.status(key).state == sends.CANCELLED
+
+
 def test_from_the_waits_end_on_a_price_above_max_fee_per_gas_waits_for_the_base_fee(net):
     net.network.max_fee_per_gas = 8 * GWEI
     key = a_result(net)
