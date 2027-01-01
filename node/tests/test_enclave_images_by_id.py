@@ -31,6 +31,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import capability
 import compose_form
 import utils
 from store_standin import ORDER_STORE, TEST_STORE, AdminStore, without_users
@@ -51,6 +52,8 @@ OTHER_NAME = "etny-nodenithy"
 # The form of an argument docker looks up as an image ID alone: docker refuses
 # `sha256` as a repository name, so no image name has it.
 DOCKER_ID = re.compile(r"sha256:[0-9a-f]{64}")
+# The command that exits 0 only where the daemon answers.
+DOCKER_VERSION = ["docker", "version", "--format", "{{.Server.Version}}"]
 # The ID of registry:2 for amd64, the stock registry: `docker image inspect`
 # of registry@sha256:<its hex> prints it; on docker 29.9.2's containerd image
 # store an image's ID is the digest of its manifest.
@@ -202,7 +205,8 @@ class Docker:
     time.monotonic()) of each pull. `inspect_answers` ({name: (exit code, stdout)}) replaces the
     answer of `docker image inspect --format {{.Id}} -- <name>`; where
     `unanswered` is set a `docker image inspect` without a format answers as a command
-    ended at its time limit; `at_start`
+    ended at its time limit; the next `away` of those and of `docker version`
+    exit 1, as while the daemon does not run; `at_start`
     ({service: function(docker)}) runs as a service's container starts;
     `docker info` answers `data_dir`, exit 1 for None; `during_pull` (function(docker, reference)) runs as each `docker pull`
     begins."""
@@ -235,6 +239,7 @@ class Docker:
         self.failing_listings = set()
         self.inspect_answers = {}
         self.unanswered = False
+        self.away = 0
         self.at_start = {}
         self.data_dir = None
         self.during_pull = None
@@ -352,6 +357,11 @@ class Docker:
                 return 1, f"Error response from daemon: No such image: {source}"
             self.names[target] = found
             return 0, ""
+        if args == DOCKER_VERSION:
+            if self.away:
+                self.away -= 1
+                return 1, "\n"
+            return 0, "29.9.2\n"
         if args == ["docker", "info", "--format", "{{.DockerRootDir}}"]:
             return (1, "") if self.data_dir is None else (0, f"{self.data_dir}\n")
         if args[:3] == ["docker", "image", "inspect"]:
@@ -366,6 +376,9 @@ class Docker:
             formatted = options.get("--format") == ["{{.Id}}"]
             if self.unanswered and not formatted:
                 return None, ""
+            if self.away and not formatted:
+                self.away -= 1
+                return 1, "[]\n"
             if formatted and len(refs) == 1 and refs[0] in self.inspect_answers:
                 return self.inspect_answers[refs[0]]
             found = [self.resolve(ref) for ref in refs]
@@ -1465,6 +1478,62 @@ def test_the_tested_lases_are_asked_of_docker_again_by_time_by_name_and_after_a_
     run_order(node, tmp_path, 1, TREE_D, compose(), trustedzones=(NAME,), deadline=now[0] + 900)
     docker.forget(tree_images(TREE_C)[LAS])
     assert without() == NAME
+
+
+@pytest.mark.parametrize("away, answer, asked", [
+    (0, True, ["inspect"]), (1, True, ["inspect", "version", "inspect"]), (2, None, ["inspect", "version"])],
+    ids=["the daemon runs", "away for one ask", "away for both"])
+def test_a_docker_that_is_away_is_asked_again_and_is_none_without_the_image(agent, monkeypatch, tmp_path, away, answer,
+                                                                            asked):
+    """A passed test whose tested LAS docker holds: an inspect the daemon
+    does not answer makes the node no reason to take no order and no test
+    due, and is no answer of the image at a start either."""
+    docker = Docker({TREE_C: tree_images(TREE_C)})
+    node = holding_node(agent, monkeypatch, tmp_path, docker)
+    node._EtnyPoXNode__trustedzones = {NAME: "dcap"}
+    pass_integration_test(node, tmp_path, NAME, TREE_C)
+    las = tree_images(TREE_C)[LAS]
+    del docker.commands[:]
+    docker.away = away
+    assert node._EtnyPoXNode__ids_held([las]) is answer
+    commands = {"inspect": ["docker", "image", "inspect", las], "version": DOCKER_VERSION}
+    assert docker.commands == [commands[name] for name in asked]
+    assert [limit for command, limit in docker.limits[-len(asked):]] == [agent.DOCKER_INSPECT_SECONDS] * len(asked)
+    docker.away = away
+    assert node._EtnyPoXNode__tested_las_kept(NAME, TREE_C) is answer
+    docker.away = away
+    assert node._EtnyPoXNode__without_tested_las() is None
+    assert agent.integration_test_remeasure == set() and agent.integration_test_retry == {}
+
+
+def test_an_image_docker_does_not_hold_is_asked_for_twice_around_its_daemons_answer(agent, monkeypatch, tmp_path):
+    docker = Docker({})
+    node = node_on(agent, monkeypatch, tmp_path, docker)
+    docker.held.add(image("one"))
+    del docker.commands[:]
+    inspect = ["docker", "image", "inspect", image("one"), image("another")]
+    assert node._EtnyPoXNode__ids_held([image("one"), image("another")]) is False
+    assert docker.commands == [inspect, DOCKER_VERSION, inspect]
+    assert node._EtnyPoXNode__ids_held([]) is False and len(docker.commands) == 3
+
+
+def test_a_passed_test_is_due_at_the_start_for_a_las_docker_does_not_hold_and_not_for_a_docker_that_is_away(
+        agent, monkeypatch, tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    docker = Docker({TREE_C: tree_images(TREE_C)})
+    node = holding_node(agent, monkeypatch, tmp_path, docker)
+    pass_integration_test(node, tmp_path, NAME, TREE_C)
+    node._EtnyPoXNode__record_store = capability.RecordStore(tmp_path / "capability.json")
+    node._EtnyPoXNode__record_store.put_pass(NAME, TREE_C, time.time())
+    node._EtnyPoXNode__record_store.retest_pending = lambda name: False
+    node._EtnyPoXNode__mark_stale_integration_tests = lambda images: None
+    docker.forget(tree_images(TREE_C)[LAS])
+    docker.away = 2
+    node._EtnyPoXNode__load_passed_integration_tests()
+    assert agent.integration_test_passed == {NAME: TREE_C} and agent.integration_test_remeasure == set()
+    node._EtnyPoXNode__load_passed_integration_tests()
+    assert agent.integration_test_remeasure == {NAME}
+    assert f"Integration test of {NAME}: its tested LAS is not kept; it runs again" in caplog.messages
 
 
 def test_an_unsafe_trustedzone_and_one_tested_without_a_las_are_no_reason(agent, monkeypatch, tmp_path):

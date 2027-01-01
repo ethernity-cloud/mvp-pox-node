@@ -85,6 +85,20 @@ def test_the_images_are_pulled_recorded_with_their_ids_and_the_orders_start_pull
     assert pulls(docker.commands) == [] and ran(docker, 1) == {**enclaves(TREE_A), LAS: image("tested las")}
 
 
+def test_a_docker_that_is_away_when_it_is_asked_for_the_images_pulls_nothing_and_they_are_asked_for_again(
+        agent, monkeypatch, tmp_path, disk):
+    docker = Docker({TREE_A: tree_images(TREE_A)})
+    node = node_on(agent, monkeypatch, tmp_path, docker)
+    assert pull(node) == (placement.HELD, True)
+    del docker.commands[:]
+    docker.away = 2
+    assert pull(node) == (placement.AGAIN, "docker gave no answer whether it holds its enclave images")
+    assert [command[:3] for command in docker.commands] == [["docker", "image", "inspect"],
+                                                            ["docker", "version", "--format"]]
+    docker.away = 1
+    assert pull(node) == (placement.HELD, False) and pulls(docker.commands) == []
+
+
 def test_a_tree_that_leaves_the_record_for_the_pulled_one_leaves_docker_with_its_images(agent, monkeypatch, tmp_path,
                                                                                         disk):
     docker = Docker({tree: tree_images(tree) for tree in (TREE_A, TREE_B, TREE_C)})

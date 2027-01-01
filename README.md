@@ -1214,7 +1214,8 @@ the agent ticks the node's standing there as below.
   taken on another network, docker holding no registry image or no tested LAS
   of a trustedzone the node runs (asked of docker every 300 s at the most,
   after each environment's start and once a tested LAS is kept; no answer of
-  docker leaves the last one standing), the object
+  docker, a refusal while `docker version` finds no daemon among them,
+  leaves the last one standing and makes no test due), the object
   store's bucket or the enclave environment not prepared, the wallet under
   `MINIMUM_GAS_AT_START`, the fee it would offer at the ceiling's
   `<NETWORK>_FEE_CEILING_PAUSE_PERCENT`, and, under a parameter set that

@@ -5070,7 +5070,8 @@ class EtnyPoXNode:
         tree's entry of the record (utils.enclave_image_ids) gives the LAS
         reference an ID docker holds, which is then kept as the tested LAS
         of `tree` (__keep_tested_las). A file that names another tree is not
-        taken. Docker is asked by ID; no name is read. False otherwise, and
+        taken. Docker is asked by ID; no name is read. None where docker
+        gives no answer for one of the two. False otherwise, and
         when a file is not read or the ID's file is not written."""
         path = self.cache_config.tested_las_filepath(trustedzone)
         if not os.path.exists(path):
@@ -5083,11 +5084,13 @@ class EtnyPoXNode:
         if las is None:
             return True
         tested = self.__tested_las_file(trustedzone)
-        if tested is not None and tested[0] == tree and self.__ids_held([tested[1]]):
-            return True
         las_id = enclave_image_ids(str(self.cache_config.base_path), tree).get(las)
-        if las_id is None or not self.__ids_held([las_id]):
-            return False
+        held = self.__ids_held([tested[1]] if tested is not None and tested[0] == tree else [])
+        if held is not False:
+            return held
+        held = self.__ids_held([] if las_id is None else [las_id])
+        if not held:
+            return held
         try:
             self.__keep_tested_las(trustedzone, tree, las, las_id)
         except OSError as e:
@@ -5099,9 +5102,12 @@ class EtnyPoXNode:
     def __ids_held(ids):
         """Whether docker holds an image under every image ID of `ids`
         (utils.IMAGE_ID), asked with `docker image inspect <ID>...` within
-        DOCKER_INSPECT_SECONDS. False for no IDs, and when the command exits
-        non-zero; None when it does not end in time or cannot be run.
-        Measured on docker 29.9.2:
+        DOCKER_INSPECT_SECONDS. False for no IDs. Where the command exits
+        non-zero docker is asked for its daemon's version, which exits 0 only
+        where the daemon answers, within the same bound, and the inspect is
+        made once more, whose exit decides: False where it is non-zero. None
+        where the daemon does not answer, and where an inspect does not end
+        in time or cannot be run. Measured on docker 29.9.2:
         docker refuses `sha256` as a repository name, so an argument of the
         form sha256:<64 hex> names no image name and is looked up as an image
         ID alone; for an ID docker does not hold the inspect exits 1 and
@@ -5109,7 +5115,12 @@ class EtnyPoXNode:
         when any of them is not held, the held ones printed."""
         if not ids:
             return False
-        code, _ = run_subprocess_bounded(['docker', 'image', 'inspect', *ids], DOCKER_INSPECT_SECONDS)
+        inspect = ['docker', 'image', 'inspect', *ids]
+        code, _ = run_subprocess_bounded(inspect, DOCKER_INSPECT_SECONDS)
+        if code:
+            answers, _ = run_subprocess_bounded(['docker', 'version', '--format', '{{.Server.Version}}'],
+                                                DOCKER_INSPECT_SECONDS)
+            code = run_subprocess_bounded(inspect, DOCKER_INSPECT_SECONDS)[0] if answers == 0 else None
         return None if code is None else code == 0
 
     def __network_folders(self):
@@ -6275,8 +6286,9 @@ class EtnyPoXNode:
         where an order of the node
         appeared meanwhile (__pull_gives_way, asked between the pull's
         commands and while one runs), which ends the pull within a poll; and
-        (placement.AGAIN, why) for any other end: the tree not fetched, no
-        registry image, a registry that does not start, does not answer or is
+        (placement.AGAIN, why) for any other end: docker that gives no answer
+        for the IDs of the record, which pulls nothing, the tree not fetched,
+        no registry image, a registry that does not start, does not answer or is
         still listed after its removal, the disk short after a refusal, an ID
         not read. It changes neither the
         process's working directory nor anything of the order's folder."""
@@ -6288,8 +6300,11 @@ class EtnyPoXNode:
             return placement.PUT_OFF, short
         images = self.__order_references(compose.services)
         ids = enclave_image_ids(base_path, tree)
-        if all(image in ids for image in images) and self.__ids_held([ids[image] for image in images]):
+        held = all(image in ids for image in images) and self.__ids_held([ids[image] for image in images])
+        if held:
             return placement.HELD, False
+        if held is None:
+            return placement.AGAIN, "docker gave no answer whether it holds its enclave images"
         self.logger.info(f"The enclave images of {tree} are pulled before the node places on a request of it")
         run_subprocess_status(['docker', 'rm', '-f', '-v', REGISTRY_CONTAINER], DOCKER_CHANGE_SECONDS, self.logger)
         try:
@@ -7313,8 +7328,8 @@ class EtnyPoXNode:
     def __load_passed_integration_tests(self):
         """Loads the passed tests of this network's images from the record
         store into integration_test_passed, one due for its re-measure
-        (capability.remeasure_due) or without its tested LAS kept
-        (__tested_las_kept) or whose record the store dropped at a load
+        (capability.remeasure_due) or without its tested LAS kept, as docker
+        answers (__tested_las_kept), or whose record the store dropped at a load
         (below CU_VERSION_MIN or without gflops) or whose last pass admitted
         none (RecordStore.retest_pending, held in the file until a record is
         admitted) into integration_test_remeasure
@@ -7342,7 +7357,8 @@ class EtnyPoXNode:
                 self.logger.info(f"Integration test of {image}: its re-measure is due: it runs again")
                 integration_test_remeasure.add(image)
                 integration_test_retry[image] = (0, 0.0)
-            elif image not in integration_test_remeasure and not self.__tested_las_kept(image, entry['image_hash']):
+            elif (image not in integration_test_remeasure
+                  and self.__tested_las_kept(image, entry['image_hash']) is False):
                 self.logger.info(f"Integration test of {image}: its tested LAS is not kept; it runs again")
                 integration_test_remeasure.add(image)
                 integration_test_retry[image] = (0, 0.0)
