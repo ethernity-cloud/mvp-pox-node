@@ -310,9 +310,12 @@ def record_expired(record, now):
 
 class BenchStore:
     """node/<network>/bench.json: the network's bench record {record,
-    passed_at, image_hash, size} of the probe run that admitted it, the
-    record the dict of bench_record_from, or nothing. Every change is
-    written as a whole snapshot through a temporary file."""
+    passed_at, image_hash, size, unjudged} of the probe run that admitted
+    it, the record the dict of bench_record_from and `unjudged` the largest
+    enclave size in GiB above the record's that a run did not judge
+    (probe_run.ProbeNotJudged) and none judged since, None for none, or
+    nothing. Every change is written as a whole snapshot through a temporary
+    file."""
 
     def __init__(self, filepath):
         self.filepath = str(filepath)
@@ -339,10 +342,23 @@ class BenchStore:
             json.dump(self.entry, f)
         os.replace(temporary, self.filepath)
 
-    def put(self, record, image_hash, passed_at):
+    def put(self, record, image_hash, passed_at, unjudged=None):
         with self._lock:
             self.entry = {'record': record, 'passed_at': int(passed_at), 'image_hash': image_hash,
-                          'size': int(record['size'])}
+                          'size': int(record['size']), 'unjudged': unjudged}
+            self._write()
+
+    @property
+    def unjudged(self):
+        """The largest size above the stored record's that is not judged,
+        None where the entry names none or there is none."""
+        return None if self.entry is None else self.entry.get('unjudged')
+
+    def judged(self, unjudged):
+        """A run of the sizes above the stored record's admitted none:
+        `unjudged` the largest it did not judge, None where it judged each."""
+        with self._lock:
+            self.entry = dict(self.entry, unjudged=unjudged)
             self._write()
 
     def drop(self):
@@ -363,7 +379,7 @@ class BenchStore:
         return None if self.record(now) is None else self.entry['size']
 
     def remeasure_due(self, now):
-        """Whether the probe runs again: no record is stored, or the stored
-        one is capability.CU_REMEASURE_MARGIN_SECONDS from its
+        """Whether the probe runs again at every size: no record is stored, or
+        the stored one is capability.CU_REMEASURE_MARGIN_SECONDS from its
         CU_TTL_SECONDS."""
         return self.entry is None or capability.remeasure_due(self.entry['passed_at'], now)

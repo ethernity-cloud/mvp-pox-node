@@ -28,6 +28,37 @@ SIZE_PLACEHOLDER = '{size}'
 # measurement there, and the image the registry holds under the size's name
 # (its IPFS hash, its certificate and its compose's IPFS hash).
 ProbeImage = namedtuple('ProbeImage', 'size release mrenclave name image_hash cert compose_hash')
+# How long the fetches of the sizes above the one of the bench record that
+# stands take together in one run, in seconds: a chosen value, since the loop
+# of the network places no order of the node's own meanwhile; what Kubo
+# fetched of a tree stays for the next run.
+LARGER_SIZES_FETCH_SECONDS = 600
+
+
+class FetchSeconds:
+    """The seconds the fetches of each size of one run of `sizes`, the
+    largest first, may take: `each` for a size at or below `standing`, the
+    GiB of the bench record that stands, and for every one where none does
+    (None); for a size above it an even part, over the sizes above it not
+    tried yet, of what those tried before it left of
+    LARGER_SIZES_FETCH_SECONDS, so that a size nobody serves leaves time for
+    the next."""
+
+    def __init__(self, sizes, standing, each):
+        self.larger = [] if standing is None else [size for size in sizes if size > standing]
+        self.each = each
+        self.left = LARGER_SIZES_FETCH_SECONDS
+
+    def of(self, size):
+        """The seconds the fetches of `size` may take from now on."""
+        if size not in self.larger:
+            return self.each
+        return max(0.0, self.left) / (len(self.larger) - self.larger.index(size))
+
+    def took(self, size, seconds):
+        """The fetches of `size` took `seconds`."""
+        if size in self.larger:
+            self.left -= seconds
 
 
 class ProbeNotJudged(Exception):
@@ -100,17 +131,20 @@ def probe_env(node_address, storage_free_bytes, epc_mib):
 
 
 def run_largest(sizes, find, run, admit, stands, log):
-    """(probe, record) of the largest size of `sizes` whose probe is found
-    (`find(size)`, a ProbeImage or None), runs (`run(probe)`: the two
+    """(probe, record, unjudged) of the largest size of `sizes` whose probe is
+    found (`find(size)`, a ProbeImage or None), runs (`run(probe)`: the two
     objects' texts, None when the run produced none) and writes a record
-    `admit(probe, objects)` admits ((record, None) or (None, reason));
-    (None, None) when no size does. Each size passed over is logged. A size
-    for which `find`, `run` or `admit` raises ProbeNotJudged is passed over
+    `admit(probe, objects)` admits ((record, None) or (None, reason)), None
+    for the two when no size does, `unjudged` the largest size passed over
+    with no answer on what it passes (ProbeNotJudged), None for none. Each
+    size passed over is logged. A size for which `find`, `run` or `admit`
+    raises ProbeNotJudged is passed over
     too, but where a bench record of that size or a larger one stands
     (`stands()`, the GiB of the one that stands then, None for none): there
     the exception is raised on and ends the search, so that no smaller
     size's record takes that one's place. Every other exception of the three
     is raised on."""
+    largest = None
     for size in sizes:
         try:
             probe = find(size)
@@ -128,8 +162,9 @@ def run_largest(sizes, find, run, admit, stands, log):
                 raise
             log(f"Not judged: {unjudged}; no bench record of {size} GiB or more stands, and the search goes on "
                 f"below the size")
+            largest = largest or size
             continue
         if record is not None:
-            return probe, record
+            return probe, record, largest
         log(f"Probe {size} GiB ({probe.name}, {probe.image_hash}): its record is not admitted: {reason}")
-    return None, None
+    return None, None, largest

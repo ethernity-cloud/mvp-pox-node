@@ -40,7 +40,7 @@ from test_ipfs_bounds import collecting_storage
 from test_order_run import agent
 from test_placement import kind_of, taken
 from test_placement_images import Clock, Store, images_on, settled
-from test_probe_run import probe, run_node
+from test_probe_run import FETCHES, probe, run_node
 from test_tests_give_way import IMAGE, giving_node
 from test_tests_give_way import TREE as TEST_TREE
 
@@ -564,7 +564,7 @@ def test_the_tree_of_an_integration_test_and_of_a_probe_is_in_use_while_it_runs(
     node, _ = run_node(agent, monkeypatch, tmp_path / "probe")
     node._EtnyPoXNode__network = "bloxberg_testnet"
     seen = in_use_at_its_fetch(node)
-    node._EtnyPoXNode__run_probe_own_slot(probe(2), 1024)
+    node._EtnyPoXNode__run_probe_own_slot(probe(2), 1024, FETCHES)
     assert seen == [probe(2).image_hash] and node._EtnyPoXNode__test_tree is None
 
 

@@ -1241,7 +1241,9 @@ the agent ticks the node's standing there as below.
   (`node/<network>/bench.json`) is due: in the same task slot after the due
   integration tests, and as an integration test runs: its registered compose fetched within 16,385 bytes
   and held to the compose form (`its registered compose`), its image tree
-  within `ORDER_TREE_MAX_BYTES`, both within 3,600 s; the integration bucket
+  within `ORDER_TREE_MAX_BYTES`, both within 3,600 s, but those of the sizes
+  above the one of a bench record that stands within 600 s together in one
+  run, each size within an even part of what the larger ones left; the integration bucket
   prepared with the probe's `.env` (`ETNY_NODE_ADDRESS`,
   `ETNY_STORAGE_FREE_BYTES`, `ETNY_EPC_MIB`), the compose the agent writes
   from the form's values, which gives `etny-trustedzone` alone
@@ -1265,7 +1267,14 @@ the agent ticks the node's standing there as below.
   stands; where it is of a smaller size or none stands, the next smaller size
   is tried (`Not judged: probe <g> GiB: <why>; no bench record of <g> GiB or
   more stands, and the search goes on below the size`), so that the files of
-  one size that nobody serves leave the node the record of a smaller one. A
+  one size that nobody serves leave the node the record of a smaller one. The
+  largest size above an admitted record's that was not judged is kept beside
+  it in `bench.json`: while one is, the sizes above the record's alone are
+  tried again after the integration test's backoff (`The memory probe did not
+  judge <g> GiB (<n> time(s)): the bench record of <h> GiB stands, and the
+  sizes above it alone are tried again in <m> min`), the record is not
+  measured again for it, and sizes that were each judged with no record
+  admitted are tried again only with the record's re-measure. A
   run that admits no bench record is tried again after the
   integration test's backoff, the largest size first; its end changes no
   integration test's pass.

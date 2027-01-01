@@ -7427,11 +7427,13 @@ class EtnyPoXNode:
         key), with a probe name set (config probe_image) and a trustedzone
         record advertised (a bench record proves nothing beside none), while
         the stored bench record is due (bench_record.BenchStore.remeasure_due:
-        none, or its re-measure margin reached) and the backoff after a run
-        that admitted none has passed."""
+        none, or its re-measure margin reached) or its entry names a larger
+        size that was not judged (BenchStore.unjudged), and the backoff after
+        a run that admitted none or left such a size has passed."""
+        store = self.__bench_store
         if not (self.__validator_registry_address() and self.__network_config.probe_image):
             return False
-        if self.__advertised_record() is None or not self.__bench_store.remeasure_due(now):
+        if self.__advertised_record() is None or not (store.remeasure_due(now) or store.unjudged is not None):
             return False
         return monotonic >= self.__probe_retry[1]
 
@@ -7453,7 +7455,15 @@ class EtnyPoXNode:
         stored record of its size or of a larger one stands. Where one
         stands, a size not judged ends the run, so that no smaller size's
         record takes that one's place for it, and every size is tried again
-        after the backoff. A run that
+        after the backoff. The largest size above the admitted record's that
+        was not judged is kept beside it (BenchStore.unjudged): while one is
+        and the record is not due itself, the probe runs again after the same
+        backoff, over the sizes above the record's alone, and such a run
+        leaves the record as it stands, or puts a larger size's in its place,
+        and keeps the largest size it did not judge, None once it judged
+        each. The fetches of the sizes above the record that stands share
+        probe_run.LARGER_SIZES_FETCH_SECONDS (probe_run.FetchSeconds), each
+        other size's have ORDER_FETCH_SECONDS. A run that
         raises removes its environment and its bucket before it gives its
         slot back, where it had taken it (__run_probe_own_slot), as an
         integration test that raises does, and a probe it ends counts as one
@@ -7477,7 +7487,11 @@ class EtnyPoXNode:
                            f"{registry_image['said'] or 'none yet'}); it is tried again in "
                            f"{REGISTRY_TEST_WAIT_SECONDS} s")
             return
-        record = probe = None
+        record = probe = unjudged = None
+        store, searched = self.__bench_store, False
+        # The size above which alone this run tries the sizes, 0 for every
+        # size.
+        above = 0 if store.remeasure_due(now) else store.entry['size']
         try:
             advertised = self.__advertised_record()
             claim, source = epc_claim.read_claim(self.__network_config.epc_mib)
@@ -7485,12 +7499,14 @@ class EtnyPoXNode:
                 logger.warning(f"The memory probe does not run: no EPC claim is read ({source})")
             else:
                 logger.info(f"The memory probe runs on an EPC claim of {claim} MiB ({source})")
-                memory = self.__offer_figures().memory_gib
-                probe, record = probe_run.run_largest(
-                    probe_run.sizes_to_try(memory), self.__find_probe,
-                    lambda found: self.__run_probe_own_slot(found, claim),
+                sizes = [size for size in probe_run.sizes_to_try(self.__offer_figures().memory_gib) if size > above]
+                fetches = probe_run.FetchSeconds(sizes, store.standing_size(now), ORDER_FETCH_SECONDS)
+                probe, record, unjudged = probe_run.run_largest(
+                    sizes, self.__find_probe,
+                    lambda found: self.__run_probe_own_slot(found, claim, fetches),
                     lambda found, objects: self.__admit_bench_record(found, objects, advertised),
-                    lambda: self.__bench_store.standing_size(time.time()), logger.info)
+                    lambda: store.standing_size(time.time()), logger.info)
+                searched = True
         except GaveWay as way:
             logger.info(f"The memory probe gives way: {way}; {way.again}, its backoff as it stands")
             return
@@ -7498,20 +7514,33 @@ class EtnyPoXNode:
             logger.warning(f"The memory probe failed: {e}")
             record = None
         if record is not None:
-            self.__bench_store.put(record, probe.image_hash, now)
-            self.__probe_retry = (0, 0.0)
+            store.put(record, probe.image_hash, now, unjudged)
             logger.info(f"Probe {probe.size} GiB ({probe.name}, release {probe.release}): bench record admitted "
                         f"(encmem {record['encmem']} GiB, custorage {record['custorage']} GiB, epc {record['epc']} "
                         f"MiB, window {record['t1'] - record['t0']} s)")
+        elif above and searched:
+            store.judged(unjudged)
+            if unjudged is None:
+                logger.info(f"The memory probe judged each size above {above} GiB and admitted no record of one: the "
+                            f"bench record of {above} GiB stands")
+        stands = record is not None or above > 0
+        if stands and store.unjudged is None:
+            self.__probe_retry = (0, 0.0)
             return
         failures = self.__probe_retry[0] + 1
         backoff = min(INTEGRATION_TEST_RETRY_MIN_SECONDS * 2 ** (failures - 1), INTEGRATION_TEST_RETRY_MAX_SECONDS)
         self.__probe_retry = (failures, time.monotonic() + backoff)
+        if stands:
+            logger.warning(f"The memory probe did not judge {store.unjudged} GiB ({failures} time(s)): the bench "
+                           f"record of {store.entry['size']} GiB stands, and the sizes above it alone are tried again "
+                           f"in {backoff // 60} min")
+            return
         logger.warning(f"The memory probe admitted no bench record {failures} time(s); next run in "
                        f"{backoff // 60} min")
 
-    def __run_probe_own_slot(self, probe, claim):
-        """__run_probe of `probe` on the EPC claim `claim` taking the task slot
+    def __run_probe_own_slot(self, probe, claim, fetches):
+        """__run_probe of `probe` on the EPC claim `claim`, its fetches within
+        `fetches` (probe_run.FetchSeconds), taking the task slot
         itself once its files are fetched, given back at its end; a run that
         raises, one that gives way (GaveWay) among them, removes its
         environment and the integration bucket first where it had taken the
@@ -7523,7 +7552,7 @@ class EtnyPoXNode:
         self.__own_slot_run = True
         self.__own_run_until = time.time() + OWN_RUN_SECONDS
         try:
-            return self.__run_probe(probe, claim)
+            return self.__run_probe(probe, claim, fetches)
         except BaseException:
             if self.__run_slot_taken:
                 self.__clean_up_integration_test()
@@ -7557,13 +7586,15 @@ class EtnyPoXNode:
         except Exception as e:
             raise ProbeNotJudged(f"probe {size} GiB: the image registry was not read ({e})") from e
 
-    def __run_probe(self, probe, claim):
+    def __run_probe(self, probe, claim, fetches):
         """Runs the probe `probe` (probe_run.ProbeImage) as an integration
         test runs (__run_integration_test), in the integration bucket. Its
         registered compose is fetched as a file and its image tree as a
         directory within the integration test's bounds in bytes
         (__integration_limits; the tree by __fetch_image_tree), both ended
-        ORDER_FETCH_SECONDS from here, and the compose is held to the form
+        the seconds `fetches` gives the size from here
+        (probe_run.FetchSeconds), which counts what they took, and the
+        compose is held to the form
         (__order_compose, "its registered compose") before the tree is
         fetched. ORDER_START_SECONDS from the fetches' end
         (__order_start_deadline) bound the start: the object store brought
@@ -7598,7 +7629,8 @@ class EtnyPoXNode:
         self.__test_tree = probe.image_hash
         order_id = f'probe_{size}'
         logger.info(f"Probe {size} GiB ({probe.name}): image {probe.image_hash}, compose {probe.compose_hash}")
-        fetch_deadline = time.monotonic() + ORDER_FETCH_SECONDS
+        began, seconds = time.monotonic(), fetches.of(size)
+        fetch_deadline = began + seconds
         limits = self.__integration_limits()
         compose = None
         try:
@@ -7617,8 +7649,10 @@ class EtnyPoXNode:
         except ArchiveRefused:
             raise ProbeNotJudged(f"probe {size} GiB: the node refuses the content of its image") from None
         except DeadlinePassed as passed:
-            raise ProbeNotJudged(f"probe {size} GiB: {passed}; its files were not fetched within "
-                                 f"{ORDER_FETCH_SECONDS} s") from None
+            raise ProbeNotJudged(f"probe {size} GiB: {passed}; its files were not fetched within {round(seconds)} s"
+                                 ) from None
+        finally:
+            fetches.took(size, time.monotonic() - began)
         if not fetched:
             raise ProbeNotJudged(f"probe {size} GiB: its image could not be downloaded from IPFS")
         # Its files fetched, the probe takes the task slot here where it

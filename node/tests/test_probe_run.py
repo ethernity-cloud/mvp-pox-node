@@ -24,8 +24,9 @@ it had taken the slot. A size that was not started or not judged (a read, a
 fetch, a store step, the start that failed, a wait whose last look the store
 did not answer) ends the search where a record of its size or of a larger
 one stands, and that record stands on; it is passed over where none does, as
-one whose enclave did not pass is. The fetches, docker and the store are
-stand-ins."""
+one whose enclave did not pass is, and the sizes above the smaller one's
+record are tried again after the backoff, their fetches within 600 s
+together. The fetches, docker and the store are stand-ins."""
 import contextlib
 import importlib.util
 import json
@@ -45,7 +46,7 @@ import utils
 from litvm_spec import module_specs, spec_json
 from test_order_bucket import Client, s3_error, store_over
 
-NODE =Path(__file__).resolve().parents[1]
+NODE = Path(__file__).resolve().parents[1]
 BENCH = module_specs("bench-record.json")
 LISTED = b"\x11" * 32
 NONE = b"\x00" * 32
@@ -133,6 +134,10 @@ def probe(size):
     return probe_run.ProbeImage(size, 0, LISTED, f"ecld-probe-amoy-{size}g", f"QmProbe{size}", "cert", "QmCompose")
 
 
+# The fetches' seconds of a run beside no record that stands.
+FETCHES = probe_run.FetchSeconds([2], None, 3600)
+
+
 def test_the_largest_size_that_admits_a_record_is_kept():
     ran, logged = [], []
     found = {32: None, 16: probe(16), 8: probe(8), 4: probe(4)}
@@ -142,9 +147,9 @@ def test_the_largest_size_that_admits_a_record_is_kept():
         return ({"size": p.size}, None) if p.size == 4 else (None, "share: x")
     result = probe_run.run_largest([32, 16, 8, 4], found.get, lambda p: ran.append(p.size) or outcomes[p.size], admit,
                                    None, logged.append)
-    assert result == (probe(4), {"size": 4})
+    assert result == (probe(4), {"size": 4}, None)
     assert ran == [16, 8, 4] and len(logged) == 3
-    assert probe_run.run_largest([], found.get, None, None, None, logged.append) == (None, None)
+    assert probe_run.run_largest([], found.get, None, None, None, logged.append) == (None, None, None)
 
 
 @pytest.mark.parametrize("stands, tried", [(None, [32, 16, 8]), (4, [32, 16, 8]), (16, [32, 16]), (32, [32]),
@@ -164,7 +169,7 @@ def test_sizes_not_judged_are_passed_over_down_to_the_size_of_the_record_that_st
         return probe_run.run_largest([32, 16, 8, 4], probe, run, lambda p, objects: ({"size": p.size}, None),
                                      lambda: stands, logged.append)
     if 8 in tried:
-        assert search() == (probe(8), {"size": 8})
+        assert search() == (probe(8), {"size": 8}, 32)
     else:
         with pytest.raises(probe_run.ProbeNotJudged) as raised:
             search()
@@ -268,7 +273,7 @@ def test_an_admitted_record_is_stored_and_a_run_admitting_none_backs_off_on_the_
     monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe", lambda self, size: probe(size))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe",
-                        lambda self, p, claim: claims.append(claim) or ("probe", "time"))
+                        lambda self, p, claim, fetches: claims.append(claim) or ("probe", "time"))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__admit_bench_record",
                         lambda self, p, objects, advertised: tried.append(p.size) or (None, "share: refused"))
     node._EtnyPoXNode__run_probe_if_due()
@@ -405,7 +410,7 @@ def test_a_run_that_gives_a_record_runs_on_the_integration_tests_road(agent, mon
     objects = {"probe.2.etny": b"line\nsig\nplatform\n", "probe.time.2.etny": b"a\nb\n"}
     node, events = run_node(agent, monkeypatch, tmp_path, objects=objects)
     caplog.set_level(logging.INFO)
-    assert node._EtnyPoXNode__run_probe(probe(2), 1024) == ("line\nsig\nplatform\n", "a\nb\n")
+    assert node._EtnyPoXNode__run_probe(probe(2), 1024, FETCHES) == ("line\nsig\nplatform\n", "a\nb\n")
     folder = Path(node.orders_dir()) / "probe_2"
     env = (folder / "etny-order-probe_2" / ".env").read_bytes()
     assert env == (f"ETNY_NODE_ADDRESS={PROBE_ADDRESS.lower()}\nETNY_STORAGE_FREE_BYTES={37 * 2**30}\n"
@@ -433,7 +438,7 @@ def not_judged(agent, monkeypatch, node):
     with its size not judged."""
     monkeypatch.setattr(agent, "_order_looks", {})
     with pytest.raises(agent.ProbeNotJudged) as raised:
-        node._EtnyPoXNode__run_probe_own_slot(probe(2), 1024)
+        node._EtnyPoXNode__run_probe_own_slot(probe(2), 1024, FETCHES)
     assert agent.get_task_running_on() is None
     return str(raised.value)
 
@@ -460,7 +465,7 @@ def test_a_tree_past_its_bound_runs_no_probe(agent, monkeypatch, tmp_path):
     ids=["probe.2.etny past 4096 bytes", "probe.time.2.etny past 1024 bytes", "no probe.2.etny"])
 def test_an_object_past_its_bound_is_taken_as_one_not_written(agent, monkeypatch, tmp_path, objects, texts):
     node, events = run_node(agent, monkeypatch, tmp_path, objects=objects)
-    assert node._EtnyPoXNode__run_probe(probe(2), 1024) == texts
+    assert node._EtnyPoXNode__run_probe(probe(2), 1024, FETCHES) == texts
     assert [event[:3] for event in events if event[0] == "read_object"] == [
         ("read_object", agent.INTEGRATION_BUCKET, "probe.2.etny"),
         ("read_object", agent.INTEGRATION_BUCKET, "probe.time.2.etny")]
@@ -520,7 +525,7 @@ def test_a_wait_whose_last_look_the_store_did_not_answer_judges_no_size(agent, m
 def test_a_wait_whose_last_look_found_no_object_is_a_size_that_wrote_no_record(agent, monkeypatch, tmp_path, looks,
                                                                                ends):
     node, events = probe_on_looks(agent, monkeypatch, tmp_path, looks, ends)
-    assert node._EtnyPoXNode__run_probe(probe(2), 1024) is None
+    assert node._EtnyPoXNode__run_probe(probe(2), 1024, FETCHES) is None
     assert [event[0] for event in events][-2:] == ["start", "removed"]
 
 
@@ -644,7 +649,8 @@ def test_a_larger_size_that_was_not_judged_is_passed_over_where_no_record_of_its
     node._EtnyPoXNode__run_probe_if_due()
     store = node._EtnyPoXNode__bench_store
     assert (store.entry["size"], store.entry["image_hash"]) == (8, "QmProbe8") and store.entry["passed_at"] > 1
-    assert node._EtnyPoXNode__probe_retry == (0, 0.0) and agent.get_task_running_on() is None
+    assert store.unjudged == 16
+    assert node._EtnyPoXNode__probe_retry[0] == 1 and agent.get_task_running_on() is None
     line = [m for m in caplog.messages if m.startswith(f"Not judged: probe 16 GiB: {why}")]
     assert len(line) == 1 and line[0].endswith(
         "; no bench record of 16 GiB or more stands, and the search goes on below the size")
@@ -666,7 +672,156 @@ def test_a_smaller_sizes_record_takes_the_standing_ones_place_where_the_larger_o
     node._EtnyPoXNode__run_probe_if_due()
     store = node._EtnyPoXNode__bench_store
     assert (store.entry["size"], store.entry["image_hash"]) == (8, "QmProbe8")
+    assert node._EtnyPoXNode__probe_retry == (0, 0.0) and store.unjudged is None
+
+
+# --------------------------- the sizes above a record that stands, tried again
+
+def unserved_larger(agent, monkeypatch, tmp_path):
+    """(node, events, served): a node with no bench record whose first run
+    finds the 16 GiB probe's image served by nobody and stores the 8 GiB
+    one's record; the run over, `served` holds the trees fetched from then
+    on, and the node's own question whether the probe is due is asked."""
+    due = agent.EtnyPoXNode._EtnyPoXNode__probe_due
+    node, events, _ = larger_stands(agent, monkeypatch, tmp_path, stored=None)
+    served = {"QmProbe8"}
+
+    def fetch_tree(self, image_hash, attempts, delay, deadline=None, limit=None):
+        events.append(("tree", image_hash, limit.bound, round(deadline - agent.time.monotonic())))
+        return image_hash in served
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__fetch_image_tree", fetch_tree)
+    monkeypatch.setattr(agent.bench_record, "bench_record_from", lambda etny, time_etny, size, *rest: (
+        {"size": size, "encmem": size, "custorage": 37, "epc": 1024, "t0": 1, "t1": int(agent.time.time())}, None))
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__probe_due", due)
+    node._EtnyPoXNode__run_probe_if_due()
+    store = node._EtnyPoXNode__bench_store
+    assert (store.entry["size"], store.unjudged) == (8, 16)
+    return node, events, served
+
+
+def probe_due_again(agent, node):
+    """The probe due once its backoff is over, and not before; the backoff
+    over from here on."""
+    now, (failures, due_at) = agent.time.time(), node._EtnyPoXNode__probe_retry
+    due = node._EtnyPoXNode__probe_due
+    assert not due(now, due_at - 1) and due(now, due_at)
+    node._EtnyPoXNode__probe_retry = (failures, 0.0)
+
+
+@pytest.mark.parametrize("again", ["the same process", "a process started again"])
+def test_a_larger_size_not_judged_is_tried_again_after_the_backoff_while_the_smaller_ones_record_stands_unmeasured(
+        agent, monkeypatch, tmp_path, caplog, again):
+    caplog.set_level(logging.INFO)
+    node, events, served = unserved_larger(agent, monkeypatch, tmp_path)
+    entry, minimum = node._EtnyPoXNode__bench_store.entry, agent.INTEGRATION_TEST_RETRY_MIN_SECONDS
+    assert ("The memory probe did not judge 16 GiB (1 time(s)): the bench record of 8 GiB stands, and the sizes above "
+            "it alone are tried again in 10 min") in caplog.messages
+    failures, due_at = node._EtnyPoXNode__probe_retry
+    assert failures == 1 and minimum - 5 < due_at - agent.time.monotonic() <= minimum
+    probe_due_again(agent, node)
+    if again == "a process started again":
+        node._EtnyPoXNode__bench_store = bench_record.BenchStore(tmp_path / "bench.json")
+        node._EtnyPoXNode__probe_retry = (0, 0.0)
+        failures = 0
+    events.clear()
+    node._EtnyPoXNode__run_probe_if_due()
+    store = node._EtnyPoXNode__bench_store
+    assert [event[:2] for event in events] == [("download_many", ("QmCompose",)), ("tree", "QmProbe16")]
+    assert store.entry == entry and node._EtnyPoXNode__probe_retry[0] == failures + 1
+    assert node._EtnyPoXNode__probe_retry[1] - agent.time.monotonic() > minimum * 2 ** failures - 5
+    probe_due_again(agent, node)
+    served.add("QmProbe16")
+    events.clear()
+    node._EtnyPoXNode__run_probe_if_due()
+    assert [event[1] for event in events if event[0] == "start"] == ["QmProbe16"]
+    assert (store.entry["size"], store.entry["image_hash"], store.unjudged) == (16, "QmProbe16", None)
     assert node._EtnyPoXNode__probe_retry == (0, 0.0)
+    assert not node._EtnyPoXNode__probe_due(agent.time.time(), agent.time.monotonic())
+    assert bench_record.BenchStore(tmp_path / "bench.json").entry == store.entry
+
+
+@pytest.mark.parametrize("ends", ["its enclave wrote nothing", "the run raises", "it gives way"])
+def test_a_run_of_the_sizes_above_the_record_that_admits_none_leaves_the_record_and_takes_out_what_it_judged(
+        agent, monkeypatch, tmp_path, caplog, ends):
+    caplog.set_level(logging.INFO)
+    node, events, served = unserved_larger(agent, monkeypatch, tmp_path)
+    entry = node._EtnyPoXNode__bench_store.entry
+    probe_due_again(agent, node)
+    served.add("QmProbe16")
+
+    def wait(self, bucket, name, timeout):
+        if ends == "its enclave wrote nothing":
+            return False
+        raise OSError("disk") if ends == "the run raises" else agent.GaveWay("order 7 of the node appeared")
+    monkeypatch.setattr(agent.EtnyPoXNode, "wait_for_enclave_v2", wait)
+    events.clear()
+    node._EtnyPoXNode__run_probe_if_due()
+    store, failures = node._EtnyPoXNode__bench_store, node._EtnyPoXNode__probe_retry[0]
+    assert [event[1] for event in events if event[0] == "start"] == ["QmProbe16"]
+    judged = ends == "its enclave wrote nothing"
+    assert store.entry == dict(entry, unjudged=None if judged else 16)
+    assert failures == {"its enclave wrote nothing": 0, "the run raises": 2, "it gives way": 1}[ends]
+    assert ("The memory probe judged each size above 8 GiB and admitted no record of one: the bench record of 8 GiB "
+            "stands" in caplog.messages) is judged
+    assert node._EtnyPoXNode__probe_due(agent.time.time(), agent.time.monotonic()) is (ends == "it gives way")
+
+
+def test_a_record_due_for_its_re_measure_is_measured_again_beside_a_larger_size_not_judged(agent, monkeypatch,
+                                                                                         tmp_path):
+    node, events, served = unserved_larger(agent, monkeypatch, tmp_path)
+    store = node._EtnyPoXNode__bench_store
+    store.entry["passed_at"] = 1
+    probe_due_again(agent, node)
+    events.clear()
+    node._EtnyPoXNode__run_probe_if_due()
+    assert [event[1] for event in events if event[0] == "tree"] == ["QmProbe16", "QmProbe8"]
+    assert store.entry["passed_at"] > 1 and (store.entry["size"], store.unjudged) == (8, 16)
+
+
+def test_the_sizes_above_the_record_share_their_seconds_and_each_other_size_has_its_own():
+    fetches = probe_run.FetchSeconds([64, 32, 16, 8, 4], 16, 3600)
+    assert [fetches.of(size) for size in (64, 16, 8, 4)] == [300, 3600, 3600, 3600]
+    fetches.took(64, 20)
+    assert fetches.of(32) == 580
+    fetches.took(32, 590)
+    fetches.took(16, 1000)
+    assert fetches.of(32) == 0.0 and fetches.of(16) == 3600
+    alone = probe_run.FetchSeconds([64, 32], None, 3600)
+    alone.took(64, 3600)
+    assert alone.of(32) == 3600
+
+
+@pytest.mark.parametrize("took, seconds", [(None, [300, 300]), (20, [300, 580])],
+                         ids=["the first served by nobody", "the first fetched in 20 s"])
+def test_two_sizes_above_the_record_that_stands_are_fetched_within_600_s_together(agent, monkeypatch, tmp_path, took,
+                                                                                 seconds):
+    """The 32 and the 16 GiB probe beside the 8 GiB record, which is due for
+    its re-measure: each fetch of a tree takes `took` seconds, or as long as
+    it may."""
+    node, events, registry = larger_stands(agent, monkeypatch, tmp_path, stored=8)
+    registry.releases[0][32] = LISTED
+    registry.images = dict(BOTH_IMAGES, **{"ecld-probe-amoy-32g": ("QmProbe32", "cert", "QmCompose")})
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__offer_figures",
+                        lambda self: SimpleNamespace(memory_gib=40, storage_gib=100))
+    clock, given = [5000.0], []
+    monkeypatch.setattr(agent.time, "monotonic", lambda: clock[0])
+
+    def fetch_tree(self, image_hash, attempts, delay, deadline=None, limit=None):
+        left = deadline - clock[0]
+        given.append((image_hash, left))
+        if image_hash == "QmProbe8":
+            return True
+        clock[0] += left if took is None else took
+        if took is None:
+            raise utils.DeadlinePassed("its fetch: the deadline passed")
+        return False
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__fetch_image_tree", fetch_tree)
+    began = clock[0]
+    node._EtnyPoXNode__run_probe_if_due()
+    assert given == [("QmProbe32", seconds[0]), ("QmProbe16", seconds[1]), ("QmProbe8", agent.ORDER_FETCH_SECONDS)]
+    assert clock[0] - began == (600 if took is None else 40)
+    store = node._EtnyPoXNode__bench_store
+    assert (store.entry["size"], store.unjudged) == (8, 32)
 
 
 def test_the_probe_waits_while_docker_holds_no_registry_image(agent, monkeypatch, tmp_path, caplog):
@@ -697,12 +852,12 @@ def test_a_probe_that_raises_removes_its_environment_before_its_slot_is_given_ba
                         lambda self: made.append("environment down"))
     monkeypatch.setattr(agent, "release_task_slot", lambda name: made.append("slot given back"))
 
-    def run_probe(self, p, claim):
+    def run_probe(self, p, claim, fetches):
         self._EtnyPoXNode__run_slot_taken = not held
         raise raised
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe", run_probe)
     with pytest.raises(type(raised)):
-        node._EtnyPoXNode__run_probe_own_slot(probe(2), 1024)
+        node._EtnyPoXNode__run_probe_own_slot(probe(2), 1024, FETCHES)
     assert made == steps and not node._EtnyPoXNode__run_slot_taken and not node._EtnyPoXNode__own_slot_run
 
 
@@ -713,7 +868,7 @@ def test_a_probe_that_raises_backs_off_and_removes_nothing_after_its_slot_was_gi
     monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe", lambda self, size: probe(size))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe",
-                        lambda self, p, claim: (_ for _ in ()).throw(OSError("disk")))
+                        lambda self, p, claim, fetches: (_ for _ in ()).throw(OSError("disk")))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__clean_up_integration_test",
                         lambda self: removed.append(True))
     node._EtnyPoXNode__run_probe_if_due()

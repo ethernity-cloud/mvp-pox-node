@@ -167,7 +167,7 @@ def test_a_probe_that_gives_way_to_orders_not_read_is_tried_again_a_minute_later
     monkeypatch.setattr(agent.epc_claim, "read_claim", lambda setting: (1024, "sysfs sgx_total_bytes"))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe", lambda self, size: test_probe_run.probe(size))
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe",
-                        lambda self, probe, claim: self._EtnyPoXNode__take_slot_for_run())
+                        lambda self, probe, claim, fetches: self._EtnyPoXNode__take_slot_for_run())
     monkeypatch.setitem(agent._order_looks, OTHER, no_answer)
     assert node._EtnyPoXNode__own_runs_wait() is False
     node._EtnyPoXNode__run_probe_if_due()
@@ -189,7 +189,7 @@ def test_a_probe_gives_way_to_a_hand_over_that_waits_for_the_offer_and_is_not_st
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe", lambda self, size: test_probe_run.probe(size))
     steps = []
 
-    def run_probe(self, probe, claim):
+    def run_probe(self, probe, claim, fetches):
         self._EtnyPoXNode__take_slot_for_run()
         steps.append(agent.get_task_running_on())
         agent.acceptance.await_offer(OTHER, ORDER, 3600)
@@ -396,7 +396,7 @@ def test_the_probe_of_each_size_waits_for_the_acceptances_end_its_backoff_as_it_
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__find_probe", lambda self, size: test_probe_run.probe(size))
     ran = []
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__run_probe",
-                        lambda self, probe, claim: ran.append(probe.size) or accepted(600))
+                        lambda self, probe, claim, fetches: ran.append(probe.size) or accepted(600))
     accepted(None)
     node._EtnyPoXNode__run_probe_if_due()
     assert ran == [16] and node._EtnyPoXNode__probe_retry == (0, 0.0)

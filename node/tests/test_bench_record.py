@@ -193,3 +193,21 @@ def test_the_store_keeps_the_record_until_its_ttl(tmp_path):
     assert again.remeasure_due(VERIFIED_AT + 6 * 86400)
     again.drop()
     assert bench_record.BenchStore(tmp_path / "bench.json").record(VERIFIED_AT) is None
+
+
+def test_the_entry_names_the_largest_size_not_judged_until_a_run_judged_it(tmp_path):
+    record, _ = admit()
+    path = tmp_path / "bench.json"
+    store = bench_record.BenchStore(path)
+    assert store.unjudged is None
+    store.put(record, "QmProbe", VERIFIED_AT, 64)
+    assert bench_record.BenchStore(path).unjudged == 64 and not store.remeasure_due(VERIFIED_AT)
+    store.judged(32)
+    again = bench_record.BenchStore(path)
+    assert again.unjudged == 32 and again.record(VERIFIED_AT) == record
+    again.judged(None)
+    assert bench_record.BenchStore(path).unjudged is None
+    # An entry written without the field names none.
+    path.write_text(json.dumps({name: value for name, value in again.entry.items() if name != "unjudged"}))
+    assert bench_record.BenchStore(path).unjudged is None
+    assert bench_record.BenchStore(path).record(VERIFIED_AT) == record

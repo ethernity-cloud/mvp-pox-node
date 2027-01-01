@@ -611,11 +611,11 @@ def test_a_tests_preparation_follows_a_start_of_the_store_that_was_not_answered(
 
 
 def test_a_probes_preparation_follows_a_start_of_the_store_that_was_not_answered(agent, monkeypatch, tmp_path):
-    from test_probe_run import probe, run_node
+    from test_probe_run import FETCHES, probe, run_node
     objects = {"probe.2.etny": b"line\nsig\nplatform\n", "probe.time.2.etny": b"a\nb\n"}
     node, events = run_node(agent, monkeypatch, tmp_path, objects=objects)
     monkeypatch.setattr(agent, "object_store_up", lambda logger, timeout: events.append(("not answered",)) or False)
-    assert node._EtnyPoXNode__run_probe(probe(2), 1024) == ("line\nsig\nplatform\n", "a\nb\n")
+    assert node._EtnyPoXNode__run_probe(probe(2), 1024, FETCHES) == ("line\nsig\nplatform\n", "a\nb\n")
     names = [event[0] for event in events]
     assert names.index("not answered") < names.index("delete_bucket") < names.index("start")
 
