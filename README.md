@@ -993,10 +993,11 @@ the agent ticks the node's standing there as below.
   the notice recorded, or that it placed nothing. `broker's grace` and an
   answer of no order wait, `not due` waits where no other sender placed the
   order (a sender other than the holder is answered so within
-  `replicaAllowanceSeconds` after a new template version); the following
+  `replicaAllowanceSeconds` after a new template version), and a trustedzone
+  of the network's whose integration test has not passed is waited for; the following
   ends where the order is placed or the broker answers `nothing to place`
   (a reservation paused or with no broker among them), the image or the strings are
-  refused, or the broker answers a reason of the node's offer, `allocation
+  refused, a trustedzone that is none of the network's among them, or the broker answers a reason of the node's offer, `allocation
   exhausted` or `offers invalid`.
   `etny-node.py --withdraw --network <name>` and `etny-node.py --unbond
   --network <name>` take the node's money out on the operator's command.

@@ -93,10 +93,12 @@ nothing):
   or a current order other than at the first sight, three sends in all at
   most where it reverts;
 - each once the version's metadata1 is of a request's form, its trustedzone
-  one the node runs and its image and its stored challenge held (`content`;
-  wanted: the next look, what is waited for said once; one of them
-  refused, as strings refused: said once, the following ends and the
-  reservation is followed no more under that version in the process);
+  one the node runs (one of the network whose integration test has not
+  passed: the next look, said once) and its image and its stored challenge
+  held (`content`; wanted: the next look, what is waited for said once; one
+  of them refused, as strings refused and a trustedzone that is none of the
+  network: said once, the following ends and the reservation is followed no
+  more under that version in the process);
 - "broker's grace" and 2^256 - 1: nothing, the next look;
 - "not due": where reservationOf holds a successor placed or another
   current order than at the first sight, the
@@ -518,9 +520,11 @@ class ReservationLook:
     standing's kept offer where it is AVAILABLE and accepts reserved orders
     (its id, None for none), `busy()` whether the node holds an order or a
     placement of its own, `accepting()` whether the record of an acceptance
-    stands, `trustedzone(metadata1)` and `content(strings)` as
-    acceptance.Acceptance takes them. `clock` is time.monotonic in the
-    agent."""
+    stands, `trustedzone(metadata1)` the (kind, why) of a trustedzone the
+    node does not run (placement.NOT_NOW for one whose integration test has
+    not passed, placement.OUT for any other), None for one it runs, and
+    `content(strings)` as acceptance.Acceptance takes it. `clock` is
+    time.monotonic in the agent."""
 
     def __init__(self, node, client, sender, file, logger, broker, accept_reserved, offer, busy, accepting,
                  trustedzone, content, clock):
@@ -711,11 +715,13 @@ class ReservationLook:
                 return self._end(rid, f"The node's place on reservation {rid} reverted {follow['reverts']} times; "
                                       f"the node follows it no more")
             _, refusal = request_cids((None,) + tuple(strings))
-            refused = refusal or self.trustedzone(strings[0])
-            if refused:
+            kind, why = (placement.OUT, refusal) if refusal else self.trustedzone(strings[0]) or (None, None)
+            if kind == placement.NOT_NOW:
+                self._once(f"trustedzone {rid} {why}", f"Reservation {rid}: {why}; the node's place waits for it")
+                return None
+            if kind is not None:
                 self.refused.add((rid, follow['version']))
-                return self._end(rid, f"Reservation {rid}: its template's strings are not taken "
-                                      f"({refused[1] if isinstance(refused, tuple) else refused})")
+                return self._end(rid, f"Reservation {rid}: its template's strings are not taken ({why})")
             state, what = self.content(strings)
             if state == placement.REFUSED:
                 self.refused.add((rid, follow['version']))

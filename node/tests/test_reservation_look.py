@@ -16,7 +16,8 @@ another node its acceptor, and the grace counted from the first look that
 ranks the node's offer after that acceptance ended; the holder's
 allowance after a new template version; an offer rankedOffers does not
 name; placed by another meanwhile; the strings of the version before the
-current one; an answer of no order; the image wanted and refused; no look
+current one; an answer of no order; the image wanted and refused; a
+trustedzone whose integration test has not passed, then has; no look
 while an acceptance stands, an order is held or a reason stands; the look
 once a minute; a process started again between the notice and the place
 and with the place out; a keeper.json following without the notice's
@@ -83,6 +84,7 @@ class Keeper:
         self.accepting = False
         self.holding = ()
         self.content = (placement.HELD, None)
+        self.trustedzone = None
         self.force = True
         self.new_look()
 
@@ -91,7 +93,7 @@ class Keeper:
         self.look = keeper_place.ReservationLook(
             NODE, net.client, net.sender, keeper_place.KeeperFile(self.folder / "keeper.json", POX), LOG, BROKER, True,
             lambda: OFFER, lambda: net.placement.order is not None or net.placement.placing is not None,
-            lambda: self.accepting, lambda m1: None, lambda strings: self.content, net.clock)
+            lambda: self.accepting, lambda m1: self.trustedzone, lambda strings: self.content, net.clock)
 
     def restart(self):
         self.net.restart()
@@ -481,6 +483,22 @@ def test_the_image_or_the_challenge_wanted_holds_the_place_and_refused_ends_the_
     k.tick()
     assert k.look.file.follows == {} and said(
         caplog, f"Reservation {RESERVATION}: {refused}; the node follows it no more") == 1
+
+
+@pytest.mark.parametrize("kind", [placement.NOT_NOW, placement.OUT])
+def test_a_trustedzone_whose_test_has_not_passed_holds_the_place_and_one_that_is_none_ends_the_following(
+        tmp_path, caplog, kind):
+    caplog.set_level(logging.INFO)
+    k, why = Keeper(tmp_path), "the integration test of its trustedzone has not passed on this platform"
+    k.trustedzone = (kind, why)
+    k.to_head(TURN + 12)
+    waits, ends = said(caplog, f"Reservation {RESERVATION}: {why}; the node's place waits for it"), said(
+        caplog, f"Reservation {RESERVATION}: its template's strings are not taken ({why})")
+    assert k.handed() == [] and (waits, ends) == ((1, 0) if kind == placement.NOT_NOW else (0, 1))
+    k.trustedzone = None
+    k.to_head(TURN + 15)
+    assert len(k.handed()) == (1 if kind == placement.NOT_NOW else 0)
+    assert (RESERVATION in k.look.file.follows) is (kind == placement.NOT_NOW)
 
 
 @pytest.mark.parametrize("hold", ["accepting", "holding", "order"])
