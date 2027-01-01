@@ -14,6 +14,18 @@ import store_access
 import swift_stream_service
 
 STORE = "etny-swift-stream"
+# What an order's run, an integration test's and a probe's have of the store
+# (store_access.StoreRun), with nothing staged.
+ORDER_STORE = store_access.StoreRun(store_access.ORDER_RUN, "etny-pynithy-testnet-v3", {})
+TEST_STORE = store_access.StoreRun(store_access.INTEGRATION_TEST_RUN, "etny-bucket-integration", {})
+PROBE_STORE = store_access.StoreRun(store_access.PROBE_RUN, "etny-bucket-integration", {})
+
+
+def without_users(node):
+    """`node`, whose starts make no users of the store: of a test of what a
+    start does otherwise."""
+    node._EtnyPoXNode__make_store_users = lambda deadline: None
+    return node
 
 
 class Clock:

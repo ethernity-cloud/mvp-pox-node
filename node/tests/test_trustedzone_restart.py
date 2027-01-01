@@ -19,6 +19,7 @@ import order_run
 import placement
 import sends
 import utils
+from store_standin import ORDER_STORE
 from test_order_run import BUILD, CHALLENGE_TEXT, ORDER, TREE, TRUSTEDZONE, agent, order_node
 from test_order_run_tick import EPOCH, vector, run_on, ticks
 
@@ -149,6 +150,7 @@ def test_the_trustedzone_is_started_again_with_a_compose_written_anew_for_the_ne
     node._EtnyPoXNode__w3 = None
     node._EtnyPoXNode__cas_selection = {"selection": resolve_cas(None, None, None, start_at=0), "at": 0}
     swept.clear()
+    node._EtnyPoXNode__store_run = ORDER_STORE
     commands = []
     monkeypatch.setattr(agent, "run_subprocess_status", lambda command, timeout, logger, **kwargs: commands.append(
         command) or (0, ""))

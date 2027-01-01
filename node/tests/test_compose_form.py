@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 import compose_form
+import store_access
 
 TABLE = json.loads((Path(__file__).resolve().parent / "compose_form_cases.json").read_text(encoding="utf-8"))
 
@@ -428,6 +429,45 @@ def test_the_agents_file_of_a_compose_without_las_or_cas_names_neither():
     text = compose_form.compose_file_text(values, 8, HOST, "cas.example")
     assert "las" not in text.replace("/las_entrypoint.sh", "")
     assert "SCONE_CAS_ADDR" not in text
+
+
+@pytest.mark.parametrize("kind, mounted, probe_size", [
+    (store_access.ORDER_RUN, ["etny-securelock", "etny-trustedzone"], None),
+    (store_access.INTEGRATION_TEST_RUN, ["etny-trustedzone"], None),
+    (store_access.PROBE_RUN, ["etny-trustedzone"], 2)])
+def test_each_enclave_a_kind_of_run_gives_a_user_has_the_mount_of_its_own_directory_and_no_other_service_one(
+        kind, mounted, probe_size):
+    """Of a compose that holds the las and both enclaves: the one item of
+    `volumes` stands after the devices, read-only, and the rest of the file
+    is the one without mounts."""
+    values = values_of("style-js-sdk")
+    text = compose_form.compose_file_text(values, 8, HOST, None, probe_size, store_access.KIND_MOUNTS[kind])
+    written = blocks(text)
+    assert list(written) == ["las", "etny-securelock", "etny-trustedzone"]
+    assert [name for name, block in written.items() if "    volumes:" in block] == mounted
+    lines = []
+    for name in mounted:
+        block, mount = written[name], ["    volumes:", f'      - "/run/ecld-store/{name}:/run/ecld:ro"']
+        at = block.index("    volumes:")
+        assert block[at:at + 2] == mount and block[at - 1] == node_line(compose_form.SGX_ENCLAVE)
+        assert not block[at + 2].startswith("      ") and sum("/run/ecld" in line for line in block) == 1
+        lines += mount
+    assert text.count("volumes:") == len(mounted) and "$" not in text
+    left = text
+    for line in lines:
+        left = left.replace(f"{line}\n", "", 1)
+    assert left == compose_form.compose_file_text(values, 8, HOST, None, probe_size)
+
+
+def test_a_compose_that_names_volumes_is_outside_the_form():
+    for service in ("etny-securelock", "etny-trustedzone"):
+        line = f"    image: localhost:5000/{service}\n"
+        text = ("services:\n  etny-securelock:\n    image: localhost:5000/etny-securelock\n"
+                "  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n"
+                "networks:\n  ethernity:\n    external: true\n").replace(
+                    line, f"{line}    volumes:\n      - /run/ecld-store:/run/ecld\n")
+        values, refusal = compose_form.compose_values(text.encode())
+        assert values is None and refusal.rule == "service-key"
 
 
 @pytest.mark.parametrize("queues, cas", [("${ETNY_SCONE_QUEUES:-4}", None), ("0", None), ("1000", None),

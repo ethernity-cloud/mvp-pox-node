@@ -66,9 +66,13 @@ COMPOSE_TEXT = ("services:\n  etny-securelock:\n    image: localhost:5000/etny-s
                 "networks:\n  ethernity:\n    external: true\n")
 # The SGX device nodes of the node's host (order_node).
 DEVICES = [compose_form.SGX_ENCLAVE, compose_form.SGX_PROVISION]
+# The mount of each enclave that is given a user of the object store: of an
+# order's file both, of an integration test's the trustedzone's alone.
+MOUNTS = {name: f"/run/ecld-store/{name}:/run/ecld:ro" for name in ("etny-trustedzone", "etny-securelock")}
 # The compose the agent writes for COMPOSE_TEXT, an integration test's own, on
 # a node of 8 CPUs.
-WRITTEN_COMPOSE = compose_form.compose_file_text(compose_form.compose_values(COMPOSE_TEXT.encode())[0], 16, DEVICES)
+WRITTEN_COMPOSE = compose_form.compose_file_text(compose_form.compose_values(COMPOSE_TEXT.encode())[0], 16, DEVICES,
+                                                 mounts={"etny-trustedzone": MOUNTS["etny-trustedzone"]})
 # The compose of the certified build of TRUSTEDZONE whose image TREE holds,
 # and that build.
 BUILD_TEXT = ("services:\n  etny-trustedzone:\n    image: localhost:5000/etny-trustedzone\n    entrypoint: \"\"\n"
@@ -89,6 +93,8 @@ ORDER_COMPOSE = (
     "      - ethernity\n"
     "    devices:\n"
     "      - \"/dev/sgx_enclave:/dev/sgx_enclave\"\n"
+    "    volumes:\n"
+    "      - \"/run/ecld-store/etny-securelock:/run/ecld:ro\"\n"
     "    cap_drop: [ \"ALL\" ]\n"
     "    security_opt: [ \"no-new-privileges:true\" ]\n"
     "  etny-trustedzone:\n"
@@ -104,6 +110,8 @@ ORDER_COMPOSE = (
     "      - ethernity\n"
     "    devices:\n"
     "      - \"/dev/sgx_enclave:/dev/sgx_enclave\"\n"
+    "    volumes:\n"
+    "      - \"/run/ecld-store/etny-trustedzone:/run/ecld:ro\"\n"
     "networks:\n"
     "  ethernity:\n"
     "    external: true\n")
@@ -520,11 +528,17 @@ def test_an_orders_trustedzone_and_las_are_written_from_its_certified_build_and_
         "      - ethernity",
         "    devices:",
         '      - "/dev/sgx_enclave:/dev/sgx_enclave"',
+        "    volumes:",
+        '      - "/run/ecld-store/etny-trustedzone:/run/ecld:ro"',
         "    depends_on:",
         "      - las"]
     assert "        published: 18766" in service_lines(written, "las")
+    assert "    volumes:" not in service_lines(written, "las")
     securelock = service_lines(written, "etny-securelock")
-    assert securelock[-2:] == ["    depends_on:", "      - las"]
+    assert securelock[-6:] == ["    volumes:", '      - "/run/ecld-store/etny-securelock:/run/ecld:ro"',
+                               '    cap_drop: [ "ALL" ]', '    security_opt: [ "no-new-privileges:true" ]',
+                               "    depends_on:", "      - las"]
+    assert sum("/run/ecld" in line for line in securelock) == 1
     assert [line for line in securelock if "SCONE_" in line] == ([] if text == COMPOSE_TEXT else [
         '      - "SCONE_CAS_ADDR=cas2.example:19765"', '      - "SCONE_LAS_ADDR=las"',
         '      - "SCONE_CONFIG_ID=dapp_SECURELOCK_V3_testnet_1/application"', '      - "SCONE_HEAP=1G"'])

@@ -23,6 +23,7 @@ import pytest
 
 import compose_form
 import store_access
+from store_standin import ORDER_STORE, TEST_STORE, without_users
 from utils import ENCLAVE_COMPOSE_ENVIRONMENT
 
 # The variables the object store's compose takes.
@@ -96,7 +97,7 @@ def recorded_node(agent, monkeypatch, tmp_path):
     appended to `calls` as (args, timeout, env) and not run, env the
     Environment the command is given or None; docker holds none of the
     images, so they are pulled, from a registry that answers at once
-    (registry_answers)."""
+    (registry_answers); its starts make no users of the object store."""
     calls = []
 
     def run_subprocess_status(args, timeout, logger, env=None):
@@ -132,7 +133,7 @@ def recorded_node(agent, monkeypatch, tmp_path):
     node.storage = SimpleNamespace(download_many=lambda hashes, kind, attempts, delay, **bounds: True)
     node._EtnyPoXNode__number_of_cpus = 8
     node._EtnyPoXNode__enclave_up = False
-    return node, calls
+    return without_users(node), calls
 
 
 def changed_names(env, environment):
@@ -171,7 +172,7 @@ def test_an_orders_compose_runs_carry_the_nodes_count(agent, monkeypatch, tmp_pa
     queues = "16"
     node, calls = recorded_node(agent, monkeypatch, tmp_path)
     compose, _ = compose_form.compose_values(COMPOSE.encode())
-    node._EtnyPoXNode__write_order_compose(74, compose)
+    node._EtnyPoXNode__write_order_compose(74, compose, ORDER_STORE)
     environment = Environment(os.environ)
     node._EtnyPoXNode__start_enclave_environment(TREE, compose, time.monotonic() + agent.ORDER_START_SECONDS)
     node._EtnyPoXNode__enclave_environment_down()
@@ -186,7 +187,7 @@ def test_an_integration_tests_compose_runs_carry_the_nodes_count(agent, monkeypa
     # The test's prerequisites write its compose as the agent does; its
     # enclave has written the objects the agent reads.
     def prerequisites(bucket_name, order_id, compose, deadline):
-        node._EtnyPoXNode__write_order_compose(order_id, compose)
+        node._EtnyPoXNode__write_order_compose(order_id, compose, TEST_STORE)
 
     def download_many(hashes, kind, attempts, delay, **bounds):
         if hashes == [TREE_COMPOSE]:

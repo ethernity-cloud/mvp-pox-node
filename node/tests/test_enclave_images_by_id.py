@@ -33,6 +33,7 @@ import pytest
 
 import compose_form
 import utils
+from store_standin import ORDER_STORE, TEST_STORE, without_users
 
 NODE = Path(__file__).resolve().parents[1]
 REGISTRY = "localhost:5000/"
@@ -545,7 +546,8 @@ def node_on(agent, monkeypatch, tmp_path, docker, keep=5, start=True, base=None)
     `start` the agent's start check (held_registry_image) has found docker
     holding the stock registry, and its commands are left out of
     docker.commands. A failed pull is run again 0.05 s after it
-    (ENCLAVE_PULL_RETRY_SECONDS)."""
+    (ENCLAVE_PULL_RETRY_SECONDS), and its starts make no users of the object
+    store."""
     base = base or tmp_path
     base.mkdir(parents=True, exist_ok=True)
     on_docker(agent, monkeypatch, docker)
@@ -578,7 +580,7 @@ def node_on(agent, monkeypatch, tmp_path, docker, keep=5, start=True, base=None)
     node._EtnyPoXNode__trustedzones = {NAME: "dcap", OTHER_NAME: "dcap"}
     node._EtnyPoXNode__integration_images = [NAME, OTHER_NAME]
     docker.files = {}
-    return node
+    return without_users(node)
 
 
 def fetch(docker, base, cids):
@@ -622,7 +624,7 @@ def run_order(node, tmp_path, order_id, tree, text, trustedzones=None, deadline=
     The agent writes its own compose from the form's values."""
     values, refusal = compose_form.compose_values(text.encode())
     assert refusal is None, refusal
-    node._EtnyPoXNode__write_order_compose(order_id, values)
+    node._EtnyPoXNode__write_order_compose(order_id, values, ORDER_STORE)
     node._EtnyPoXNode__start_enclave_environment(tree, values, deadline or deadline_from_now(), trustedzones)
     node._EtnyPoXNode__enclave_environment_down()
 
@@ -672,7 +674,7 @@ def pass_integration_test(node, tmp_path, name, tree, text=None):
     docker_files[TREE_COMPOSE] = text if text is not None else compose()
 
     def prerequisites(bucket_name, order_id, values, deadline):
-        node._EtnyPoXNode__write_order_compose(order_id, values)
+        node._EtnyPoXNode__write_order_compose(order_id, values, TEST_STORE)
 
     node.build_prerequisites_integration_test = prerequisites
     node.wait_for_enclave_v2 = lambda bucket_name, object_name, timeout: True

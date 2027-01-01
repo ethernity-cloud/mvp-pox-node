@@ -367,7 +367,8 @@ class MatchingNode:
         return key, self.chain.want(key, self.chain.function('pause'), 'pause', closed)
 
     def hold_reasons(self, slot_elsewhere, fee, ceiling, fee_percent, wallet_short=False, no_registry_image=False,
-                     store_unprepared=False, environment_unprepared=False, leaving=False, no_tested_las=False):
+                     store_unprepared=False, environment_unprepared=False, leaving=False, no_tested_las=False,
+                     store_users_unmade=False):
         """The reasons the node takes no order (rules.hold_reasons) as its
         state shows them: the score's only while the parameter set in force
         serves its requests by claims."""
@@ -378,7 +379,7 @@ class MatchingNode:
             below = rules.below_default_minimum(self.chain.minimum_on(), score, True)
         return rules.hold_reasons(slot_elsewhere, rules.fee_near_ceiling(fee, ceiling, fee_percent), below,
                                   wallet_short, no_registry_image, store_unprepared, environment_unprepared, leaving,
-                                  no_tested_las)
+                                  no_tested_las, store_users_unmade)
 
     # --------------------------------------------------- the rewards wallet
 

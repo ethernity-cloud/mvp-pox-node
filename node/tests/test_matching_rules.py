@@ -118,7 +118,7 @@ def test_the_holds():
     assert not rules.below_default_minimum(True, 0, False)
     assert rules.hold_reasons(False, False, False) == []
     assert len(rules.hold_reasons(True, True, True)) == 3
-    assert len(rules.hold_reasons(True, True, True, True, True, True, True, True, True)) == 9
+    assert len(rules.hold_reasons(True, True, True, True, True, True, True, True, True, True)) == 10
 
 
 # --------------------------------------------------------------- claims

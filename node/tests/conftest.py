@@ -165,13 +165,18 @@ def no_tree_hold_known(monkeypatch):
 @pytest.fixture(autouse=True)
 def own_store_root(monkeypatch, tmp_path_factory):
     """Each test that runs with store_access loaded has a file of the object
-    store's root credential of its own (store_access.STORE_ROOT_FILE), under
-    pytest's temporary folder and not there yet: no test reads or writes the
-    one of the machine's user."""
+    store's root credential of its own (store_access.STORE_ROOT_FILE) and a
+    directory of the store's users' files of its own (store_access.
+    RUN_DIRECTORY), under pytest's temporary folder and not there yet, the
+    agent's uid 0 (host_os.HostOs): no test reads or writes those of the
+    machine."""
     store_access = sys.modules.get("store_access")
     if store_access is not None:
-        monkeypatch.setattr(store_access, "STORE_ROOT_FILE", os.path.join(
-            str(tmp_path_factory.getbasetemp()), f"store-root-{uuid.uuid4().hex}", "store-root.json"))
+        from host_os import HostOs
+        folder = os.path.join(str(tmp_path_factory.getbasetemp()), f"store-{uuid.uuid4().hex}")
+        monkeypatch.setattr(store_access, "STORE_ROOT_FILE", os.path.join(folder, "etny", "store-root.json"))
+        monkeypatch.setattr(store_access, "RUN_DIRECTORY", os.path.join(folder, "run", "ecld-store"))
+        monkeypatch.setattr(store_access, "os", HostOs())
 
 
 @pytest.fixture(autouse=True)

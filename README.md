@@ -481,6 +481,46 @@ container started again meanwhile, is built again. The data directory,
 `node/docker/etny-swift-stream-data`, is never removed. The first start of a
 process also removes every user of the store.
 
+Each enclave that uses the store has a user of its own there, made for its run
+alone: the trustedzone and the securelock of an order on the order's bucket,
+the trustedzone of an integration test and of a probe on
+`etny-bucket-integration`. The user's policy lets it read that bucket and put
+the objects its enclave writes there, and nothing else of the store
+(`node/store_access.py`). The users are made in each try of an environment's
+start, once the images are in place and before the first enclave starts: every
+earlier user of the store and every earlier file is removed; the run's policies
+and users are made; the credential of each is written as
+`/run/ecld-store/<service>/store.json`; and each object the agent put into the
+bucket for the run is asked for and held to the size put. The run's compose
+mounts that directory of the service read-only at `/run/ecld` of its container,
+and of no other one.
+
+An agent that runs as root makes `/run/ecld-store` itself (the directories mode
+0700, the files 0400). An agent of another user gives the services' directories
+mode 0755 and the files 0444, under a `/run/ecld-store` of its own with mode
+0700; it cannot make that one in root's `/run`, and its systemd unit gives it
+with these three lines, the third of which keeps the directory and its files
+while the unit is stopped:
+
+```
+RuntimeDirectory=ecld-store
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+```
+
+A step of the users that fails is said (`The object store's users of the
+<run>'s enclaves were not made: ...`, naming the call or the file and no value
+of a login) and ends the try: an order's start is tried once more, an
+integration test's and a probe's is not. Where a start ends so (an order with
+`Order <id>: Task execution failed, the object store's users of its enclaves
+were not made`), no order is placed or approved on any network (`The object
+store's users of the enclaves were not made (...); no order is placed or
+approved until a try between orders makes them, every 300 s`) until a try made
+between orders, under the task slot, passes: the store brought up, the user and
+the file of an integration test made and both removed, within 120 s. No
+preparation of a bucket and no start of an environment ends that hold, and each
+try past the third that does not is logged as an error.
+
 A node is moved from the 3.8 line to this one, and back, while no order runs on
 it. Nothing is done by hand on the way here: the first start makes the
 container anew, under the new root and on the same data. On the way back,

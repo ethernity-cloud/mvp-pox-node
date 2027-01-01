@@ -10,15 +10,24 @@ of every user of the store and of the policies made for them (sweep), and the
 users of a run, one for each of its enclaves that uses the store, each with a
 policy of its own on the run's bucket (create_users).
 
+Each user's credential stands in a file of its own, RUN_DIRECTORY/<service>/
+STORE_FILE, whose directory the agent's compose mounts read-only into that
+service's container alone, at MOUNT_TARGET (KIND_MOUNTS). make_users makes
+the users of a run and their files, sweep removes the files with the users;
+both run under the process's task slot, or where no run stands.
+
 No text of this module shows a value of a login, a user's access key among
 them: an error is said as its class and the code of the store's answer
 (shown)."""
+import contextlib
 import hashlib
 import hmac
 import json
 import os
 import re
 import secrets
+import shutil
+import stat
 import tempfile
 import threading
 import time
@@ -68,6 +77,28 @@ PROBE_RUN = 'probe'
 # The names of buckets a user's policy is made for, in full: none holds a
 # character a policy reads as a pattern (`*`, `?`).
 BUCKET_NAME = re.compile(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]')
+# The directory of the users' files: one directory in it for each enclave
+# service, named as the service, with STORE_FILE in it and nothing else. Its
+# owner is the agent's own uid and its mode BASE_MODE. An agent of uid 0
+# gives the services' directories and files ROOT_MODES, which a container's
+# root with no capability reads as their owner; an agent of another uid gives
+# them OTHER_MODES, which that root reads as anybody, the base keeping the
+# host's other users out.
+RUN_DIRECTORY = '/run/ecld-store'
+STORE_FILE = 'store.json'
+BASE_MODE = 0o700
+ROOT_MODES = (0o700, 0o400)
+OTHER_MODES = (0o755, 0o444)
+# The name a file is written under in RUN_DIRECTORY before it is moved to its
+# own, so that a service's directory holds one entry at most.
+WRITTEN_FILE = f'{STORE_FILE}.writing'
+# The services that are given a user in a run of any kind (KIND_USERS).
+SERVICES = (TRUSTEDZONE, SECURELOCK)
+# Where an enclave's container holds its service's directory.
+MOUNT_TARGET = '/run/ecld'
+# The lines of a systemd unit that give RUN_DIRECTORY to an agent that is not
+# root, and keep it while the unit is stopped.
+UNIT_LINES = ('RuntimeDirectory=ecld-store', 'RuntimeDirectoryMode=0700', 'RuntimeDirectoryPreserve=yes')
 
 _root_lock = threading.Lock()
 # The store's address, host:port (use_endpoint).
@@ -180,12 +211,21 @@ def _admin(logger, deadline):
                       http_client=_AdminPool(deadline))
 
 
+class AccessFailed(Exception):
+    """A step of the store's users or of their files failed; str() names the
+    step and the class of its failure (shown), and no value of a login."""
+
+
 def shown(error):
-    """What a line says of `error`: its class, and the code of the store's
-    answer where it is one (an S3 error's code, an admin call's status). The
-    texts of both may name an access key."""
+    """What a line says of `error`: an AccessFailed's text; of any other its
+    class, and the code of the store's answer where it is one (an S3 error's
+    code, an admin call's status) or the system's text of an OSError's
+    number. The texts of both answers may name an access key."""
+    if isinstance(error, AccessFailed):
+        return str(error)
     code = error.code if isinstance(error, S3Error) else \
-        f'status {error._code}' if isinstance(error, MinioAdminException) else None
+        f'status {error._code}' if isinstance(error, MinioAdminException) else \
+        os.strerror(error.errno) if isinstance(error, OSError) and error.errno else None
     return type(error).__name__ if code is None else f'{type(error).__name__}, {code}'
 
 
@@ -239,16 +279,21 @@ def _met(error):
 
 
 def sweep(logger, deadline=None):
-    """Removes every user of the store, the root being none, and every policy
-    whose name begins with POLICY_PREFIX, each call by `deadline`
-    (time.monotonic(), None for none; utils.DeadlinePassed past it). One line
-    says how many of each it removed, where there were any, and names none. A
-    call the store does not answer, or answers another status than a
-    success, is raised; a user or a policy it answers as not there (status
-    404) counts as removed."""
-    users, policies = waited(lambda: _swept(_admin(logger, deadline)))
-    if users or policies:
-        logger.info(f"The object store's users are removed: {users} users, {policies} policies")
+    """Removes every entry of the enclave services' directories
+    (_remove_files), then every user of the store, the root being none, and
+    every policy whose name begins with POLICY_PREFIX, each call by
+    `deadline` (time.monotonic(), None for none; utils.DeadlinePassed past
+    it). One line says how many users and policies it removed, where there
+    were any, and names none. A call the store does not answer, or answers
+    another status than a success, is raised; a user or a policy it answers
+    as not there (status 404) counts as removed. Files that are not removed
+    raise AccessFailed once the store's users were asked for."""
+    try:
+        _remove_files()
+    finally:
+        users, policies = waited(lambda: _swept(_admin(logger, deadline)))
+        if users or policies:
+            logger.info(f"The object store's users are removed: {users} users, {policies} policies")
 
 
 def _swept(admin):
@@ -349,11 +394,17 @@ KIND_USERS = {
     INTEGRATION_TEST_RUN: {TRUSTEDZONE: ('ecldit', integration_test_policy)},
     PROBE_RUN: {TRUSTEDZONE: ('ecldpb', probe_policy)},
 }
+# {kind of run: {the service of its compose that is given a user: the item of
+# its `volumes` (compose_form.compose_file_text)}}.
+KIND_MOUNTS = {kind: {service: f'{RUN_DIRECTORY}/{service}:{MOUNT_TARGET}:ro' for service in services}
+               for kind, services in KIND_USERS.items()}
 
 
-class AccessFailed(Exception):
-    """A step of the store's users or of their files failed; str() names the
-    step and the class of its failure (shown), and no value of a login."""
+class StoreRun(namedtuple('StoreRun', 'kind bucket staged')):
+    """What a run of enclaves has of the store: its kind (a key of
+    KIND_USERS), its bucket and what its preparation put into that bucket for
+    it, {object: the bytes put}."""
+    __slots__ = ()
 
 
 def _step(what, call, *args):
@@ -402,3 +453,154 @@ def _policy_add(admin, name, document):
         admin.policy_add(name, path)
     finally:
         os.remove(path)
+
+
+# --------------------------------------------------------- the users' files
+
+def make_users(logger, kind, bucket, deadline=None):
+    """The users of a run of `kind` on its bucket `bucket`, each call of the
+    store by `deadline` (time.monotonic(), None for none;
+    utils.DeadlinePassed past it): every earlier user and file removed
+    (sweep), the run's users made (create_users) and the credential of each
+    written as its service's file (_write_file). AccessFailed names the step
+    that failed."""
+    _step("the removal of the earlier users", sweep, logger, deadline)
+    users = create_users(logger, kind, bucket, deadline)
+    uid = os.geteuid()
+    _own_base(uid)
+    for service, user in users.items():
+        _own_directory(service, uid)
+        _step(f"the file of {service}'s user", _write_file, service, user, uid)
+
+
+def try_users(logger, bucket, deadline):
+    """Makes the user and the file of an integration test on `bucket`
+    (make_users) and removes them (sweep), by `deadline`; what does not pass
+    raises as make_users."""
+    make_users(logger, INTEGRATION_TEST_RUN, bucket, deadline)
+    _step("the removal of the user made", sweep, logger, deadline)
+
+
+def _own_base(uid, make=True):
+    """Whether RUN_DIRECTORY stands as the directory of `uid`, the agent's
+    own, made where it does not stand and `make`, and brought to BASE_MODE.
+    AccessFailed where it stands otherwise or is not made, naming the owner
+    and the mode it takes and the unit's lines that give it (UNIT_LINES):
+    the files stand in no other place."""
+    try:
+        if make:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(RUN_DIRECTORY, BASE_MODE)
+        try:
+            held = os.lstat(RUN_DIRECTORY)
+        except FileNotFoundError:
+            if make:
+                raise
+            return False
+        why = "it is no directory" if not stat.S_ISDIR(held.st_mode) else \
+            f"its owner is uid {held.st_uid}" if held.st_uid != uid else None
+        if why is None and stat.S_IMODE(held.st_mode) != BASE_MODE:
+            os.chmod(RUN_DIRECTORY, BASE_MODE)
+    except OSError as error:
+        why = shown(error)
+    if why is not None:
+        raise AccessFailed(f"the directory {RUN_DIRECTORY} is not the agent's own, of uid {uid} and mode "
+                           f"{BASE_MODE:04o} ({why}); the unit of an agent that is not root gives it with the lines "
+                           f"{', '.join(UNIT_LINES)}")
+    return True
+
+
+def _own_directory(service, uid):
+    """Brings the directory of `service` in RUN_DIRECTORY to the agent's
+    `uid` and its mode (ROOT_MODES, OTHER_MODES): made where it does not
+    stand, and in place of one of another owner, which docker makes for a
+    mount whose source does not stand. AccessFailed names a directory that is
+    not removed or not made."""
+    path, mode = os.path.join(RUN_DIRECTORY, service), _modes(uid)[0]
+    try:
+        if not _stands_as_own(path, uid):
+            os.mkdir(path, mode)
+        os.chmod(path, mode)
+    except OSError as error:
+        raise AccessFailed(f"the directory {path} is not the agent's own, of uid {uid} and mode {mode:04o} "
+                           f"({shown(error)})") from None
+
+
+def _modes(uid):
+    """(the mode of a service's directory, the mode of its file) of an agent
+    of `uid`."""
+    return ROOT_MODES if uid == 0 else OTHER_MODES
+
+
+def _stands_as_own(path, uid):
+    """Whether `path` is a directory of `uid`; what stands there otherwise,
+    a directory of another owner with what it holds or a file, is removed."""
+    try:
+        held = os.lstat(path)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(held.st_mode):
+        os.unlink(path)
+        return False
+    if held.st_uid == uid:
+        return True
+    try:
+        os.rmdir(path)
+    except OSError:
+        _empty(path)
+        os.rmdir(path)
+    return False
+
+
+def _empty(path):
+    """Removes every entry of the directory `path`."""
+    for name in os.listdir(path):
+        entry = os.path.join(path, name)
+        if stat.S_ISDIR(os.lstat(entry).st_mode):
+            shutil.rmtree(entry)
+        else:
+            os.unlink(entry)
+
+
+def _write_file(service, user, uid):
+    """Writes the credential `user` as the file of `service`, whose directory
+    stands (_own_directory): as WRITTEN_FILE in RUN_DIRECTORY, its mode
+    (_modes) set before any byte, flushed and synced, then moved into the
+    service's directory, which holds no second entry at any moment. What a
+    process that ended left under WRITTEN_FILE is removed first. A write that
+    raises leaves no file."""
+    written, mode = os.path.join(RUN_DIRECTORY, WRITTEN_FILE), _modes(uid)[1]
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(written)
+    descriptor = os.open(written, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+    try:
+        with os.fdopen(descriptor, 'w', encoding='utf-8') as file:
+            os.chmod(written, mode)
+            file.write(user.text())
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(written, os.path.join(RUN_DIRECTORY, service, STORE_FILE))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(written)
+        raise
+
+
+def _remove_files():
+    """Removes every entry of the directories of SERVICES, where
+    RUN_DIRECTORY stands, and such a directory that is another owner's with
+    it (_stands_as_own); AccessFailed names the first that was not emptied,
+    the others emptied all the same."""
+    uid = os.geteuid()
+    if not _own_base(uid, make=False):
+        return
+    failed = None
+    for service in SERVICES:
+        path = os.path.join(RUN_DIRECTORY, service)
+        try:
+            if _stands_as_own(path, uid):
+                _empty(path)
+        except OSError as error:
+            failed = failed or AccessFailed(f"what the directory {path} holds was not removed ({shown(error)})")
+    if failed is not None:
+        raise failed

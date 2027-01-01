@@ -27,6 +27,7 @@ import pytest
 
 import compose_form
 import utils
+from store_standin import ORDER_STORE, PROBE_STORE
 
 NODE = Path(__file__).resolve().parents[1]
 REPOSITORY = NODE.parent
@@ -227,7 +228,8 @@ def test_compose_v1_runs_the_probes_file_with_compatibility_and_v2_as_it_stands(
     node._EtnyPoXNode__enclave_compose_env = lambda: {}
     values, _ = compose_form.compose_values(rendered(PROBE_TEXT, 2).encode())
     order = "probe_2" if probe_size else 7
-    node._EtnyPoXNode__write_order_compose(order, values, resolve=lambda: None, probe_size=probe_size)
+    node._EtnyPoXNode__write_order_compose(order, values, PROBE_STORE if probe_size else ORDER_STORE,
+                                           resolve=lambda: None, probe_size=probe_size)
     written = Path(node.order_docker_compose_file).read_text()
     assert ("memory: 4G" in written) is bool(probe_size)
     services = [compose_form.LAS, compose_form.TRUSTEDZONE]

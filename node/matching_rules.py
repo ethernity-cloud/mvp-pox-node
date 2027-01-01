@@ -129,11 +129,13 @@ SLOT_ELSEWHERE = 'the task slot is taken on another network'
 
 
 def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False, no_registry_image=False,
-                 store_unprepared=False, environment_unprepared=False, leaving=False, no_tested_las=False):
+                 store_unprepared=False, environment_unprepared=False, leaving=False, no_tested_las=False,
+                 store_users_unmade=False):
     """The reasons the node takes no order (7.8, 7.19), in one list: the
     task slot taken on another network, docker holding no registry image or
     no tested LAS of a trustedzone the node runs,
-    the object store's bucket or the enclave environment not prepared, the
+    the object store's bucket not prepared, its users of the enclaves not
+    made, the enclave environment not prepared, the
     wallet under MINIMUM_GAS_AT_START, the fee it would offer near its
     ceiling, a leave, and its score below the runners' default minimum;
     empty where none stands."""
@@ -146,6 +148,8 @@ def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False
         reasons.append('docker holds no tested LAS of a trustedzone it runs')
     if store_unprepared:
         reasons.append("the object store's bucket is not prepared")
+    if store_users_unmade:
+        reasons.append("the object store's users of the enclaves are not made")
     if environment_unprepared:
         reasons.append('the enclave environment is not prepared')
     if wallet_short:

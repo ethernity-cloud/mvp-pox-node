@@ -23,6 +23,7 @@ import pytest
 
 import compose_form
 import utils
+from store_standin import TEST_STORE
 from test_enclave_compose_runs import COMPOSE, IMAGE, TREE, TREE_COMPOSE, agent, recorded_node  # noqa: F401
 
 BEGIN = 1000.0
@@ -56,7 +57,7 @@ def integration_node(agent, monkeypatch, tmp_path, ended=None):
 
     def prerequisites(bucket_name, order_id, compose, deadline):
         prepared.append(deadline)
-        node._EtnyPoXNode__write_order_compose(order_id, compose)
+        node._EtnyPoXNode__write_order_compose(order_id, compose, TEST_STORE)
 
     node.storage = SimpleNamespace(download_many=download_many)
     node.build_prerequisites_integration_test = prerequisites

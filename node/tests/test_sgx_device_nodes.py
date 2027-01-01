@@ -15,6 +15,7 @@ import pytest
 
 import compose_form
 import utils
+from store_standin import ORDER_STORE, PROBE_STORE, TEST_STORE
 from test_pin_cache_of_handles import network_of_handles
 
 NODE = Path(__file__).resolve().parents[1]
@@ -75,9 +76,10 @@ def test_a_handles_start_names_the_nodes_the_host_holds(agent, monkeypatch, tmp_
         f"[bloxberg_testnet] SGX device nodes of this host: {said}"]
 
 
-@pytest.mark.parametrize("order_id, probe_size", [(7, None), ("integration_test", None), ("probe_2", 2)],
+@pytest.mark.parametrize("order_id, run, probe_size", [
+    (7, ORDER_STORE, None), ("integration_test", TEST_STORE, None), ("probe_2", PROBE_STORE, 2)],
                          ids=["an order's file", "a test's file", "a probe's file"])
-def test_each_write_reads_the_nodes_and_no_file_is_privileged(agent, tmp_path, host, order_id, probe_size):
+def test_each_write_reads_the_nodes_and_no_file_is_privileged(agent, tmp_path, host, order_id, run, probe_size):
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("nodes")
     node.cache_config = SimpleNamespace(base_path=tmp_path)
@@ -85,7 +87,7 @@ def test_each_write_reads_the_nodes_and_no_file_is_privileged(agent, tmp_path, h
     values, _ = compose_form.compose_values(COMPOSE.encode())
 
     def written():
-        node._EtnyPoXNode__write_order_compose(order_id, values, resolve=lambda: None, probe_size=probe_size)
+        node._EtnyPoXNode__write_order_compose(order_id, values, run, resolve=lambda: None, probe_size=probe_size)
         text = Path(node.order_docker_compose_file).read_text()
         assert "privileged" not in text and ("SCONE_EDMM_MODE" in text) is bool(probe_size)
         return text

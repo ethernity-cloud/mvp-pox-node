@@ -26,6 +26,7 @@ import placement
 import utils
 from placement_net import Net
 from placement_net import TREE as REQUEST_TREE
+from store_standin import ORDER_STORE, AdminStore
 from test_enclave_images_by_id import (LAS, SECURELOCK, STOCK_REGISTRY, TRUSTEDZONE, Docker, image, kept_las,
                                        on_docker, split_options, tree_images)
 from test_order_bucket import BUCKET, Client, Mined, bucket_node, written_by_the_enclave
@@ -94,11 +95,13 @@ class Failing(Docker):
 class Order:
     """ORDER run by process_order on a Failing docker, its trustedzones'
     task wallets in `wallets`, each start of one in its turn; `found` what
-    the bucket held of a start object as each trustedzone started."""
+    the bucket held of a start object as each trustedzone started; `admin`
+    the object store's users (store_standin.AdminStore)."""
 
     def __init__(self, agent, monkeypatch, tmp_path, stagger=90.0):
         removal = agent.remove_enclave_environment
         self.client = Client()
+        self.admin = AdminStore(monkeypatch)
         self.node, self.events, self.results = bucket_node(agent, monkeypatch, tmp_path, self.client, start=False)
         base = self.node.cache_config.base_path
         self.docker = docker = Failing({TREE: tree_images(TREE, SECURELOCK, TRUSTEDZONE)})
@@ -107,7 +110,8 @@ class Order:
                             ("registry_image", {"id": STOCK_REGISTRY, "held": True, "pull_after": 0.0, "said": ""}),
                             ("REGISTRY_ID_FILE", str(tmp_path / "registry-image.id")),
                             ("await_enclave_runtime", lambda name, timeout: (True, 0.0)),
-                            ("_buckets_unprepared", {}), ("integration_test_passed", {})):
+                            ("_buckets_unprepared", {}), ("_store_users_unmade", None),
+                            ("integration_test_passed", {})):
             monkeypatch.setattr(agent, name, value)
         monkeypatch.setattr(agent.config, "enclave_start_stagger_seconds", stagger)
         monkeypatch.setattr(agent.config, "enclave_image_trees_kept", 5)
@@ -331,7 +335,7 @@ def test_the_second_preparation_of_an_order_forces_its_probe_plan_as_its_first(a
 def start(order, seconds=900, **prepare):
     values, refusal = compose_form.compose_values(COMPOSE_TEXT.encode())
     assert refusal is None
-    order.node._EtnyPoXNode__write_order_compose(ORDER, values)
+    order.node._EtnyPoXNode__write_order_compose(ORDER, values, ORDER_STORE)
     return order.node._EtnyPoXNode__start_enclave_environment(TREE, values, time.monotonic() + seconds, **prepare)
 
 

@@ -23,6 +23,7 @@ import pytest
 import capability
 import swift_stream_service
 import utils
+from store_standin import TEST_STORE
 from test_enclave_compose_runs import COMPOSE, IMAGE, TREE, TREE_COMPOSE, recorded_node
 from test_order_bucket import BUCKET, INTEGRATION, Client, store_over
 
@@ -139,7 +140,7 @@ def integration_node(agent, monkeypatch, tmp_path, objects):
 
     client = Client({INTEGRATION: dict(objects)})
     node.build_prerequisites_integration_test = lambda bucket_name, order_id, compose, deadline: (
-        node._EtnyPoXNode__write_order_compose(order_id, compose))
+        node._EtnyPoXNode__write_order_compose(order_id, compose, TEST_STORE))
     node.wait_for_enclave_v2 = lambda bucket_name, object_name, timeout: True
     node.storage = SimpleNamespace(download_many=download_many)
     node.swift_stream_service = store_over(client)

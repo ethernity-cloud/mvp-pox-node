@@ -565,7 +565,7 @@ def service_devices(name, held):
     return [node for node in ((SGX_ENCLAVE, SGX_PROVISION) if name == LAS else (SGX_ENCLAVE,)) if node in held]
 
 
-def compose_file_text(values, queues, devices, cas_address=None, probe_size=None):
+def compose_file_text(values, queues, devices, cas_address=None, probe_size=None, mounts=None):
     """The text of an order's docker-compose.yml from `values`
     (ComposeValues) for a host that holds the device nodes `devices` (those
     of DEVICE_NODES): the services of `values` in the order of SERVICES, each
@@ -578,7 +578,9 @@ def compose_file_text(values, queues, devices, cas_address=None, probe_size=None
     LAS_PORT and the healthcheck LAS_HEALTHCHECK (LAS_HEALTHCHECK_TEST and
     LAS_HEALTHCHECK's values); an enclave with its empty entrypoint, its command and its environment entries where
     `values` holds them, SCONE_QUEUES at `queues` and SCONE_CAS_ADDR at
-    `cas_address` where one is given, and depends_on las where `values`
+    `cas_address` where one is given, the one item of `volumes` that `mounts`
+    ({an enclave's service: the item}, None for none) names for it, no other
+    service holding a `volumes` key, and depends_on las where `values`
     holds it; the external network ethernity. The file of the memory probe
     of `probe_size` GiB (None: an order's or an integration test's file,
     which holds neither) gives etny-trustedzone alone EDMM_OFF after its
@@ -619,6 +621,8 @@ def compose_file_text(values, queues, devices, cas_address=None, probe_size=None
         nodes = service_devices(name, devices)
         if nodes:
             lines += ["    devices:"] + [f'      - "{node}:{node}"' for node in nodes]
+        if name != LAS and name in (mounts or {}):
+            lines += ["    volumes:", f'      - "{mounts[name]}"']
         if name == SECURELOCK:
             lines += SECURELOCK_RIGHTS
         if service.ports:

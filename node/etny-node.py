@@ -351,12 +351,17 @@ misnamed_image_trees_lock = threading.Lock()
 # (EnclaveFailed.kind): its deadline passed; the registry container was not
 # started or gave no answer; `docker pull` of a reference failed twice while
 # the registry answers; `docker pull` of one was ended at its time limit;
-# `docker-compose up` exited other than 0 or was ended at its bound.
+# `docker-compose up` exited other than 0 or was ended at its bound; the
+# object store's users of its enclaves were not made.
 DEADLINE_FAILURE = 'deadline'
 REGISTRY_FAILURE = 'registry'
 PULL_REFUSED = 'pull refused'
 PULL_ENDED = 'pull ended'
 UP_FAILURE = 'up'
+STORE_USERS_FAILURE = 'store users'
+# What the start of an environment whose users were not made raises
+# (EtnyPoXNode.__make_store_users), which ends an order's run as its text.
+STORE_USERS_NOT_MADE = "the object store's users of its enclaves were not made"
 
 
 class EnclaveFailed(Exception):
@@ -364,7 +369,7 @@ class EnclaveFailed(Exception):
     environment did not start; str() is the reason (utils.enclave_failure,
     utils.environment_failure), `kind` what of a start failed where a caller
     tells it apart (DEADLINE_FAILURE, REGISTRY_FAILURE, PULL_REFUSED,
-    PULL_ENDED, UP_FAILURE), None for any other."""
+    PULL_ENDED, UP_FAILURE, STORE_USERS_FAILURE), None for any other."""
 
     def __init__(self, reason, kind=None):
         super().__init__(reason)
@@ -751,6 +756,13 @@ class EtnyPoXNode:
     # Whether the compose file the agent wrote last (__write_order_compose)
     # is a memory probe's, which holds a memory limit.
     __compose_limited = False
+    # What the run whose compose file the agent wrote last has of the object
+    # store (store_access.StoreRun), None before the first.
+    __store_run = None
+    # Why the last try of an environment's start made no users for its
+    # enclaves (__make_store_users), None where it made them or met no such
+    # failure.
+    __users_unmade = None
     # Whether the integration test or memory probe that runs takes the task
     # slot itself once its files are fetched (__take_slot_for_run) and gives
     # way to an order of the node (__give_way): False where its caller holds
@@ -3867,6 +3879,7 @@ class EtnyPoXNode:
         self.order_folder = self.order_path(order_id, f'etny-order-{order_id}')
         self.order_docker_compose_file = self.order_path(order_id, 'docker-compose.yml')
         self.__compose_limited = False
+        self.__store_run = store_access.StoreRun(store_access.ORDER_RUN, state['bucket'], {})
         self.__enclave_up = True
         start = state['start']
         logger.info(f"Order {order_id}: its run goes on from its run file "
@@ -4419,6 +4432,14 @@ class EtnyPoXNode:
         starts it (compose_form.LAS_ENTRYPOINT and LAS_COMMAND, the LAS bound
         to IPv4). The LAS is in no enclave's measurement.
 
+        Before the first `up` of a try each enclave that uses the object
+        store is given a user of its own there and the file its container
+        reads it from, every earlier user and file removed first, and what
+        the run's preparation put into its bucket is read back
+        (__make_store_users). A start that ends with that step failed and
+        not made since holds back every order until a try between orders
+        makes them (record_store_users, __users_hold_back).
+
         The compose's services other than the securelock are started first;
         the securelock once the trustedzone's enclave is created or after
         config.enclave_start_stagger_seconds (utils.await_enclave_runtime),
@@ -4436,14 +4457,16 @@ class EtnyPoXNode:
         answers None or why it did not (build_prerequisites_v3), and is tried
         a second time by `deadline`: a trustedzone is started once for an
         order's bucket. Where the registry container did not start or gave no
-        answer, or the first services' `up` exited other than 0 or was ended
+        answer, the store's users were not made, or the first services' `up`
+        exited other than 0 or was ended
         at its bound, everything started is removed and the bucket prepared
         again (__prepare_again) before the second try, which starts the
         services other than the securelock first whatever
         config.enclave_start_stagger_seconds is; where the first services
         stand and the securelock's `up` failed, its container alone is
-        removed and its `up` run again. A second failure of the registry or
-        of the first services fails the start; one of the securelock, or a
+        removed and its `up` run again. A second failure of the registry, of
+        the store's users or of the first services fails the start; one of
+        the securelock, or a
         deadline that passes once the first services stand, does not: the
         text of that failure is returned, and the order runs without its
         securelock. None is returned where every service is up. An
@@ -4455,11 +4478,14 @@ class EtnyPoXNode:
         before the removals, once the images are in place and before each
         `up`: GaveWay is raised, the environment removed as for
         EnclaveFailed."""
+        self.__users_unmade = None
         try:
             return self.__start_environment_steps(enclave_image_hash, compose, deadline, trustedzones, prepare)
         except (EnclaveFailed, GaveWay):
             self.__enclave_up = True
             self.__enclave_environment_down()
+            if self.__users_unmade is not None:
+                record_store_users(self.logger, self.__users_unmade)
             raise
 
     def __start_environment_steps(self, enclave_image_hash, compose, deadline, trustedzones, prepare):
@@ -4468,7 +4494,7 @@ class EtnyPoXNode:
         try:
             apart = self.__start_first_services(enclave_image_hash, compose, deadline, trustedzones)
         except EnclaveFailed as failed:
-            if prepare is None or failed.kind not in (REGISTRY_FAILURE, UP_FAILURE):
+            if prepare is None or failed.kind not in (REGISTRY_FAILURE, UP_FAILURE, STORE_USERS_FAILURE):
                 raise
             self.__prepare_again(failed, prepare)
             apart = self.__start_first_services(enclave_image_hash, compose, deadline, trustedzones, apart=True)
@@ -4524,7 +4550,8 @@ class EtnyPoXNode:
 
     def __start_first_services(self, enclave_image_hash, compose, deadline, trustedzones, apart=False):
         """The steps of an environment's start up to the first `up`: the
-        removal of an earlier environment, the images, an order's tested LAS, and
+        removal of an earlier environment, the images, an order's tested LAS,
+        the object store's users of its enclaves (__make_store_users), and
         `up` of the compose's services, the securelock left out where it is
         started apart, after them: where
         config.enclave_start_stagger_seconds is above 0 or `apart`, and the
@@ -4556,12 +4583,41 @@ class EtnyPoXNode:
         if trustedzones is not None and compose_form.LAS in compose.services:
             self.__tag_tested_las(trustedzones, deadline)
         self.__enclave_up = True
+        self.__make_store_users(deadline)
         services = list(compose.services)
         apart = ((apart or config.enclave_start_stagger_seconds > 0)
                  and ENCLAVE_SECURELOCK in services and ENCLAVE_TRUSTEDZONE in services)
         first = [service for service in services if service != ENCLAVE_SECURELOCK] if apart else services
         self.__enclave_up_run(first, deadline, 'the enclave containers did not start')
         return apart
+
+    def __make_store_users(self, deadline):
+        """Gives each enclave of the run that uses the object store its user
+        there and the file its container reads it from
+        (store_access.make_users of the run's kind and bucket, __store_run),
+        then reads back what the run's preparation put into its bucket, each
+        object held to the bytes put (SwiftStreamService.object_size), every
+        call by `deadline`. Raises EnclaveFailed: with DEADLINE_FAILURE where
+        the deadline passes, with STORE_USERS_FAILURE where any step fails,
+        its detail said in one line and kept (__users_unmade)."""
+        run, store = self.__store_run, self.swift_stream_service
+        try:
+            store_access.make_users(self.logger, run.kind, run.bucket, deadline)
+            with store.within(deadline):
+                for name, put in run.staged.items():
+                    held = store.object_size(run.bucket, name)
+                    if held != put:
+                        raise store_access.AccessFailed(
+                            f"{name} of the run's bucket holds {'nothing' if held is None else f'{held} bytes'}, not "
+                            f"the {put} bytes put")
+        except DeadlinePassed:
+            raise EnclaveFailed(START_DEADLINE_PASSED, DEADLINE_FAILURE) from None
+        except Exception as error:
+            self.__users_unmade = store_access.shown(error)
+            self.logger.warning(f"The object store's users of the {run.kind}'s enclaves were not made: "
+                                f"{self.__users_unmade}")
+            raise EnclaveFailed(STORE_USERS_NOT_MADE, STORE_USERS_FAILURE) from None
+        self.__users_unmade = None
 
     @staticmethod
     def __tree_references(services):
@@ -5461,10 +5517,13 @@ class EtnyPoXNode:
 
         self.payload_file_name = "payload.etny"
         self.input_file_name = "input.txt"
+        run = store_access.StoreRun(store_access.ORDER_RUN, bucket_name, {})
         if input_file is None:
-            upload_input = lambda: store.put_file_content(bucket_name, self.input_file_name, "", io.BytesIO(b""))
+            def upload_input():
+                run.staged[self.input_file_name] = 0
+                return store.put_file_content(bucket_name, self.input_file_name, "", io.BytesIO(b""))
         else:
-            upload_input = lambda: store.upload_file(bucket_name, self.input_file_name, input_file)
+            upload_input = lambda: self.__upload_staged(run, self.input_file_name, input_file)
         # The trustedzones read the integration bucket's .env before the
         # order's, so one left by an interrupted integration test would run
         # that test in place of this order.
@@ -5480,17 +5539,17 @@ class EtnyPoXNode:
                  ("the creation of the order's bucket", bucket_name, STEP_CREATION,
                   lambda: store.create_bucket(bucket_name)),
                  ("the upload of payload.etny", bucket_name, STEP_UPLOAD,
-                  lambda: store.upload_file(bucket_name, self.payload_file_name, payload_file)),
+                  lambda: self.__upload_staged(run, self.payload_file_name, payload_file)),
                  ("the upload of input.txt", bucket_name, STEP_UPLOAD, upload_input)]
         for step, bucket, kind, call in steps:
             failed = self.__object_store_step(order_id, step, bucket, kind, call)
             if failed is not None:
                 return failed
 
-        self.__write_order_compose(order_id, compose, deadline)
+        self.__write_order_compose(order_id, compose, run, deadline)
 
         failed = self.__object_store_step(order_id, "the upload of .env", bucket_name, STEP_UPLOAD,
-                                          lambda: store.upload_file(bucket_name, ".env", f'{self.order_folder}/.env'))
+                                          lambda: self.__upload_staged(run, ".env", f'{self.order_folder}/.env'))
         if failed is not None:
             return failed
         record_bucket_preparation(logger, INTEGRATION_BUCKET, None)
@@ -5501,6 +5560,13 @@ class EtnyPoXNode:
             logger.info(f"Order {order_id}: the first order after the capability record of {advertised[0]}; "
                         f"its probe plan is forced")
         return None
+
+    def __upload_staged(self, run, name, path):
+        """Uploads the file `path` as the object `name` of the bucket of
+        `run` (store_access.StoreRun), its size kept among what is staged for
+        the run, and answers as SwiftStreamService.upload_file."""
+        run.staged[name] = os.path.getsize(path)
+        return self.swift_stream_service.upload_file(run.bucket, name, path)
 
     def __object_store_step(self, order_id, step, bucket, kind, call):
         """None where `call`, a call of the object store that answers (ok,
@@ -5539,7 +5605,7 @@ class EtnyPoXNode:
         provisioned by a CAS (an -unsafe trustedzone's names none)."""
         return any(name == 'SCONE_CAS_ADDR' for name, _ in compose.services[compose_form.TRUSTEDZONE].environment)
 
-    def __write_order_compose(self, order_id, compose, deadline=None, resolve=None, probe_size=None):
+    def __write_order_compose(self, order_id, compose, run, deadline=None, resolve=None, probe_size=None):
         """Writes orders/<order id>/docker-compose.yml under the base path
         (self.order_docker_compose_file) for order `order_id` (or the
         integration test, or the memory probe of `probe_size` GiB, whose file
@@ -5558,6 +5624,9 @@ class EtnyPoXNode:
         nodes the host holds as the file is written (utils.held_device_nodes
         over compose_form.DEVICE_NODES): the script the process's start runs
         (SGX_PROVISION_SCRIPT) or a later load of the driver may bring them.
+        `run` (store_access.StoreRun, kept as __store_run) is what the run
+        has of the object store: each enclave its kind gives a user holds
+        the mount of that user's directory (store_access.KIND_MOUNTS).
         The resolution, its chain reads
         and its probes, takes what is left before `deadline`
         (time.monotonic(), None for none; utils.read_within): where it
@@ -5574,8 +5643,10 @@ class EtnyPoXNode:
                 self.logger.warning(f"The CAS resolved from chain (validator {resolved['address']}) is no address of "
                                     f"the form; the compose's address stands")
         text = compose_form.compose_file_text(compose, scone_queues(self.__number_of_cpus),
-                                              held_device_nodes(compose_form.DEVICE_NODES), cas_address, probe_size)
+                                              held_device_nodes(compose_form.DEVICE_NODES), cas_address, probe_size,
+                                              store_access.KIND_MOUNTS[run.kind])
         self.order_docker_compose_file = self.order_path(order_id, 'docker-compose.yml')
+        self.__store_run = run
         self.__compose_limited = probe_size is not None
         os.makedirs(os.path.dirname(self.order_docker_compose_file), exist_ok=True)
         with open(self.order_docker_compose_file, 'w', newline='\n') as fh:
@@ -5677,7 +5748,8 @@ class EtnyPoXNode:
         kept = self.__cas_selection
         refused = None if kept is None else kept['selection']
         try:
-            self.__write_order_compose(order_id, compose, deadline, resolve=lambda: self.__next_cas_for_task(refused))
+            self.__write_order_compose(order_id, compose, self.__store_run, deadline,
+                                       resolve=lambda: self.__next_cas_for_task(refused))
             self.__enclave_up_run([ENCLAVE_TRUSTEDZONE], deadline, 'the trustedzone did not start again',
                                   recreate=True)
         except (EnclaveFailed, DeadlinePassed) as e:
@@ -5837,7 +5909,8 @@ class EtnyPoXNode:
         (held_registry_image's last answer) or no tested LAS of a runnable
         trustedzone (__without_tested_las), the object store's bucket of a
         runnable trustedzone or the integration bucket not prepared
-        (_buckets_unprepared), the enclave environment not prepared
+        (_buckets_unprepared), its users of the enclaves not made
+        (_store_users_unmade), the enclave environment not prepared
         (_environment_standing), the wallet under MINIMUM_GAS_AT_START, the
         fee it would offer near the fee ceiling, a leave (--leave), and under
         a set that serves by claims the score below the runners' default
@@ -5857,12 +5930,14 @@ class EtnyPoXNode:
         buckets = [order_bucket_name(name, 'v3') for name in self.__runnable_trustedzones()] + [INTEGRATION_BUCKET]
         with _buckets_unprepared_lock:
             store = any(bucket in _buckets_unprepared for bucket in buckets)
+        with _store_users_unmade_lock:
+            users = _store_users_unmade is not None
         with _environment_standing_lock:
             environment = _environment_standing is not None
         reasons = self.__matching.hold_reasons(holder is not None and holder != self.__network, fee, ceiling,
                                                self.__network_config.fee_ceiling_pause_percent, wallet_short,
                                                no_registry_image=no_image, store_unprepared=store,
-                                               environment_unprepared=environment,
+                                               store_users_unmade=users, environment_unprepared=environment,
                                                no_tested_las=self.__without_tested_las() is not None,
                                                leaving=self.__standing is not None and self.__standing.leaving)
         if acceptance.accepted_elsewhere(self.__network) and self.__standing is not None and self.__standing.others:
@@ -6655,6 +6730,8 @@ class EtnyPoXNode:
         self.generate_enclave_env_file(f'{self.order_folder}/.env',
                                        self.get_env_for_integration_test() if env_content is None else env_content)
         store = self.swift_stream_service
+        run = store_access.StoreRun(
+            store_access.INTEGRATION_TEST_RUN if probe_size is None else store_access.PROBE_RUN, bucket_name, {})
         steps = [("the clean-up of the integration bucket", STEP_CLEAN_UP, lambda: store.delete_bucket(bucket_name)),
                  ("the creation of the integration bucket", STEP_CREATION, lambda: store.create_bucket(bucket_name))]
         with store.within(deadline):
@@ -6662,10 +6739,9 @@ class EtnyPoXNode:
                 failed = self.__object_store_step(order_id, step, bucket_name, kind, call)
                 if failed is not None:
                     return failed
-            self.__write_order_compose(order_id, compose, deadline, probe_size=probe_size)
+            self.__write_order_compose(order_id, compose, run, deadline, probe_size=probe_size)
             failed = self.__object_store_step(order_id, "the upload of .env", bucket_name, STEP_UPLOAD,
-                                              lambda: store.upload_file(bucket_name, ".env",
-                                                                        f'{self.order_folder}/.env'))
+                                              lambda: self.__upload_staged(run, ".env", f'{self.order_folder}/.env'))
         if failed is None:
             record_bucket_preparation(self.logger, bucket_name, None)
         return failed
@@ -7760,10 +7836,12 @@ class EtnyPoXNode:
         """The holds that keep the node from every order of a trustedzone
         tried again between orders (resume_processing), each at its own pace
         while it stands: the removal of an enclave environment that was not
-        read back (__environment_holds_back), and the preparation of the
-        object store's bucket of each trustedzone the node runs, the
-        integration bucket's with it (__store_holds_back)."""
+        read back (__environment_holds_back), the making of the object
+        store's users of a run's enclaves (__users_hold_back), and the
+        preparation of the store's bucket of each trustedzone the node runs,
+        the integration bucket's with it (__store_holds_back)."""
         self.__environment_holds_back()
+        self.__users_hold_back()
         with _buckets_unprepared_lock:
             held = bool(_buckets_unprepared)
         if held:
@@ -7817,6 +7895,43 @@ class EtnyPoXNode:
                 release_task_slot(self.__network)
         with _environment_standing_lock:
             return _environment_standing is not None
+
+    def __users_hold_back(self):
+        """Whether an environment's start made no users of the object store
+        for its enclaves (_store_users_unmade). Where the last try is
+        STORE_PREPARATION_RETRY_SECONDS old, one is made first
+        (__retry_store_users), where the task slot is taken for it
+        (__take_slot_for_hold), and its answer recorded
+        (record_store_users): that try alone ends the hold, no preparation
+        of a bucket and no start of an environment does."""
+        with _store_users_unmade_lock:
+            due = (_store_users_unmade is not None
+                   and time.monotonic() - _store_users_unmade[1] >= STORE_PREPARATION_RETRY_SECONDS)
+        if due and self.__take_slot_for_hold():
+            try:
+                failed = self.__retry_store_users()
+            finally:
+                release_task_slot(self.__network)
+            record_store_users(self.logger, failed, retry=True)
+        with _store_users_unmade_lock:
+            return _store_users_unmade is not None
+
+    def __retry_store_users(self):
+        """The try of the hold of the store's users: the store brought up
+        (object_store_up), whatever that answers, every user and file of the
+        store's removed, the user and the file of an integration test made,
+        and both removed (store_access.try_users), all within
+        STORE_PREPARATION_TRY_SECONDS. None where each step passed, otherwise
+        what the first that did not met."""
+        until = time.monotonic() + STORE_PREPARATION_TRY_SECONDS
+        object_store_up(self.logger, STORE_PREPARATION_TRY_SECONDS)
+        try:
+            store_access.try_users(self.logger, INTEGRATION_BUCKET, until)
+        except DeadlinePassed as passed:
+            return str(passed)
+        except Exception as error:
+            return store_access.shown(error)
+        return None
 
     def __retry_bucket_preparation(self, bucket, kind):
         """Makes again, with no order's files, the step of `kind` that did
@@ -8364,6 +8479,40 @@ def record_bucket_preparation(logger, bucket, failed, kind=STEP_CLEAN_UP, retry=
         logger.error(f"The object store's bucket {bucket} is held back after {tries} tries ({failed})")
     elif failed is None and entry is not None:
         logger.info(f"The object store prepared the bucket {bucket}; the orders it held back are placed again")
+
+
+# Why an environment's start made no users of the object store for its
+# enclaves (EtnyPoXNode.__make_store_users), [the step that failed and what it
+# met, time.monotonic() of the last try, the tries made again that did not end
+# the hold], or None where none failed since the last try that passed: one
+# store for every network of the process. While it stands the node places and
+# approves no order, and the users are tried again, with no order and under
+# the task slot, by the idle loop (EtnyPoXNode.__users_hold_back) once
+# STORE_PREPARATION_RETRY_SECONDS have passed since the last try.
+_store_users_unmade = None
+_store_users_unmade_lock = threading.Lock()
+
+
+def record_store_users(logger, failed, retry=False):
+    """Records the answer of a making of the store's users: `failed` the step
+    that failed and what it met, of a start that failed for it or, where
+    `retry`, of a try between orders (EtnyPoXNode.__retry_store_users), which
+    counts; None where such a try passed, which ends the hold. The change is
+    logged once: held back, and made again; each try past
+    STORE_PREPARATION_TRIES_WARNED that does not end the hold is logged as an
+    error."""
+    global _store_users_unmade
+    with _store_users_unmade_lock:
+        held = _store_users_unmade
+        tries = (0 if held is None else held[2]) + retry
+        _store_users_unmade = None if failed is None else [failed, time.monotonic(), tries]
+    if failed is not None and held is None:
+        logger.warning(f"The object store's users of the enclaves were not made ({failed}); no order is placed or "
+                       f"approved until a try between orders makes them, every {STORE_PREPARATION_RETRY_SECONDS} s")
+    elif failed is not None and tries > STORE_PREPARATION_TRIES_WARNED:
+        logger.error(f"The object store's users are held back after {tries} tries ({failed})")
+    elif failed is None and held is not None:
+        logger.info("The object store's users of the enclaves are made again; the orders held back are placed again")
 
 
 # What the last read-back of an enclave environment's removal answered

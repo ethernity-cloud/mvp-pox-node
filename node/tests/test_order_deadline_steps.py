@@ -27,6 +27,7 @@ import pytest
 
 import compose_form
 import utils
+from store_standin import ORDER_STORE
 from test_enclave_compose_runs import IMAGE, TREE, TREE_COMPOSE, agent, recorded_node  # noqa: F401
 from test_integration_test_fetches import BEGIN, FETCH_SECONDS, integration_node
 from test_order_bucket import BUCKET, Client, bucket_node
@@ -59,7 +60,7 @@ def test_the_cas_resolution_ends_by_the_deadline_and_no_compose_is_written(agent
     node._EtnyPoXNode__resolve_cas_for_task = call
     begun = time.monotonic()
     with pytest.raises(utils.DeadlinePassed, match="the resolution of the task's CAS"):
-        node._EtnyPoXNode__write_order_compose(ORDER, CAS_COMPOSE, begun + SHORT)
+        node._EtnyPoXNode__write_order_compose(ORDER, CAS_COMPOSE, ORDER_STORE, begun + SHORT)
     assert time.monotonic() - begun < SHORT + MARGIN
     assert not (tmp_path / "orders" / str(ORDER) / "docker-compose.yml").exists()
 
@@ -67,7 +68,7 @@ def test_the_cas_resolution_ends_by_the_deadline_and_no_compose_is_written(agent
 def test_a_cas_resolved_within_the_deadline_is_written(agent, monkeypatch, tmp_path):
     node, _ = recorded_node(agent, monkeypatch, tmp_path)
     node._EtnyPoXNode__resolve_cas_for_task = lambda: {"scone_cas_addr": "cas2.example:19765", "address": "0x01"}
-    node._EtnyPoXNode__write_order_compose(ORDER, CAS_COMPOSE, time.monotonic() + 30)
+    node._EtnyPoXNode__write_order_compose(ORDER, CAS_COMPOSE, ORDER_STORE, time.monotonic() + 30)
     assert "SCONE_CAS_ADDR=cas2.example:19765" in (tmp_path / "orders" / str(ORDER) / "docker-compose.yml").read_text()
 
 
