@@ -88,7 +88,8 @@ The road of one upload (PayloadIntake.upload, which the handler calls):
    most, so it adds one permit wait of CHAIN_RETRY_SECONDS and one read to
    the request's time at most. The owner's signature is checked then
    (403); without a signature, a CID the metadata does not name is
-   answered 403 `the DO request does not name this cid`.
+   answered 403 `the DO request does not name this cid`, and so is any CID
+   of a request one of whose strings is no UTF-8 text, at the first read.
 4. The body, read in pieces of at most BODY_PIECE_BYTES, each with one read
    of the connection. The intake keeps one count of the body bytes it holds,
    at most `max_bodies` x `max_bytes`; each piece enters it as it arrives,
@@ -163,6 +164,7 @@ from eth_account.messages import encode_defunct
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 import config
+from pox_client import NotText
 from utils import canonical_cid, hold_pins, pin_reasons, unixfs_cid
 
 # The path of an upload: the network (lower-case letters, digits and '_'),
@@ -667,6 +669,9 @@ class PayloadIntake:
             return self._chain_busy(log, network, do_req, cid)
         except _ChainNotRead:
             return self._not_on_chain(backend, network, do_req, cid)
+        except NotText as e:
+            log.info(f"[intake] {network} request {do_req} names no CID ({e.refusal}); refusing {cid}")
+            return 403, {'error': 'the DO request does not name this cid'}
         if not signature and not any(names_cid(text, cid) for text in metadata[1:5]):
             log.info(f"[intake] {network} request {do_req} does not name {cid}; refusing")
             return 403, {'error': 'the DO request does not name this cid'}
@@ -817,7 +822,9 @@ class PayloadIntake:
         `ends` (time.monotonic()) has passed, and the permit is waited for at
         most what is left of it and given back before any wait. Past `ends`,
         or where no permit came by it, raises _ChainNotRead where this
-        read's last try raised and _ChainBusy where none was made."""
+        read's last try raised and _ChainBusy where none was made.
+        pox_client.NotText, which every try answers, is raised at the
+        first."""
         error = None
         while True:
             left = ends - time.monotonic()
@@ -828,6 +835,8 @@ class PayloadIntake:
                 raise _ChainNotRead(str(error))
             try:
                 return call()
+            except NotText:
+                raise
             except Exception as e:
                 error = e
             finally:

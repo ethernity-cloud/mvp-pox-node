@@ -6,7 +6,8 @@ the next request placed; an approval and the node's reject in one block,
 in both orders; a lost race; the process ended between the send and its
 receipt and while the order is OPEN; the slot held by another network; a
 request pinned to this node approved by its placement; a session request
-and one that buys rows placed and run as any other; the order's id from
+and one that buys rows placed and run as any other; an order another party
+placed on a request whose strings are no text; the order's id from
 the node's last order where the receipt names none; and the agent's run of
 an approved order."""
 import importlib.util
@@ -18,7 +19,7 @@ import pytest
 
 import placement
 import sends
-from placement_net import OTHER, Net
+from placement_net import OTHER, STRINGS, Net
 from test_placement import kind_of
 
 NODE_DIR = Path(__file__).resolve().parents[1]
@@ -219,6 +220,24 @@ def test_a_request_that_buys_rows_is_placed_and_its_approved_order_runs(tmp_path
     net.ticks(3)
     assert net.runs and net.runs[0][0] == order_id and net.runs[0][1].doRequestId == request_id
     assert len(mined(net, "_placeOrder")) == 1
+
+
+@pytest.mark.parametrize("at", range(4), ids=["metadata1", "metadata2", "metadata3", "metadata4"])
+def test_an_order_another_party_placed_on_a_request_whose_strings_are_no_text_is_run_at_once_with_none(tmp_path, at):
+    """Held as any order placed on the node's offer, no image tree of it in
+    use; its run, handed no strings, reads them and refuses the order
+    (test_order_run)."""
+    net = Net(tmp_path)
+    net.others = True
+    request_id = net.add(reserved=True, strings=STRINGS[:at] + (STRINGS[at].encode() + b"\xff",) + STRINGS[at + 1:])
+    net.tick()
+    order_id = net.at("broker", request=request_id)
+    net.chain.mine()
+    net.tick()
+    assert net.placement.order["id"] == order_id and net.runs == []
+    assert net.placement.trees() == set()
+    net.tick()
+    assert net.runs == [(order_id, None)] and net.placement.order is None and net.slot.holder is None
 
 
 def test_the_orders_id_comes_from_the_nodes_last_order_where_the_receipt_names_none(tmp_path):

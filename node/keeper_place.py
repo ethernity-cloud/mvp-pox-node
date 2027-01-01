@@ -43,7 +43,8 @@ placement applied in the same send:
 - "broker's grace" (the node is the placement's acceptor no more), "not
   due" and "nothing to place": nothing, the next pass;
 - "not the acceptor": the acceptance was taken, the record ends;
-- "strings do not match the template": the version below at the next pass,
+- "strings do not match the template", and with no call where a string of
+  the version is no UTF-8 text: the version below at the next pass,
   four versions at most, from the record's version down to the first
   (FIRST_VERSION), then from the record's again;
 - any other text (the named offer's reason, "allocation exhausted",
@@ -72,7 +73,8 @@ rankedOffers(id, false, 0, 256) names the node's offer, makes the
 reservation followed (the placement is due and the broker takes the node's
 place: of the order under a placement notice more than a grace and its
 blocks old, else the place that records the notice), "strings do not
-match the template" tries the three versions below at this look, none
+match the template", or a string of the version that is no UTF-8 text
+(said once), tries the three versions below at this look, none
 below the first, and every other answer is the next id. A reservation followed stands in keeper.json,
 a file of the PoX (KeeperFile), written before a send is asked. At each
 look it is read again by the same call, the node at place k among
@@ -129,7 +131,7 @@ from web3.logs import DISCARD
 import placement
 import sends
 from missed_window import turn_block
-from pox_client import ReadEnd, Refused
+from pox_client import NotText, ReadEnd, Refused
 from utils import request_cids, shown, write_beside
 
 # What place answers for a send that stands and places nothing, and for one
@@ -245,6 +247,7 @@ class Strings:
     def of(self, broker, reservation, version, block):
         """(metadata1, metadata2, metadata3) of `version` of `reservation`
         of the broker at `broker`, read at `block` where not kept;
+        pox_client.NotText where one of them is no UTF-8 text, and
         pox_client.ReadEnd where it is not read."""
         key = (str(broker).lower(), int(reservation), int(version))
         if key not in self.kept:
@@ -326,6 +329,10 @@ class AcceptorPlace:
                                           sender=self.node, block=head.number, at=record['broker'])
         except Refused as e:
             return self._refused(record, e.reason, version)
+        except NotText:
+            # Strings that are no text are in no place of the node: the
+            # version is passed over as one whose strings the broker refuses.
+            return self._refused(record, STRINGS, version)
         except ReadEnd as e:
             self._once('read', f"The acceptor's place on reservation {record['reservation']} waits: a read gave no "
                                f"answer ({e})")
@@ -598,8 +605,14 @@ class ReservationLook:
 
     def _call(self, rid, version, offer, head):
         """The place read by eth_call of `version`'s strings: (answer,
-        strings), the answer an integer or a refusal's text."""
-        strings = self.strings.of(self.broker, rid, version, head.number)
+        strings), the answer an integer or a refusal's text; (STRINGS, None),
+        said once, where one of them is no UTF-8 text."""
+        try:
+            strings = self.strings.of(self.broker, rid, version, head.number)
+        except NotText as e:
+            self._once(f"text {rid} {version}", f"Reservation {rid}: the strings of its template version {version} are "
+                                                f"refused: {e.refusal}")
+            return STRINGS, None
         try:
             return int(self.client.simulate('place', rid, [offer], *strings, sender=self.node, block=head.number,
                                             at=self.broker)), strings

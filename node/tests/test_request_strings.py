@@ -7,7 +7,9 @@ the strings kept once read; an order's result the one OrderResult log of the
 block orderResultAt names (order_result); a head behind, no event, a second one, "block
 cannot be found" and a stamp naming block 0 NotYet, a refused range and an
 RPC that answers nothing NoAnswer; of a template's several TemplateLogged
-the one whose strings hash to the digest its version holds. The own blocks
+the one whose strings hash to the digest its version holds; a log of bytes
+that are no UTF-8, decoded by web3, NotText, of a request, a template and a
+result. The own blocks
 of a contract number and the logs logged again are contract-blocks.json's
 cases of a network that counts its own blocks; each network's
 BLOCK_NUMBERS is that file's for its chain; and the check of the newest
@@ -136,6 +138,36 @@ def test_a_refused_range_and_an_rpc_that_answers_nothing_are_no_answer():
         client_on(chain).request_strings(REQUEST, 1000)
 
 
+# Bytes that are no UTF-8: a byte no encoding holds, a sequence cut short, an
+# encoded surrogate and a form longer than the character's shortest.
+NO_TEXTS = {"a byte of no encoding": b"v3:\xff", "a sequence cut short": b"v3:\xc3",
+            "a surrogate": b"v3:\xed\xa0\x80", "an overlong form": b"v3:\xc0\x80"}
+
+
+@pytest.mark.parametrize("no_text", NO_TEXTS.values(), ids=NO_TEXTS)
+@pytest.mark.parametrize("name", ["metadata1", "metadata2", "metadata3", "metadata4"])
+def test_a_request_one_of_whose_strings_is_no_text_ends_as_one_at_every_read_and_is_not_kept(name, no_text):
+    chain = request_chain(logs=0)
+    strings = dict(zip(("metadata1", "metadata2", "metadata3", "metadata4"), STRINGS), **{name: no_text})
+    chain.emit(POX, "DORequestData", CREATED, doRequestId=REQUEST, **strings)
+    client = client_on(chain)
+    for _ in range(2):
+        with pytest.raises(pox_client.ReadEnd) as ended:
+            client.request_strings(REQUEST, 1000)
+        assert type(ended.value) is pox_client.NotText
+        assert ended.value.refusal == f"its {name} is no UTF-8 text"
+        assert str(ended.value) == f"DORequestData of block {CREATED}: its {name} is no UTF-8 text"
+    assert client.strings == {} and len(log_queries(chain)) == 2
+
+
+def test_a_requests_strings_of_every_length_of_a_character_are_taken_as_they_are():
+    chain = request_chain(logs=0)
+    texts = ("v3:é", "v3:€", "v3:\U0001f600", "\0")
+    chain.emit(POX, "DORequestData", CREATED, doRequestId=REQUEST,
+               **{f"metadata{at + 1}": text.encode() for at, text in enumerate(texts)})
+    assert client_on(chain).request_strings(REQUEST, 1000)[1:] == texts
+
+
 # ------------------------------------------------------------ the templates
 
 def template_terms(digest, logged_block):
@@ -170,6 +202,30 @@ def test_of_a_templates_logs_the_one_whose_strings_hash_to_its_digest_is_taken()
     client = client_on(chain)
     found = client.template_strings(5, 2, 1000)
     assert (found.id, found.version) == (5, 2) and (found.metadata1, found.metadata2, found.metadata3) == held
+    chain.answer(BROKER, "templateVersionOf", lambda args, block: template_terms(b"\x07" * 32, 970))
+    with pytest.raises(pox_client.NotYet):
+        client.template_strings(5, 2, 1000)
+
+
+@pytest.mark.parametrize("name", ["metadata1", "metadata2", "metadata3"])
+def test_a_template_one_of_whose_strings_is_no_text_ends_as_one_and_is_no_other_log_of_its_block(name):
+    held = {"metadata1": b"v3:bafkreitree:tz:compose:challenge:cert", "metadata2": b"v4:bafkreicode:00",
+            "metadata3": b"v4s::00"}
+    no_text = dict(held, **{name: held[name] + b"\xff"})
+
+    def digest(strings):
+        return keccak(encode(["bytes", "bytes", "bytes"], list(strings.values())))
+    chain = request_chain()
+    for strings in (no_text, held):
+        chain.emit(BROKER, "TemplateLogged", 970, id=5, version=2, digest=digest(strings), **strings)
+    client = client_on(chain)
+    chain.answer(BROKER, "templateVersionOf", lambda args, block: template_terms(digest(held), 970))
+    found = client.template_strings(5, 2, 1000)
+    assert [found.metadata1, found.metadata2, found.metadata3] == [text.decode() for text in held.values()]
+    chain.answer(BROKER, "templateVersionOf", lambda args, block: template_terms(digest(no_text), 970))
+    with pytest.raises(pox_client.NotText) as ended:
+        client.template_strings(5, 2, 1000)
+    assert ended.value.refusal == f"its {name} is no UTF-8 text"
     chain.answer(BROKER, "templateVersionOf", lambda args, block: template_terms(b"\x07" * 32, 970))
     with pytest.raises(pox_client.NotYet):
         client.template_strings(5, 2, 1000)
@@ -257,6 +313,14 @@ def test_an_orders_result_is_the_one_log_of_the_block_order_result_at_names():
     assert (int(query["fromBlock"], 16), int(query["toBlock"], 16)) == (970, 970)
     assert query["topics"] == ["0x" + keccak(text="OrderResult(uint256,string)").hex(),
                                "0x" + (7).to_bytes(32, "big").hex()]
+
+
+def test_a_result_that_is_no_text_ends_as_one():
+    chain = result_chain(logs=0)
+    chain.emit(POX, "OrderResult", 970, orderId=7, result=b"v3:0xbeef:\xff")
+    with pytest.raises(pox_client.NotText) as ended:
+        client_on(chain).order_result(7, 1000)
+    assert ended.value.refusal == "its result is no UTF-8 text"
 
 
 def test_an_order_with_no_result_answers_none_and_reads_no_log():

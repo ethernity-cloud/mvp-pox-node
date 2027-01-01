@@ -416,6 +416,26 @@ def test_the_strings_of_the_version_before_the_current_one_are_tried(tmp_path):
     assert k.follow()["version"] == 1
 
 
+@pytest.mark.parametrize("at", range(3), ids=["metadata1", "metadata2", "metadata3"])
+def test_a_version_whose_strings_are_no_text_is_passed_over_as_one_the_broker_refuses(tmp_path, caplog, at):
+    """The current version's strings hold a byte of no encoding, the
+    placement due is posted from the version before it: that one is
+    followed; a reservation with no other version is not."""
+    caplog.set_level(logging.INFO)
+    no_text = TEMPLATE[:at] + (TEMPLATE[at].encode() + b"\xff",) + TEMPLATE[at + 1:]
+    k = Keeper(tmp_path, versions={1: TEMPLATE, 2: no_text}, version=1)
+    k.broker.write(k.net.chain.head, lambda s: s.__setitem__("version", 2))
+    k.to_head(DUE + 1)
+    assert k.follow()["version"] == 1
+    line = (f"Reservation {RESERVATION}: the strings of its template version 2 are refused: its metadata{at + 1} is no "
+            f"UTF-8 text")
+    assert said(caplog, line) == 1 and said(caplog, "a read gave no answer") == 0
+    (tmp_path / "alone").mkdir()
+    alone = Keeper(tmp_path / "alone", versions={1: no_text}, version=1)
+    alone.to_head(DUE + 3)
+    assert alone.follow() is None and alone.handed() == []
+
+
 @pytest.mark.parametrize("current", [0, 1, 2, 5])
 def test_no_version_below_the_first_and_none_below_the_three_under_the_current_one_is_asked(
         tmp_path, caplog, monkeypatch, current):

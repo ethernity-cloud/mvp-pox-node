@@ -547,6 +547,27 @@ def test_an_order_whose_certified_build_has_no_las_is_written_without_one_and_co
     assert service_lines(written, "etny-trustedzone") == service_lines(ORDER_COMPOSE, "etny-trustedzone")
 
 
+@pytest.mark.parametrize("name", ["metadata1", "metadata2", "metadata3", "metadata4"])
+def test_an_order_of_a_request_whose_strings_are_no_text_is_refused_at_their_first_read(
+        agent, monkeypatch, tmp_path, name):
+    """The request's log holds a byte of no encoding, read by the release's
+    client of a chain: the node closes the order as one whose strings are
+    refused, and nothing of it is fetched or prepared."""
+    import test_request_strings as strings
+    chain = strings.request_chain(logs=0)
+    held = dict(zip(("metadata1", "metadata2", "metadata3", "metadata4"), METADATA[1:]))
+    chain.emit(strings.POX, "DORequestData", strings.CREATED, doRequestId=strings.REQUEST,
+               **dict(held, **{name: held[name].encode() + b"\xff"}))
+    client = strings.client_on(chain)
+    monkeypatch.setattr(Chain, "request_strings", lambda pox, request, at: client.request_strings(strings.REQUEST, at))
+    node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
+    run(node)
+    assert results == [(ORDER, REFUSED + f"its {name} is no UTF-8 text")]
+    assert len(strings.log_queries(chain)) == 1
+    assert events == [] and not (base / "orders").exists()
+    assert [key for key, *_ in node._EtnyPoXNode__sender.wanted] == [f"close:{ORDER}"]
+
+
 # Composes outside the form, each with the rule that refuses it: a service of
 # the developer's own, a key the form does not hold, a compose that is not
 # read as the form's structure, one that is no file of ASCII.

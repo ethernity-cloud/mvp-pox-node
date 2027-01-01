@@ -6,9 +6,10 @@ one block; a caller reads at or past a block it names with at_or_past. An
 answer of several values is a named tuple of the ABI's own output names,
 never read by position; an answer of one value is that value (a struct a
 named tuple of its fields' names). A read that gives no value ends in one of
-three typed ends: Refused, the contract's refusal with its reason; NotYet,
+four typed ends: Refused, the contract's refusal with its reason; NotYet,
 the RPC's head behind the block asked for, or a state the chain has not
-shown yet; NoAnswer, no answer of the RPC. A view is read of the contract
+shown yet; NoAnswer, no answer of the RPC; NotText, a log one of whose texts
+is no UTF-8, the same at every read. A view is read of the contract
 its VIEWS entry names, or under that contract's ABI at an address its caller
 names (`at`: the broker's views of an order's data owner). A placement is
 read as the PoX answers it by eth_call from the node at a block (simulate),
@@ -156,6 +157,17 @@ class NoAnswer(ReadEnd):
     time, or its answer is no answer of the read."""
 
 
+class NotText(ReadEnd):
+    """A text of a log read, of a request's strings, a template's or a
+    result, is no UTF-8. The log is the chain's: each read of it ends so,
+    nothing of it is taken, and no byte of it is replaced. `refusal` names
+    the text."""
+
+    def __init__(self, event, block, name):
+        self.refusal = f"its {name} is no UTF-8 text"
+        super().__init__(f"{event} of block {block}: {self.refusal}")
+
+
 class BlockNumbersRefused(pox20.NotRelease):
     """The chain of a network does not count its blocks as its BLOCK_NUMBERS
     names, or counts its parent chain's, which the agent does not read:
@@ -241,6 +253,22 @@ def _asked(read, what):
 
 def _topic(entry):
     return keccak(text=f"{entry['name']}({','.join(collapse_if_tuple(i) for i in entry['inputs'])})")
+
+
+def _texts(entry, log):
+    """{name: bytes} of the texts of `log`, a log of the event `entry`, as
+    the chain holds them: a string's encoding is that of its bytes."""
+    data = [i for i in entry['inputs'] if not i.get('indexed')]
+    values = decode(['bytes' if i['type'] == 'string' else collapse_if_tuple(i) for i in data], bytes(log['data']))
+    return {i['name']: value for i, value in zip(data, values) if i['type'] == 'string'}
+
+
+def _is_text(value):
+    try:
+        value.decode('utf-8')
+    except UnicodeDecodeError:
+        return False
+    return True
 
 
 class PoxClient:
@@ -478,8 +506,9 @@ class PoxClient:
         read at own block `at`, then its DORequestData in the block its
         createdBlock names, the one log of that block; kept once read. NotYet
         where the block is above `at`, where the stamp names block 0, and
-        where the block holds no such log or more than one. Several threads
-        may ask at once (the payload intake's)."""
+        where the block holds no such log or more than one; NotText where one
+        of the four is no UTF-8. Several threads may ask at once (the payload
+        intake's)."""
         request_id = int(request_id)
         kept = self.strings.get(request_id)
         if kept is not None:
@@ -502,7 +531,8 @@ class PoxClient:
         at own block `at`: its OrderResult log in the block orderResultAt
         names, the one log of that block; None where orderResultAt answers
         the time 0 (no result of it posted). NotYet where the block is above
-        `at` and where the block holds no such log or more than one."""
+        `at` and where the block holds no such log or more than one; NotText
+        where the result is no UTF-8."""
         found = self.view('orderResultAt', order_id, block=at)
         if not int(found.at):
             return None
@@ -520,15 +550,19 @@ class PoxClient:
         the three); of the broker the PoX names, or of the broker at the
         address `broker` where it is given. NotYet where the block is above
         `at`, where the version names block 0 and where no log of the block
-        hashes to the digest."""
+        hashes to the digest; NotText where one of the three that hash to it
+        is no UTF-8."""
         terms = self.view('templateVersionOf', int(reservation_id), int(version), block=at, at=broker)
         blocks = own_range(terms.loggedBlock, at)
         if blocks is None:
             raise NotYet(f"template {version} of reservation {reservation_id}: it names block 0")
-        for log in self._logs('broker', 'TemplateLogged', (int(reservation_id), int(version)), blocks, at=broker):
-            strings = [log['metadata1'], log['metadata2'], log['metadata3']]
-            if keccak(encode(['string', 'string', 'string'], strings)) == bytes(terms.stringsDigest):
-                return TemplateStrings(**log)
+
+        def named(texts):
+            strings = [texts['metadata1'], texts['metadata2'], texts['metadata3']]
+            return keccak(encode(['bytes', 'bytes', 'bytes'], strings)) == bytes(terms.stringsDigest)
+        for log in self._logs('broker', 'TemplateLogged', (int(reservation_id), int(version)), blocks, at=broker,
+                              named=named):
+            return TemplateStrings(**log)
         raise NotYet(f"template {version} of reservation {reservation_id}: no TemplateLogged of block {blocks[0]} "
                      f"holds the strings of its digest")
 
@@ -590,20 +624,28 @@ class PoxClient:
                     return f"{entry['name']}({', '.join(str(v) for v in values)})"
         return data
 
-    def _logs(self, contract, event, ids, blocks, at=None, placed=False):
+    def _logs(self, contract, event, ids, blocks, at=None, placed=False, named=None):
         """The args of the logs of `event` of `contract` (or of the contract
         at the address `at` under its ABI, where it is given) whose indexed
         ids are `ids`, over the own blocks `blocks` (first, last), in one
         eth_getLogs, each with its block and its index in the block as
         (args, block, index) where `placed`; a log another address emitted
-        or marked removed is no log of it."""
+        or marked removed is no log of it, nor, where `named` is given, one
+        of whose texts (_texts) it answers False. NotText where a text of one
+        of them is no UTF-8."""
         bound = self.contracts[contract] if at is None else self.contract_at(contract, at)
         if bound is None:
             raise NoAnswer(f"{event}: the PoX names no {contract} contract" if at is None
                            else f"{event}: the zero address holds no contract")
-        out = []
+        entry, out = self._entry(contract, event, 'event'), []
         for log in self._logs_of(bound, contract, event, ids, blocks):
-            args = dict(getattr(bound.events, event)().process_log(log)['args'])
+            if named is not None and not named(_texts(entry, log)):
+                continue
+            try:
+                args = dict(getattr(bound.events, event)().process_log(log)['args'])
+            except UnicodeDecodeError:
+                raise NotText(event, int(log['blockNumber']), next(
+                    name for name, text in _texts(entry, log).items() if not _is_text(text))) from None
             out.append((args, int(log['blockNumber']), int(log['logIndex'])) if placed else args)
         return out
 

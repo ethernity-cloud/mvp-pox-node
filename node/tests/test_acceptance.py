@@ -555,6 +555,59 @@ def test_a_hand_over_whose_image_is_refused_is_dropped(tmp_path, caplog):
     assert h.asked() == []
 
 
+@pytest.mark.parametrize("at", range(3), ids=["metadata1", "metadata2", "metadata3"])
+def test_an_announcement_whose_templates_strings_are_no_text_is_dropped_and_the_one_beside_it_accepted(
+        tmp_path, caplog, at):
+    """Another reservation, announced first, whose window's version holds a
+    byte of no encoding in the log of its strings."""
+    caplog.set_level(logging.INFO)
+    other, order = RESERVATION + 1, 77
+    no_text = STRINGS[:at] + (STRINGS[at].encode() + b"\xff",) + STRINGS[at + 1:]
+    h = Handover(tmp_path, versions={1: STRINGS, 2: no_text}, reservations=other + 1)
+    chain = h.net.chain
+    reservation_of = chain.contracts[BROKER.lower()].answers["reservationOf"]
+    chain.answer(BROKER, "reservationOf", lambda a, b: reservation_of(a, b) if int(a[0]) != other else dict(
+        reservation_of([RESERVATION], b), currentOrder=order, hasOrder=True, templateVersion=2,
+        handoverAcceptedBy="0x" + "00" * 20, handoverToBlock=chain.head + AHEAD + 116))
+    first = chain.head + 1 + AHEAD
+    chain.emit(BROKER, "HandoverRequested", chain.head + 1, id=other, orderId=order, dproc=ANNOUNCER, fromBlock=first,
+               toBlock=first + 116, farm=FARM, appointed="0x" + "00" * 20)
+    h.announce()
+    h.run(20)
+    assert len(h.accepted()) == 1 and h.file.record["order"] == ANNOUNCED
+    assert (other, order) not in h.acc.found
+    assert said(caplog, f"The hand-over of order {order} (reservation {other}) is not accepted at block") == 1
+    assert said(caplog, f"the strings of template version 2 are refused: its metadata{at + 1} is no UTF-8 text") == 1
+    assert said(caplog, "a read gave no answer") == 0
+
+
+def test_an_acceptance_of_a_version_whose_strings_are_no_text_is_withdrawn_inside_the_claim(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = accepted_net(tmp_path, versions={1: STRINGS, 2: (STRINGS[0], STRINGS[1].encode() + b"\xff", STRINGS[2])})
+    h.file.update(version=2)
+    h.run(8)
+    assert "withdrawAcceptance" in h.net.sent() and h.file.record is None
+    assert said(caplog, "inside the claim: the strings of template version 2 are refused: its metadata2 is no UTF-8 "
+                        "text; withdrawAcceptance is asked") == 1
+    assert said(caplog, "a read gave no answer") == 0
+
+
+@pytest.mark.parametrize("version, named", [(1, {CIDS[0]}), (2, set())], ids=["text", "no text"])
+def test_the_trees_in_use_name_none_of_a_version_whose_strings_are_no_text(agent, tmp_path, version, named):
+    """Of the node's acceptance and of a reservation it follows, the
+    clean-up's pass judging the pins all the same."""
+    h = accepted_net(tmp_path, versions={1: STRINGS, 2: (STRINGS[0], STRINGS[1].encode() + b"\xff", STRINGS[2])})
+    h.file.update(version=version)
+    node = object.__new__(agent.EtnyPoXNode)
+    follows = {RESERVATION: {"version": version}}
+    for name, value in (("placement", SimpleNamespace(trees=set)), ("acceptance", h.acc), ("trustedzones", {}),
+                        ("test_tree", None), ("pox_client", CLIENT),
+                        ("reservation_look", SimpleNamespace(strings=h.acc.strings, broker=BROKER,
+                                                             file=SimpleNamespace(follows=follows)))):
+        setattr(node, f"_EtnyPoXNode__{name}", value)
+    assert node._EtnyPoXNode__trees_in_use() - {None} == named
+
+
 def test_a_bond_below_one_offers_is_not_asked(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = Handover(tmp_path)

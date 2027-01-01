@@ -20,8 +20,9 @@ At a pass a request is of one of four kinds:
 - TAKEN: the PoX answers a placement of it on the node's offer by eth_call
   from the node at the pass's block.
 
-An AVAILABLE request is checked in this order (Placement._check): pinned to
-nobody or to this node (getDORequestImages); its trustedzone (metadata1
+An AVAILABLE request a text of whose strings is no UTF-8 is out for good; of
+one whose strings are read these are checked in this order
+(Placement._check): pinned to nobody or to this node (getDORequestImages); its trustedzone (metadata1
 field 2) one the node runs; its strings CIDs in canonical text
 (utils.request_cids) and its metadata3 naming suite 2 (utils.suite_of); the
 offer covering it (matching.covers without the template: the resources,
@@ -121,7 +122,7 @@ import node_record
 import sends
 from certified_builds import NoBuild, NotRead
 from constants import ORDER_FETCH_SECONDS, OUTCOMES, RPC_REPLICA_LAG_BLOCKS
-from pox_client import ReadEnd, Refused
+from pox_client import NotText, ReadEnd, Refused
 from utils import (ArchiveRefused, BoundReached, DeadlinePassed, OtherBytes, block_ranges, request_cids,
                    requested_trustedzone, suite_of, write_beside)
 
@@ -957,14 +958,21 @@ class Placement:
     def trees(self):
         """The image trees of the placement in flight and of the order held,
         those placement.json names among them before the process's start took
-        them up: the trees of their requests' strings. A read that gives no
-        answer raises its ReadEnd."""
+        them up: the trees of their requests' strings, none of strings that
+        are refused (request_cids) or no text (pox_client.NotText). A read
+        that gives no answer raises its ReadEnd."""
         held = [h for h in (self.placing, self.order, self.file.placing, self.file.order) if h is not None]
         if not held:
             return set()
-        head = self.client.header().number
-        found = [request_cids(self.client.request_strings(h['request'], head))[0] for h in held]
-        return {cids.tree for cids in found if cids is not None}
+        head, trees = self.client.header().number, set()
+        for h in held:
+            try:
+                cids, _ = request_cids(self.client.request_strings(h['request'], head))
+            except NotText:
+                continue
+            if cids is not None:
+                trees.add(cids.tree)
+        return trees
 
     # --------------------------------------------- the placement and its order
 
@@ -1257,7 +1265,9 @@ class Placement:
 
     def _look_order(self):
         """The order held looked at, its status read at the head: PROCESSING
-        is run (run) with the slot taken, then the slot given back; OPEN is
+        is run (run) with the slot taken, then the slot given back, with its
+        request's strings, or None where a text of them is no UTF-8
+        (pox_client.NotText), which the run reads and refuses; OPEN is
         rejected from its placement plus the start time-out frozen on it
         (orderPlacedAt, orderDeclared) by the head's time, the time of the
         ask kept in placement.json first (`rejectAt`), the reject's end
@@ -1287,7 +1297,12 @@ class Placement:
                         self.file.hold(order=o)
                     self._reject(order_id)
                 return
-            strings = self.client.request_strings(o['request'], head.number) if status == ORDER_PROCESSING else None
+            strings = None
+            if status == ORDER_PROCESSING:
+                try:
+                    strings = self.client.request_strings(o['request'], head.number)
+                except NotText as e:
+                    self.logger.debug(f"Order {order_id}: {e}")
             if status == ORDER_CANCELED:
                 outcome = int(self.client.view('settlementOutcome', order_id, block=head.number))
         except ReadEnd as e:
@@ -1462,8 +1477,8 @@ class Placement:
     def _facts(self, request_id, block):
         facts = self.facts.get(request_id)
         if facts is None:
-            images = self.client.view('getDORequestImages', request_id, block=block)
             strings = self.client.request_strings(request_id, block)
+            images = self.client.view('getDORequestImages', request_id, block=block)
             terms = self.client.view('doTerms', request_id, block=block)
             stamp = self.client.view('doStamp', request_id, block=block)
             owner = self.client.view('_getDORequest', request_id, block=block).downer
@@ -1480,7 +1495,9 @@ class Placement:
         where the PoX takes it, its challenge (Challenges.state), then, once
         that is held, its image, whose tree is named for the pass
         (Images.passed) and asked for (Images.state): out for good where
-        either is refused, not now while it is not held. A read that gives no answer
+        either is refused, not now while it is not held. Out for good is a
+        request a text of whose strings is no UTF-8 (pox_client.NotText), too.
+        A read that gives no answer
         is not now, and leaves the tree named as the last pass that answered
         for the request left it (_unread)."""
         status = int(stamp.status)
@@ -1491,6 +1508,8 @@ class Placement:
         offer_id = period.dp_request_id
         try:
             found = self._check(request_id, stamp, period, block)
+        except NotText as e:
+            return OUT, e.refusal
         except ReadEnd as e:
             return self._unread(request_id, f"a read gave no answer ({e})")
         if found is not None:

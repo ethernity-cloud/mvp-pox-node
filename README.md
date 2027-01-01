@@ -493,7 +493,14 @@ a block it names, each answer by the ABI's names, and a DO request's
 strings, which stand in one `DORequestData` event alone, from the block its
 `getDORequestStamp` names, by one `eth_getLogs` over that block, read again
 where the RPC answers no such log, two, or that it cannot find the block;
-the run of an order reads its request's strings so. The ABI files under
+the run of an order reads its request's strings so. A request's strings, a
+reservation template's or a result of which one is no UTF-8 text are taken as
+strings that are refused, at the first read and with no byte of them
+replaced: the request is out for good (`its metadata2 is no UTF-8 text`), an
+order of it ends with a refusal, the announcement of a hand-over on such a
+template is dropped, an upload to such a request without a signature is
+answered as one of a CID it does not name, and the result names no file. The
+ABI files under
 `node/` are those of the release's contracts.
 
 The node stands on the PoX as section "PoX 2.0 matching" states. Its capability record comes from the
@@ -1117,7 +1124,8 @@ of one of four kinds:
   (`_placeOrder` by `eth_call` from the node at the pass's block).
 
 An AVAILABLE request is checked in this order, the first step it does not
-pass deciding its kind: pinned to nobody or to this node
+pass deciding its kind: its strings UTF-8 text (out for good); pinned to
+nobody or to this node
 (`getDORequestImages`; another node: out for good); its trustedzone
 (metadata1 field 2) one the node runs (a trustedzone of the network whose
 integration test has not passed: not now; any other: out for good); its

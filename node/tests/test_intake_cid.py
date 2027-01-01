@@ -223,6 +223,24 @@ def test_an_upload_without_a_signature_is_held_to_the_strings_the_requests_log_h
     assert storage.calls == ([("add", BODY), ("provide", CID)] if named else [])
 
 
+def test_an_upload_to_a_request_whose_strings_are_no_text_is_refused_at_their_first_read(tmp_path, caplog):
+    """The request's metadata2 names the CID and its metadata4 holds a byte
+    of no encoding: the request names no CID, and its log is read once."""
+    import test_request_strings as strings
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+    chain = strings.Chain()
+    chain.deploy(strings.POX, "pox")
+    chain.answer(strings.POX, "getDORequestStamp", lambda args, block: strings.stamp(strings.CREATED))
+    chain.emit(strings.POX, "DORequestData", strings.CREATED, doRequestId=REQUEST, metadata1=strings.STRINGS[0],
+               metadata2=f"v3:{CID}", metadata3="v4:", metadata4=b"\xff")
+    one, storage = intake_on(tmp_path, Contract())
+    one.backends[NETWORK].client = strings.client_on(chain)
+    assert post(one, NETWORK, REQUEST, CID, BODY) == (403, {"error": "the DO request does not name this cid"})
+    assert len(strings.log_queries(chain)) == 1 and storage.calls == []
+    assert (f"[intake] {NETWORK} request {REQUEST} names no CID (its metadata4 is no UTF-8 text); refusing {CID}"
+            in caplog.messages)
+
+
 def test_on_a_network_whose_requests_are_not_read_an_upload_without_a_signature_is_answered_503_unread(tmp_path,
                                                                                                        caplog):
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)

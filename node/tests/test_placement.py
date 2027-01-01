@@ -204,6 +204,32 @@ def test_a_request_refused_for_its_strings_is_out_for_good(tmp_path):
     assert reads(net, "_placeOrder", request_id, OFFER) == []
 
 
+@pytest.mark.parametrize("name", ["metadata1", "metadata2", "metadata3", "metadata4"])
+def test_a_request_whose_strings_are_no_text_is_out_for_good_and_the_pass_judges_the_others(tmp_path, caplog, name):
+    """Three requests, the middle one's log holding a byte of no encoding:
+    the newest is placed on, the oldest is taken up by the same pass, and
+    the middle one is read no more."""
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    at = int(name[-1]) - 1
+    oldest = net.add()
+    middle = net.add(strings=STRINGS[:at] + (STRINGS[at].encode() + b"\xff",) + STRINGS[at + 1:])
+    newest = net.add()
+    net.chain.mine()
+    found = net.tick()
+    assert found.taken == [newest, oldest]
+    assert kind_of(net, middle) == placement.OUT
+    assert net.placement.file.out[middle][1] == f"its {name} is no UTF-8 text"
+    net.tick()
+    (placed,) = [t for t in net.chain.mined if t["name"] == "_placeOrder"]
+    assert net._call_of(placed)[1][0] == newest
+    stamps = len(reads(net, "getDORequestStamp", middle))
+    net.passes(2)
+    assert len(reads(net, "getDORequestStamp", middle)) == stamps
+    assert caplog.messages.count(f"DO request {middle}: out for good: its {name} is no UTF-8 text") == 1
+    assert not any("a read gave no answer" in message for message in caplog.messages)
+
+
 def test_a_restart_keeps_the_requests_out_for_good_and_reads_them_no_more_until_the_age_limit(tmp_path):
     net = Net(tmp_path)
     pinned = net.add(pinned=OTHER)

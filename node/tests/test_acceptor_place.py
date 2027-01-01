@@ -257,6 +257,23 @@ def test_the_strings_of_the_version_below_are_tried_when_the_broker_refuses_the_
         == STRINGS
 
 
+def test_a_version_below_whose_strings_are_no_text_is_passed_over_with_no_call(tmp_path, caplog):
+    """The broker refuses the strings of the record's version 3, version 2
+    holds a byte of no encoding, and the placement is posted from version
+    1."""
+    caplog.set_level(logging.INFO)
+    other = ("v3:another:etny-nodenithy-testnet-pox20:x:y:certificate", "v3:other-code", "v4:other-input")
+    no_text = (STRINGS[0], STRINGS[1].encode() + b"\xff", STRINGS[2])
+    a = Acceptor(tmp_path, record={"version": 3}, versions={1: STRINGS, 2: no_text, 3: other})
+    a.to_head(DUE)
+    assert [a.tick() for _ in range(3)] == [keeper_place.STRINGS, keeper_place.STRINGS, "asked"]
+    a.to_head(a.net.chain.head + 2)
+    (place,) = a.mined()
+    assert decode(["uint256", "uint256[]", "string", "string", "string"], bytes.fromhex(place["data"][10:]))[2:] \
+        == STRINGS
+    assert said(caplog, "a read gave no answer") == 0
+
+
 def test_the_versions_are_tried_down_to_the_first_and_then_from_the_records_again(tmp_path, caplog):
     """The broker posts the placement from a version above the record's: the
     record's version 2 and version 1 are refused, and version 2 comes

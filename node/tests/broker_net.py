@@ -270,8 +270,9 @@ class Broker:
 
     def digest(self, version):
         """The stringsDigest of `version`: keccak256 of the ABI encoding of
-        its three strings."""
-        return keccak(encode(["string", "string", "string"], list(self.versions[version])))
+        its three strings, one given as bytes encoded as those."""
+        strings = list(self.versions[version])
+        return keccak(encode(["bytes" if isinstance(text, bytes) else "string" for text in strings], strings))
 
     # ------------------------------------------------------------ the state
 

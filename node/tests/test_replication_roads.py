@@ -354,6 +354,26 @@ def test_the_mirror_pins_the_result_of_each_order_that_holds_one_and_reads_each_
     assert node._EtnyPoXNode__result_cids == {2: None, 3: None}
 
 
+def test_a_result_that_is_no_text_names_no_file_and_is_read_once(agent, monkeypatch, tmp_path):
+    """Order 7's result holds a byte of no encoding after a CID, order 6's
+    names a file, each read by the release's client of a chain: the newest
+    results are known whole, and neither is read again."""
+    import test_request_strings as strings
+    chain = strings.result_chain(logs=0)
+    chain.answer(strings.POX, "orderResultAt", {"at": 1_800_000_000, "blockNumber": 970})
+    chain.emit(strings.POX, "OrderResult", 970, orderId=7, result=b"v3:0xbeef:" + OLD_CID.encode() + b"\xff")
+    chain.emit(strings.POX, "OrderResult", 970, orderId=6, result=f"v3:0xdead:{CID}")
+    client = strings.client_on(chain)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, layout(tmp_path), Chain(CID))
+    monkeypatch.setattr(agent.config, "esr_result_scan_orders", 2)
+    double = node._EtnyPoXNode__etny
+    double._getOrdersCount, double.order_result = lambda: 8, lambda order_id, at: client.order_result(order_id, 1000)
+    for _ in range(2):
+        assert node._EtnyPoXNode__replicate_protocol_results() == {CID}
+    assert node._EtnyPoXNode__result_cids[7] is None and len(strings.log_queries(chain)) == 2
+    assert ("pin/add", CID) in kubo.calls and ("pin/add", OLD_CID) not in kubo.calls
+
+
 def test_a_handle_that_reads_no_order_replicates_no_result_and_asks_the_chain_nothing(agent, monkeypatch, tmp_path):
     node, kubo = node_on(agent, monkeypatch, tmp_path, layout(tmp_path), Chain(CID))
     chain, node._EtnyPoXNode__pox_client = node._EtnyPoXNode__pox_client, None

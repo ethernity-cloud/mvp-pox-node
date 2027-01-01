@@ -169,7 +169,8 @@ class Chain(BaseProvider):
     def emit(self, address, event, block, transaction=None, **arguments):
         """A log of `event` of the contract at `address` in `block`, of the
         arguments by name, in the transaction of the hash `transaction`
-        (None: one of its own); returns it."""
+        (None: one of its own); returns it. A string given as bytes is
+        encoded as those bytes, whether they are UTF-8 or not."""
         contract = self.contracts[address.lower()]
         entry = contract.events[event]
         topics = ["0x" + keccak(text=signature(entry)).hex()]
@@ -179,7 +180,8 @@ class Chain(BaseProvider):
             if item.get("indexed"):
                 topics.append("0x" + encode([collapse_if_tuple(item)], [value]).hex())
             else:
-                data_types.append(collapse_if_tuple(item))
+                data_types.append("bytes" if isinstance(value, bytes) and item["type"] == "string"
+                                  else collapse_if_tuple(item))
                 data_values.append(value)
         self.logs.append({"address": contract.address, "topics": topics,
                           "data": "0x" + encode(data_types, data_values).hex(), "blockNumber": int(block),

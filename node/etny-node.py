@@ -1542,7 +1542,8 @@ class EtnyPoXNode:
         (pox_client.PoxClient.order_result); an order whose orderResultAt
         answers the time 0 holds none. A result read is kept for the
         handle's life, since an order takes one result. One whose last field
-        is no CID in canonical text names no file. A result's text is its
+        is no CID in canonical text, or that is no UTF-8 text
+        (pox_client.NotText), names no file. A result's text is its
         node's own: its file is pinned only where its root states at most
         fileMaxBytes of the parameter set in force at the order's approval
         (ORDER_DATA_MAX_BYTES with none), above which no member asks for it
@@ -1575,6 +1576,10 @@ class EtnyPoXNode:
                         result = client.order_result(order_id, head)
                         last = '' if result is None else result.rsplit(':', 1)[-1].strip()
                         found = (last, self.__result_bound(order_id, head)) if canonical_cid(last) else None
+                    except pox_client.NotText as e:
+                        self.logger.debug(f"protocol replication: the result of order {order_id} names no file ({e})")
+                        cids[order_id] = None
+                        continue
                     except Exception as e:
                         self.logger.debug(f"protocol replication: the result of order {order_id} was not read ({e})")
                         whole = False
@@ -3313,6 +3318,9 @@ class EtnyPoXNode:
         # (utils.read_within); where it passes, the run ends then. The
         # strings are the request's DORequestData (pox_client.RequestStrings,
         # metadata1 to metadata4 at places 1 to 4), read at the newest block.
+        # A text of them that is no UTF-8 (pox_client.NotText) refuses the
+        # order as strings that are no CIDs do.
+        not_text = None
         if not metadata:
             step = "the read of the order's metadata"
             try:
@@ -3323,6 +3331,9 @@ class EtnyPoXNode:
                                             step)
                         metadata = read_within(lambda: self.__pox_client.request_strings(
                             order.do_req, self.__pox_client.header().number), fetch_deadline, step)
+                        break
+                    except pox_client.NotText as e:
+                        not_text = e.refusal
                         break
                     except Exception as e:
                         logger.warning(f"Unable to get order metadata: {e}")
@@ -3341,7 +3352,7 @@ class EtnyPoXNode:
         # whose strings are not is refused, as the backstop below refuses
         # one, before anything is fetched. Every end before the enclaves are
         # up is the node's own closing of the order (__close_order).
-        cids, refusal = request_cids(metadata)
+        cids, refusal = request_cids(metadata) if not_text is None else (None, not_text)
         if refusal:
             return self.__close_order(order_id, f"Refusing order {order_id}: {refusal}")
 
@@ -5969,7 +5980,8 @@ class EtnyPoXNode:
         (acceptance.Acceptance.awaited); that of the node's standing
         acceptance of a hand-over
         and those of the reservations it follows, by their template
-        versions' strings (keeper_place.Strings). Raises where a read of
+        versions' strings (keeper_place.Strings; strings that are refused or
+        no text name none). Raises where a read of
         them gives no answer, and while the handle is being built."""
         if self.__placement is None or self.__acceptance is None:
             raise RuntimeError("the handle is being built")
@@ -5984,7 +5996,10 @@ class EtnyPoXNode:
         followed += [(look.strings, look.broker, rid, follow['version']) for rid, follow in
                      list(look.file.follows.items())]
         for strings, contract, reservation, version in followed:
-            cids, _ = request_cids((None,) + tuple(strings.of(contract, reservation, version, head)))
+            try:
+                cids, _ = request_cids((None,) + tuple(strings.of(contract, reservation, version, head)))
+            except pox_client.NotText:
+                continue
             if cids is not None:
                 trees.add(cids.tree)
         return trees
