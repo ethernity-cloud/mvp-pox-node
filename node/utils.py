@@ -766,20 +766,25 @@ def runnable_trustedzones(trustedzones, tested, passed):
             if (name in passed if name in tested else requirement in met)}
 
 
+# The failures in a row of an integration test that count in the unsafe-only
+# rule (unsafe_only_platform): the first and its retry's.
+UNSAFE_ONLY_FAILURES = 2
+
+
 def unsafe_only_platform(images, passed, retry, now):
-    """Whether the platform runs the -unsafe trustedzones alone: of the
-    integration test `images` (those of the handles the rule counts), one
+    """Whether the platform runs the -unsafe trustedzones alone at `now`: of
+    the integration test `images` (those of the handles the rule counts), one
     whose name ends in UNSAFE_TRUSTEDZONE_SUFFIX holds a pass in `passed`
-    ({name: tested hash}), and every other holds none, has failed at least
-    once (a failure count in `retry`, {name: (failures, due_at)}) and is not
-    due to run again at `now`, so no test of a CAS-provisioned trustedzone is
-    running or waiting to run."""
+    ({name: tested hash}), and every other holds none, has failed
+    UNSAFE_ONLY_FAILURES times in a row or more (a failure count in `retry`,
+    {name: (failures, due_at)}) and is not due to run again, so no test of a
+    CAS-provisioned trustedzone is running or waiting to run."""
     unsafe = [image for image in images if image.endswith(UNSAFE_TRUSTEDZONE_SUFFIX)]
     provisioned = [image for image in images if not image.endswith(UNSAFE_TRUSTEDZONE_SUFFIX)]
 
     def failed(image):
         failures, due_at = retry.get(image, (0, 0.0))
-        return image not in passed and failures >= 1 and due_at > now
+        return image not in passed and failures >= UNSAFE_ONLY_FAILURES and due_at > now
 
     return any(image in passed for image in unsafe) and all(failed(image) for image in provisioned)
 

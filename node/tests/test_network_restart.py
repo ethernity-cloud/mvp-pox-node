@@ -135,7 +135,7 @@ def test_a_restart_with_no_order_running_starts_every_network_again(agent, monke
         manager.executor.shutdown(wait=True)
 
 
-def test_the_restart_makes_the_unsafe_only_decision_again_and_keeps_the_running_networks_images(agent, monkeypatch):
+def test_the_restart_keeps_the_running_networks_images_in_the_unsafe_only_rule(agent, monkeypatch):
     order_done = threading.Event()
 
     def process_network(network):
@@ -150,13 +150,12 @@ def test_the_restart_makes_the_unsafe_only_decision_again_and_keeps_the_running_
     manager.start_threads(networks)
     try:
         agent.platform_test_images.update({"A": ["a-tz"], "B": ["b-tz"]})
-        agent.unsafe_only_decided.set()
-        restart = threading.Thread(target=agent.initiate_restart, args=(networks, manager), daemon=True)
+        restart =threading.Thread(target=agent.initiate_restart, args=(networks, manager), daemon=True)
         restart.start()
         # B is started again and leaves the rule until its handle counts
         # itself; A, still in its order, stays in it.
         wait_until(lambda: "B" not in agent.platform_test_images)
-        assert agent.platform_test_images == {"A": ["a-tz"]} and not agent.unsafe_only_decided.is_set()
+        assert agent.platform_test_images == {"A": ["a-tz"]}
         order_done.set()
         restart.join(10)
         assert agent.platform_test_images == {}

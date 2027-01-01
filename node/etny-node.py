@@ -99,20 +99,22 @@ task_lock = threading.Lock()
 #                             leaves it when its construction raises
 #                             (process_network) and when the daily restart
 #                             starts its network's thread again
-#                             (initiate_restart); emptied by
-#                             reset_unsafe_only_decision.
-#   unsafe_only_decided       Set once the unsafe-only rule holds; cleared by
-#                             reset_unsafe_only_decision at the agent's start
-#                             and by restart_unsafe_only_decision at each
-#                             scheduler restart.
+#                             (initiate_restart); emptied at the agent's
+#                             start (forget_every_test_image).
+#   unsafe_only_said          Set while the unsafe-only rule held at its last
+#                             look (platform_is_unsafe_only), which logs the
+#                             looks at which it begins and ends to hold.
 integration_test_lock = threading.RLock()
 integration_test_passed = {}
 integration_test_retry = {}
 integration_test_remeasure = set()
 integration_tests_settled = {}
 platform_test_images = {}
-unsafe_only_decided = threading.Event()
-unsafe_only_decision_lock = threading.Lock()
+unsafe_only_said = threading.Event()
+unsafe_only_lock = threading.Lock()
+# How often a handle the unsafe-only rule stops reads the rule again
+# (resume_processing), in seconds: a chosen value.
+UNSAFE_ONLY_LOOK_SECONDS = 60
 # Held by each handle's removal of the state of another PoX
 # (EtnyPoXNode.__reset_state_of_another_pox) over its read and write of the
 # network's POX_FILE and its removals, so that two handles of one network
@@ -423,30 +425,19 @@ def registry_answers(host, port, seconds):
         time.sleep(min(REGISTRY_ASK_INTERVAL_SECONDS, max(0.0, ends - time.monotonic())))
 
 
-def reset_unsafe_only_decision():
-    """Empties platform_test_images and clears the unsafe-only decision,
-    which platform_is_unsafe_only makes again over the handles bound to
-    their PoX since. TaskManager.start_threads calls it at the agent's
-    start."""
-    with unsafe_only_decision_lock:
+def forget_every_test_image():
+    """Empties platform_test_images, which each handle enters as it is bound
+    to its PoX (count_test_images). TaskManager.start_threads calls it at
+    the agent's start."""
+    with unsafe_only_lock:
         platform_test_images.clear()
-        unsafe_only_decided.clear()
-
-
-def restart_unsafe_only_decision():
-    """Clears the unsafe-only decision, which platform_is_unsafe_only makes
-    again over platform_test_images: the daily restart's (initiate_restart),
-    which takes a network's test images out of it as it starts that
-    network's thread again (forget_test_images) and leaves those of the
-    networks still running."""
-    with unsafe_only_decision_lock:
-        unsafe_only_decided.clear()
+        unsafe_only_said.clear()
 
 
 def count_test_images(network):
     """Enters the test images of `network` (a NetworkConfig) into
     platform_test_images: its handle is bound to its PoX."""
-    with unsafe_only_decision_lock:
+    with unsafe_only_lock:
         platform_test_images[network.name] = config.integration_test_images(network)
 
 
@@ -454,34 +445,36 @@ def forget_test_images(network_name):
     """Removes the test images of `network_name` from platform_test_images:
     its handle's construction raised, or the daily restart starts its
     thread again."""
-    with unsafe_only_decision_lock:
+    with unsafe_only_lock:
         platform_test_images.pop(network_name, None)
 
 
 def platform_is_unsafe_only():
-    """Whether the platform runs the -unsafe trustedzones alone
+    """Whether the platform runs the -unsafe trustedzones alone now
     (utils.unsafe_only_platform over the images of platform_test_images and
-    the tests' state): True from the first call at which the rule holds
-    until reset_unsafe_only_decision or restart_unsafe_only_decision runs
-    again; never under
-    SKIP_INTEGRATION_TEST, which runs no test. The decision is logged when
-    it is made."""
-    if unsafe_only_decided.is_set():
-        return True
+    the tests' state), read again at each call; never under
+    SKIP_INTEGRATION_TEST, which runs no test. The call that finds the rule
+    to hold where the one before did not, and the other way about, logs
+    it."""
     if config.skip_integration_test:
         return False
-    with unsafe_only_decision_lock:
-        if unsafe_only_decided.is_set():
-            return True
+    with unsafe_only_lock:
         images = [image for counted in platform_test_images.values() for image in counted]
-        if not unsafe_only_platform(images, integration_test_passed.copy(), integration_test_retry.copy(),
-                                    time.monotonic()):
-            return False
-        unsafe_only_decided.set()
-    config.logger.warning("Every integration test of a CAS-provisioned trustedzone failed and an -unsafe one "
-                          "passed: the platform runs the -unsafe trustedzones alone; the networks without one "
-                          "stop until the agent's next start or scheduler restart")
-    return True
+        holds = unsafe_only_platform(images, integration_test_passed.copy(), integration_test_retry.copy(),
+                                     time.monotonic())
+        said = unsafe_only_said.is_set()
+        if holds:
+            unsafe_only_said.set()
+        else:
+            unsafe_only_said.clear()
+    if holds and not said:
+        config.logger.warning("Every integration test of a CAS-provisioned trustedzone and its retry failed and an "
+                              "-unsafe one passed: the platform runs the -unsafe trustedzones alone; the networks "
+                              "without one stop until such a test is due again or passes")
+    elif said and not holds:
+        config.logger.info("The platform is not taken to run the -unsafe trustedzones alone at this look: the networks "
+                           "without one go on")
+    return holds
 
 # process_network re-creates EtnyPoXNode every processing-loop cycle; the ESR
 # replication thread is launched once per network per process, guarded by a
@@ -5504,14 +5497,14 @@ class EtnyPoXNode:
         stop = stop_of(self.__network)
         while not stop.is_set():
 
-            # A network without an -unsafe trustedzone on a platform that runs
-            # those alone does nothing until the restart that makes the
-            # decision again sets its stop, but look after the open windows
-            # of its orders' files (__maybe_sync_ipfs_peers).
+            # A network without an -unsafe trustedzone does nothing while the
+            # platform runs those alone, looked at again every
+            # UNSAFE_ONLY_LOOK_SECONDS, but look after the open windows of
+            # its orders' files (__maybe_sync_ipfs_peers).
             if self.__stopped_on_unsafe_only_platform():
                 if self.__file_windows:
                     self.__maybe_sync_ipfs_peers()
-                stop.wait(order_run.PEERS_SECONDS if self.__file_windows else None)
+                stop.wait(UNSAFE_ONLY_LOOK_SECONDS)
                 continue
 
             try:
@@ -6600,23 +6593,23 @@ class EtnyPoXNode:
 
     def __stopped_on_unsafe_only_platform(self):
         """Whether this handle stops: the platform runs the -unsafe
-        trustedzones alone (platform_is_unsafe_only) and none of this
+        trustedzones alone now (platform_is_unsafe_only) and none of this
         network's trustedzones is an -unsafe one. A stopped handle runs no
-        tick of matching and no integration test until the
-        decision is made again (restart_unsafe_only_decision at the daily
-        restart, which sets the network's stop). The stop is
-        logged once per handle; a replication-only handle never stops."""
+        tick of matching and no integration test, and asks this again every
+        UNSAFE_ONLY_LOOK_SECONDS (resume_processing). Each stop is logged
+        once; a replication-only handle never stops."""
         if self.__replication_only:
             return False
         if any(name.endswith(UNSAFE_TRUSTEDZONE_SUFFIX) for name in self.__trustedzones):
             return False
         if not platform_is_unsafe_only():
+            self.__unsafe_only_stop_logged = False
             return False
         if not self.__unsafe_only_stop_logged:
             self.__unsafe_only_stop_logged = True
             self.logger.warning("The platform runs the -unsafe trustedzones alone and this network has none: no "
-                                "heartbeat or integration test on it until the agent's next start or scheduler "
-                                "restart")
+                                "heartbeat or integration test on it until a test of a CAS-provisioned trustedzone "
+                                "is due again or passes")
         return True
 
     def __log_runnable_trustedzones(self):
@@ -7587,10 +7580,9 @@ class TaskManager:
 
     def start_threads(self, network_configs):
         logger.info("Starting new threads...")
-        # The agent's start makes the unsafe-only decision anew, over the
-        # handles bound to their PoX; the daily restart makes it again
-        # (initiate_restart).
-        reset_unsafe_only_decision()
+        # The unsafe-only rule counts the handles bound to their PoX since
+        # the agent's start (platform_is_unsafe_only).
+        forget_every_test_image()
         # Each resilient_process is an infinite per-network loop that holds
         # its worker for the life of the process, so the pool has one worker
         # per network.
@@ -7607,18 +7599,16 @@ RESTART_POLL_SECONDS = 2
 
 def initiate_restart(network_configs, task_manager):
     """The daily restart (run_scheduler): each network's thread is stopped
-    and started again by itself, and no network waits for another. The
-    unsafe-only decision is cleared (restart_unsafe_only_decision) and
-    every network's stop (stop_of) set; each network whose thread has
+    and started again by itself, and no network waits for another. Every
+    network's stop (stop_of) is set; each network whose thread has
     ended, an idle one at its loop's next pass and one with a running order
     after that order (whose run reads no stop), has its test images taken
-    out of the rule (forget_test_images), its stop cleared and its thread
+    out of the unsafe-only rule (forget_test_images), its stop cleared and its thread
     started again on the pool at once, while the others go on. The task
     slot stays with the network that holds it. `network_configs` is the
     list TaskManager.start_threads was given, in its order. Returns once
     every network's thread is started again."""
     logger.info("Initiating restart: each network's thread is started again as it ends")
-    restart_unsafe_only_decision()
     for network in network_configs:
         stop_of(network.name).set()
     waiting = list(range(len(network_configs)))

@@ -12,7 +12,8 @@ start. On a platform that runs the -unsafe
 trustedzones alone (utils.unsafe_only_platform, over the test images of the
 handles bound to their PoX, a wallet under its minimum gas among them) a
 handle without an -unsafe trustedzone stops: no DP request, no integration
-test, until the decision is made again at the next start of the threads. A
+test, while the rule holds, which it reads again every 60 s; a test of a
+CAS-provisioned trustedzone counts as failed once its retry failed too. A
 joined handle takes its network's minimum gas, chain and wallet; no handle
 waits for gas; and a network that ends its handle is restarted on its own
 thread."""
@@ -215,11 +216,16 @@ CAS_BLOXBERG = ["etny-pynithy-testnet-pox20", "etny-nodenithy-testnet-pox20"]
 CAS_AMOY = "ecld-pynithy-amoy-pox20"
 UNSAFE = "etny-pynithy-testnet-pox20-unsafe"
 IMAGES = [CAS_AMOY, CAS_BLOXBERG[0], UNSAFE]
-FAILED = (1, 200.0)
+FAILED = (2, 200.0)
 
 
 def test_unsafe_only_when_every_cas_test_failed_and_an_unsafe_one_passed():
     assert unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_AMOY: FAILED, CAS_BLOXBERG[0]: (3, 150.0)}, 100.0)
+
+
+def test_not_unsafe_only_while_a_failed_cas_tests_retry_has_not_run():
+    assert not unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_AMOY: FAILED, CAS_BLOXBERG[0]: (1, 150.0)}, 100.0)
+    assert not unsafe_only_platform(IMAGES, {UNSAFE: "Qm"}, {CAS_AMOY: (1, 200.0), CAS_BLOXBERG[0]: FAILED}, 100.0)
 
 
 def test_not_unsafe_only_while_a_cas_test_passes():
@@ -256,8 +262,7 @@ def test_a_platform_of_unsafe_tests_alone_is_unsafe_only_once_one_passed():
 
 @pytest.fixture
 def platform(agent, monkeypatch, tmp_path):
-    """The agent's integration test state, empty, and the unsafe-only
-    decision, cleared, for one test; the tests run (no
+    """The agent's integration test state, empty, for one test; the tests run (no
     SKIP_INTEGRATION_TEST); the table's bloxberg testnet twin names its
     network's PoX, so that the two join (twin_table)."""
     twin_table(monkeypatch, tmp_path, {"CONTRACT_ADDRESS": POX})
@@ -266,20 +271,22 @@ def platform(agent, monkeypatch, tmp_path):
     monkeypatch.setattr(agent, "integration_test_retry", state.retry)
     monkeypatch.setattr(agent, "integration_tests_settled", {})
     monkeypatch.setattr(agent, "platform_test_images", {})
-    monkeypatch.setattr(agent, "unsafe_only_decided", threading.Event())
+    monkeypatch.setattr(agent, "unsafe_only_said", threading.Event())
     monkeypatch.setattr(agent.config, "skip_integration_test", False)
     return state
 
 
-def fail(state, *images):
+def fail(state, *images, failures=2):
+    """Each test of `images` failed `failures` times in a row, due again in
+    600 s."""
     for image in images:
-        state.retry[image] = (1, time.monotonic() + 600)
+        state.retry[image] = (failures, time.monotonic() + 600)
 
 
 def counted(agent, networks):
-    """The decision cleared and the handles of `networks` bound to their
-    PoX; the images the rule reads."""
-    agent.reset_unsafe_only_decision()
+    """The handles of `networks` alone bound to their PoX; the images the
+    rule reads."""
+    agent.forget_every_test_image()
     for network in networks:
         agent.count_test_images(network)
     return [image for images in agent.platform_test_images.values() for image in images]
@@ -289,9 +296,10 @@ def counted(agent, networks):
 MIXED = ["polygon_amoy_pox20", "litvm_liteforge_pox20", "bloxberg_testnet_pox20", "bloxberg_testnet_unsafe_pox20"]
 
 
-def test_the_decision_is_made_once_and_again_at_each_start_of_the_threads(agent, monkeypatch, platform, caplog):
-    caplog.set_level(logging.WARNING)
+def test_the_rule_is_read_at_each_look_and_said_where_it_begins_and_ends_to_hold(agent, monkeypatch, platform, caplog):
     selected = handles(monkeypatch, ["all"])
+    caplog.set_level(logging.INFO)
+    caplog.clear()
     images = counted(agent, selected.values())
     assert agent.platform_test_images == {name: config.integration_test_images(network)
                                           for name, network in selected.items()}
@@ -301,20 +309,27 @@ def test_the_decision_is_made_once_and_again_at_each_start_of_the_threads(agent,
     fail(platform, *provisioned[:-1])
     platform.passed["ecld-pynithy-amoy-pox20-unsafe"] = "Qm"
     assert not agent.platform_is_unsafe_only()
+    # The last one failed once: its retry has not run.
+    fail(platform, provisioned[-1], failures=1)
+    assert not agent.platform_is_unsafe_only() and caplog.messages == []
     fail(platform, provisioned[-1])
-    assert agent.platform_is_unsafe_only()
-    assert caplog.messages.count(
-        "Every integration test of a CAS-provisioned trustedzone failed and an -unsafe one passed: the platform runs "
-        "the -unsafe trustedzones alone; the networks without one stop until the agent's next start or scheduler "
-        "restart") == 1
-    # Made, the decision holds through a later pass of a CAS test until the
-    # threads start again, which makes it again.
+    assert agent.platform_is_unsafe_only() and agent.platform_is_unsafe_only()
+    holds = ("Every integration test of a CAS-provisioned trustedzone and its retry failed and an -unsafe one passed: "
+             "the platform runs the -unsafe trustedzones alone; the networks without one stop until such a test is "
+             "due again or passes")
+    ends = ("The platform is not taken to run the -unsafe trustedzones alone at this look: the networks without one "
+            "go on")
+    assert caplog.messages == [holds]
+    # A later pass of a CAS test ends it at the next look, and so does one
+    # due again.
     platform.passed[CAS_BLOXBERG[0]] = "Qm"
-    assert agent.platform_is_unsafe_only()
-    counted(agent, selected.values())
-    assert not agent.platform_is_unsafe_only()
+    assert not agent.platform_is_unsafe_only() and not agent.platform_is_unsafe_only()
+    assert caplog.messages == [holds, ends]
     del platform.passed[CAS_BLOXBERG[0]]
     assert agent.platform_is_unsafe_only()
+    platform.retry[CAS_BLOXBERG[0]] = (3, time.monotonic() - 1)
+    assert not agent.platform_is_unsafe_only()
+    assert caplog.messages == [holds, ends] * 2
 
 
 def test_the_rule_reads_the_handles_counted_alone(agent, monkeypatch, platform):
@@ -352,15 +367,15 @@ def test_skip_integration_test_is_never_unsafe_only(agent, monkeypatch, platform
     assert not agent.platform_is_unsafe_only()
 
 
-def test_start_threads_makes_the_decision_again(agent, monkeypatch, platform):
+def test_start_threads_empties_the_rules_images(agent, monkeypatch, platform):
     selected = list(handles(monkeypatch, ["testnet"]).values())
     counted(agent, selected)
-    agent.unsafe_only_decided.set()
+    agent.unsafe_only_said.set()
     manager = agent.TaskManager()
     monkeypatch.setattr(manager, "resilient_process", lambda network: None)
     manager.start_threads(selected)
     manager.executor.shutdown(wait=True)
-    assert not agent.unsafe_only_decided.is_set()
+    assert not agent.unsafe_only_said.is_set()
     assert agent.platform_test_images == {}
 
 
@@ -420,8 +435,14 @@ def test_on_an_unsafe_only_platform_a_network_without_its_twin_stops_and_logs_it
     for _ in range(3):
         assert alone._EtnyPoXNode__stopped_on_unsafe_only_platform()
     line = ("The platform runs the -unsafe trustedzones alone and this network has none: no heartbeat or "
-            "integration test on it until the agent's next start or scheduler restart")
+            "integration test on it until a test of a CAS-provisioned trustedzone is due again or passes")
     assert caplog.messages.count(line) == len(stopped) + 1
+    # Stopped again after it went on, it says so again.
+    platform.passed[CAS_BLOXBERG[0]] = "Qm"
+    assert not alone._EtnyPoXNode__stopped_on_unsafe_only_platform()
+    del platform.passed[CAS_BLOXBERG[0]]
+    assert alone._EtnyPoXNode__stopped_on_unsafe_only_platform()
+    assert caplog.messages.count(line) == len(stopped) + 2
     assert not bare(agent, selected["polygon_amoy_pox20"],
                     replication_only=True)._EtnyPoXNode__stopped_on_unsafe_only_platform()
 
@@ -450,27 +471,45 @@ def resume(agent, monkeypatch, node):
     return stop
 
 
-def test_a_stopped_handle_idles_until_the_restart_and_comes_back_after_a_cas_pass(agent, monkeypatch, platform):
+def test_a_stopped_handle_looks_again_every_60_s_and_goes_on_once_a_cas_test_passed_or_is_due(agent, monkeypatch,
+                                                                                             platform):
     selected = handles(monkeypatch, MIXED)
     unsafe_only(agent, monkeypatch, platform, selected)
-    alone = bare(agent, selected["polygon_amoy_pox20"])
-    # Stopped: no duty runs.
-    stop = resume(agent, monkeypatch, alone)
-    assert stop.waits == 1
-    # The restart makes the decision again: with a CAS test passed since, the
-    # platform is not unsafe-only and the handle goes on to its duties.
-    platform.passed[CAS_BLOXBERG[0]] = "Qm"
-    counted(agent, selected.values())
-    with pytest.raises(Proceeded):
-        resume(agent, monkeypatch, bare(agent, selected["polygon_amoy_pox20"]))
-    # Without a CAS pass the restart's decision stops it again.
-    del platform.passed[CAS_BLOXBERG[0]]
-    counted(agent, selected.values())
+    # Stopped: no duty runs up to its network's stop.
     assert resume(agent, monkeypatch, bare(agent, selected["polygon_amoy_pox20"])).waits == 1
+    assert agent.UNSAFE_ONLY_LOOK_SECONDS == 60
+
+    def lifted(change):
+        """The waits of a stopped handle whose third ends with `change`
+        made, before it goes on to its duties with no restart."""
+        waits = []
+
+        class Stop(threading.Event):
+            def wait(self, timeout=None):
+                waits.append(timeout)
+                if len(waits) == 3:
+                    change()
+
+        def proceeded():
+            raise Proceeded
+        node = bare(agent, selected["polygon_amoy_pox20"])
+        node._EtnyPoXNode__maybe_clear_ipfs_cache = proceeded
+        stop = Stop()
+        monkeypatch.setattr(agent, "stop_of", lambda name: stop)
+        with pytest.raises(Proceeded):
+            node.resume_processing()
+        return waits
+
+    # A CAS test of another network passed since.
+    assert lifted(lambda: platform.passed.update({CAS_BLOXBERG[0]: "Qm"})) == [60, 60, 60]
+    del platform.passed[CAS_BLOXBERG[0]]
+    assert resume(agent, monkeypatch, bare(agent, selected["polygon_amoy_pox20"])).waits == 1
+    # The network's own failed test is due again.
+    assert lifted(lambda: platform.retry.update({CAS_AMOY: (2, time.monotonic())})) == [60, 60, 60]
 
 
-def test_a_stopped_handle_looks_after_its_networks_open_windows_every_60_s_until_none_is_open(agent, monkeypatch,
-                                                                                              platform):
+def test_a_stopped_handle_looks_after_its_networks_open_windows_every_60_s_while_one_is_open(agent, monkeypatch,
+                                                                                             platform):
     selected = handles(monkeypatch, MIXED)
     unsafe_only(agent, monkeypatch, platform, selected)
     alone = bare(agent, selected["polygon_amoy_pox20"])
@@ -485,14 +524,14 @@ def test_a_stopped_handle_looks_after_its_networks_open_windows_every_60_s_until
     class Stop(threading.Event):
         def wait(self, timeout=None):
             waits.append(timeout)
-            if timeout is None:
+            if not windows and len(waits) == 3:
                 self.set()
 
     stop = Stop()
     alone._EtnyPoXNode__maybe_sync_ipfs_peers = look
     monkeypatch.setattr(agent, "stop_of", lambda name: stop)
     alone.resume_processing()
-    assert looks == [1, 1] and waits == [agent.order_run.PEERS_SECONDS, None]
+    assert looks == [1, 1] and waits == [agent.order_run.PEERS_SECONDS] * 3
 
 
 def test_a_joined_handle_goes_on_on_an_unsafe_only_platform(agent, monkeypatch, platform):
