@@ -600,8 +600,12 @@ class EtnyPoXNode:
     # network without it (__bind_matching).
     __matching = None
     # The reads of the network's PoX (pox_client.PoxClient), None on a
-    # replication-only handle (__bind_pox).
+    # replication-only handle of a chain whose block numbers are not the
+    # network's BLOCK_NUMBERS (__bind_pox).
     __pox_client = None
+    # The CID each order's result names, {order: CID or None}, of the orders
+    # a round of the mirror read a result of (__replicate_protocol_results).
+    __result_cids = None
     # The handle's sends (sends.Sender), set at its construction.
     __sender = None
     # The node's standing on the network's PoX (standing.Standing), None on
@@ -828,9 +832,8 @@ class EtnyPoXNode:
             if esr_address:
                 with open(config.esr_abi_filepath) as f:
                     esr_abi = f.read()
-                self.__esr = self.__w3.eth.contract(
-                    address=self.__w3.to_checksum_address(esr_address),
-                    abi=esr_abi)
+                # getState's answer is read by its outputs' names.
+                self.__esr = pox20.bind(self.__w3, esr_address, esr_abi, decode_tuples=True)
                 logger.info(f"Enclave State Registry: {esr_address}")
             else:
                 logger.info(f"No Enclave State Registry deployed on {self.__network_config.name}; state replication disabled")
@@ -1074,8 +1077,10 @@ class EtnyPoXNode:
     def __esr_records_via_log_scan(self):
         """The registry's current records, from its StateCommitted events
         since the last block scanned (the first scan reaches back
-        esr_scan_lookback_blocks), each (enclave, key) read with getState;
-        [] where the scan fails."""
+        esr_scan_lookback_blocks), each (enclave, key) read with getState by
+        its outputs' names (kind, digest, version, committedBlock), its
+        object's CID the pointer's (order_rows.cid_of_pointer); [] where the
+        scan fails."""
         records = []
         try:
             latest_block = self.__w3.eth.block_number
@@ -1086,14 +1091,16 @@ class EtnyPoXNode:
             for enclave, key in pairs:
                 try:
                     time.sleep(self.__network_config.rpc_delay / 1000)
-                    cid, version, _updated_at = self.__esr.caller().getState(enclave, key)
+                    state = self.__esr.functions.getState(enclave, key).call()
+                    cid = order_rows.cid_of_pointer(int(state.kind), bytes(state.digest))
                     key_text = key.hex() if hasattr(key, 'hex') else str(key)
-                    if version and self.__esr_record_cid(enclave, key_text, cid):
+                    if int(state.version) and self.__esr_record_cid(enclave, key_text,
+                                                                    cid or f"a pointer of kind {state.kind}"):
                         records.append({
                             'enclave': enclave,
                             'key': key_text,
                             'cid': cid,
-                            'version': int(version),
+                            'version': int(state.version),
                         })
                 except Exception as e:
                     self.logger.debug(f"ESR getState failed for {enclave}/{key.hex()}: {e}")
@@ -1122,16 +1129,6 @@ class EtnyPoXNode:
     # Pin bookkeeping shared by the result and CAS session replicators:
     # esr_pin_max_attempts attempts across rounds, then a persisted give-up
     # set.
-
-    def __order_status(self, order_id):
-        """OrderStatus for order_id, or None on any failure. The result
-        replication is scoped by it to results whose validation is pending.
-        """
-        try:
-            time.sleep(self.__network_config.rpc_delay / 1000)
-            return Order(self.__etny.caller()._getOrder(order_id)).status
-        except Exception:
-            return None
 
     def __repl_pin(self, cid, label):
         """One bookkept pin attempt. Returns True when the CID is pinned: Kubo
@@ -1324,32 +1321,38 @@ class EtnyPoXNode:
             return set()
 
     def __replicate_protocol_results(self, scan_limit=None):
-        """Pin the result CIDs of recent protocol-contract orders.
+        """Pins the files the results of the newest `scan_limit` orders
+        (config.esr_result_scan_orders where None) name.
 
-        Every completed order has a result recorded on-chain in the form
-        'v<n>:<transaction_hex>:<result_cid>' (_getResultFromOrder). The
-        result lives on IPFS at result_cid; one
-        pinned only by the producing node disappears with that node, so recent
-        result CIDs are replicated here.
+        A result is the text 'v<n>:<transaction_hex>:<result_cid>' of the
+        order's OrderResult log, in the block orderResultAt names
+        (pox_client.PoxClient.order_result); an order whose orderResultAt
+        answers the time 0 holds none. A result read is kept for the
+        handle's life, since an order takes one result. One whose last field
+        is no CID in canonical text names no file. No tree is pinned while
+        the free disk is under ESR_MIN_FREE_STORAGE_GB. Nothing is read on a
+        handle that reads no order (__bind_pox).
 
-        Best-effort and bounded (scan_limit recent orders, free-disk gated).
-        Returns the set of CIDs it kept, so the caller can protect them from the
-        retention sweep. Never raises.
+        Returns the CIDs pinned, which the caller keeps from the retention
+        sweep. Never raises.
         """
         kept = set()
-        if self.__etny is None:
+        client = self.__pox_client
+        if client is None:
             return kept
         try:
             try:
-                total = self.__etny.caller()._getOrdersCount()
-                total = total.toNumber() if hasattr(total, 'toNumber') else int(total)
+                total = int(self.__etny.caller()._getOrdersCount())
+                head = client.header().number
             except Exception as e:
-                self.logger.debug(f"protocol replication: _getOrdersCount failed ({e})")
+                self.logger.debug(f"protocol replication: the orders were not read ({e})")
                 return kept
 
             limit = scan_limit if scan_limit is not None else int(
                 getattr(config, 'esr_result_scan_orders', 200))
             start = max(0, total - limit)
+            cids = self.__result_cids = {order_id: cid for order_id, cid in (self.__result_cids or {}).items()
+                                         if order_id >= start}
             for order_id in range(total - 1, start - 1, -1):
                 free_gb = HardwareInfoProvider.get_free_storage()
                 if free_gb < config.esr_min_free_storage_gb:
@@ -1357,22 +1360,18 @@ class EtnyPoXNode:
                         f"Free storage {free_gb}GB below ESR_MIN_FREE_STORAGE_GB; "
                         f"stopping protocol-result replication for this round")
                     break
-                # PENDING-VALIDATION ONLY: replicate a result while the order
-                # is still PROCESSING (submitted, not yet validated). Once
-                # CLOSED it is validated and done; CANCELLED never will be.
-                if self.__order_status(order_id) != OrderStatus.PROCESSING:
-                    continue
-                try:
-                    time.sleep(self.__network_config.rpc_delay / 1000)
-                    result = self.__etny.caller()._getResultFromOrder(order_id)
-                except Exception:
-                    continue
-                if not result:
-                    continue
-                # 'v<n>:<tx_hex>:<result_cid>' -- the CID is the last field,
-                # pinned and recorded only as a CID in canonical text.
-                cid = result.rsplit(':', 1)[-1].strip()
-                if not canonical_cid(cid):
+                if order_id not in cids:
+                    try:
+                        result = client.order_result(order_id, head)
+                    except Exception as e:
+                        self.logger.debug(f"protocol replication: the result of order {order_id} was not read ({e})")
+                        continue
+                    if result is None:
+                        continue
+                    last = result.rsplit(':', 1)[-1].strip()
+                    cids[order_id] = last if canonical_cid(last) else None
+                cid = cids[order_id]
+                if cid is None:
                     continue
                 try:
                     if self.__repl_pin(cid, "protocol result"):
@@ -1943,8 +1942,9 @@ class EtnyPoXNode:
 
     def intake_backend(self):
         """What the payload intake needs from this network's handle: the PoX
-        contract, the Kubo client and the network logger."""
-        return self.__etny, self.storage, self.logger
+        contract, the Kubo client, the network logger and the reads of the
+        PoX's requests (None where the handle makes none: __bind_pox)."""
+        return self.__etny, self.storage, self.logger, self.__pox_client
 
     def run_esr_replication_loop(self):
         """Replication loop for THIS network, paired with its processing thread.
@@ -4770,15 +4770,18 @@ class EtnyPoXNode:
         """Binds the PoX of this network's table and the contracts it names
         (pox20.release_addresses): the reader, the pricing, the reservation
         broker (None where the PoX names none) and the token, each under its
-        ABI, the approvals contract's address, and, on a handle that is not
-        replication-only, the reads of the PoX (pox_client.PoxClient) and
+        ABI, the approvals contract's address, the reads of the PoX
+        (pox_client.PoxClient) and, on a handle that is not replication-only,
         matching on the matching contract the PoX names (__bind_matching).
         Raises pox20.NotRelease where the PoX is not the release's, after the
-        reads that tell it and before any other. A handle that is not
-        replication-only then tests the network's chain against its
-        BLOCK_NUMBERS at the newest header (pox_client.block_numbers_refusal)
-        and raises pox_client.BlockNumbersRefused where it fails or where the
-        network counts its parent chain's blocks, before any send. The reads
+        reads that tell it and before any other. The network's chain is then
+        tested against its BLOCK_NUMBERS at the newest header
+        (pox_client.block_numbers_refusal): where it fails, or where the
+        network counts its parent chain's blocks, pox_client.
+        BlockNumbersRefused is raised, before any send, and a
+        replication-only handle, which goes on, makes no PoxClient (None):
+        it replicates no order's result, and the intake reads no request's
+        strings (intake_backend). The reads
         are tried ten times, three seconds apart, on an RPC failure; past
         that the handle raises. Bound to the contract the handle is built on
         (a changed contract address builds a new handle)."""
@@ -4812,18 +4815,19 @@ class EtnyPoXNode:
         self.__approvals_address = named['approvals']
         logger.info(f"Protocol contract {address}: VERSION() {pox20.RELEASE_VERSION} "
                     + ' '.join(f"{name}={value}" for name, value in named.items()))
-        if self.__replication_only:
-            return
         kind = self.__network_config.block_numbers
         answered, refusal = retry(pox_client.block_numbers_refusal, self.__w3, kind, attempts=10, delay=3)
         if not answered:
             raise Exception(f"Protocol contract {address}: the newest header was not read on the RPC")
-        if refusal is not None:
+        if refusal is None and kind == pox_client.PARENT:
+            refusal = (f"stands on a chain whose contracts count its parent chain's blocks (BLOCK_NUMBERS "
+                       f"{pox_client.PARENT}), which this agent does not read")
+        if refusal is not None and not self.__replication_only:
             raise pox_client.BlockNumbersRefused(refusal)
-        if kind == pox_client.PARENT:
-            raise pox_client.BlockNumbersRefused(f"stands on a chain whose contracts count its parent chain's blocks "
-                                                 f"(BLOCK_NUMBERS {pox_client.PARENT}), which this agent does not "
-                                                 f"read")
+        if refusal is not None:
+            logger.warning(f"The PoX at {address} {refusal}: this network's orders' results are not replicated, and "
+                           f"the intake answers 503 to an upload of it without the request owner's signature")
+            return
         client_abis = {}
         for name, path in (('pox', config.abi_filepath), ('matching', config.matching_abi_filepath),
                            ('broker', config.broker_abi_filepath), ('reader', config.reader_abi_filepath),
@@ -4832,7 +4836,8 @@ class EtnyPoXNode:
                 client_abis[name] = json.load(f)
         self.__pox_client = pox_client.PoxClient(self.__w3, address, named, client_abis,
                                                  self.__network_config.rpc_delay / 1000)
-        self.__bind_matching(named['matching'])
+        if not self.__replication_only:
+            self.__bind_matching(named['matching'])
 
     def __bind_matching(self, address):
         """Binds the node's standing in PoX 2.0 matching (MATCHING-DESIGN.md

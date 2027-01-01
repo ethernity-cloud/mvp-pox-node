@@ -740,7 +740,9 @@ replication_only = strtobool(os.environ.get('REPLICATION_ONLY', "False"))
 # request on chain names the CID and the bytes hash to it. "" = no intake.
 ipfs_intake_bind = os.environ.get('IPFS_INTAKE_BIND', '')
 ipfs_intake_max_bytes = int(os.environ.get('IPFS_INTAKE_MAX_BYTES', 100 * 1024 * 1024))
-ipfs_intake_retention_seconds = int(os.environ.get('IPFS_INTAKE_RETENTION_SECONDS', 24 * 3600))
+# How long an accepted upload stays pinned: 25 h, one hour past the 24 h a DO
+# request takes an order for (DO_REQUEST_MAX_AGE_SECONDS).
+ipfs_intake_retention_seconds = int(os.environ.get('IPFS_INTAKE_RETENTION_SECONDS', 25 * 3600))
 # The intake's road for one upload is ipfs_intake.py's module text: for each
 # step what a request holds, its bound and the answer where it ends.
 # The body bytes the intake holds at once, in bodies of IPFS_INTAKE_MAX_BYTES:

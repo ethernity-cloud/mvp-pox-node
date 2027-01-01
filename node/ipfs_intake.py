@@ -11,7 +11,10 @@ log line of its own; it computes the CID of the body from its bytes, as
 Kubo's add with the runners' parameters names them (utils.unixfs_cid), and
 refuses a body whose CID is not the URL's before anything of it is added or
 pinned. It accepts the bytes only when the DO request on chain names that
-CID (in any of its four metadata fields). It then adds and pins them into
+CID (in any of its four metadata strings, which the request's DORequestData
+log in the block of its getDORequestStamp holds: pox_client.PoxClient.
+request_strings; a network whose requests are not read takes no upload
+without a signature). It then adds and pins them into
 this host's Kubo, where validators and nodes fetch them over bitswap.
 Nothing a runner sends reaches a validator directly.
 A payload the request does not name yet is taken too when the upload carries
@@ -56,7 +59,12 @@ The road of one upload (PayloadIntake.upload, which the handler calls):
    on a request that holds the reserved flag, the code at its downer's
    address and its answer to ERC-165, and, where that is a resolver, its
    holderOf: four reads, five calls at most), without one the request's
-   metadata alone (one call). Each read is tried every CHAIN_RETRY_SECONDS
+   metadata strings alone (one read: the newest header, the request's stamp
+   and the log of the block it names, three calls). On a network whose
+   requests are not read (NetworkBackend.client None) an upload without a
+   signature is answered 503 `the network's requests are not read; lodge
+   with the request owner's signature` and nothing is read. Each read is
+   tried every CHAIN_RETRY_SECONDS
    (5) while it raises, a doTerms that answers the terms not recorded as
    one that raised, for at most `chain_wait_seconds` (60) from the
    request's first chain read. A read holds one permit of
@@ -111,7 +119,7 @@ The road of one upload (PayloadIntake.upload, which the handler calls):
    upload is answered 503. Then 200, `pinned`.
 
 One accepted upload per (network, request, cid); an accepted block stays
-pinned for `retention_seconds` (24 h) after acceptance.
+pinned for `retention_seconds` (25 h) after acceptance.
 
 The server is http.server's ThreadingHTTPServer on the address
 IPFS_INTAKE_BIND names, its socket listening with a queue of
@@ -398,12 +406,15 @@ class IntakeLedger:
 
 class NetworkBackend:
     """What the intake needs from one network: its PoX contract (web3
-    contract object), its Kubo (a utils.Storage) and a logger."""
+    contract object), its Kubo (a utils.Storage), a logger and the reads of
+    the PoX's requests (pox_client.PoxClient; None where the network's are
+    not read)."""
 
-    def __init__(self, contract, storage, logger):
+    def __init__(self, contract, storage, logger, client=None):
         self.contract = contract
         self.storage = storage
         self.logger = logger
+        self.client = client
 
     def resolver(self, address):
         """The IReservationResolver at `address`: the contract there, under
@@ -431,7 +442,7 @@ class PayloadIntake:
     BODY_PIECE_BYTES = 64 * 1024
 
     def __init__(self, ledger_path, bind, logger, max_bytes=100 * 1024 * 1024,
-                 retention_seconds=24 * 3600, chain_wait_seconds=60,
+                 retention_seconds=25 * 3600, chain_wait_seconds=60,
                  retention_interval=600, max_bodies=4, read_seconds=30,
                  max_chain_reads=32, header_seconds=30, body_bytes_per_second=64 * 1024, networks=()):
         self.logger = logger
@@ -465,11 +476,12 @@ class PayloadIntake:
         self._bind = (host, int(port))
         self._server = None
 
-    def register_network(self, network, contract, storage, logger):
-        """Serve `/payload/<network>/...` from this network's contract and
-        Kubo. Called once per network as its handle comes up."""
+    def register_network(self, network, contract, storage, logger, client=None):
+        """Serve `/payload/<network>/...` from this network's contract, its
+        Kubo and the reads of its requests (NetworkBackend). Called once per
+        network as its handle comes up."""
         with self._lock:
-            self.backends[network.lower()] = NetworkBackend(contract, storage, logger)
+            self.backends[network.lower()] = NetworkBackend(contract, storage, logger, client)
         self.logger.info(f"[intake] serving network {network.lower()}")
 
     def start(self):
@@ -627,14 +639,20 @@ class PayloadIntake:
             return 429, {'error': f'the request has {lodged} payloads lodged already'}
 
         # The chain reads before the body: the owner's with a signature, the
-        # metadata alone without one.
+        # request's strings alone without one (pox_client.PoxClient.
+        # request_strings, its DORequestData log); on a network whose
+        # requests are not read, none.
+        if not signature and backend.client is None:
+            log.info(f"[intake] {network} request {do_req}: the strings of the network's requests are not read; {cid}, "
+                     f"lodged with no signature, answered 503")
+            return 503, {'error': "the network's requests are not read; lodge with the request owner's signature"}
         try:
             ends = time.monotonic() + self.chain_wait_seconds
             if signature:
                 owner = self._request_owner(backend, do_req, ends)
             else:
-                metadata = self._chain_read(backend, lambda: backend.contract.caller()._getDORequestMetadata(do_req),
-                                            ends)
+                metadata = self._chain_read(backend, lambda: backend.client.request_strings(
+                    do_req, backend.client.header().number), ends)
         except _ChainBusy:
             return self._chain_busy(log, network, do_req, cid)
         except _ChainNotRead:

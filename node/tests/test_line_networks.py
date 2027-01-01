@@ -245,11 +245,27 @@ def test_a_network_of_own_blocks_binds_its_reads_and_its_standing(agent, monkeyp
     node._EtnyPoXNode__bind_pox()
     assert isinstance(node._EtnyPoXNode__pox_client, pox_client.PoxClient)
     assert isinstance(node._EtnyPoXNode__matching, matching_node.MatchingNode)
-    # A replication-only handle tests no header and binds neither.
-    node, chain = bound_on(agent, "parent", replication_only=True)
+
+
+def test_a_replication_only_handle_binds_its_reads_alone_and_none_on_a_chain_that_fails_the_check(agent, monkeypatch,
+                                                                                               caplog):
+    import pox_client
+    monkeypatch.setattr(agent, "retry", lambda fn, *args, **kwargs: (True, fn(*args)))
+    node, chain = bound_on(agent, "own", replication_only=True)
+    node.storage = "the handle's Kubo"
     node._EtnyPoXNode__bind_pox()
-    assert node._EtnyPoXNode__pox_client is None and node._EtnyPoXNode__matching is None
-    assert "eth_getBlockByNumber" not in {method for method, _ in chain.requests}
+    assert node._EtnyPoXNode__matching is None and caplog.records == []
+    client = node._EtnyPoXNode__pox_client
+    assert isinstance(client, pox_client.PoxClient)
+    assert node.intake_backend() == (node._EtnyPoXNode__etny, node.storage, node.logger, client)
+    for kind, l1_header in (("parent", 503), ("own", 503)):
+        node, chain = bound_on(agent, kind, l1_header, replication_only=True)
+        node.storage = "the handle's Kubo"
+        node._EtnyPoXNode__bind_pox()
+        assert node._EtnyPoXNode__pox_client is None and node.intake_backend()[3] is None
+        assert caplog.messages[-1].endswith(
+            "this network's orders' results are not replicated, and the intake answers 503 to an upload of it without "
+            "the request owner's signature")
 
 
 def selected(monkeypatch, words, caplog):

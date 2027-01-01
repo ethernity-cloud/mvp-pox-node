@@ -42,6 +42,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,7 +51,7 @@ import ipfs_intake
 import utils
 from intake_requests import Connection, Reader, post, request
 from ipfs_intake import PayloadIntake
-from test_intake_cid import BODY, CID, NETWORK, REQUEST, Contract, Storage
+from test_intake_cid import BODY, CID, NETWORK, REQUEST, Contract, Requests, Storage
 
 NODE = Path(__file__).resolve().parents[1]
 LOGGER = logging.getLogger("intake-bounds")
@@ -69,8 +70,8 @@ def started(tmp_path, contract=None, storage=None, chain_wait_seconds=0.05, **bo
     answers is made, and one that raises is tried once."""
     one = PayloadIntake(str(tmp_path / "ledger.json"), "127.0.0.1:0", LOGGER, chain_wait_seconds=chain_wait_seconds,
                         **bounds)
-    storage = storage or Storage()
-    one.register_network(NETWORK, contract or Contract(), storage, LOGGER)
+    storage, contract = storage or Storage(), contract or Contract()
+    one.register_network(NETWORK, contract, storage, LOGGER, Requests(contract))
     one.start()
     return one, storage
 
@@ -108,6 +109,23 @@ def test_the_settings_defaults():
     assert not hasattr(config, "ipfs_intake_request_seconds") and not hasattr(config, "ipfs_intake_max_waiting")
     assert not hasattr(config, "ipfs_intake_unsigned_per_request") and not hasattr(config, "ipfs_intake_max_rows")
     assert PayloadIntake.CHAIN_RETRY_SECONDS == 5 and ipfs_intake.OWNER_SIGNED_PAYLOADS_PER_REQUEST == 300
+
+
+def test_an_accepted_upload_stays_pinned_25_h_and_is_released_by_the_pass_after_them(tmp_path, monkeypatch):
+    """One hour past the 24 h a request takes an order for."""
+    assert config.ipfs_intake_retention_seconds == config.do_request_max_age_seconds_default + 3600 == 90_000
+    one = PayloadIntake(str(tmp_path / "accepted.json"), "127.0.0.1:0", LOGGER)
+    assert one.retention_seconds == config.ipfs_intake_retention_seconds
+    released = []
+    one.register_network("net", None, SimpleNamespace(pin_rm=lambda cid: released.append(cid) or True), LOGGER)
+    accepted = time.time()
+    one.ledger.add("net", REQUEST, CID)
+    monkeypatch.setattr(ipfs_intake.time, "time", lambda: accepted + 25 * 3600 - 1)
+    one._release_expired()
+    assert released == [] and one.ledger.has("net", REQUEST, CID)
+    monkeypatch.setattr(ipfs_intake.time, "time", lambda: accepted + 25 * 3600 + 60)
+    one._release_expired()
+    assert released == [CID] and not one.ledger.has("net", REQUEST, CID)
 
 
 def test_the_server_start_makes_listens_with_a_queue_of_intake_listen_queue_connections(tmp_path, monkeypatch):
@@ -206,7 +224,7 @@ def test_a_network_of_the_process_is_answered_503_before_its_body_is_read_until_
         status, _, data, unread = request(one, "POST", f"/payload/another/{REQUEST}/{CID}",
                                           {"Content-Length": str(len(BODY))}, BODY)
         assert (status, json.loads(data)) == (404, {"error": "unknown network another"})
-        one.register_network("polygon_amoy", Contract(), later, LOGGER)
+        one.register_network("polygon_amoy", Contract(), later, LOGGER, Requests(Contract()))
         status, _, data, unread = request(one, "POST", path, {"Content-Length": str(len(BODY))}, BODY)
         assert (status, json.loads(data)) == PINNED
         assert unread == b"" and later.calls == [("add", BODY), ("provide", CID)] and storage.calls == []
@@ -254,11 +272,11 @@ class Unmined(Contract):
         base, contract = super().caller(), self
 
         class Caller:
-            def _getDORequestMetadata(self, do_req):
+            def request_strings(self, do_req):
                 if do_req in contract.raising:
                     contract.unmined += 1
                     raise contract.error
-                return base._getDORequestMetadata(do_req)
+                return base.request_strings(do_req)
 
             def _getDORequest(self, do_req):
                 if do_req in contract.raising:
@@ -368,11 +386,11 @@ class Held(Unmined):
         base, contract = super().caller(), self
 
         class Caller:
-            def _getDORequestMetadata(self, do_req):
+            def request_strings(self, do_req):
                 if do_req == REQUEST:
                     contract.holding.set()
                     contract.gate.wait(10)
-                return base._getDORequestMetadata(do_req)
+                return base.request_strings(do_req)
 
             def _getDORequestsCount(self):
                 return base._getDORequestsCount()
@@ -455,8 +473,8 @@ class NamingTwo(Contract):
         contract = self
 
         class Caller:
-            def _getDORequestMetadata(self, do_req):
-                contract.reads.append("_getDORequestMetadata")
+            def request_strings(self, do_req):
+                contract.reads.append("request_strings")
                 return ("0x", "v3:tree:etny-pynithy-testnet:compose:challenge:cert", f"v3:{CID}:{contract.other}",
                         "v3:", "")
         return Caller()
@@ -511,8 +529,8 @@ class Naming(Contract):
         base, contract = super().caller(), self
 
         class Caller:
-            def _getDORequestMetadata(self, do_req):
-                contract.reads.append("_getDORequestMetadata")
+            def request_strings(self, do_req):
+                contract.reads.append("request_strings")
                 return ("0x", "v3:tree:etny-pynithy-testnet:compose:challenge:cert", "v3:" + ":".join(CIDS), "v3:",
                         "")
         return Caller()
@@ -592,8 +610,8 @@ class Lagging(Contract):
         contract = self
 
         class Caller:
-            def _getDORequestMetadata(self, do_req):
-                contract.reads.append("_getDORequestMetadata")
+            def request_strings(self, do_req):
+                contract.reads.append("request_strings")
                 if time.monotonic() < contract.shown:
                     raise ValueError("execution reverted: idx invalid")
                 return ("0x", "v3:tree:etny-pynithy-testnet:compose:challenge:cert", f"v3:{contract.named}", "v3:",
@@ -742,8 +760,8 @@ class Unnamed(Contract):
         contract = self
 
         class Caller:
-            def _getDORequestMetadata(self, do_req):
-                contract.reads.append("_getDORequestMetadata")
+            def request_strings(self, do_req):
+                contract.reads.append("request_strings")
                 return ("0x", "v3:tree:etny-pynithy-testnet:compose:challenge:cert", "v3:", "v3:", "")
         return Caller()
 
@@ -755,7 +773,7 @@ def test_an_unsigned_upload_the_metadata_does_not_name_is_refused_after_that_rea
         reader = io.BytesIO(BODY)
         assert post(one, NETWORK, REQUEST, CID, BODY, reader=reader) == (
             403, {"error": "the DO request does not name this cid"})
-        assert contract.reads == ["_getDORequestMetadata"] and reader.tell() == 0 and storage.calls == []
+        assert contract.reads == ["request_strings"] and reader.tell() == 0 and storage.calls == []
         assert one._in_flight == set() and one._counted == set() and one._body_bytes == 0
     finally:
         stop(one)

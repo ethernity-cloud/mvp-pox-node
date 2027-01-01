@@ -46,7 +46,6 @@ import order_run
 import pox_client
 import sends
 import utils
-from models import OrderStatus
 
 NODE = Path(__file__).resolve().parents[1]
 # The cases of clause 1 of the validators' form of a stored challenge, copied
@@ -127,7 +126,7 @@ class Chain:
 
     functions = Web3().eth.contract(abi=json.loads((NODE / "docker" / "pox.abi").read_text())).functions
     w3 = SimpleNamespace(eth=SimpleNamespace(get_block=lambda tag: {}), to_checksum_address=Web3.to_checksum_address)
-    status = OrderStatus.PROCESSING
+    status = order_run.PROCESSING
     # The seconds before the clock's time the order was placed.
     placed_ago = APPROVED_AGO
     # Its session as sessionOf answers it: no start.
@@ -157,7 +156,7 @@ class Chain:
 
     def _getOrder(self, order_id):
         assert order_id == ORDER
-        return (CLIENT, NODE_ADDRESS, DO_REQUEST, 7, OrderStatus.PROCESSING)
+        return (CLIENT, NODE_ADDRESS, DO_REQUEST, 7, order_run.PROCESSING)
 
     def metadata(self, request):
         assert request == DO_REQUEST
@@ -190,7 +189,7 @@ class Closings:
         self.wanted.append((key, call.args[1], call.args[2], kind, gas.figure))
         self.statuses[key] = sends.Status(sends.MINED, len(self.wanted), "0x01", 1000, None, None)
         if self.chain is not None:
-            self.chain.status = OrderStatus.CLOSED
+            self.chain.status = order_run.CLOSED
         return self.statuses[key]
 
     def status(self, key):

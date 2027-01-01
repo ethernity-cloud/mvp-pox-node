@@ -72,8 +72,8 @@ from eth_utils import keccak, to_checksum_address
 import sends
 from constants import ORDER_DATA_MAX_BYTES, RPC_REPLICA_LAG_BLOCKS
 from pox_client import ReadEnd
-from utils import (BLOCK_SIZE, CID_TEXT_MAX_LENGTH, BoundReached, canonical_cid, cid_raw, shown, unixfs_file_cid,
-                   write_beside)
+from utils import (BLOCK_SIZE, CID_TEXT_MAX_LENGTH, BoundReached, canonical_cid, cid_raw, cidv0_text, shown,
+                   unixfs_file_cid, write_beside)
 
 # The codecs of a pointer's kinds (session-rows.json pointerKinds: 2 a CIDv1
 # of codec raw, 3 a CIDv1 of codec dag-pb, each of a sha2-256 digest).
@@ -374,6 +374,15 @@ def cid_pointer(cid):
     if len(raw) == 36 and raw[0] == 0x01 and raw[1] in CODEC_KINDS and raw[2:4] == b'\x12\x20':
         return CODEC_KINDS[raw[1]], raw[4:]
     return None
+
+
+def cid_of_pointer(kind, digest):
+    """The CID in canonical text of the pointer `kind` and `digest` (32
+    bytes) of any kind of session-rows.json pointerKinds: the CIDv0 of kind
+    1, pointer_cid's of 2 and 3; None for any other kind."""
+    if kind == 1:
+        return cidv0_text(digest)
+    return pointer_cid(kind, digest) if kind in POINTER_CODECS else None
 
 
 class _Members(list):
@@ -1546,7 +1555,7 @@ class RowsCount:
         if pointer is not None:
             objects.append((OUTPUT_BIN.format(position=position), pointer_cid(*pointer), f"{position}.bin"))
         for kind, digest in client.row_states(self.order_id, position, block, head.number):
-            cid = pointer_cid(kind, digest) if kind in POINTER_CODECS else None
+            cid = cid_of_pointer(kind, digest)
             objects.append((STATE_OBJECT.format(cid=cid), cid, f"{position}.{cid}.enc"))
         sizes = []
         for name, cid, file in objects:

@@ -20,7 +20,6 @@ import pox_client
 import sends
 import utils
 from litvm_spec import spec_json
-from models import OrderStatus
 from test_order_run import (CHALLENGE_TEXT, CLIENT, CODE, COMPOSE, INPUT, ORDER, TREE, TRUSTEDZONE, ZERO_COVER, Chain,
                             agent, order_node, run)
 
@@ -111,7 +110,7 @@ def test_a_bucket_the_store_did_not_prepare_closes_the_order(agent, monkeypatch,
 
 
 def test_nothing_is_sent_on_an_order_the_chain_holds_closed(agent, monkeypatch, tmp_path):
-    monkeypatch.setattr(Chain, "status", OrderStatus.CLOSED)
+    monkeypatch.setattr(Chain, "status", order_run.CLOSED)
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, CHALLENGE_TEXT.encode())
     no_tree(node, base)
     run(node)
@@ -136,7 +135,7 @@ class Refusing:
             self.statuses[key] = sends.Status(sends.REFUSED, None, None, None, None, "result does not cover the outputs")
         else:
             self.statuses[key] = sends.Status(sends.MINED, 3, "0x01", 1003, None, None)
-            self.chain.status = OrderStatus.CLOSED
+            self.chain.status = order_run.CLOSED
         return self.statuses[key]
 
     def status(self, key):

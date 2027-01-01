@@ -412,6 +412,11 @@ def dag_pb_links(block):
     return links
 
 
+def cidv0_text(digest):
+    """The CIDv0 of the sha2-256 `digest` (32 bytes) in canonical text."""
+    return _binary_cid_text(b'\x12\x20' + bytes(digest))
+
+
 def _binary_cid_text(raw):
     """The text of the binary CID `raw`: the base58btc text of the 34 bytes
     of a sha2-256 multihash (a CIDv0), the base32 text of any other bytes (a

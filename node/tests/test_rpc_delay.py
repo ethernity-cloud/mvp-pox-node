@@ -11,14 +11,15 @@ The loops run on an EtnyPoXNode built without __init__ whose chain records
 each read and whose sleeps are recorded, not slept. On polygon_amoy_pox20,
 whose table names no Enclave State Registry, CAS session registry or
 validator registry, a PoX without a broker, a round of run_esr_replication_loop reads
-the newest 200 orders for their results, sleeping the delay before each
-order, then the registered-image scan's head block and logs, and sleeps
-ESR_REPLICATION_INTERVAL_SECONDS. On a PoX of n orders, none of them
-PROCESSING, a round reads the contract 1 + min(n, 200) times after
-min(n, 200) sleeps: 201 times after 200 sleeps from 200 orders, 40 s of
-sleep at 200 ms where 10 ms gives 2 s. web3 posts three requests for a
-contract read (eth_chainId, eth_call, eth_chainId) and one for a balance, the
-block number or logs: 605 requests a round from 200 orders."""
+the newest header and the newest 200 orders' orderResultAt, sleeping the
+delay before each, then the registered-image scan's head block and logs, and
+sleeps ESR_REPLICATION_INTERVAL_SECONDS. On a PoX of n orders, none of which
+holds a result, a round reads the contract 1 + min(n, 200) times and the
+header once after 1 + min(n, 200) sleeps: 201 reads of it after 201 sleeps
+from 200 orders, 40.2 s of sleep at 200 ms where 10 ms gives 2.01 s. web3
+posts three requests for a contract read (eth_chainId, eth_call, eth_chainId)
+and one for a balance, a header, the block number or logs: 606 requests a
+round from 200 orders."""
 import argparse
 import importlib.util
 import json
@@ -37,7 +38,7 @@ from web3.middleware import ExtraDataToPOAMiddleware
 from web3.providers.rpc.utils import ExceptionRetryConfiguration
 
 import config
-from models import OrderStatus
+import pox_client
 from utils import Cache, ListCacheWithTimestamp
 
 NODE = Path(__file__).resolve().parents[1]
@@ -212,14 +213,11 @@ class Chain:
         return self.read("eth_getTransactionCount", 3)
 
     def get_block(self, block):
-        return self.read("eth_getBlockByNumber", SimpleNamespace(number=HEAD, timestamp=HEAD_TIMESTAMP,
-                                                                 baseFeePerGas=100 * 10**9))
+        return self.read("eth_getBlockByNumber", {"number": HEAD, "timestamp": HEAD_TIMESTAMP,
+                                                  "baseFeePerGas": 100 * 10**9})
 
     def _getOrdersCount(self):
         return self.read("_getOrdersCount", self.orders)
-
-    def _getOrder(self, order):
-        return self.read(f"_getOrder({order})", (ADDRESS, ADDRESS, order, order, OrderStatus.CLOSED))
 
     def placement(self, do_request, dp_request):
         name = f"_placeOrder({do_request}, {dp_request})"
@@ -227,18 +225,33 @@ class Chain:
                                build_transaction=lambda fields: self.read(f"{name} built", {}))
 
 
+class Client(pox_client.PoxClient):
+    """The handle's reads of the PoX of the recorded `chain`, whose every
+    view answers no result: its header and its view wait the network's
+    `delay` seconds, as the client's do."""
+
+    def __init__(self, chain, delay):
+        self.w3, self.delay_seconds, self.chain = SimpleNamespace(eth=chain), delay, chain
+
+    def view(self, name, *args, block='latest', at=None):
+        self._wait()
+        return self.chain.read(f"{name}({args[0]})", SimpleNamespace(at=0, blockNumber=0))
+
+
 def node_on(agent, monkeypatch, network, chain, sleep=None):
     """An EtnyPoXNode of `network` (a NetworkConfig) built without __init__
-    on the recorded `chain`, its PoX and its web3, whose sleeps go to
-    `sleep`, by default appended to the chain's events in seconds, and are
-    not slept: no RPC, no key."""
+    on the recorded `chain`, its PoX, its client and its web3, whose sleeps
+    go to `sleep`, by default appended to the chain's events in seconds, and
+    are not slept: no RPC, no key."""
     monkeypatch.setattr(agent, "time", SimpleNamespace(sleep=sleep or chain.events.append, time=time.time,
                                                        monotonic=time.monotonic))
+    monkeypatch.setattr(pox_client, "time", SimpleNamespace(sleep=sleep or chain.events.append))
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
     node._EtnyPoXNode__network_config = network
     node._EtnyPoXNode__network = network.name
     node._EtnyPoXNode__etny = chain
+    node._EtnyPoXNode__pox_client = Client(chain, network.rpc_delay / 1000)
     node._EtnyPoXNode__w3 = SimpleNamespace(eth=chain, to_wei=Web3.to_wei, from_wei=Web3.from_wei)
     return node
 
@@ -337,7 +350,7 @@ def test_a_process_started_in_node_loads_the_files_delay_and_the_environments_be
     assert [started(), started("50")] == [200, 50]
 
 
-def test_a_replication_round_on_polygon_amoy_posts_605_requests_after_200_sleeps_of_the_delay(
+def test_a_replication_round_on_polygon_amoy_posts_606_requests_after_201_sleeps_of_the_delay(
         agent, monkeypatch, tmp_path, posts):
     # polygon_amoy_pox20's configuration names no Enclave State Registry,
     # CAS session registry or validator registry: the round reads none of
@@ -350,30 +363,31 @@ def test_a_replication_round_on_polygon_amoy_posts_605_requests_after_200_sleeps
                      "eth_blockNumber": ["eth_blockNumber"], "eth_getLogs": ["eth_getLogs"],
                      "eth_getStorageAt": ["eth_getStorageAt"], "eth_getBlockByNumber": ["eth_getBlockByNumber"]}
     events = replication_round(agent, monkeypatch, tmp_path, load(monkeypatch, NETWORK))
-    results = ["_getOrdersCount"] + scan(0.2, "_getOrder")
+    results = ["_getOrdersCount", 0.2, "eth_getBlockByNumber"] + scan(0.2, "orderResultAt")
     assert events == results + ["eth_blockNumber", "eth_getLogs"] + [config.esr_replication_interval_seconds]
     work = events[:-1]
     assert len([read for read in reads(work) if read not in posts]) == 201
-    assert (sum(posted(read, posts) for read in reads(work)), len(sleeps(work))) == (605, 200)
-    assert sum(sleeps(work)) == pytest.approx(40)
+    assert (sum(posted(read, posts) for read in reads(work)), len(sleeps(work))) == (606, 201)
+    assert sum(sleeps(work)) == pytest.approx(40.2)
     # The same round at 10 ms, given through the environment.
     work = replication_round(agent, monkeypatch, tmp_path, load(monkeypatch, NETWORK, {VARIABLE: "10"}))[:-1]
-    assert len(sleeps(work)) == 200
-    assert sum(sleeps(work)) == pytest.approx(2)
+    assert len(sleeps(work)) == 201
+    assert sum(sleeps(work)) == pytest.approx(2.01)
 
 
 def test_a_round_sleeps_once_for_each_order_up_to_200(agent, monkeypatch, tmp_path, posts):
-    # The round reads the newest 200 orders, or all of fewer: 1 + min(n, 200)
-    # contract reads after min(n, 200) sleeps of the delay.
+    # The round reads the newest header and the newest 200 orders, or all of
+    # fewer: 1 + min(n, 200) contract reads after 1 + min(n, 200) sleeps of
+    # the delay.
     network = load(monkeypatch, NETWORK)
     for orders in (0, 1, 150, 199, 200, ITEMS):
         work = replication_round(agent, monkeypatch, tmp_path, network, orders)[:-1]
         counted = min(orders, SCANNED)
         assert (len([read for read in reads(work) if read not in posts]), len(sleeps(work))) == (
-            1 + counted, counted), orders
-    # 150 orders: 150 sleeps, 30 s at 200 ms where 10 ms gives 1.5 s.
-    assert sum(sleeps(replication_round(agent, monkeypatch, tmp_path, network, 150)[:-1])) == pytest.approx(30)
+            1 + counted, 1 + counted), orders
+    # 150 orders: 151 sleeps, 30.2 s at 200 ms where 10 ms gives 1.51 s.
+    assert sum(sleeps(replication_round(agent, monkeypatch, tmp_path, network, 150)[:-1])) == pytest.approx(30.2)
     network = load(monkeypatch, NETWORK, {VARIABLE: "10"})
-    assert sum(sleeps(replication_round(agent, monkeypatch, tmp_path, network, 150)[:-1])) == pytest.approx(1.5)
+    assert sum(sleeps(replication_round(agent, monkeypatch, tmp_path, network, 150)[:-1])) == pytest.approx(1.51)
 
 

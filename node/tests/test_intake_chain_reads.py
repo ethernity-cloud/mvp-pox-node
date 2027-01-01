@@ -52,7 +52,7 @@ class Slow(Contract):
         contract = self
 
         class Caller:
-            def _getDORequestMetadata(self, do_req):
+            def request_strings(self, do_req):
                 time.sleep(contract.seconds)
                 named = ":".join(["v3", CID] + [cid for _, cid in NAMED]) if do_req == REQUEST else "v3:"
                 return "0x", "v3:tree:etny-pynithy-testnet:compose:challenge:cert", named, "v3:", ""
@@ -87,11 +87,11 @@ class Barrier(Slow):
         base, contract = super().caller(), self
 
         class Caller:
-            def _getDORequestMetadata(self, do_req):
+            def request_strings(self, do_req):
                 if do_req == REQUEST and contract.meet:
                     contract.barrier.wait(5)
                     contract.met.append(do_req)
-                return base._getDORequestMetadata(do_req)
+                return base.request_strings(do_req)
         return Caller()
 
 

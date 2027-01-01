@@ -339,7 +339,7 @@ replication's (`ESR_REPLICATION_INTERVAL_SECONDS`, `ESR_MIN_FREE_STORAGE_GB`,
 `IMAGE_REGISTRY_SCAN_BLOCKS`, `REGISTERED_*`) are variables of the
 environment alone, named in their sections below. The payload intake's
 settings, in the environment: `IPFS_INTAKE_MAX_BYTES` (104857600) the
-largest body; `IPFS_INTAKE_RETENTION_SECONDS` (86400) how long an accepted
+largest body; `IPFS_INTAKE_RETENTION_SECONDS` (90000) how long an accepted
 block stays pinned; `IPFS_INTAKE_MAX_BODIES` (4) the body bytes it
 holds at once, in bodies of the largest size (503 past it);
 `IPFS_INTAKE_MAX_CHAIN_READS` (32) its chain reads at once (503 past it);
@@ -1243,7 +1243,7 @@ fetched, so a registration whose node is gone costs a lookup, not a fetch
 run to its bounds. `IPFS_INTAKE_BIND=host:port` adds the payload intake
 (`ipfs_intake.py`). Its settings, in the environment:
 `IPFS_INTAKE_MAX_BYTES` (104857600) the largest body;
-`IPFS_INTAKE_RETENTION_SECONDS` (86400) how long an accepted block stays
+`IPFS_INTAKE_RETENTION_SECONDS` (90000) how long an accepted block stays
 pinned; `IPFS_INTAKE_MAX_BODIES` (4) the body bytes it holds at
 once, in bodies of the largest size (503 past it);
 `IPFS_INTAKE_MAX_CHAIN_READS` (32) its chain reads at once (503 past it);
@@ -1264,9 +1264,18 @@ not served yet; try again`, any other network 404 `unknown network
 A private key is still required for the
 chain reads' account context; the mirror sends no transaction.
 
-Of the 2.0 PoX the mirror loads the configuration only: it binds the PoX
-as a handle does (section "The 2.0 PoX") and the broker the PoX names,
-running no integration test and sending nothing. The intake takes an upload
+Of the 2.0 PoX the mirror binds the PoX as a handle does (section "The 2.0
+PoX") and the broker the PoX names, running no integration test and sending
+nothing, and reads two things of it from the chain's logs: a request's
+metadata strings for the intake (`DORequestData` in the block of
+`getDORequestStamp`'s `createdBlock`) and the result (`OrderResult` in the
+block `orderResultAt` names) of each of the newest `ESR_RESULT_SCAN_ORDERS`
+(200) orders that holds one, whose file the mirror pins. The ESR's state is read by `getState`'s four names, its
+object the CID of its kind and digest. Both reads of logs need a chain whose
+block numbers are the network's `BLOCK_NUMBERS`: on one that fails that check
+the mirror goes on with one WARNING, replicates no order's result and answers
+an upload without a signature 503 `the network's requests are not read; lodge
+with the request owner's signature`. The intake takes an upload
 without a signature only where the request's metadata names its CID,
 answered 403 `the DO request does not name this cid` after that one read
 and before its body otherwise, and a

@@ -23,8 +23,8 @@ from types import SimpleNamespace
 
 import pytest
 
+import order_rows
 import utils
-from models import OrderStatus
 from utils import Cache, ListCacheWithTimestamp, Storage
 
 NODE = Path(__file__).resolve().parents[1]
@@ -115,12 +115,13 @@ class Kubo:
 
 
 class Chain:
-    """One order, of status `order_status`, on the PoX, whose result names
-    `token`."""
+    """One order on the PoX, whose result names `token`, as the PoX's caller
+    counts it and the handle's client (pox_client.PoxClient) reads its
+    result; the orders whose result was read in `read`."""
 
-    def __init__(self, token, order_status=OrderStatus.PROCESSING):
+    def __init__(self, token):
         self.token = token
-        self.order_status = order_status
+        self.read = []
 
     def caller(self, **kwargs):
         return self
@@ -128,10 +129,11 @@ class Chain:
     def _getOrdersCount(self):
         return 1
 
-    def _getOrder(self, order_id):
-        return (CLIENT, "0x" + "11" * 20, 0, 0, self.order_status)
+    def header(self):
+        return SimpleNamespace(number=100)
 
-    def _getResultFromOrder(self, order_id):
+    def order_result(self, order_id, at):
+        self.read.append((order_id, at))
         return f"v3:0xdead:{self.token}"
 
 
@@ -149,10 +151,13 @@ def cas_session_registry_of(token):
 
 def esr_of(token):
     """(Enclave State Registry, w3): a registry whose StateCommitted logs
-    name one (enclave, key), whose record is version 1 naming `token`."""
-    caller = SimpleNamespace(getState=lambda enclave, key: (token, 1, 0))
+    name one (enclave, key), whose state is version 1 of the pointer of
+    `token`, one of no kind where it is no CID."""
+    kind, digest = order_rows.cid_pointer(token) or (0, bytes(32))
+    state = SimpleNamespace(kind=kind, digest=digest, version=1, committedBlock=90)
+    functions = SimpleNamespace(getState=lambda enclave, key: SimpleNamespace(call=lambda: state))
     committed = SimpleNamespace(get_logs=lambda from_block, to_block: [{"args": {"enclave": ENCLAVE, "key": KEY}}])
-    registry = SimpleNamespace(caller=lambda: caller, events=SimpleNamespace(StateCommitted=lambda: committed))
+    registry = SimpleNamespace(functions=functions, events=SimpleNamespace(StateCommitted=lambda: committed))
     return registry, SimpleNamespace(eth=SimpleNamespace(block_number=100))
 
 
@@ -188,7 +193,7 @@ def node_on(agent, monkeypatch, tmp_path, base, chain, connected=True, kubo=None
     cache = ListCacheWithTimestamp(10_000, tmp_path / CACHES / "ipfs_cache.txt", LOGGER)
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = LOGGER
-    node._EtnyPoXNode__etny = chain
+    node._EtnyPoXNode__etny = node._EtnyPoXNode__pox_client = chain
     node._EtnyPoXNode__esr = None
     node._EtnyPoXNode__esr_last_block = 0
     node._EtnyPoXNode__cas_session_registry = None
@@ -269,6 +274,42 @@ def test_a_canonical_cid_of_each_road_is_pinned_and_recorded(agent, monkeypatch,
     node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID))
     replicate(node, road, CID)
     assert ("pin/add", CID) in kubo.calls and node.ipfs_cache.contains(CID)
+
+
+def test_the_mirror_pins_the_result_of_each_order_that_holds_one_and_reads_each_once(agent, monkeypatch, tmp_path):
+    """Four orders: one whose result names a file, one with no result yet,
+    one the node closed with a text that names none, one whose log the RPC
+    gives no answer for; the next round reads the second and the fourth
+    alone."""
+    base = layout(tmp_path)
+    node, kubo = node_on(agent, monkeypatch, tmp_path, base, Chain(CID))
+    chain = node._EtnyPoXNode__etny
+    results = {0: f"v3:0xdead:{CID}", 1: None, 2: "v3:Order 2: Task execution failed", 3: ConnectionError("no answer")}
+
+    def order_result(order_id, at):
+        chain.read.append(order_id)
+        if isinstance(results[order_id], Exception):
+            raise results[order_id]
+        return results[order_id]
+    chain._getOrdersCount, chain.order_result = lambda: 4, order_result
+    assert node._EtnyPoXNode__replicate_protocol_results() == {CID}
+    assert chain.read == [3, 2, 1, 0] and ("pin/add", CID) in kubo.calls
+    chain.read.clear()
+    results[1] = f"v3:0xbeef:{OLD_CID}"
+    assert node._EtnyPoXNode__replicate_protocol_results() == {CID, OLD_CID}
+    assert chain.read == [3, 1]
+    # The newest two orders alone: the results of the older ones are kept no
+    # more.
+    monkeypatch.setattr(agent.config, "esr_result_scan_orders", 2)
+    assert node._EtnyPoXNode__replicate_protocol_results() == set()
+    assert set(node._EtnyPoXNode__result_cids) == {2}
+
+
+def test_a_handle_that_reads_no_order_replicates_no_result_and_asks_the_chain_nothing(agent, monkeypatch, tmp_path):
+    node, kubo = node_on(agent, monkeypatch, tmp_path, layout(tmp_path), Chain(CID))
+    chain, node._EtnyPoXNode__pox_client = node._EtnyPoXNode__pox_client, None
+    chain._getOrdersCount = None
+    assert node._EtnyPoXNode__replicate_protocol_results() == set() and kubo.calls == [] and chain.read == []
 
 
 @pytest.mark.parametrize("road", ROADS)

@@ -227,7 +227,7 @@ UNCOVERED_CALLS = {
 EVENTS = {
     config.abi_filepath: ["DORequestData(uint256,string,string,string,string)", "OrderRejected(uint256,uint256)",
                           "_orderPlacedEV(uint256,uint256,uint256)", "InputRow(uint256,uint32,uint64,bytes32,bytes)",
-                          "OutputRow(uint256,uint32,uint64,bytes32,bytes,bytes)",
+                          "OutputRow(uint256,uint32,uint64,bytes32,bytes,bytes)", "OrderResult(uint256,string)",
                           # The node's own withdrawal's receipt (standing.Standing).
                           "Withdrawn(address,uint256)"],
     config.broker_abi_filepath: ["TemplateLogged(uint256,uint16,bytes32,string,string,string)",
@@ -253,12 +253,6 @@ EVENTS = {
     config.image_registry_abi_filepath: ["ImageRegistered(string,string,string,address,string)",
                                          "TrustedZoneImageRegistered(string,string,string,address,string)"],
 }
-
-# The calls the sources make that the release's PoX does not hold, by name:
-# the intake's read of a request's metadata and the mirror's read of an
-# order's result. abi-selectors.json lists each among the functions the
-# release removed.
-NOT_HELD = {"_getDORequestMetadata": "0xd9edc139", "_getResultFromOrder": "0x008a81a6"}
 
 # The calls of the contracts of ethernity-cas, which abi-selectors.json does
 # not cover, by the ABI the sources write for each.
@@ -373,19 +367,21 @@ def test_a_scan_of_the_sources_finds_no_call_the_tables_do_not_name():
     named = {sig.partition("(")[0] for table in (CALLS, EVENTS, UNCOVERED_CALLS) for sigs in table.values()
              for sig in sigs}
     named |= {function for _, function, _ in pox20.NAMED}
-    named |= set(NOT_HELD) | {name for names in OTHER_CONTRACTS.values() for name in names}
-    found = set()
-    for source in NODE.glob("*.py"):
-        for match in CALLED.finditer(source.read_text(encoding="utf-8")):
-            found.add(next(group for group in match.groups() if group))
-    assert found - named == set()
+    named |= {name for names in OTHER_CONTRACTS.values() for name in names}
+    assert called() - named == set()
 
 
-def test_the_calls_the_release_does_not_hold_are_its_removed_functions():
-    removed = {e["signature"].partition("(")[0]: e["selector"] for e in spec_json("abi-selectors.json")["removed"]}
+def called():
+    """The names of the calls and events the sources name (CALLED)."""
+    return {next(group for group in match.groups() if group) for source in NODE.glob("*.py")
+            for match in CALLED.finditer(source.read_text(encoding="utf-8"))}
+
+
+def test_no_source_calls_a_function_the_release_removed():
+    removed = {e["signature"].partition("(")[0] for e in spec_json("abi-selectors.json")["removed"]}
     pox = {sig.partition("(")[0] for sig in selectors(Path(config.abi_filepath), "function").values()}
-    for name, selector in NOT_HELD.items():
-        assert removed[name] == selector and name not in pox
+    assert {"_getDORequestMetadata", "_getResultFromOrder"} <= removed - pox
+    assert called() & (removed - pox) == set()
 
 
 @pytest.mark.parametrize("name", list(OTHER_CONTRACTS))

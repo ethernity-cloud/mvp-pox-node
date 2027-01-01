@@ -22,10 +22,3 @@ class Order:
         self.do_req = req[2]
         self.dp_req = req[3]
         self.status = req[4]
-
-
-class OrderStatus:
-    OPEN = 0
-    PROCESSING = 1
-    CLOSED = 2
-    CANCELLED = 3

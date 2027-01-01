@@ -32,7 +32,6 @@ import order_run
 import sends
 import swift_stream_service
 import utils
-from models import OrderStatus
 from test_order_run import CHALLENGE_TEXT, ORDER, TRUSTEDZONE, order_node, run
 
 NODE = Path(__file__).resolve().parents[1]
@@ -258,7 +257,7 @@ class Mined:
         if kind == "start":
             self.chain.session = started(call.args[1])
         else:
-            self.chain.status = OrderStatus.CLOSED
+            self.chain.status = order_run.CLOSED
         self.statuses[key] = sends.Status(sends.MINED, len(self.wanted), "0x01", 1000, None, None)
         return self.statuses[key]
 

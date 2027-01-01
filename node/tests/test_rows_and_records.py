@@ -1,26 +1,30 @@
 """An ESR record hands its CID to Kubo, and names an object after it, only as
-a CID in canonical text: an ESR record the log scan reads whose CID text is
-`<cid>/<name>`, `/ipns/<name>` or the CID in upper-case base32 is set aside,
-with one log line. Driven on EtnyPoXNode and Storage objects built without
-__init__."""
+a CID in canonical text: the log scan reads getState by its outputs' names
+and takes the CID of its pointer, and a record whose pointer is of no kind of
+session-rows.json pointerKinds is set aside, with one log line. Driven on
+EtnyPoXNode and Storage objects built without
+__init__ and on the chain stand-in."""
 import importlib.util
 import logging
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from web3 import Web3
 
+import order_rows
+import pox20
 import utils
+from chain_stand_in import Chain, abi_of
+from litvm_spec import spec_json
 from utils import Storage
 
 NODE = Path(__file__).resolve().parents[1]
 LOGGER = logging.getLogger("rows-and-records")
 BLOB = b"the ciphertext of the next row"
 GOOD = utils.unixfs_cid(BLOB)
-NAMED = utils.unixfs_cid(b"the object a bad row names")
-BAD = [f"{NAMED}/name", "/ipns/k51qzi5uqu5dlvj2baxnqndepeb86cbk3ng7n3i46uzyxzyqj2xjonzllnv0v8", NAMED.upper()]
-BAD_IDS = ["a cid and a name", "an ipns name", "upper-case base32"]
 ENCLAVE = "0x" + "33" * 20
+REGISTRY = "0x" + "e5" * 20
 KEYS = (b"\x01" * 32, b"\x02" * 32)
 
 
@@ -85,22 +89,47 @@ def node_on(agent, monkeypatch, tmp_path):
     return node, kubo
 
 
-@pytest.mark.parametrize("bad", BAD, ids=BAD_IDS)
-def test_an_esr_record_the_log_scan_reads_whose_cid_is_no_canonical_cid_is_set_aside(
-        agent, monkeypatch, tmp_path, caplog, bad):
-    """A registry is read from its StateCommitted logs, each (enclave, key)
-    confirmed with getState: the record naming `bad` is set aside with one
-    line, the other kept."""
-    node, kubo = node_on(agent, monkeypatch, tmp_path)
-    cids = {KEYS[0]: bad, KEYS[1]: GOOD}
-    logs = [{"args": {"enclave": ENCLAVE, "key": key}} for key in KEYS]
-    events = SimpleNamespace(StateCommitted=lambda: SimpleNamespace(get_logs=lambda from_block, to_block: logs))
-    node._EtnyPoXNode__esr = SimpleNamespace(events=events, caller=lambda: SimpleNamespace(
-        getState=lambda enclave, key: (cids[key], 1, 0)))
-    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(block_number=100))
+def registry_of(node, tmp_path, states):
+    """The node on a chain whose Enclave State Registry holds `states`
+    ({key: (kind, digest, version)}) of ENCLAVE, each logged in a
+    StateCommitted."""
+    chain = Chain(head=100)
+    chain.deploy(REGISTRY, "esr")
+    chain.answer(REGISTRY, "getState", lambda args, block: dict(
+        zip(("kind", "digest", "version"), states[args[1]]), committedBlock=90))
+    for key, (kind, digest, version) in states.items():
+        chain.emit(REGISTRY, "StateCommitted", 90, enclave=ENCLAVE, key=key, kind=kind, digest=digest, version=version,
+                   sequence=1, previousKeyBlock=0, previousCommitBlock=0)
+    w3 = Web3(chain)
+    node._EtnyPoXNode__esr = pox20.bind(w3, REGISTRY, abi_of("esr"), decode_tuples=True)
+    node._EtnyPoXNode__w3 = w3
     node._EtnyPoXNode__esr_last_block = 0
     node.esr_progress = utils.Cache(1000, str(tmp_path / "esr_progress.json"))
+
+
+@pytest.mark.parametrize("kind", [0, 4, 255])
+def test_an_esr_record_the_log_scan_reads_whose_pointer_is_of_no_kind_is_set_aside(agent, monkeypatch, tmp_path,
+                                                                                   caplog, kind):
+    """A registry is read from its StateCommitted logs, each (enclave, key)
+    confirmed with getState: the record whose pointer is of `kind` is set
+    aside with one line, the other kept."""
+    node, kubo = node_on(agent, monkeypatch, tmp_path)
+    registry_of(node, tmp_path, {KEYS[0]: (kind, b"\x07" * 32, 1), KEYS[1]: (*order_rows.cid_pointer(GOOD), 1)})
     records = node._EtnyPoXNode__esr_records_via_log_scan()
     assert [(record["key"], record["cid"]) for record in records] == [(KEYS[1].hex(), GOOD)]
     assert [record.getMessage() for record in caplog.records if "set aside" in record.getMessage()] == [
-        f"ESR record {ENCLAVE}/{KEYS[0].hex()[:10]} names {bad[:80]!r}, not a CID in canonical text; set aside"]
+        f"ESR record {Web3.to_checksum_address(ENCLAVE)}/{KEYS[0].hex()[:10]} names 'a pointer of kind {kind}', not a "
+        f"CID in canonical text; set aside"]
+
+
+def test_a_state_is_read_by_its_names_and_its_cid_is_its_pointers_of_each_kind(agent, monkeypatch, tmp_path):
+    node, kubo = node_on(agent, monkeypatch, tmp_path)
+    kinds = [c for c in spec_json("session-commits.json")["objects"]["cid"]["cases"]]
+    cids = list(dict.fromkeys(c["record"]["cid"] for c in kinds))
+    assert {order_rows.cid_pointer(cid)[0] for cid in cids} == {1, 2, 3}
+    states = {bytes([n + 1]) * 32: (*order_rows.cid_pointer(cid), n + 1) for n, cid in enumerate(cids)}
+    states[b"\x99" * 32] = (2, b"\x07" * 32, 0)
+    registry_of(node, tmp_path, states)
+    records = node._EtnyPoXNode__esr_records_via_log_scan()
+    assert {(record["cid"], record["version"]) for record in records} == {(cid, n + 1) for n, cid in enumerate(cids)}
+    assert node._EtnyPoXNode__esr_last_block == 100

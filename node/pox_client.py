@@ -471,10 +471,12 @@ class PoxClient:
         read at own block `at`, then its DORequestData in the block its
         createdBlock names, the one log of that block; kept once read. NotYet
         where the block is above `at`, where the stamp names block 0, and
-        where the block holds no such log or more than one."""
+        where the block holds no such log or more than one. Several threads
+        may ask at once (the payload intake's)."""
         request_id = int(request_id)
-        if request_id in self.strings:
-            return self.strings[request_id]
+        kept = self.strings.get(request_id)
+        if kept is not None:
+            return kept
         stamp = self.view('getDORequestStamp', request_id, block=at)
         blocks = own_range(stamp.createdBlock, at)
         if blocks is None:
@@ -487,6 +489,21 @@ class PoxClient:
         while len(self.strings) > STRINGS_KEPT:
             self.strings.popitem(last=False)
         return strings
+
+    def order_result(self, order_id, at):
+        """The text of the result the PoX holds of order `order_id`, read
+        at own block `at`: its OrderResult log in the block orderResultAt
+        names, the one log of that block; None where orderResultAt answers
+        the time 0 (no result of it posted). NotYet where the block is above
+        `at` and where the block holds no such log or more than one."""
+        found = self.view('orderResultAt', order_id, block=at)
+        if not int(found.at):
+            return None
+        blocks = own_range(found.blockNumber, at)
+        logs = self._logs('pox', 'OrderResult', (int(order_id),), blocks) if blocks is not None else []
+        if len(logs) != 1:
+            raise NotYet(f"order {order_id}: block {found.blockNumber} holds {len(logs)} OrderResult logs of it")
+        return logs[0]['result']
 
     def template_strings(self, reservation_id, version, at, broker=None):
         """The TemplateStrings of `version` of reservation `reservation_id`:

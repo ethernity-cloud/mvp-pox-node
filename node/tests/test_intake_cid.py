@@ -11,8 +11,10 @@ takes it; a Storage marked not connected is connected once, with no
 restart, before a 503. Driven through PayloadIntake.upload, the function
 the handler calls, and through the handler over a connection held in
 memory (intake_requests); the same on Windows and on POSIX."""
+import io
 import json
 import logging
+from types import SimpleNamespace
 
 import pytest
 from eth_account import Account
@@ -47,8 +49,8 @@ class Contract:
         contract = self
 
         class Caller:
-            def _getDORequestMetadata(self, do_req):
-                contract.reads.append("_getDORequestMetadata")
+            def request_strings(self, do_req):
+                contract.reads.append("request_strings")
                 contract.requests.append(do_req)
                 return ("0x", "v3:tree:etny-pynithy-testnet:compose:challenge:cert", f"v3:{CID}", "v3:", "")
 
@@ -78,13 +80,28 @@ class Storage:
         self.calls.append(("provide", cid))
 
 
+class Requests:
+    """The reads of the PoX's requests the intake makes
+    (pox_client.PoxClient), a request's strings those the stand-in
+    `contract` answers."""
+
+    def __init__(self, contract):
+        self.contract = contract
+
+    def header(self):
+        return SimpleNamespace(number=1000)
+
+    def request_strings(self, do_req, at):
+        return self.contract.caller().request_strings(do_req)
+
+
 def intake_on(tmp_path, contract):
     """(intake, storage) serving NETWORK over `contract` and a Storage
     stand-in, its chain wait 5 s (no read of the stand-ins raises)."""
     one = PayloadIntake(str(tmp_path / "ledger.json"), "127.0.0.1:0", logging.getLogger(LOGGER_NAME),
                         chain_wait_seconds=5)
     storage = Storage()
-    one.register_network(NETWORK, contract, storage, logging.getLogger(LOGGER_NAME))
+    one.register_network(NETWORK, contract, storage, logging.getLogger(LOGGER_NAME), Requests(contract))
     return one, storage
 
 
@@ -129,7 +146,7 @@ def test_a_body_whose_cid_is_not_the_urls_is_refused_after_the_checks_that_need_
     other = b"other bytes than the request names"
     assert post(one, NETWORK, REQUEST, CID, other) == (
         400, {"error": "the bytes do not hash to the cid", "computed": utils.unixfs_cid(other)})
-    assert contract.reads == ["_getDORequestMetadata"]
+    assert contract.reads == ["request_strings"]
     assert storage.calls == [] and one.ledger.items() == []
     assert [record.getMessage() for record in caplog.records] == [
         f"[intake] {NETWORK} request {REQUEST}: bytes hash to {utils.unixfs_cid(other)}, not {CID}; refused"]
@@ -141,7 +158,7 @@ def test_a_body_of_the_urls_cid_that_the_request_names_is_added_pinned_and_recor
                                             {"Content-Length": str(len(BODY))}, BODY)
     assert (status, json.loads(data)) == (200, {"status": "pinned", "cid": CID})
     assert unread == b"" and storage.calls == [("add", BODY), ("provide", CID)]
-    assert contract.reads[0] == "_getDORequestMetadata" and one.ledger.has(NETWORK, REQUEST, CID)
+    assert contract.reads[0] == "request_strings" and one.ledger.has(NETWORK, REQUEST, CID)
 
 
 @pytest.mark.parametrize("request_id", ["1" * 79, "1" * 4301, "%D9%A7", "-7", "+7", ""],
@@ -185,6 +202,40 @@ def test_the_log_line_of_a_request_carries_its_path_only_where_the_intake_takes_
     request(one, "POST", path, {"Content-Length": str(len(BODY))}, BODY)
     lines = [record.getMessage() for record in caplog.records if record.funcName == "log_message"]
     assert lines == [f"[intake] {logged}"]
+
+
+@pytest.mark.parametrize("named, answer", [(True, (200, {"status": "pinned", "cid": CID})),
+                                           (False, (403, {"error": "the DO request does not name this cid"}))],
+                         ids=["named", "not named"])
+def test_an_upload_without_a_signature_is_held_to_the_strings_the_requests_log_holds(tmp_path, named, answer):
+    """On the release's reads of a chain: getDORequestStamp, then the
+    request's DORequestData in the block it names, each asked from the
+    connection's thread."""
+    import test_request_strings as strings
+    chain = strings.Chain()
+    chain.deploy(strings.POX, "pox")
+    chain.answer(strings.POX, "getDORequestStamp", lambda args, block: strings.stamp(strings.CREATED))
+    chain.emit(strings.POX, "DORequestData", strings.CREATED, doRequestId=REQUEST, metadata1=strings.STRINGS[0],
+               metadata2=f"v3:{CID}" if named else "v3:", metadata3="v4:", metadata4="")
+    one, storage = intake_on(tmp_path, Contract())
+    one.backends[NETWORK].client = strings.client_on(chain)
+    assert post(one, NETWORK, REQUEST, CID, BODY) == answer
+    assert storage.calls == ([("add", BODY), ("provide", CID)] if named else [])
+
+
+def test_on_a_network_whose_requests_are_not_read_an_upload_without_a_signature_is_answered_503_unread(tmp_path,
+                                                                                                       caplog):
+    caplog.set_level(logging.INFO, logger=LOGGER_NAME)
+    contract = Contract()
+    one, storage = intake_on(tmp_path, contract)
+    one.backends[NETWORK].client = None
+    caplog.clear()
+    body = io.BytesIO(BODY)
+    assert post(one, NETWORK, REQUEST, CID, BODY, reader=body) == (503, {
+        "error": "the network's requests are not read; lodge with the request owner's signature"})
+    assert body.tell() == 0 and contract.reads == [] and storage.calls == []
+    assert caplog.messages == [f"[intake] {NETWORK} request {REQUEST}: the strings of the network's requests are not "
+                               f"read; {CID}, lodged with no signature, answered 503"]
 
 
 def test_a_storage_marked_not_connected_is_connected_once_with_no_restart_before_the_503(tmp_path):

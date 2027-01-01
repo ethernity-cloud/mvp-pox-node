@@ -3,7 +3,8 @@ block the state names (pox_client.PoxClient.request_strings,
 template_strings), on the chain stand-in: getDORequestStamp read at the
 block the caller names, then one eth_getLogs over the block its
 createdBlock names with the PoX, DORequestData's topic and the request's id;
-the strings kept once read; a head behind, no event, a second one, "block
+the strings kept once read; an order's result the one OrderResult log of the
+block orderResultAt names (order_result); a head behind, no event, a second one, "block
 cannot be found" and a stamp naming block 0 NotYet, a refused range and an
 RPC that answers nothing NoAnswer; of a template's several TemplateLogged
 the one whose strings hash to the digest its version holds. The own blocks
@@ -233,6 +234,42 @@ def checked(kind, l1_header=None, l1_call=None):
         chain.contracts[contract.address.lower()] = contract
         chain.answer(contract.address, "blockL1Num", l1_call)
     return pox_client.block_numbers_refusal(Web3(chain), kind)
+
+
+def result_chain(block=970, logs=1, posted=True):
+    """A chain whose PoX holds a result of order 7 recorded in `block`,
+    logged there `logs` times, and a result of order 8 in the same block."""
+    chain = Chain()
+    chain.deploy(POX, "pox")
+    chain.answer(POX, "orderResultAt", lambda args, at: {
+        "at": 1_800_000_000 if posted and args[0] == 7 else 0, "blockNumber": block if posted else 0})
+    chain.emit(POX, "OrderResult", block, orderId=8, result="v3:another order's")
+    for _ in range(logs):
+        chain.emit(POX, "OrderResult", block, orderId=7, result="v3:0xbeef:a cid")
+    return chain
+
+
+def test_an_orders_result_is_the_one_log_of_the_block_order_result_at_names():
+    chain = result_chain()
+    client = client_on(chain)
+    assert client.order_result(7, 1000) == "v3:0xbeef:a cid"
+    (query,) = log_queries(chain)
+    assert (int(query["fromBlock"], 16), int(query["toBlock"], 16)) == (970, 970)
+    assert query["topics"] == ["0x" + keccak(text="OrderResult(uint256,string)").hex(),
+                               "0x" + (7).to_bytes(32, "big").hex()]
+
+
+def test_an_order_with_no_result_answers_none_and_reads_no_log():
+    chain = result_chain(posted=False)
+    assert client_on(chain).order_result(7, 1000) is None and log_queries(chain) == []
+
+
+@pytest.mark.parametrize("chain, at", [(result_chain(logs=0), 1000), (result_chain(logs=2), 1000),
+                                       (result_chain(), 960)],
+                         ids=["no log in the block", "two logs", "a block above the caller's"])
+def test_a_result_the_block_does_not_hold_once_is_not_yet(chain, at):
+    with pytest.raises(pox_client.NotYet):
+        client_on(chain).order_result(7, at)
 
 
 def test_a_chain_that_counts_its_own_blocks_passes_the_check_of_own_and_fails_that_of_parent():

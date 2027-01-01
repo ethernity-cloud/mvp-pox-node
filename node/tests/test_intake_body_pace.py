@@ -41,8 +41,8 @@ class Naming(Contract):
         names = [utils.unixfs_cid(data) for data in [HONEST, FURTHER] + STEADY + LARGEST]
 
         class Caller:
-            def _getDORequestMetadata(self, do_req):
-                contract.reads.append("_getDORequestMetadata")
+            def request_strings(self, do_req):
+                contract.reads.append("request_strings")
                 return "0x", "v3:tree:etny-pynithy-testnet:compose:challenge:cert", ":".join(["v3"] + names), "v3:", ""
         return Caller()
 
