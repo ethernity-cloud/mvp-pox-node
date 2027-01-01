@@ -4676,7 +4676,7 @@ class EtnyPoXNode:
     def get_enclave_env_dictionary(self, order_id, challenge, probe_first):
         """The order's .env (utils.order_env), ETNY_NODE_ADDRESS this node's
         wallet."""
-        return order_env(self.__network_config, order_id, challenge, self.__address, probe_first)
+        return order_env(order_id, challenge, self.__address, probe_first)
 
     def __resolve_cas_for_task(self):
         """Chain-resolved CAS for this network, or None (the compose default
@@ -5548,7 +5548,7 @@ class EtnyPoXNode:
         """The integration test's .env (utils.integration_env): the
         trustedzone writes the capability record for ETNY_NODE_ADDRESS, this
         node's wallet."""
-        return integration_env(self.__network_config, self.__address)
+        return integration_env(self.__address)
 
     def build_prerequisites_integration_test(self, bucket_name, order_id, compose, deadline, env_content=None,
                                              probe_size=None):

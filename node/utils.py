@@ -2593,20 +2593,19 @@ def compose_v1(version):
     return str(version or '').strip().lstrip('vV').split('.', 1)[0] == '1'
 
 
-# The .env the agent uploads for the trustedzones (PHASE-E-PLAN.md E5). The
-# trustedzones admit ETNY_MODE, ETNY_ORDER_ID, ETNY_CLIENT_CHALLENGE,
-# ETNY_RUN_INTEGRATION_TEST, ETNY_NODE_ADDRESS and ETNY_PROBE_FIRST and log
-# every other key as ignored; the chain, contract and provider keys stay for
-# the images that predate the allowlist.
+# The .env the agent uploads to an order's and the integration test's bucket,
+# which the enclaves read. A trustedzone takes ETNY_CLIENT_CHALLENGE,
+# ETNY_ORDER_ID, ETNY_NODE_ADDRESS and ETNY_PROBE_FIRST of an order's file,
+# the line of ETNY_ORDER_ID directly after the challenge's, and
+# ETNY_RUN_INTEGRATION_TEST, ETNY_ORDER_ID and ETNY_NODE_ADDRESS of the
+# integration test's; it holds the chain, the contracts and the RPC of its
+# network in its image and reads none of them here.
 
-def integration_env(network_config, node_address):
+def integration_env(node_address):
     """The integration test's .env: ETNY_NODE_ADDRESS is the wallet the DP
     requests are added with (the capability record's node); never
     ETNY_PROBE_FIRST."""
     return {
-        "ETNY_CHAIN_ID": network_config.chain_id,
-        "ETNY_SMART_CONTRACT_ADDRESS": network_config.contract_address,
-        "ETNY_WEB3_PROVIDER": network_config.rpc_url,
         "ETNY_RUN_INTEGRATION_TEST": 1,
         "ETNY_ORDER_ID": 0,
         "ETNY_NODE_ADDRESS": node_address,
@@ -2691,14 +2690,11 @@ def env_file_text(env):
     return "".join(lines)
 
 
-def order_env(network_config, order_id, challenge, node_address, probe_first):
+def order_env(order_id, challenge, node_address, probe_first):
     """An order's .env: ETNY_NODE_ADDRESS as the integration test's and, with
     `probe_first`, ETNY_PROBE_FIRST=1 (the order's probe plan forced, the
     first order after a new capability record)."""
     env = {
-        "ETNY_CHAIN_ID": network_config.chain_id,
-        "ETNY_SMART_CONTRACT_ADDRESS": network_config.contract_address,
-        "ETNY_WEB3_PROVIDER": network_config.rpc_url,
         "ETNY_CLIENT_CHALLENGE": challenge,
         "ETNY_ORDER_ID": order_id,
         "ETNY_NODE_ADDRESS": node_address,

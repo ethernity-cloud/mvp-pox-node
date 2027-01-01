@@ -368,9 +368,8 @@ def test_an_order_with_canonical_strings_runs_to_the_start_of_its_environment_wi
     folder = os.path.join(str(base), "orders", str(ORDER))
     env = f"{os.path.join(folder, f'etny-order-{ORDER}')}/.env"
     bucket = f"{TRUSTEDZONE}-v3"
-    expected_env = (f"ETNY_CHAIN_ID=8995\nETNY_SMART_CONTRACT_ADDRESS={'0x' + 'aa' * 20}\n"
-                    f"ETNY_WEB3_PROVIDER=https://rpc.example\nETNY_CLIENT_CHALLENGE={CHALLENGE_TEXT}\n"
-                    f"ETNY_ORDER_ID={ORDER}\nETNY_NODE_ADDRESS={NODE_ADDRESS}\n").encode()
+    expected_env = (f"ETNY_CLIENT_CHALLENGE={CHALLENGE_TEXT}\nETNY_ORDER_ID={ORDER}\n"
+                    f"ETNY_NODE_ADDRESS={NODE_ADDRESS}\n").encode()
     assert events == [
         ("fetch_file", CHALLENGE),
         ("fetch_file", CODE),
@@ -870,8 +869,8 @@ def test_a_link_at_the_challenges_name_closes_the_order_and_its_target_is_not_op
     assert os.path.islink(base / CHALLENGE)
 
 
-ENV_KEYS = ("ETNY_CHAIN_ID", "ETNY_SMART_CONTRACT_ADDRESS", "ETNY_WEB3_PROVIDER", "ETNY_CLIENT_CHALLENGE",
-            "ETNY_ORDER_ID", "ETNY_NODE_ADDRESS", "ETNY_PROBE_FIRST", "ETNY_RUN_INTEGRATION_TEST")
+ENV_KEYS = ("ETNY_CLIENT_CHALLENGE", "ETNY_ORDER_ID", "ETNY_NODE_ADDRESS", "ETNY_PROBE_FIRST",
+            "ETNY_RUN_INTEGRATION_TEST")
 
 
 @pytest.mark.parametrize("refused", list(utils.ENV_VALUE_REFUSED),
@@ -880,9 +879,8 @@ ENV_KEYS = ("ETNY_CHAIN_ID", "ETNY_SMART_CONTRACT_ADDRESS", "ETNY_WEB3_PROVIDER"
 def test_a_value_with_a_line_end_or_a_nul_handed_to_the_env_writer_raises_and_writes_nothing(
         agent, tmp_path, key, refused):
     node = object.__new__(agent.EtnyPoXNode)
-    env = dict(utils.order_env(SimpleNamespace(chain_id=8995, contract_address="0x" + "aa" * 20,
-                                               rpc_url="https://rpc.example"), ORDER, CHALLENGE_TEXT, NODE_ADDRESS,
-                               True), ETNY_RUN_INTEGRATION_TEST=1)
+    env = dict(utils.order_env(ORDER, CHALLENGE_TEXT, NODE_ADDRESS, True), ETNY_RUN_INTEGRATION_TEST=1)
+    assert sorted(env) == sorted(ENV_KEYS)
     env[key] = f"{env[key]}{refused}tail"
     with pytest.raises(ValueError, match=key):
         node.generate_enclave_env_file(str(tmp_path / ".env"), env)
@@ -891,15 +889,10 @@ def test_a_value_with_a_line_end_or_a_nul_handed_to_the_env_writer_raises_and_wr
 
 @pytest.mark.parametrize("refused", ["\n", "\r", "\0", "\N{LINE SEPARATOR}"],
                          ids=["a line feed", "a carriage return", "a NUL", "U+2028"])
-@pytest.mark.parametrize("field", ["chain_id", "contract_address", "rpc_url", "address"])
 def test_an_orders_env_value_with_a_line_end_raises_before_the_object_store_is_asked_anything(
-        agent, monkeypatch, tmp_path, field, refused):
+        agent, monkeypatch, tmp_path, refused):
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, VALID)
-    if field == "address":
-        node._EtnyPoXNode__address = f"{NODE_ADDRESS}{refused}ETNY_MODE=x"
-    else:
-        config = node._EtnyPoXNode__network_config
-        setattr(config, field, f"{getattr(config, field)}{refused}ETNY_MODE=x")
+    node._EtnyPoXNode__address = f"{NODE_ADDRESS}{refused}ETNY_MODE=x"
     with pytest.raises(ValueError):
         run(node)
     assert [event[0] for event in events] == ["fetch_file"] * 3 + ["object store up", "environment removed"]
@@ -929,8 +922,8 @@ def test_the_integration_tests_folder_compose_and_env_are_under_the_base_path_wh
 def test_the_integration_tests_env_with_a_line_end_raises_before_the_object_store_is_asked_anything(
         agent, monkeypatch, tmp_path):
     node, base, events, results = order_node(agent, monkeypatch, tmp_path, VALID)
-    node._EtnyPoXNode__network_config.rpc_url = "https://rpc.example\nETNY_MODE=x"
-    with pytest.raises(Exception, match="ETNY_WEB3_PROVIDER"):
+    node._EtnyPoXNode__address = f"{NODE_ADDRESS}\nETNY_MODE=x"
+    with pytest.raises(Exception, match="ETNY_NODE_ADDRESS"):
         node.build_prerequisites_integration_test("etny-bucket-integration", "integration_test",
                                                   compose_form.compose_values(COMPOSE_TEXT.encode())[0],
                                                   time.monotonic() + 60)
