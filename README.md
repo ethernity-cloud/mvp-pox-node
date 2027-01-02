@@ -439,7 +439,8 @@ Its root is the agent's alone. The agent draws the root's login once, the
 access key `ecldroot` and 12 hex digits, the secret 40 hex digits, and keeps it
 in `~/opt/etny/store-root.json` of its own user (mode 0600, its directory made
 with mode 0700 where it does not stand); a file there of another form is
-replaced, which one line says. The compose holds no login: it takes the two
+replaced, which one line says. A process reads the file once, and the root it
+read or drew is its own to its end, whatever becomes of the file. The compose holds no login: it takes the two
 values and the form of its container from `ECLD_STORE_ROOT_USER`,
 `ECLD_STORE_ROOT_PASSWORD` and `ECLD_STORE_FORM`, which have no default and
 which the agent sets in the environment of that one compose run alone, so

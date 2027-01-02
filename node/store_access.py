@@ -1,8 +1,8 @@
 """The access to the node's object store (the MinIO container
 etny-swift-stream, swift_stream_service.py).
 
-The store's root is the agent's alone: one credential it draws once and keeps
-in STORE_ROOT_FILE (store_root), handed to the store's own compose run
+The store's root is the agent's alone: one credential it draws once, keeps in
+STORE_ROOT_FILE and reads once in a process (store_root), handed to the store's own compose run
 (compose_environment) and to no other process the agent starts. The calls of
 this module are the root's, by the store's admin calls (_admin): its list of
 users, which shows that the store answers its root (await_root), the removal
@@ -101,6 +101,9 @@ MOUNT_TARGET = '/run/ecld'
 UNIT_LINES = ('RuntimeDirectory=ecld-store', 'RuntimeDirectoryMode=0700', 'RuntimeDirectoryPreserve=yes')
 
 _root_lock = threading.Lock()
+# The store's root credential of the process, None before the first one that
+# was read or drawn (store_root).
+_root = None
 # The store's address, host:port (use_endpoint).
 _endpoint = None
 
@@ -119,29 +122,39 @@ class Credential(namedtuple('Credential', 'access secret')):
 
 
 def store_root(logger):
-    """The store's root credential, one for every network of the process: the
-    one STORE_ROOT_FILE holds, else one drawn here (`ecldroot` and 12 hex
-    digits, a secret of 40) and written there by utils.write_beside (mode
-    0600 before any byte, synced, renamed), its directory made with mode 0700
-    where it does not stand. A file that holds no credential of that form is
-    replaced, which one line says; a file that stands and is not read raises
-    its OSError, as a write that fails does."""
+    """The store's root credential, one for every network of the process and
+    to the process's end: the one STORE_ROOT_FILE holds at the first call,
+    else one drawn then (_root_read), whatever becomes of the file after it.
+    A file that stands and is not read raises its OSError, as a write that
+    fails does, and the next call reads the file again."""
+    global _root
     with _root_lock:
-        try:
-            with open(STORE_ROOT_FILE, 'rb') as file:
-                held = file.read(CREDENTIAL_MAX_BYTES + 1)
-        except FileNotFoundError:
-            held = None
-        root = None if held is None else _root_of(held)
-        if root is not None:
-            return root
-        root = Credential('ecldroot' + secrets.token_hex(6), secrets.token_hex(20))
-        os.makedirs(os.path.dirname(STORE_ROOT_FILE), mode=0o700, exist_ok=True)
-        write_beside(STORE_ROOT_FILE, root.text())
-        if held is not None:
-            logger.warning(f"The object store's root credential {STORE_ROOT_FILE} was not of its form; it is replaced "
-                           f"by a new one")
+        if _root is None:
+            _root = _root_read(logger)
+        return _root
+
+
+def _root_read(logger):
+    """The root credential STORE_ROOT_FILE holds, else one drawn here
+    (`ecldroot` and 12 hex digits, a secret of 40) and written there by
+    utils.write_beside (mode 0600 before any byte, synced, renamed), its
+    directory made with mode 0700 where it does not stand. A file that holds
+    no credential of that form is replaced, which one line says."""
+    try:
+        with open(STORE_ROOT_FILE, 'rb') as file:
+            held = file.read(CREDENTIAL_MAX_BYTES + 1)
+    except FileNotFoundError:
+        held = None
+    root = None if held is None else _root_of(held)
+    if root is not None:
         return root
+    root = Credential('ecldroot' + secrets.token_hex(6), secrets.token_hex(20))
+    os.makedirs(os.path.dirname(STORE_ROOT_FILE), mode=0o700, exist_ok=True)
+    write_beside(STORE_ROOT_FILE, root.text())
+    if held is not None:
+        logger.warning(f"The object store's root credential {STORE_ROOT_FILE} was not of its form; it is replaced by a "
+                       f"new one")
+    return root
 
 
 def _root_of(data):

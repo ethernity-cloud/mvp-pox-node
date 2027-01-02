@@ -20,6 +20,7 @@ import store_access
 import swift_stream_service
 import utils
 from store_standin import STORE, AdminStore, Clock, StoreDocker, admin_answer, no_connection
+from test_order_bucket import s3_error
 
 NODE = Path(__file__).resolve().parents[1]
 LOG = logging.getLogger("store-start")
@@ -519,6 +520,42 @@ def answering(monkeypatch, outcomes):
                 raise outcome
             return []
     return Client
+
+
+@pytest.mark.parametrize("becomes", [None, b"{}", b"another root"], ids=["removed", "another form", "another root"])
+def test_the_root_first_read_is_the_processs_whatever_becomes_of_its_file(monkeypatch, caplog, becomes):
+    """Between two starts of the store: the container's form is the same, no
+    container is removed, and the store, which takes the login its container
+    was made with alone, answers a service built before and one built after."""
+    docker, admin = StoreDocker(monkeypatch), AdminStore(monkeypatch)
+
+    class Client:
+        def __init__(self, endpoint, access_key, secret_key, secure, http_client):
+            self.login = [access_key, secret_key]
+
+        def list_buckets(self):
+            made = next(env for words, _, env in docker.runs if words[0] == "docker-compose")
+            if self.login != [made[store_access.ROOT_USER_VARIABLE], made[store_access.ROOT_PASSWORD_VARIABLE]]:
+                raise s3_error("InvalidAccessKeyId")
+            return []
+    monkeypatch.setattr(swift_stream_service, "Minio", Client)
+    assert swift_stream_service.object_store_up(LOG, 600) is True
+    before = swift_stream_service.SwiftStreamService(LOG, "127.0.0.1:9000")
+    file = Path(store_access.STORE_ROOT_FILE)
+    if becomes is None:
+        file.unlink()
+    elif becomes == b"another root":
+        file.write_text(store_access.Credential("ecldroot" + "0" * 12, "0" * 40).text())
+        becomes = file.read_bytes()
+    else:
+        file.write_bytes(becomes)
+    docker.commands.clear()
+    assert swift_stream_service.object_store_up(LOG, 600) is True
+    assert docker.commands == [LIST, UP] and docker.made == [own_form()]
+    assert before.try_connect_minio() is True
+    assert swift_stream_service.SwiftStreamService(LOG, "127.0.0.1:9000").root == before.root
+    assert {(client.access, client.secret) for client in admin.clients} == {before.root}
+    assert (file.read_bytes() if file.exists() else None) == becomes and caplog.messages == []
 
 
 def test_a_construction_whose_first_call_is_not_answered_starts_the_container_that_stopped(monkeypatch):

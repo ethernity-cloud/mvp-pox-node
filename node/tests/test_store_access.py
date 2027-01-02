@@ -5,6 +5,7 @@ form of its container, and the command line, which holds no login of the
 store. No login stands in this file: each test draws the ones it names. What
 these tests show is the same on Windows and on POSIX but for a file's mode,
 which Windows does not hold."""
+import errno
 import hashlib
 import hmac
 import json
@@ -42,6 +43,11 @@ def write_root(text):
     root_file().write_bytes(text if isinstance(text, bytes) else text.encode())
 
 
+def another_process(monkeypatch):
+    """What the module holds of the root in a process that has read none."""
+    monkeypatch.setattr(store_access, "_root", None)
+
+
 # ------------------------------------------------------------- the root's file
 
 def test_the_root_is_drawn_once_and_kept_in_one_file_of_the_agents_user(monkeypatch, caplog):
@@ -60,6 +66,8 @@ def test_the_root_is_drawn_once_and_kept_in_one_file_of_the_agents_user(monkeypa
         assert stat.S_IMODE(os.stat(root_file()).st_mode) == 0o600
         assert stat.S_IMODE(os.stat(root_file().parent).st_mode) == 0o700
     held = root_file().read_bytes(), os.stat(root_file()).st_mtime_ns
+    assert store_access.store_root(LOG) == root
+    another_process(monkeypatch)
     assert store_access.store_root(LOG) == root
     assert (root_file().read_bytes(), os.stat(root_file()).st_mtime_ns) == held
     assert os.listdir(root_file().parent) == ["store-root.json"] and written == [str(root_file())]
@@ -105,7 +113,7 @@ def other_forms():
 
 
 @pytest.mark.parametrize("form", list(other_forms()))
-def test_a_file_of_another_form_is_replaced_and_the_line_names_the_file_and_no_value(form, caplog):
+def test_a_file_of_another_form_is_replaced_and_the_line_names_the_file_and_no_value(form, monkeypatch, caplog):
     caplog.set_level(logging.DEBUG)
     text = other_forms()[form]
     write_root(text)
@@ -113,14 +121,47 @@ def test_a_file_of_another_form_is_replaced_and_the_line_names_the_file_and_no_v
     assert json.loads(root_file().read_text()) == {"accessKey": root.access, "secretKey": root.secret}
     assert caplog.messages == [f"The object store's root credential {root_file()} was not of its form; it is replaced "
                                f"by a new one"]
+    another_process(monkeypatch)
     assert store_access.store_root(LOG) == root and len(caplog.messages) == 1
 
 
-def test_a_file_that_stands_and_is_not_read_is_left_and_its_error_raised():
+def test_a_file_that_stands_and_is_not_read_is_left_its_error_raised_and_is_read_at_the_next_call():
     root_file().mkdir(parents=True)
+    for _ in range(2):
+        with pytest.raises(OSError):
+            store_access.store_root(LOG)
+    assert root_file().is_dir()
+    root_file().rmdir()
+    root = drawn_root()
+    root_file().write_text(root.text())
+    assert store_access.store_root(LOG) == root
+
+
+def test_a_root_whose_file_is_not_written_is_none_and_the_next_call_draws_one(monkeypatch):
+    write, tries = store_access.write_beside, []
+
+    def write_beside(path, text):
+        tries.append(text)
+        if len(tries) == 1:
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return write(path, text)
+    monkeypatch.setattr(store_access, "write_beside", write_beside)
     with pytest.raises(OSError):
         store_access.store_root(LOG)
-    assert root_file().is_dir()
+    assert not root_file().exists()
+    root = store_access.store_root(LOG)
+    assert root_file().read_text() == root.text() == tries[1] != tries[0]
+
+
+@pytest.mark.parametrize("becomes", [None, b"no credential", "another root"])
+def test_the_file_is_read_once_in_a_process(monkeypatch, caplog, becomes):
+    root = store_access.store_root(LOG)
+    root_file().unlink()
+    if becomes is not None:
+        root_file().write_bytes(drawn_root().text().encode() if becomes == "another root" else becomes)
+    left = root_file().read_bytes() if root_file().exists() else None
+    assert store_access.store_root(LOG) == root and caplog.messages == []
+    assert (root_file().read_bytes() if root_file().exists() else None) == left
 
 
 def test_no_text_of_a_credential_shows_its_values():
