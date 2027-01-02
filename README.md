@@ -1383,12 +1383,17 @@ may accept or of a reservation
 the node follows. With five standing, the oldest that no request the PoX
 took at the last pass that could place
 names leaves before the sixth is fetched: its directory is removed, it is
-unpinned and a collection is asked. Where each is named, the oldest whose
-certified build is not known (below) leaves so, and is fetched again for its
-requests no sooner than 3,600 s later (`The image <tree>: it left for the
-image of another request (its certified build is not known); it is looked at
-again in 3600 s`); while each is named and its build known the sixth is not
-fetched, said once. A request whose reads gave no answer at a pass names
+unpinned and a collection is asked. Where each is named, the oldest leaves so
+whose certified build is not known, or whose certified build's compose is not
+held (below), or whose images' last pull ended at its bound, and is fetched
+again for its requests no sooner than 3,600 s later, nor than it waited for
+before (`The image <tree>: it left for the image of another request (its
+certified build is not known); it is looked at again in 3600 s`, `(the compose
+of its certified build is not held)` and `(the last pull of its images ended
+at its bound)` in that place for the two others); while each is named and
+lacks none of these the sixth is not fetched, said once. A tree whose pull was
+put off for the free disk or for an order of the node, or to which docker gave
+no answer, stays. A request whose reads gave no answer at a pass names
 what it named before. The image of a hand-over the node may accept is
 fetched before every request's, whatever trees stand, the free disk's floor
 alone asked (section "PoX 2.0 matching"); that of a reservation the node

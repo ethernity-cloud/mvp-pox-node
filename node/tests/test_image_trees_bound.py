@@ -10,11 +10,11 @@ placement (placement.Placement._judge); with five
 standing a sixth is fetched only once one that no such request
 names has left, the oldest first, its directory removed, unpinned and out of
 the pin cache; a tree kept off for the certified build it holds is named by
-none (Images.kept_off), and one whose certified build is not known leaves
-once each is named, asked for again no sooner than
+none (Images.kept_off), and one whose certified build is not known, whose
+build's compose is not held or whose images' last pull ended at its bound
+leaves once each is named, asked for again no sooner than
 certified_builds.BUILD_AGAIN_SECONDS later; while each of the five is named
-and its build known none is fetched and none
-removed, said once; the image of a hand-over the node may accept is fetched
+and lacks none of these none is fetched and none removed, said once; the image of a hand-over the node may accept is fetched
 next whatever stands and leaves for none (Images.state's `ahead`). Not
 counted: the latest trustedzone images, the tree of a
 test that runs, those of the placement in flight and of the order held, of a
@@ -192,11 +192,19 @@ def test_five_trees_kept_off_for_their_build_hold_no_place_and_are_fetched_once(
     assert trees.net.placement.placing["request"] == sixth
 
 
-def test_a_tree_whose_build_is_not_known_leaves_for_a_sixth_and_is_fetched_again_after_its_rest_alone(tmp_path, caplog):
+# A build that is not read, and one whose compose nobody serves.
+lacking_builds = pytest.mark.parametrize("build, lacks", [
+    (certified_builds.NotRead(NOT_KNOWN), "its certified build is not known"),
+    (REFUSED_BUILD, "the compose of its certified build is not held")], ids=["its build", "its build's compose"])
+
+
+@lacking_builds
+def test_a_tree_whose_build_or_its_compose_is_not_held_leaves_for_a_sixth_and_is_fetched_again_after_its_rest_alone(
+        tmp_path, caplog, build, lacks):
     caplog.set_level(logging.INFO)
     trees = Trees(tmp_path)
     store = trees.store
-    store.builds.of = {tree: certified_builds.NotRead(NOT_KNOWN) for tree in TREES[:5]}
+    store.builds.of = dict.fromkeys(TREES[:5], build)
     for tree in TREES[:5]:
         trees.ask(tree)
     assert trees.look() == trees.look() == [] and trees.net.held.named == set(TREES[:5])
@@ -205,14 +213,14 @@ def test_a_tree_whose_build_is_not_known_leaves_for_a_sixth_and_is_fetched_again
     trees.look()
     left = trees.clock.t - placement.IMAGE_AGAIN_SECONDS
     assert trees.look() == [sixth] and store.removed == oldest_first[:1]
-    said = (f"The image {oldest_first[0]}: it left for the image of another request (its certified build is not "
-            f"known); it is looked at again in 3600 s")
+    said = (f"The image {oldest_first[0]}: it left for the image of another request ({lacks}); it is looked at again "
+            f"in 3600 s")
     while trees.clock.t < left + certified_builds.BUILD_AGAIN_SECONDS:
         assert trees.look() == [sixth]
     assert trees.fetched()[5:] == [TREES[5]] and store.removed == oldest_first[:1]
     assert [m for m in caplog.messages if "it left for" in m] == [said]
     # Its rest is over: it is fetched once more, and the next of the five
-    # whose build is not known leaves for it.
+    # that lacks the same leaves for it.
     trees.look()
     assert trees.fetched()[6:] == oldest_first[:1] and store.removed == oldest_first[:2]
     store.builds.of.pop(oldest_first[0])
@@ -220,12 +228,96 @@ def test_a_tree_whose_build_is_not_known_leaves_for_a_sixth_and_is_fetched_again
     assert len(trees.look()) == 2 and trees.fetched()[7:] == []
 
 
-def test_a_tree_no_request_names_leaves_before_one_whose_build_is_not_known_and_one_of_a_known_build_never(five, caplog):
+ENDED = "docker pull was ended after 315 s"
+
+
+def pull_all(trees, answer):
+    """One pull of the images of each of the first five trees, held all,
+    that docker answers with `answer`."""
+    for tree in TREES[:5]:
+        trees.store.pulled = [answer]
+        assert trees.net.held.pull(tree, TREE_COMPOSE, TRUSTEDZONE) == (placement.AGAIN, answer[1])
+
+
+@pytest.mark.parametrize("pulls, wait, rest", [(1, 300, 3600), (5, 4800, 4800)],
+                         ids=["a wait under 3600 s", "a wait above it"])
+def test_a_tree_whose_last_pull_ended_at_its_bound_leaves_for_another_and_is_fetched_again_after_its_rest_alone(
+        five, caplog, pulls, wait, rest):
+    """The tree no request names leaves for a sixth, the oldest of the others
+    for a seventh, and the sixth, once its request is gone, for that one."""
+    caplog.set_level(logging.INFO)
+    store = five.store
+    for n in range(pulls):
+        for _ in range(20):
+            if len(five.look()) == 5:
+                break
+        pull_all(five, (placement.BOUND, ENDED))
+    assert f"({ENDED}); it is looked at again in {wait} s" in caplog.messages[-1]
+    oldest, gone = store.standing[0], store.standing[2]
+    five.net.at("cancel", request=five.requests[TREES.index(gone)])
+    five.net.chain.mine()
+    taken(five.net)
+    sixth = five.ask(TREES[5])
+    five.look()
+    assert store.removed == [gone] and five.fetched()[5:] == [TREES[5]]
+    five.clock.t -= placement.IMAGE_AGAIN_SECONDS
+    five.ask(TREES[6])
+    left = five.clock.t
+    five.look()
+    assert store.removed == [gone, oldest] and five.fetched()[6:] == [TREES[6]]
+    assert [m for m in caplog.messages if "it left for" in m] == [
+        f"The image {oldest}: it left for the image of another request (the last pull of its images ended at its "
+        f"bound); it is looked at again in {rest} s"]
+    five.net.at("cancel", request=sixth)
+    five.net.chain.mine()
+    while five.clock.t < left + rest:
+        five.look()
+        assert store.removed == [gone, oldest] and five.fetched()[7:] == []
+    five.look()
+    assert store.removed == [gone, oldest, TREES[5]] and five.fetched()[7:] == [oldest]
+    # The pulls that ended at their bound before it left count for the wait
+    # after the next.
+    store.pulled = [(placement.BOUND, ENDED)]
+    assert five.net.held.pull(oldest, TREE_COMPOSE, TRUSTEDZONE)[0] == placement.AGAIN
+    assert f"({ENDED}); it is looked at again in {2 * wait} s" in caplog.messages[-1]
+
+
+@pytest.mark.parametrize("answer", [(placement.PUT_OFF, SHORT), (placement.PUT_OFF, "order 7 of the node appeared"),
+                                    (placement.AGAIN, "docker gave no answer")],
+                         ids=["the free disk", "an order", "no answer of docker"])
+def test_a_tree_whose_pull_was_put_off_or_not_answered_leaves_for_none(five, answer):
+    pull_all(five, answer)
+    five.ask(TREES[5])
+    five.look()
+    assert five.store.removed == [] and five.fetched()[5:] == []
+
+
+def test_a_tree_leaves_for_what_its_images_lack_only_while_each_lacks_something():
+    """Two images of each tree, one whose pull ended at its bound: the tree
+    stays while the other is held, and leaves once its pull ended so too."""
+    store, images, _ = standing_images()
+    store.composes["another"] = ("compose values", None)
+    for tree in TREES[:5]:
+        for compose in ("compose", "another"):
+            assert images.state(tree, compose, TRUSTEDZONE)[0] == placement.HELD
+    images.passed(TREES[:5])
+    for compose, removed in (("compose", []), ("another", [TREES[1]])):
+        store.pulled = [(placement.BOUND, ENDED)]
+        images.pull(TREES[1], compose, TRUSTEDZONE)
+        images.state(TREES[5], "compose", TRUSTEDZONE, ahead=False)
+        settled(images, TREES[5], "compose")
+        assert store.removed == removed
+        images.known.pop((TREES[5], "compose", TRUSTEDZONE))
+
+
+@lacking_builds
+def test_a_tree_no_request_names_leaves_before_one_that_lacks_its_build_or_its_compose_and_one_that_lacks_nothing_never(
+        five, caplog, build, lacks):
     caplog.set_level(logging.INFO)
     oldest_first = list(five.store.standing)
     unknown, gone, later = oldest_first[0], oldest_first[2], oldest_first[4]
     for tree in (unknown, later):
-        five.store.builds.of[tree] = certified_builds.NotRead(NOT_KNOWN)
+        five.store.builds.of[tree] = build
     five.look()
     five.net.at("cancel", request=five.requests[TREES.index(gone)])
     five.net.chain.mine()
