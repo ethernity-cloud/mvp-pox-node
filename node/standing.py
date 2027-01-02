@@ -52,16 +52,16 @@ would place on (the set's claims, or the flag of reserved orders the add
 would carry); the node's acceptance of a hand-over (acceptance.Acceptance,
 Accepting): its offer at most the announced order's GFLOPS (an AVAILABLE one
 that states more replaced first), and while its record stands the listing
-ended by setOfferTip at the offer's own tip, no tip change, no announce, no
-renewal or replacement that cancels the offer, and no reason to take no
-order and no leave that cancels the offer or pauses its period, since the
-broker places the successor on an AVAILABLE offer of a node that is not
-paused; where no offer stands, both keep the add back while the acceptance
-can still be withdrawn (withdrawable), the task slot taken on another
-network never, and neither does from then on; once one ended, an offer that
-states fewer GFLOPS than the word gives replaced. A step with nothing to
-send gives way to the next. Where
-none of them gives a step, under no ban and no leave, at a look made in the
+ended by setOfferTip at the offer's own tip, no tip change, no announce but
+the one that ends a pause of the node once the acceptance can be withdrawn
+no more (unpause_step), no renewal or replacement that cancels the offer,
+and no reason to take no order and no leave that cancels the offer or pauses
+its period, since the broker places the successor on an AVAILABLE offer of a
+node that is not paused; where no offer stands, both keep the add back while
+the acceptance can still be withdrawn (withdrawable), the task slot taken on
+another network never, and neither does from then on; once one ended, an
+offer that states fewer GFLOPS than the word gives replaced. A step with
+nothing to send gives way to the next. Where none of them gives a step, under no ban and no leave, at a look made in the
 idle loop: the node's own withdrawal (withdraw_step), withdrawFor of its
 payout address once that address's ledger balance on the PoX is above
 <NETWORK>_WITHDRAW_ABOVE_WEI. The heartbeat is matching_node's and waits
@@ -311,9 +311,9 @@ def tip_moved(stated, computed, keep_percent):
 # 'announce', 'pause', 'renew': the cancel of the offer a renewal's word
 # does not cover; 'commit': the commitment to reserved orders; 'unlist':
 # the end of the offer's listing by setOfferTip at its own tip, for an
-# acceptance of a hand-over; PAYOUT: setPayoutAddress; of
-# MONEY_SENDS or HANDOVER_SENDS; WITHDRAWAL: the node's own withdrawal;
-# 'answer': a command's answer, which sends nothing) and its arguments.
+# acceptance of a hand-over that stands or for one of no template that
+# outlived it; PAYOUT: setPayoutAddress; of MONEY_SENDS or HANDOVER_SENDS;
+# WITHDRAWAL: the node's own withdrawal; 'answer': a command's answer, which sends nothing) and its arguments.
 Step = namedtuple('Step', 'kind args')
 # A line a decision says: its topic and its text, said where the text is
 # not the topic's last, and again every `every` seconds where that is set.
@@ -432,15 +432,17 @@ def standing_step(r, held, lines):
     order (decide), or None where none of them sends anything. While the
     record of an acceptance of a hand-over stands (held.accepting) the
     AVAILABLE offer's open listing is ended by setOfferTip at its own
-    tip ('unlist'), and no hold, no tip change and no announce is
-    sent, whatever reason to take no order stands; a leave (said) names no
-    rewards wallet and is made once the record ended (leave_step). With no
-    offer standing, a reason to take no order, but the task slot taken on
-    another network, and a leave keep the add back while the acceptance can
-    still be withdrawn (withdrawable), and not from then on. An announce
-    names the templates of the offer whose trustedzones the
-    node runs (held.templates), and is not sent while it would name none:
-    the mask of an open period is replaced by another announce alone."""
+    tip ('unlist'), and no hold, no tip change and no announce but
+    unpause_step's is sent, whatever reason to take no order stands; a leave
+    (said) names no rewards wallet and is made once the record ended
+    (leave_step). A listing of no template that outlives the record is ended
+    in the same way. With no offer standing, a reason to take no order, but
+    the task slot taken on another network, and a leave keep the add back
+    while the acceptance can still be withdrawn (withdrawable), and not from
+    then on. With no such record an announce names the templates of the offer
+    whose trustedzones the node runs (held.templates), and is not sent while
+    it would name none: the mask of an open period is replaced by another
+    announce alone."""
     accepting = held.accepting
     accepted = stands(accepting)
     if accepted:
@@ -490,19 +492,22 @@ def standing_step(r, held, lines):
     if step is not None:
         return step
     offer_id, offer = kept
-    if accepted:
-        if int(offer.status) != AVAILABLE or not period_open_on(r.period, offer_id):
-            return None
+    listed = int(offer.status) == AVAILABLE and period_open_on(r.period, offer_id)
+    if listed and (accepted or not int(r.period.tz_mask)):
         lines.append(Line('accepting', f"The node holds offer {offer_id} for its acceptance of a hand-over: its listing "
                                        f"is ended by setOfferTip at its tip {offer.tipPerCuHourWei}, and it is "
-                                       f"announced no more"))
+                                       f"announced no more" if accepted else
+                          f"The listing of offer {offer_id} names no template, made for an acceptance of a hand-over "
+                          f"that ended: it is ended by setOfferTip at the offer's tip {offer.tipPerCuHourWei}"))
         return Step('unlist', (offer_id, int(offer.tipPerCuHourWei), int(r.period.ordinal)))
+    if accepted:
+        return unpause_step(r, accepting, kept, lines)
     if held.holding and others_place(r, offer):
         return hold_step(r, held, kept, lines)
     step = tip_step(held, kept, lines)
     if step is not None:
         return step
-    if int(offer.status) == AVAILABLE and not period_open_on(r.period, offer_id):
+    if int(offer.status) == AVAILABLE and not listed:
         if paused(r) and t < int(r.period.to) + int(r.params.minPauseSeconds):
             lines.append(Line('announce', f"Offer {offer_id} is announced once {r.params.minPauseSeconds} s have "
                                           f"passed since the pause at {r.period.to}"))
@@ -514,6 +519,33 @@ def standing_step(r, held, lines):
             return None
         return Step('announce', (offer_id, mask))
     return None
+
+
+def unpause_step(r, accepting, kept, lines):
+    """The announce that ends the node's pause while the record of an
+    acceptance of a hand-over stands (`accepting`, Accepting) that can be
+    withdrawn no more (withdrawable): the broker places the successor on no
+    paused node, and the node's next announce alone ends a pause
+    (PoxMatchingNodes.sol). It is made of the AVAILABLE offer `kept` ((id,
+    offerOf)) once minPauseSeconds have passed since the pause, before which
+    one line says when, whatever reason to take no order or leave stands. It
+    names no template (a mask of 0, which announce takes of every offer): no
+    request lists the node before the next look ends the listing. None
+    elsewhere, and from the window's toBlock on, when no successor is placed
+    any more."""
+    offer_id, offer = kept
+    record = accepting.record
+    if (not paused(r) or int(offer.status) != AVAILABLE or withdrawable(r, accepting)
+            or int(r.head.number) >= int(record['toBlock'])):
+        return None
+    ends = int(r.period.to) + int(r.params.minPauseSeconds)
+    waits = int(r.head.timestamp) < ends
+    lines.append(Line('announce', f"The node is paused in PoxMatching while its acceptance of the hand-over of order "
+                                  f"{record['order']} (reservation {record['reservation']}) stands, which can be "
+                                  f"withdrawn no more: offer {offer_id} is announced for no template"
+                                  + (f" at {utc(ends)}, {r.params.minPauseSeconds} s after the pause" if waits else "")
+                                  + ": that announce ends the pause"))
+    return None if waits else Step('announce', (offer_id, 0))
 
 
 def payout_wallet(text, node, pox):

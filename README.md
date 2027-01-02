@@ -1140,9 +1140,9 @@ the agent ticks the node's standing there as below.
   another network where others place on the node's offer it is a reason to
   take no order, its offer states at most the announced order's GFLOPS, its
   listing is ended once by `setOfferTip` at its own tip and it is announced
-  no more (the heartbeat goes as a beat), no renewal or replacement cancels
-  it, and the task slot taken on another network holds it back no more; the
-  image and the challenge of the window's version are judged again at each
+  no more (the heartbeat goes as a beat) but to end a pause (below), no
+  renewal or replacement cancels it, and the task slot taken on another
+  network holds it back no more; the image and the challenge of the window's version are judged again at each
   look, and fetched again where they are held no longer. While the claim is open (within `farmClaimSeconds` of the
   announcement, before the successor's due block and while no placement
   notice of the placement on the node was read) it is withdrawn once
@@ -1179,9 +1179,17 @@ the agent ticks the node's standing there as below.
   paused: while the record stands no reason to take no order and no leave
   cancels the offer or pauses its period. Where the node holds none, both keep
   the next one back while the acceptance can still be withdrawn, and no longer
-  once the claim is over or the broker refused the withdrawal. What a reason
-  or a leave does to an offer is done at the first look after the record
-  ended.
+  once the claim is over or the broker refused the withdrawal. From then on a
+  node that is paused is announced all the same, whatever reason or leave
+  stands, since its `announce` alone ends the pause: of its AVAILABLE offer,
+  `minPauseSeconds` after the pause, which one line says before (`The node is
+  paused in PoxMatching while its acceptance of the hand-over of order <o>
+  (reservation <r>) stands, which can be withdrawn no more: offer <id> is
+  announced for no template at <time>, <n> s after the pause: that announce
+  ends the pause`), not from the window's `toBlock` on, and for no template,
+  so that no request lists the node before its next look ends that listing by
+  `setOfferTip`. What a reason or a leave does to an offer is done at the
+  first look after the record ended.
   The broker fails the node `HANDOVER_NOT_SERVED`, a failure and a breach of
   its commitment, in a block at or before the window's `toBlock` where it
   was not placed on more than three times `brokerGraceSeconds` and the

@@ -10,6 +10,7 @@ the offer; the reason after the record ended; a leave while the acceptance
 is out, inside its claim and past it, under a withdrawal the broker refuses,
 with the successor served and with none placed, over the daily restart; no
 offer standing while the acceptance can be withdrawn and once it can not;
+ACCEPT_RESERVED turned to false since; a pause that only an announce ends;
 the answers of --leave and of --unbond in each state; the steps of a node
 that stays which a leave keeps, and the rewards wallet it does not name; the
 decision's table."""
@@ -17,10 +18,12 @@ import logging
 from types import SimpleNamespace
 
 import pytest
+from eth_abi import decode
 from web3 import Web3
 
 import acceptance
 import keeper_place
+import matching
 import matching_rules
 import sends
 import standing
@@ -29,7 +32,7 @@ from chain_stand_in import Revert
 from standing_net import BOND_PER_OFFER, LOG, NODE, POX
 from test_acceptance import ANNOUNCED, ANNOUNCER, CLIENT, PARAMS, REASON, Handover, process, said  # noqa: F401
 from test_money_commands import ask, answer_of
-from test_standing import HELD, leaves, reading  # noqa: F401
+from test_standing import HELD, MASK, leaves, reading  # noqa: F401
 
 # The window WINDOW blocks long, AHEAD blocks after the announcement, the
 # successor due PREP blocks before it, the claim over CLAIM blocks after the
@@ -410,6 +413,76 @@ def test_the_setting_turned_off_counts_as_written_once_the_window_passed_with_no
     assert h.since() == ["setOfferTip", "_cancelDPRequest", "addDPRequestV2", "announce"]
 
 
+# --------------------- a pause under an acceptance that can not be withdrawn
+
+# minPauseSeconds of the parameter set in force.
+PAUSE_SECONDS = 3600
+PAUSED_LINE = ("The node is paused in PoxMatching while its acceptance of the hand-over of order {order} (reservation "
+               "{reservation}) stands, which can be withdrawn no more: offer {offer} is announced for no template")
+
+
+def told_paused(h, offer):
+    """The line before the announce that ends the pause, and the one at it."""
+    line = PAUSED_LINE.format(order=ANNOUNCED, reservation=RESERVATION, offer=offer)
+    at = standing.utc(h.state()["period"]["to"] + PAUSE_SECONDS)
+    return f"{line} at {at}, {PAUSE_SECONDS} s after the pause", f"{line}: that announce ends the pause"
+
+
+def paused_and_kept(tmp_path):
+    """The node paused while its listing was open, its acceptance mined and
+    its withdrawal for the pause refused by the broker; the listing not ended
+    by the node."""
+    h = Accepted(tmp_path)
+    refuse_withdrawals(h)
+    h.until(lambda: h.accepted(), 30)
+    h.net.at("pause")
+    h.until(lambda: h.file.record.get(standing.WITHDRAW_REFUSED), 12)
+    assert h.state()["period"]["reason"] == matching.END_PAUSED and is_accepted(h)
+    return h
+
+
+def to_the_pauses_end(h):
+    """The blocks after the head stand where minPauseSeconds have passed."""
+    h.net.jump(h.state()["period"]["to"] + PAUSE_SECONDS - h.net.chain.time_of(h.net.chain.head))
+
+
+def announces(h):
+    """The offer and the mask of each announce of the node mined."""
+    return [decode(["uint256", "uint16"], bytes.fromhex(t["data"][2:])[4:]) for t in h.net.chain.mined
+            if t["name"] == "announce" and t["status"] == 1]
+
+
+@pytest.mark.parametrize("how", ["nothing", "reason", "leave"])
+def test_a_paused_node_is_announced_for_no_template_and_the_successor_is_placed(tmp_path, leaves, caplog, how):
+    caplog.set_level(logging.INFO)
+    h = paused_and_kept(tmp_path)
+    if how != "nothing":
+        stop(h, how)
+    before = h.since()
+    h.run(6)
+    waits, says = told_paused(h, h.offer)
+    assert h.since() == before and said(caplog, waits) == 1 and said(caplog, says) == 0
+    to_the_pauses_end(h)
+    h.until(lambda: len(h.since()) == len(before) + 2, 8)
+    assert h.since() == before + ["announce", "setOfferTip"] and announces(h)[-1] == (h.offer, 0)
+    assert said(caplog, waits) == said(caplog, says) == 1 and h.net.chain.head < h.file.record["dueBlock"]
+    period = h.state()["period"]
+    assert period["mask"] == 0 and period["reason"] == matching.END_REMOVED
+    served(h)
+    assert h.booked_by == [h.offer] and h.since() == before + ["announce", "setOfferTip", "place"]
+
+
+def test_an_offer_added_while_the_node_is_paused_is_the_one_announced(tmp_path):
+    h = paused_and_kept(tmp_path)
+    h.gone()
+    h.run(5)
+    (added,) = [i for i, status in h.status().items() if status == standing.AVAILABLE]
+    assert added != h.offer and "announce" not in h.since()
+    to_the_pauses_end(h)
+    served(h)
+    assert announces(h)[-1] == (added, 0) and h.booked_by == [added]
+
+
 # ---------------------------------------------------------------- the answers
 
 def stated(h, block):
@@ -548,6 +621,49 @@ def test_with_no_offer_a_reason_and_a_leave_keep_the_add_back_while_the_acceptan
                                                       **held))
     assert (step.kind if step else None) == ("add" if added else None)
     assert ("add" in [line.topic for line in lines]) is not added
+
+
+def period(reason, to, mask=MASK):
+    """The node's period on offer 7, ended by `reason` at `to` (0: open)."""
+    return matching.Period(4, 1_800_000_000, to, 0, reason, 7, 8, 32, 37, 255, 250, 2, mask, 0, 0, 0)
+
+
+# The head of reading() stands at block 2000, time 1,800,010,000.
+ENDED = period(matching.END_PAUSED, 1_800_010_000 - PAUSE_SECONDS)
+
+
+@pytest.mark.parametrize("paused, record, claim, step", [
+    (ENDED, {}, OVER, standing.Step("announce", (7, 0))),
+    (ENDED, {standing.WITHDRAW_REFUSED: True}, OPEN, standing.Step("announce", (7, 0))),
+    (ENDED, {}, OPEN, None),
+    (ENDED, {"accepted": None}, OVER, None),
+    (ENDED, {"toBlock": 2001}, OVER, standing.Step("announce", (7, 0))),
+    (ENDED, {"toBlock": 2000}, OVER, None),
+    (period(matching.END_PAUSED, 1_800_010_001 - PAUSE_SECONDS), {}, OVER, None),
+    (period(matching.END_REMOVED, 1_800_010_000 - PAUSE_SECONDS), {}, OVER, None),
+], ids=["past the claim", "the withdrawal refused", "the claim open", "not mined", "a block before the window's last",
+        "the window's last block", "a second before minPauseSeconds", "not paused"])
+@pytest.mark.parametrize("held", [{}, dict(holding=REASON, reserved=True), dict(leaving=True)],
+                         ids=["nothing", "a reason", "a leave"])
+def test_the_announce_that_ends_a_pause_while_the_acceptance_stands(paused, record, claim, step, held):
+    accepting = standing.Accepting(250, True, dict(RECORD, **record))
+    told, held = reading(period=paused, claim=claim), HELD._replace(accepting=accepting, **held)
+    assert standing.decide(told, held)[0] == step
+    (_, offer), = told.offers
+    booked = told._replace(offers=((7, offer._replace(status=standing.BOOKED)),))
+    assert standing.decide(booked, held)[0] is None
+
+
+@pytest.mark.parametrize("held", [{}, dict(holding=REASON)], ids=["nothing", "a reason"])
+def test_a_listing_of_no_template_that_outlives_the_acceptance_is_ended_then_the_offer_announced(held):
+    held = HELD._replace(**held)
+    step, lines = standing.decide(reading(period=period(0, 0, mask=0)), held)
+    assert step == standing.Step("unlist", (7, 0, 4)) and [line.text for line in lines] == [
+        "The listing of offer 7 names no template, made for an acceptance of a hand-over that ended: it is ended by "
+        "setOfferTip at the offer's tip 0"]
+    ended = reading(period=period(matching.END_REMOVED, 1_800_009_990, mask=0))
+    assert standing.decide(ended, held)[0] == standing.Step("announce", (7, MASK))
+    assert standing.decide(reading(period=period(0, 0)), held)[0] is None
 
 
 def test_a_ban_cancels_the_offer_whatever_acceptance_stands():

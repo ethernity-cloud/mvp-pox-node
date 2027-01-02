@@ -36,12 +36,13 @@ as the node's acceptance, mined at the look's head
 (Acceptance._taken_up). Before acceptHandover(order)
 every read at one head, and no acceptance where one fails or gives no
 answer: the node not paused in PoxMatching (nodeTermsOf) and no pause of it
-in the queue, since its next announce alone ends a pause and an acceptance
-that stands sends none, the announcement read again at each look until
-then; the reservation ACTIVE with a broker, its current order the
-announced one with its window and no successor or acceptor; no reason to
-take no order and no leave; the node's commitment open and not suspended,
-its exclusion from the reservation passed; the window's template version
+in the queue, since its next announce alone ends a pause and none is sent
+while an acceptance stands that can be withdrawn (standing.unpause_step),
+the announcement read again at each look until then; the reservation ACTIVE
+with a broker, its current order the announced one with its window and no
+successor or acceptor; no reason to take no order and no leave; the node's
+commitment open and not suspended, its exclusion from the reservation
+passed; the window's template version
 (reservationOf's templateVersion at the announcement's block, less one for
 each TemplateSet log of the reservation in that block after the
 announcement's, or, where the
@@ -225,7 +226,8 @@ NO_OFFER = 'the node keeps no offer'
 # Why a node paused in PoxMatching accepts no hand-over, and withdraws the
 # acceptance it holds inside its claim: the broker places no order on a
 # paused node (ReservationPlacements.sol _nodeTermsFault, "node paused"), and
-# no announce is sent while an acceptance stands.
+# no announce is sent while an acceptance stands that can be withdrawn
+# (standing.unpause_step).
 PAUSED = 'the node is paused in PoxMatching until its next announce'
 # How long before its claim's end the next try of an integration test whose
 # failures judged nothing falls due at the latest for an acceptance that
