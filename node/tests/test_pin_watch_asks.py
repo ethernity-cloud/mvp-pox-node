@@ -345,8 +345,5 @@ def test_without_a_gateway_the_fetch_ends_at_once(tmp_path, monkeypatch):
     assert calls.count("pin/add") == 1 and "gateway" not in calls and kubo.block_calls() == []
 
 
-def test_the_ask_has_its_own_bound_measured_on_a_cold_tree():
-    """20 s: three times the 5.404 s the walk took, 8 calls at once, for a
-    3 GiB tree held whole with its blocks out of the page cache (Kubo 0.43.1
-    on a non-rotational disk), rounded up to a multiple of 10 s."""
+def test_the_ask_has_its_own_bound_of_20_s():
     assert Storage.PIN_WATCH_ASK_SECONDS == 20 and Storage.PIN_WATCH_SECONDS == 10

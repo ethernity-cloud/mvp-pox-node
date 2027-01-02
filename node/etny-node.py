@@ -167,13 +167,12 @@ ENVIRONMENT_CONTAINER_NAMES = (ENCLAVE_SECURELOCK, ENCLAVE_TRUSTEDZONE, ENCLAVE_
 # The registry's image, named by its digest: registry:2 for amd64, created
 # 2023-10-02 (`docker image inspect --format '{{.RepoDigests}}' registry:2`),
 # whose `docker image inspect` by this reference prints the image ID of that
-# digest. Measured on docker 29.9.2 (containerd image store): a digest
-# reference resolves within its own repository, to the image a record of that
-# repository holds under the digest, and is pulled when no record does; where
-# docker holds registry:2 at this digest, `docker run` of it starts in under a
-# second with no pull. The agent makes sure it holds the image before it
-# takes a request (held_registry_image), keeps its image ID, names it
-# REGISTRY_HOLDER and runs the registry container from that ID.
+# digest. On docker 29.9.2 (containerd image store) a digest reference
+# resolves within its own repository, to the image a record of that
+# repository holds under the digest, and is pulled when no record does. The
+# agent makes sure it holds the image before it takes a request
+# (held_registry_image), keeps its image ID, names it REGISTRY_HOLDER and
+# runs the registry container from that ID.
 REGISTRY_IMAGE = 'registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373'
 # The agent's own name for the registry image, a repository of the agent's
 # tagged with REGISTRY_IMAGE's digest. It is no argument of any removal, nor
@@ -181,10 +180,7 @@ REGISTRY_IMAGE = 'registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace
 REGISTRY_HOLDER = f"etny-agent-registry:{REGISTRY_IMAGE.rsplit(':', 1)[1]}"
 # The object store's image, as node/docker/docker-compose-swift-stream.yml
 # names it on its `image:` line. It is no argument of any removal, nor is the
-# image ID it names (__drop_enclave_images). Measured on docker-compose
-# v5.6.1 with a stand-in service: `up -d` after its `image:` line changed from
-# a tag to the digest of the image it ran recreated the container with no
-# pull, and the data of its bind-mounted directory stayed.
+# image ID it names (__drop_enclave_images).
 OBJECT_STORE_IMAGE = ('registry.ethernity.cloud:443/debuggingdelight/ethernity-cloud-sdk-registry/minio/minio'
                       '@sha256:19fa0d065ec0673bc6016d9fe108a0010ccb4a44d9eda0eb65895e6977a8bc2d')
 # How long after a pull of REGISTRY_IMAGE the next one is tried, in seconds:
@@ -209,11 +205,10 @@ ENCLAVE_COMPOSE_PROJECT = 'etny-enclave'
 COMPOSE_PROJECT_LABEL = 'com.docker.compose.project'
 # The options of `docker-compose up` of an enclave compose where the node's
 # docker-compose takes `--pull never` (read_compose_up, at the process's
-# start), and before that read: no image is pulled and none is built
-# (measured on docker-compose v5.6.1: with an image docker does not hold,
-# `up -d --pull never --no-build` exits 1 in 0.11 s with "No such image",
-# asks no registry and starts no build, also for a service with `build:`;
-# with the image held it starts the service in 0.4 s).
+# start), and before that read: no image is pulled and none is built. With an
+# image docker does not hold, docker-compose v5.6.1's `up -d --pull never
+# --no-build` exits 1 with "No such image", asks no registry and starts no
+# build, also for a service with `build:`.
 ENCLAVE_UP_OPTIONS = ('--pull', 'never', '--no-build')
 # What `up` of an enclave compose runs with on this node (utils.ComposeUp),
 # read once at the process's start (read_compose_up); until then
@@ -226,21 +221,15 @@ DOCKER_INSPECT_SECONDS = 15
 # How long a docker command that changes a container, a network or an
 # image's name runs before its process group is ended: `docker tag`, `rmi`,
 # `rm -f`, `network rm`, and `run -d` of the registry from an image docker
-# holds. A chosen value; measured on docker 29.9.2, the removal of three
-# containers and their network by the project's label took 0.65 s, `down` of
-# three containers whose process takes no SIGTERM 10.6 s.
+# holds. A chosen value.
 DOCKER_CHANGE_SECONDS = 120
 # How long `docker pull` of REGISTRY_IMAGE from Docker Hub runs before its
-# group is ended: a chosen value. Measured on docker 29.9.2: a pull whose
-# group gets SIGTERM ends within 1 s.
+# group is ended: a chosen value.
 REGISTRY_PULL_SECONDS = 600
 # How long one `docker-compose up -d` of an enclave compose runs before its
 # group is ended: a chosen value; within an order or a test the start
-# deadline bounds it too. Measured on docker-compose v5.6.1: with the image
-# held, `up -d --pull never --no-build` started the service in 0.38 s; an
-# `up` whose group got SIGTERM ended within 1 s (exit 130), leaving what it
-# had made under the project's label, which the removal by label takes
-# whole.
+# deadline bounds it too. An `up` whose group is ended leaves what it had
+# made under the project's label, which the removal by label takes whole.
 ENCLAVE_UP_SECONDS = 120
 # How long the agent waits, once `docker run` of the registry container
 # exited 0, for the registry to answer `GET /v2/` on localhost:5000 with
@@ -4217,8 +4206,8 @@ class EtnyPoXNode:
         self.order_docker_compose_file in the project ENCLAVE_COMPOSE_PROJECT.
         The file names no project (compose_form.compose_file_text writes no
         top-level `name`), and docker-compose labels each
-        container of the project with its name (COMPOSE_PROJECT_LABEL,
-        measured on docker-compose v5.6.1). Where the file is a memory
+        container of the project with its name (COMPOSE_PROJECT_LABEL).
+        Where the file is a memory
         probe's (__compose_limited) and the node's docker-compose is Compose
         v1 (utils.compose_v1 of _compose_up's version), `--compatibility`
         comes first, under which Compose v1 takes the file's
@@ -4232,10 +4221,9 @@ class EtnyPoXNode:
         """Removes the enclave containers __start_enclave_environment brought
         up, unless they are removed already: every container and network
         that carries the label of the project ENCLAVE_COMPOSE_PROJECT
-        (remove_enclave_environment). No `down` is run: measured on docker
-        29.9.2 and docker-compose v5.6.1, `down` of three containers whose
-        process takes no SIGTERM took 10.6 s and the removal by label 0.65 s,
-        and the removal by label leaves nothing of an `up` that was ended.
+        (remove_enclave_environment). No `down` is run: a `down` waits out the
+        containers whose process takes no SIGTERM, and the removal by label
+        leaves nothing of an `up` that was ended.
         Run at the end of an order's run, after an integration test and when
         a start fails: a container left running holds EPC memory and CPU
         until the next order removes it.
@@ -4447,8 +4435,7 @@ class EtnyPoXNode:
         registry is removed before any container of the compose starts
         (__pull_enclave_images). No docker name is read to choose the image a
         reference runs. Each reference follows `--` in every docker pull,
-        docker image inspect and docker tag (measured on docker 29.9.2: the
-        three accept `--`). The registry runs from the image ID of
+        docker image inspect and docker tag. The registry runs from the image ID of
         REGISTRY_IMAGE that the agent keeps (held_registry_image), which it
         makes sure docker holds before it takes a request.
 
@@ -4462,10 +4449,6 @@ class EtnyPoXNode:
         holds for them the agent removes the names it wrote and an image only
         where no name holds it, nothing another network's folder keeps and
         never its own images; no image is pruned (__drop_enclave_images).
-        Measured on docker 29.9.2, five trees' images held 8.6 GB in all, and
-        three images of 200 MiB took some 9 s to pull one after another from
-        the local registry, under 1 s once held, so a node that alternates
-        between a few trees pulls each once.
 
         An order whose compose has a las runs the LAS of the first
         trustedzone of `trustedzones`
@@ -4791,15 +4774,10 @@ class EtnyPoXNode:
         for any exception of that removal or of the fetch, when the fetch
         fails and when the file is not written; a refusal of the tree's
         content (utils.ArchiveRefused, logged by Storage) is raised on.
-        Measured on Kubo 0.43.1 and Python 3.10.12: Kubo's plain `get`, the
-        first call Storage
-        makes, answered a pinned tree of 1.1 GB in about 5 s as a tar with no
-        compression; tarfile.extractall unpacked it in about 1.4 s, the disk
-        holding twice the tree meanwhile. unpack_archive was not timed: it
-        writes the answer and the tree into one staging directory and syncs
-        every file, so the disk holds the answer and the tree, and the
-        earlier tree too while one is replaced. Kubo is asked its plain `get`
-        alone (Storage._download_from_local_ipfs).
+        unpack_archive writes the answer and the tree into one staging
+        directory and syncs every file, so the disk holds the answer and the
+        tree, and the earlier tree too while one is replaced. Kubo is asked
+        its plain `get` alone (Storage._download_from_local_ipfs).
 
         `enclave_image_hash` is a string of a request or the image
         registry's (the integration test's latest image): one that is no CID
@@ -4853,8 +4831,8 @@ class EtnyPoXNode:
         policy, and is removed once the
         references are pulled and their IDs read, and on every way out of
         the pulls: no container of the compose starts while it exists. A
-        `docker run` whose start fails leaves its container created
-        (measured on docker 29.9.2), which that removal takes too. Each image
+        `docker run` whose start fails leaves its container created, which
+        that removal takes too. Each image
         whose ID was read is then tagged utils.tree_image_tag by its ID. Returns
         {reference: image ID, None when none was read}
         (utils.record_enclave_image_tree). Raises EnclaveFailed when the tree
@@ -5154,8 +5132,8 @@ class EtnyPoXNode:
         where the daemon answers, within the same bound, and the inspect is
         made once more, whose exit decides: False where it is non-zero. None
         where the daemon does not answer, and where an inspect does not end
-        in time or cannot be run. Measured on docker 29.9.2:
-        docker refuses `sha256` as a repository name, so an argument of the
+        in time or cannot be run. Docker refuses `sha256` as a repository
+        name, so an argument of the
         form sha256:<64 hex> names no image name and is looked up as an image
         ID alone; for an ID docker does not hold the inspect exits 1 and
         prints no other image's ID, and with several arguments it exits 1
@@ -5276,8 +5254,8 @@ class EtnyPoXNode:
         too and none is begun past it: what the drop has not done is written
         back for the next one.
 
-        Measured on docker 29.9.2 (containerd image store): `docker rmi`
-        takes `--`; `docker rmi -- <ID>` deletes an image that has one name,
+        On docker 29.9.2 (containerd image store) `docker rmi` takes `--`;
+        `docker rmi -- <ID>` deletes an image that has one name,
         and refuses, exit 1, an image with two or more names (in one
         repository or in two) and one a stopped container uses; removing an
         image's names one by one deletes it at its last name."""
@@ -5917,9 +5895,8 @@ class EtnyPoXNode:
             self.__bind_matching(named['matching'])
 
     def __bind_matching(self, address):
-        """Binds the node's standing in PoX 2.0 matching (MATCHING-DESIGN.md
-        section 7) on the matching contract `address` the PoX names: a
-        matching_node.MatchingNode over PoxMatching and the PoX, sending
+        """Binds the node's standing in PoX 2.0 matching on the matching
+        contract `address` the PoX names: a matching_node.MatchingNode over PoxMatching and the PoX, sending
         through the handle's sends (sends.Sender). PoxMatching answers a
         struct as a named tuple of its fields' names (a parameter set is read
         by them)."""
@@ -5991,7 +5968,7 @@ class EtnyPoXNode:
         return reasons, wallet_short
 
     def __matching_tick(self, in_order=False, run=None):
-        """The tick of matching (7.2, 7.8): the parameter sets read again
+        """The tick of matching: the parameter sets read again
         (MatchingNode.read_sets), the standing's tick (standing.Standing)
         with the reasons the node takes no order, as the idle loop's, with
         whether the wallet holds less than MINIMUM_GAS_AT_START
@@ -7452,8 +7429,8 @@ class EtnyPoXNode:
             self.__log_runnable_trustedzones()
 
     def __probe_due(self, now, monotonic):
-        """Whether the memory probe runs (MATCHING-SYNC-PLAN.md B02): on a
-        network that names a ValidatorRegistry (our CAS gives the probe its
+        """Whether the memory probe runs: on a network that names a
+        ValidatorRegistry (the network's CAS gives the probe its
         key), with a probe name set (config probe_image) and a trustedzone
         record advertised (a bench record proves nothing beside none), while
         the stored bench record is due (bench_record.BenchStore.remeasure_due:
@@ -7477,7 +7454,7 @@ class EtnyPoXNode:
         leaves the stored one standing until it expires and tries the same
         claim again after a backoff doubling from
         INTEGRATION_TEST_RETRY_MIN_SECONDS up to
-        INTEGRATION_TEST_RETRY_MAX_SECONDS (OD22 A). A smaller size is tried
+        INTEGRATION_TEST_RETRY_MAX_SECONDS. A smaller size is tried
         where the larger one has no probe, where its enclave was started and
         gave no record that is admitted, and where it was not started or not
         judged (ProbeNotJudged: a read of the image registry or of a seat, a
@@ -8715,10 +8692,9 @@ def remove_enclave_environment(logger, names=(), deadline=None):
     once it has passed (utils.DeadlinePassed), which a listing of the
     read-back it ended raises too: neither is a read-back, and nothing is
     recorded of it. No compose file is read.
-    Measured on docker-compose v5.6.1 and docker 29.9.2: docker-compose
-    labels each container of a project with it, and the filter lists those
-    containers (the containers and the network an ended `up` left carry it,
-    and their removal by it leaves nothing)."""
+    docker-compose labels each container and network of a project with it,
+    those an ended `up` left among them, and their removal by it leaves
+    nothing."""
     global _run_containers_kept
 
     def bound(seconds):

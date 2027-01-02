@@ -1,4 +1,4 @@
-"""The re-measure of a passed integration test (PHASE-E-PLAN.md E8):
+"""The re-measure of a passed integration test:
 utils.integration_tests_due runs a passed test again while its re-measure is
 pending, utils.runnable_trustedzones and capability.RecordStore.advertised
 read the standing pass unchanged until the new test's put, a failed

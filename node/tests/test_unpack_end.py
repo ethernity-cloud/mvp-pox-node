@@ -7,8 +7,8 @@ member, is a broken answer (utils.BrokenAnswer, no refusal) and leaves
 nothing at the destination or beside it. The first end-of-archive block
 ends the reading: a member after it is not taken, and bytes after it are
 not read as the archive. The archives are built in memory, each member with
-a pax header as Kubo's answers carry one (three blocks a member, measured on
-Kubo 0.43.1). The same on Windows and on POSIX."""
+a pax header as the answers of Kubo 0.43.1 carry one (three blocks a
+member). The same on Windows and on POSIX."""
 import gzip
 import io
 import os

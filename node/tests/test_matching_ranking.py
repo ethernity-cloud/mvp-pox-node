@@ -1,4 +1,4 @@
-"""matching (MATCHING-DESIGN.md 4.4, 4.5, 7.5; D183, D191, D198): the ranking
+"""matching (spec/matching.md sections 5, 6 and 18): the ranking
 rule on a copy of the roll, the EPC filter and fit included, against the
 shared fixtures of pox-smart-contract-litvm spec/ at SPEC_COMMIT
 (tests/litvm_spec.py; the module skips where no checkout holds the commit).

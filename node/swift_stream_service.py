@@ -32,10 +32,8 @@ STORE_DATA = os.path.join(os.path.dirname(SWIFT_STREAM_COMPOSE), 'etny-swift-str
 # is bounded by its start deadline too.
 OBJECT_STORE_UP_SECONDS = 600
 # How long each docker command on the store's container (its start, its stop,
-# its removal) runs before its group is ended: the bound of the agent's
-# docker commands that change a container (a chosen value; measured on docker
-# 29.9.2, a removal by label took 0.65 s, `down` of three containers that
-# take no SIGTERM 10.6 s).
+# its removal) runs before its group is ended: a chosen value, the bound of
+# the agent's docker commands that change a container.
 OBJECT_STORE_START_SECONDS = 120
 
 

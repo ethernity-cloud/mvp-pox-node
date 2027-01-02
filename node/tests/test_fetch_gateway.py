@@ -5,7 +5,7 @@ the staging directory and unpacks it (utils.unpack_archive), which judges
 the kind by the first member. A directory's archive where a file is asked,
 and the reverse, are refused with nothing left; a page as the answer (a
 directory's listing, or the bytes of the index.html a directory holds,
-which a Kubo 0.43.1 gateway serves at /ipfs/<cid>/, measured) is a broken
+which a Kubo 0.43.1 gateway serves at /ipfs/<cid>/) is a broken
 answer with nothing left. The gateway is a stand-in for the HTTP session
 that records every URL, its keyword arguments (stream, the time-out, the
 headers), the content decoding at each read, whether the body was read to
@@ -233,8 +233,8 @@ def test_what_a_gateway_fetch_adds_to_kubo_is_added_unpinned_and_the_fetched_cid
     caplog.set_level(logging.DEBUG)
     s.fetch_ipfs_content(CID, str(destination), FILE_KIND)
     s._post_download_processing(CID, str(destination))
-    # Kubo answers a plain add with a CIDv0 it pins (measured on Kubo
-    # 0.43.1): the add carries pin=false, and the fetched CID is pinned.
+    # Kubo answers a plain add with a CIDv0 it pins: the add carries
+    # pin=false, and the fetched CID is pinned.
     assert kubo == [("add", {"pin": "false"}), ("pin/add", {"arg": CID})]
     assert recorded == [CID]
     said = [record.getMessage() for record in caplog.records if ADDED in record.getMessage()]

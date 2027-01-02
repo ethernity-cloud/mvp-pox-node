@@ -1,6 +1,5 @@
-"""The memory and storage an offer states on a network with PoX 2.0 matching
-(MATCHING-DESIGN.md 7.4; the owner's decisions of 2026-11-23): the host's
-total less the larger of a reserve and what is in use.
+"""The memory and storage an offer states on a network with PoX 2.0
+matching: the host's total less the larger of a reserve and what is in use.
 
 - memory: total - max(reserve, in use) = min(total - reserve, MemAvailable),
   the kernel's estimate of what can be allocated without swapping;

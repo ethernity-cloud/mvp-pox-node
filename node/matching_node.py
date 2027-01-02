@@ -201,7 +201,7 @@ class MatchingNode:
     # ------------------------------------------------------- the heartbeat
 
     def heartbeat_tick(self, offer, holding):
-        """The slot's heartbeat (7.2): once the latest block's time has
+        """The slot's heartbeat: once the latest block's time has
         passed the node's offset, unless nodeStanding shows it counted or the
         node is banned; the announce of `offer` as the heartbeat when the
         node has no open period, does not hold and `offer` is AVAILABLE (the
@@ -363,7 +363,7 @@ class MatchingNode:
     # -------------------------------------------------------- the farm join
 
     def farm_join_ready(self, farm):
-        """(ready, wallet) of a join of `farm` (7.13, D89): the node's wallet
+        """(ready, wallet) of a join of `farm`: the node's wallet
         as onFarmJoin reads it (rules.farm_wallet over farmJoinOf and
         payoutAddressOf), and whether onFarmJoin admits the node into the
         farm: on its own key when that wallet is zero or the node, else once

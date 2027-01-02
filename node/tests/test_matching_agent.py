@@ -1,5 +1,5 @@
-"""etny-node.py on a network with PoX 2.0 matching (MATCHING-DESIGN.md
-section 7) and without it. __bind_matching binds a MatchingNode on the
+"""etny-node.py on a network with PoX 2.0 matching and without it.
+__bind_matching binds a MatchingNode on the
 matching contract the PoX names. The tick of matching reads the parameter
 sets, ticks the standing where the handle holds one, sends the heartbeat
 and holds; in an order's run it hands the standing the run's facts; the

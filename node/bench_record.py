@@ -1,8 +1,6 @@
 """The bench record: the line a node's memory probe of one listed enclave
-size signs with that size's probe key (pox-smart-contract-litvm 2f600f6
-spec/metadata-keys.md "The bench record", spec/bench-record.json;
-MATCHING-DESIGN.md 3.7, D147, D188 to D191, D197; MATCHING-SYNC-PLAN.md B01,
-B04, C01):
+size signs with that size's probe key (pox-smart-contract-litvm
+spec/metadata-keys.md "The bench record", spec/bench-record.json):
 
     etny-pb|v1|<chainId>:<pox>|<node>|<gflops>|<cuv>|<validator>|<n0>|<salt>|<t0>|<t1>|<sig t0>|<sig t1>|heap=<h>;workers=<n>;encmem=<g>;custorage=<s>;epc=<e>
 
@@ -63,7 +61,7 @@ def readings_why(field):
     other than five entries, 'order' for another key at a place, 'heapForm'
     for a heap that is not a digit 1-9, digits and M or G, 'notPlainDecimal'
     for a workers, encmem, custorage or epc value that is not a plain decimal
-    of at most 2^53 - 1, 'encmemNotListed' for a size not listed (D150),
+    of at most 2^53 - 1, 'encmemNotListed' for a size not listed,
     'epcBelowOne' and 'epcAboveMax' for an epc outside 1 to 2^31 - 1."""
     entries = str(field).split(';')
     if len(entries) != len(READINGS):

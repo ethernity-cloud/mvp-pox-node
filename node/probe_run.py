@@ -1,6 +1,5 @@
-"""The node's memory probe run (MATCHING-SYNC-PLAN.md B02; MATCHING-DESIGN.md
-7.24, D147, D189, D191; OD17 A, OD20 A, OD22 A; pox-smart-contract-litvm
-2f600f6 spec/bench-record.json inputs, session and identity): which probe
+"""The node's memory probe run (pox-smart-contract-litvm
+spec/bench-record.json inputs, session and identity): which probe
 the agent runs at which enclave size, and the inputs it writes to the
 integration bucket's .env; etny-node.py runs each under the task slot as it
 runs an integration test (__run_probe): the probe's registered compose

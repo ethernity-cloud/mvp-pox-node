@@ -1,8 +1,8 @@
-"""The capability record of a trustedzone's integration test (PHASE-E-PLAN.md
-WS-C, E1-E3, E8, E15, E40; pox-smart-contract-litvm 2f600f6 spec/capability-record.json):
-the two integration-bucket objects parsed, the record admitted in its v2 form
-(the closing nonce, the closing checks and the rate bound), persisted per
-network in capability.json and expired."""
+"""The capability record of a trustedzone's integration test
+(pox-smart-contract-litvm spec/capability-record.json): the two
+integration-bucket objects parsed, the record admitted in its v2 form (the
+closing nonce, the closing checks and the rate bound), persisted per network
+in capability.json and expired."""
 import json
 import os
 import re
@@ -23,7 +23,7 @@ from constants import (BENCHMARK_FULL_ROUNDS, BENCHMARK_MAX_SECONDS, BENCHMARK_O
                        RATE_TOLERANCE_PERCENT)
 
 RECORD_TAG = 'etny-cu'
-# The form of the trustedzone record line (pox-smart-contract-litvm 2f600f6
+# The form of the trustedzone record line (pox-smart-contract-litvm
 # spec/capability-record.json): the closing statement over n1 (close_nonce),
 # fourteen | fields, the salt in field 8 (lineLayout).
 RECORD_VERSION_V2 = 'v2'
@@ -55,8 +55,8 @@ NONCE_RE = re.compile(r'^0x[0-9a-fA-F]{64}$')
 SIG_RE = re.compile(r'^0x[0-9a-fA-F]{130}$')
 DER_HEX_RE = re.compile(r'^[0-9a-f]+$')
 
-# The enclave sizes a bench record states, in GiB (D150): the probe of each
-# size is its own measurement.
+# The enclave sizes a bench record states, in GiB: the probe of each size is
+# its own measurement.
 ENCLAVE_SIZES_GIB = (1, 2, 4, 8, 16, 32, 64)
 
 

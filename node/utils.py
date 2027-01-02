@@ -136,15 +136,11 @@ _file_pins_lock = threading.Lock()
 # reference <TREE_HOLD_FOLDER>/<time.time() of the hold, in whole
 # seconds>-<cid> of a tree's root (files/cp of /ipfs/<cid>); it keeps the
 # blocks of the tree Kubo holds through every garbage collection while the
-# collection of everything else goes on, and its files/rm ends it. Measured on
-# Kubo 0.43.1: such a reference of a 3 GiB tree fetched in part kept the
-# tree's 345,076,855 local bytes through a collection that collected an
-# unpinned file; after its files/rm a collection left the tree's root block
-# alone; the files/cp took 0.01 s and fetched nothing; the blocks a pin
-# fetched after the files/cp were kept through a collection too, and a
-# collection asked while a pin ran
-# answered only after that pin had ended. The holds stand in Kubo, so a
-# restart of the process keeps them; every entry of the folder is a hold.
+# collection of everything else goes on, and its files/rm ends it. On Kubo
+# 0.43.1 the files/cp of a tree fetched in part fetches nothing, a collection
+# keeps the blocks a pin fetches after it too, and a collection asked while a
+# pin runs answers only after that pin has ended. The holds stand in Kubo, so
+# a restart of the process keeps them; every entry of the folder is a hold.
 #
 # One pass bounds the holds (Storage._pass_tree_holds), run before every
 # garbage collection the agent asks (Storage.collect_garbage) and before a
@@ -178,13 +174,9 @@ TREE_HOLDS_MAX_BYTES = 3 * 1024 ** 3
 # and at most Storage.KUBO_ANSWER_MARGIN_SECONDS later (90 s) where Kubo
 # gives no answer then. A taker of _tree_holds_lock waits for it at most
 # this long.
-# 60, the bound of one call of a hold (Storage.TREE_HOLD_CALL_SECONDS).
-# Measured on Kubo 0.43.1: files/cp took 0.01 s; the agent's walk of a
-# tree's blocks (Storage.local_size, Storage.WALK_READS calls at once) took
-# 1.5 s for a 1 GiB tree and 5.1 s for a 3 GiB tree, each held whole, with
-# their blocks in memory, and 1.8 s and 5.4 s with their blocks out of the
-# page cache of a non-rotational disk. A hold whose tree a pass does not
-# measure within this bound ends.
+# 60, the bound of one call of a hold (Storage.TREE_HOLD_CALL_SECONDS). A
+# hold whose tree a pass does not measure (Storage.local_size) within this
+# bound ends.
 TREE_HOLDS_PASS_SECONDS = 60
 # Taken by the pass over the holds (before a collection, where a hold is
 # made) and by the end of a fetch's holds (Storage.release_tree_hold); each
@@ -950,9 +942,9 @@ def remove_tree(path):
 # How old an entry removal_leftovers or earlier_files gives is at the least,
 # in seconds, by the newest modification time of the entry and, for a
 # directory, of the entries directly in it. A staging directory's answer,
-# and a file's result, change their own
-# modification time while they are written (measured on ext4: the
-# directory's stays at the file's creation), while the writes of a tree's
+# and a file's result, change their own modification time while they are
+# written (on ext4 the directory's stays at the file's creation), while the
+# writes of a tree's
 # result stand below result/ and are not read. What keeps a tree's staging
 # directory from the pass is that the leftover pass and every fetch of a tree
 # run on the network's order thread (EtnyPoXNode).
@@ -1619,8 +1611,7 @@ MEMBER_PATH_MAX_BYTES = 579
 # receives them (os.fsencode): NAME_MAX of ext4, a node's file system.
 MEMBER_SEGMENT_MAX_BYTES = 255
 # The most members unpack_archive takes from one archive: 65,536, a chosen
-# value; a published trustedzone tree as Kubo 0.43.1 answered it held 187
-# members.
+# value.
 ARCHIVE_MAX_MEMBERS = 65536
 
 
@@ -1838,7 +1829,7 @@ def unpack_archive(chunks, cid, destination, kind, logger, limit=None):
 
     `kind` is what the caller expects, FILE_KIND or DIRECTORY_KIND. Where a
     file is asked, the archive is one member, a regular file named `cid`
-    (the shape measured on Kubo 0.43.1's API and gateway for a raw leaf, a
+    (the shape Kubo 0.43.1's API and gateway answer for a raw leaf, a
     dag-pb CIDv1 and a CIDv0 file), which gives the file
     `destination`: before the rules above, a first member of another name
     or a member after the file raises BrokenAnswer; `cid` as a directory is
@@ -1848,8 +1839,8 @@ def unpack_archive(chunks, cid, destination, kind, logger, limit=None):
     directory its members describe. The other kind is refused at the first member that shows it,
     before anything is renamed. Python's tarfile reads a pax extended
     header into the member it describes and yields no member for it: the
-    members of Kubo 0.43.1's answers to `get` for a tree, read with Python
-    3.10.12, are the tree's entries alone, so no member is skipped.
+    members of Kubo 0.43.1's answers to `get` for a tree are the tree's
+    entries alone, so no member is skipped.
 
     Every byte of the result is written here: each directory a directory
     member names with mkdir, and no other directory, and each file with
@@ -1930,12 +1921,11 @@ def _unpack(archive, cid, result, asked, limit=None):
                                        f"the member {member.name[:120]!r}")
                 if not kinds and member.name != cid:
                     # Where a directory is asked, the first member is `cid`
-                    # itself, the root as the server names it (the first
-                    # member of every tree's archive measured on Kubo
-                    # 0.43.1's API and gateway, and on the project's gateway
-                    # for its published tree): a first member of another
-                    # name, or below `cid` with no member `cid`, is a shape
-                    # of the answer and not of the content.
+                    # itself, the root as the server names it (on Kubo
+                    # 0.43.1's API and gateway and on the project's gateway):
+                    # a first member of another name, or below `cid` with no
+                    # member `cid`, is a shape of the answer and not of the
+                    # content.
                     raise BrokenAnswer(f"the answer for {cid} is no archive whose first member is {cid}: it holds "
                                        f"the member {member.name[:120]!r} first")
                 relative = _archive_member_path(member.name, cid)
@@ -2161,11 +2151,8 @@ def refused_content(cids, cid, fetched):
     return f"its {names[field]} names content the node refuses"
 
 # The seconds between the SIGTERM a command's process group is sent at its
-# time limit and the SIGKILL that follows (run_ended_at). Measured on docker
-# 29.9.2 and docker-compose v5.6.1: a `docker pull` and a `docker-compose up`
-# whose groups got SIGTERM had no process left 1 s later, and none needed a
-# SIGKILL; 10 s is a chosen bound above that, which a program that takes no
-# SIGTERM waits out.
+# time limit and the SIGKILL that follows (run_ended_at): a chosen value,
+# which a program that takes no SIGTERM waits out.
 COMMAND_KILL_SECONDS = 10
 
 
@@ -2690,8 +2677,8 @@ def compose_up_of(version_text, help_text):
     Compose v2's `--pull string`) and the option's text names no list of
     values in parentheses joined by '|', or one that holds `never` (Compose
     v2 writes `("always"|"missing"|"never")`, on the option's line or on the
-    next one where it wraps; `up -d --pull never --no-build` measured on
-    v5.6.1); it then runs with `--pull never --no-build`. Otherwise `up`
+    next one where it wraps); it then runs with `--pull never --no-build`.
+    Otherwise `up`
     runs with `--no-build` where it lists that option (Compose v1 1.25.5
     lists it and no `--pull`), and with no option where it does not."""
     options = help_options(help_text)
@@ -2732,9 +2719,8 @@ def integration_env(node_address):
     }
 
 
-# The most bytes of an order's stored challenge the agent takes: MAX_STORED
-# of the validators' form of a stored challenge (ethernity-cas
-# rust/src/client_challenge.rs, clause 1).
+# The most bytes of an order's stored challenge the agent takes
+# (pox-smart-contract-litvm spec/challenge-line.json rule.maxBytes).
 CHALLENGE_MAX_BYTES = 64 * 1024
 # The 64 characters of the standard base64 alphabet (RFC 4648 section 4).
 BASE64_ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -2742,7 +2728,7 @@ BASE64_ALPHABET = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz01234567
 
 def standard_base64(text):
     """True when the bytes `text` are strict standard base64 (RFC 4648
-    section 4), as client_challenge.rs base64_strict takes it: a length
+    section 4), as spec/challenge-line.json `rule` takes it: a length
     that is a multiple of 4; every byte one of the 64 characters of
     BASE64_ALPHABET, but for one or two '=' that end the text; and the bits
     of the last character before the padding that stand under it zero (2
@@ -2757,7 +2743,7 @@ def standard_base64(text):
 
 
 # The envelope of a suite 2 client challenge (pox-smart-contract-litvm
-# spec/suite2-envelope.json layout, kinds; suite2_envelope.rs): the header of
+# spec/suite2-envelope.json layout, kinds): the header of
 # ENVELOPE_HEADER_BYTES bytes, ENVELOPE_MAGIC and the format
 # ENVELOPE_FORMAT, the identifiers ENVELOPE_SUITE (kem_id, kdf_id, aead_id),
 # the mode of the kind (ENVELOPE_MODES), the kind, the recipient's key
@@ -2792,9 +2778,8 @@ def challenge_envelope_fault(envelope):
     'orderId' (zero, the challenge being sealed before an order exists),
     'lengths' (encLen, the lengths adding up to the envelope's, and ctLen
     within a challenge's bounds), 'point' (0x04 and two coordinates below the
-    field prime of a point on P-384); None where they pass them all, as the
-    validators hold a stored challenge (client_challenge.rs suite2_line,
-    suite2_envelope.rs keyless). Whether it opens takes the enclave's key."""
+    field prime of a point on P-384); None where they pass them all. Whether
+    it opens takes the enclave's key."""
     header = ENVELOPE_HEADER_BYTES
     if len(envelope) < header or envelope[:4] != ENVELOPE_MAGIC or envelope[4] != ENVELOPE_FORMAT:
         return 'form'
@@ -2820,10 +2805,9 @@ def challenge_envelope_fault(envelope):
 def order_challenge(stored, cid, read_error=None):
     """(challenge, None): the bytes `stored` of an order's challenge file,
     nothing trimmed, cut or changed, as the text of the value of
-    ETNY_CLIENT_CHALLENGE in the order's .env, where the validators take
-    them as the order's stored challenge. They hold clause 1 of its form
-    (client_challenge.rs stored_json): at most CHALLENGE_MAX_BYTES bytes of
-    strict standard base64 (standard_base64); `cid`, the challenge's field
+    ETNY_CLIENT_CHALLENGE in the order's .env, where they are a stored
+    challenge: at most CHALLENGE_MAX_BYTES bytes of strict standard base64
+    (spec/challenge-line.json; standard_base64); `cid`, the challenge's field
     of the request (metadata1 field 4), is the raw CIDv1 of the bytes: the
     CIDv1 of the bytes as one raw block with their sha2-256 digest, 'b' and
     the lowercase base32 of 0x01 0x55 0x12 0x20 and the digest; and what
@@ -4174,11 +4158,8 @@ class Storage:
     # as Kubo's time-out and the request KUBO_ANSWER_MARGIN_SECONDS more
     # (_walk_blocks), so that an ask ends within it where Kubo ends its
     # calls at their time-out, and at most KUBO_ANSWER_MARGIN_SECONDS later
-    # (50 s) where Kubo gives no answer then. 20, three times the 5.404 s
-    # the walk took, WALK_READS calls at once, for a 3 GiB tree held whole
-    # with its blocks out of the page cache (Kubo 0.43.1 on a non-rotational
-    # disk; 5.085 s on Kubo 0.37.0 on the same disk), rounded up to a
-    # multiple of 10 s. An ask that passes it ends the pin (PinUncounted).
+    # (50 s) where Kubo gives no answer then. 20, a chosen value. An ask that
+    # passes it ends the pin (PinUncounted).
     PIN_WATCH_ASK_SECONDS = 20
 
     def download(self, data, kind, made=None, timed_out=None, deadline=None, limit=None):
@@ -4574,9 +4555,8 @@ class Storage:
             # reported its first block; an ask that gives no count ends the
             # pin. `counted` holds the raw blocks the asks of this pin
             # counted, {CID: bytes}, which a later ask counts with no call:
-            # a collection Kubo is asked while a pin runs waits for its end
-            # (measured on Kubo 0.43.1), so a block the pin
-            # fetched stands while it runs.
+            # a collection Kubo 0.43.1 is asked while a pin runs waits for its
+            # end, so a block the pin fetched stands while it runs.
             grown, uncounted = [], []
             reported = threading.Event()
             counted = {}
@@ -4762,11 +4742,8 @@ class Storage:
     # The most calls of one walk of a DAG's blocks (_walk_blocks) at once: 8,
     # a chosen value.
     WALK_READS = 8
-    # The most CIDs one walk asks: 262,144, a chosen value: 21 times the
-    # 12,376 objects of a Kubo 0.43.1 repository that held a 3 GiB tree in
-    # blocks of 262,144 bytes after its pin, and 51 times the 5,135 blocks
-    # of a published trustedzone tree of 1,278,187,540 bytes (read on Kubo
-    # 0.36.0).
+    # The most CIDs one walk asks: 262,144, a chosen value: the blocks of
+    # 262,144 bytes of 64 GiB.
     WALK_MAX_BLOCKS = 262144
     # The most bytes of a dag-pb block the walk reads: 2 MiB, a chosen value.
     WALK_BLOCK_MAX_BYTES = 2 * 1024 * 1024
@@ -4820,11 +4797,10 @@ class Storage:
         their time-out and at most KUBO_ANSWER_MARGIN_SECONDS later where it
         gives no answer then. A block Kubo does not
         hold is an error answer whose text holds `not found` or `could not
-        find` (measured on Kubo 0.43.1: status 500, `block was
-        not found locally (offline): ipld: could not find <cid>`, in under a
-        millisecond, for block/stat): it counts nothing and its links are not
-        followed (block/get answered the same text in under a millisecond on
-        Kubo 0.43.1). At most WALK_READS calls
+        find` (on Kubo 0.43.1, for block/stat and block/get: status 500,
+        `block was not found locally (offline): ipld: could not find
+        <cid>`): it counts nothing and its links are not followed. At most
+        WALK_READS calls
         stand at once, each thread of the
         walk with a requests session of its own, closed at the walk's end; a
         walk that ends early waits for its calls in flight, each of which
@@ -5237,10 +5213,10 @@ class Storage:
         require_cid(data)
         session = requests.Session()
         try:
-            # Kubo's plain `get`: a tar with no compression, measured on Kubo
-            # 0.43.1 for directories (a CIDv0 tree of 1.1 GB, CIDv1 directory
-            # blocks) and for files (one regular member named by the CID as
-            # asked, for a raw leaf, a dag-pb CIDv1 and a CIDv0 file).
+            # Kubo's plain `get`: a tar with no compression, for a directory
+            # (a CIDv0 tree, CIDv1 directory blocks) and for a file (one
+            # regular member named by the CID as asked, for a raw leaf, a
+            # dag-pb CIDv1 and a CIDv0 file).
             resp = self._kubo_get(data, session, deadline)
             resp.raw.decode_content = False  # Ensure raw bytes
             self._unpack_kubo_answer(resp, _closing_reads(resp, deadline), data, out_path, kind, limit)
@@ -5678,11 +5654,8 @@ class Storage:
 
     def add_path(self, path):
         """Adds the file or the directory `path` to the connected Kubo (`add`
-        with pin=false and no other parameter: measured on Kubo 0.43.1, on
-        a repository made with the test profile, for a directory of two
-        files, Kubo stores the blocks and pins nothing, where a plain add of
-        a file answers a CIDv0 and pins it recursively) and returns the Hash
-        of the answer's last
+        with pin=false and no other parameter: Kubo stores the blocks and
+        pins nothing) and returns the Hash of the answer's last
         line. The body is the multipart form of the files, a file named by
         its base name and a directory's files by <directory name>/<path
         below it> in os.walk's order, which AddBody reads from disk while it
@@ -6334,9 +6307,9 @@ class Storage:
         request is closed, which ends the pin in Kubo, and PinAborted(reason)
         is raised; the blocks fetched so far stay unpinned for the collector.
         `reported`, a threading.Event where given, is set once Kubo reported
-        the pin's first progress count: measured on Kubo 0.43.1, the pin of
-        a root no daemon holds streams lines with no
-        progress count. What the thread's waits ask meanwhile (asking) is
+        the pin's first progress count: on Kubo 0.43.1 the pin of a root no
+        daemon holds streams lines with no progress count. What the
+        thread's waits ask meanwhile (asking) is
         asked at each line Kubo reports, every half second; what that raises
         closes the request. Raises ValueError, before Kubo is asked, when
         `cid` is no CID in canonical text (require_cid)."""

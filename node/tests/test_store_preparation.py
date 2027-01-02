@@ -22,8 +22,8 @@ not take is sent again while the deadline lets it, and the log tells that
 from a step the store answered. A step the deadline ends holds no bucket
 back. The clean-up removes a bucket's versions, each by the version ID
 the listing gives ('null' among them) and by its name where it gives none,
-over a stand-in that holds what was measured of the node's MinIO image (a
-bucket never versioned, one whose versioning is
+over a stand-in that answers as the node's MinIO image does (a bucket never
+versioned, one whose versioning is
 enabled, one where it is suspended); the try of a held bucket
 makes the step that did not answer Ok, and each try past the third that
 does not end the hold is logged as an error. While an environment's removal
@@ -442,8 +442,8 @@ def test_the_clean_up_removes_every_version_and_delete_marker_of_a_bucket():
 
 class VersionedStore:
     """A stand-in of the MinIO client over one bucket whose versioning is
-    `state` ("never", "enabled" or "suspended"), as the node's MinIO image
-    was measured: `entries` [(object name,
+    `state` ("never", "enabled" or "suspended"), answering as the node's
+    MinIO image does: `entries` [(object name,
     version ID, whether a delete marker)], listed with include_version as
     they stand, an object of a bucket never versioned with the version ID
     'null'. A removal by a version ID, 'null' among them, removes that

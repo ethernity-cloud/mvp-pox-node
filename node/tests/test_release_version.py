@@ -1,4 +1,4 @@
-"""The release's version (PHASE-E-PLAN.md E39, WS-G): the changelog's top
+"""The release's version: the changelog's top
 entry is version.VERSION, the constant config.version is (logged at start),
 which no variable of the environment sets, and each entry names what an
 operator configures or sees of its release."""

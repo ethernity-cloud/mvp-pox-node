@@ -1,16 +1,15 @@
-"""The node agent's decisions of PoX 2.0 matching (MATCHING-DESIGN.md
-section 7; 3.2, 3.3, 3.9 to 3.12, 3.16, 3.17, 3.18, 4.8, 4.9). Every function
+"""The node agent's decisions of PoX 2.0 matching. Every function
 is pure over the values the agent reads from the chain and its settings;
 matching_node.py reads, decides with them and sends."""
 from eth_utils import keccak
 
 import matching
 
-# The runner's default minimum score, 0.50 (3.10 rule 5): a node below it is
-# approved by no default runner once minimumOn() holds (7.19).
+# The runner's default minimum score, 0.50 (spec/matching.md section 13): a
+# node below it is approved by no default runner once minimumOn() holds.
 DEFAULT_MIN_SCORE = 5000
-# The kinds of a correction entry (3.12; spec/matching.md section 16 item
-# 27); kind 4 is no kind.
+# The kinds of a correction entry (spec/matching.md section 16 item 27);
+# kind 4 is no kind.
 CORRECTION_CLAIM = 1
 CORRECTION_START = 2
 CORRECTION_RESULT = 3
@@ -39,7 +38,7 @@ def slot_of(t, slot_seconds):
 
 
 def beat_offset(address, slot_seconds):
-    """The node's offset inside a slot (7.2): uint256(keccak256(its 20
+    """The node's offset inside a slot: uint256(keccak256(its 20
     address bytes)) mod (slotSeconds / 2), spreading the nodes over the first
     half of the slot."""
     return int.from_bytes(keccak(matching.address_bytes(address)), 'big') % (int(slot_seconds) // 2)
@@ -52,12 +51,12 @@ def beat_due(t, slot_seconds, offset):
 
 
 def in_last_quarter(t, slot_seconds):
-    """Whether `t` lies in the last quarter of its slot (7.18)."""
+    """Whether `t` lies in the last quarter of its slot."""
     return int(t) - slot_of(t, slot_seconds) * int(slot_seconds) >= 3 * int(slot_seconds) // 4
 
 
 def beat_action(counts, beat_age_slots, banned, period_open, holding):
-    """What the heartbeat of a due slot does (7.2, 7.12, D15): 'banned' while
+    """What the heartbeat of a due slot does: 'banned' while
     the node is banned (nothing is sent); 'done' once the slot's heartbeat is
     counted (nodeStanding's age 0); 'beat' when beatCounts holds; 'announce'
     when the node has no open period and does not hold, the announce being
@@ -89,9 +88,9 @@ def beat_pause(ends):
 
 
 def beat_gas_limit(estimate, pending, allowance):
-    """The gas limit of a heartbeat (7.2, D176): its estimate, plus the
-    allowance for the worst-case settlement of pending late claims while
-    the node has any (690,000 on bloxberg, 1,200,000 on Polygon)."""
+    """The gas limit of a heartbeat: its estimate, plus `allowance` (the
+    network's beat_gas_allowance), for the worst-case settlement of pending
+    late claims, while the node has any."""
     return int(estimate) + (int(allowance) if int(pending) > 0 else 0)
 
 
@@ -103,13 +102,13 @@ def banned(now, banned_until):
 
 def fee_near_ceiling(fee, ceiling, percent):
     """Whether the fee the node would offer has reached `percent` of its fee
-    ceiling (7.8); never without a ceiling."""
+    ceiling; never without a ceiling."""
     return int(ceiling) > 0 and int(fee) * 100 >= int(ceiling) * int(percent)
 
 
 def below_default_minimum(minimum_on, score, hold_on):
     """Whether the node holds while default runners approve none of its
-    claims (7.19): the default minimum on and its score below 5,000, unless
+    claims: the default minimum on and its score below 5,000, unless
     the operator switched the hold off."""
     return bool(hold_on) and bool(minimum_on) and int(score) < DEFAULT_MIN_SCORE
 
@@ -121,7 +120,7 @@ SLOT_ELSEWHERE = 'the task slot is taken on another network'
 def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False, no_registry_image=False,
                  store_unprepared=False, environment_unprepared=False, leaving=False, no_tested_las=False,
                  store_users_unmade=False, tests_skipped=False):
-    """The reasons the node takes no order (7.8, 7.19), in one list: the
+    """The reasons the node takes no order, in one list: the
     task slot taken on another network, docker holding no registry image or
     no tested LAS of a trustedzone the node runs, which names the setting
     where the node runs no integration test (`tests_skipped`),
@@ -158,8 +157,9 @@ def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False
 # -------------------------------------------------------------- claims
 
 def encode_steps(steps):
-    """A claim's `steps` (3.9): the step stated for round r in bits 4r to
-    4r + 3, `steps` the list of rounds 0 to the current one."""
+    """A claim's `steps` (spec/matching.md section 3): the step stated for
+    round r in bits 4r to 4r + 3, `steps` the list of rounds 0 to the
+    current one."""
     word = 0
     for r, s in enumerate(steps):
         if not 0 <= int(s) <= 15:
@@ -169,8 +169,8 @@ def encode_steps(steps):
 
 
 def stated_step(turn):
-    """The step a claim states for a round from the node's turn in it
-    (3.9, D77): its mandate step, 0 when it holds none or the period in
+    """The step a claim states for a round from the node's turn in it:
+    its mandate step, 0 when it holds none or the period in
     force at it ended in it or before it other than by replacement."""
     if turn is None or not turn.eligible or not turn.matches or turn.excused:
         return 0
@@ -179,15 +179,16 @@ def stated_step(turn):
 
 def mandated_send_ready(read_block, step, round_block, params, claim_ahead_blocks):
     """Whether a node mandated for `step` sends its claim at a read of block
-    `read_block` (7.6): once it has read the block claimAheadBlocks + 1
+    `read_block`: once it has read the block claimAheadBlocks + 1
     blocks before the first block of its step, or any later block."""
     first = matching.first_block_of_step(step, round_block, params)
     return int(read_block) >= first - (int(claim_ahead_blocks) + 1)
 
 
 def nodes_ahead(turn, max_steps, mandates, in_list, matching_entries):
-    """`a` of 7.6, the matching nodes that hold no mandate in the round and
-    stand before the node: for a node of the list, from the counts of its
+    """The matching nodes that hold no mandate in the round and stand
+    before the node (`ahead` of unmandated_claim_ready): for a node of the
+    list, from the counts of its
     turn over its whole band; for a node not in the list, every matching
     entry of the roll less the M mandates."""
     if not in_list:
@@ -203,11 +204,11 @@ def nodes_ahead(turn, max_steps, mandates, in_list, matching_entries):
 
 
 def unmandated_claim_ready(step_now, mandates, ahead, spread_nodes, stand_limit, standing_ahead):
-    """The rule of 7.6 (D43) for a node that matches, has no claim and holds
-    no mandate in the current round: the mandates are exhausted (stepNow >
-    M); its place has come (stepNow >= M + 1 + a / claimSpreadNodes, off at
-    0); fewer than claimStandLimit approvable claims of nodes ahead of it
-    stand (off at 0)."""
+    """Whether a node that matches, has no claim and holds no mandate in the
+    current round claims: the mandates are exhausted (stepNow > M); its
+    place has come (stepNow >= M + 1 + ahead / claimSpreadNodes, off at 0);
+    fewer than claimStandLimit approvable claims of nodes ahead of it stand
+    (off at 0)."""
     if int(step_now) <= int(mandates):
         return False
     if int(spread_nodes) > 0 and int(step_now) < int(mandates) + 1 + int(ahead) // int(spread_nodes):
@@ -220,14 +221,15 @@ def unmandated_claim_ready(step_now, mandates, ahead, spread_nodes, stand_limit,
 def adds_pending(stated, step_of_block):
     """Whether a claim stating `stated` (one step per round, the last the
     current round's) mined at step `step_of_block` of the current round
-    enters the node's pending list (4.9): it is mined after the step it
+    enters the node's pending list: it is mined after the step it
     states for the current round, or states a step in an earlier round."""
     current = int(stated[-1]) if stated else 0
     return (current != 0 and int(step_of_block) > current) or any(int(s) != 0 for s in stated[:-1])
 
 
 def late_passed(stated, end_step, fill_cut):
-    """The steps a late claim stated at `stated` lets pass (4.9): E - s with
+    """The steps a late claim stated at `stated` lets pass
+    (spec/matching.md section 11): E - s with
     E = min(the end step, the fill's cut) when the cut applies (`fill_cut`,
     step(fill.claimBlock) + 1, None otherwise)."""
     end = int(end_step) if fill_cut is None else min(int(end_step), int(fill_cut))
@@ -239,7 +241,7 @@ def late_units(passed, params):
 
 
 def fill_cut(fill_node, fill_step, fill_round, fill_claim_block, node, stated, rnd, round_block, params):
-    """The fill's cut of a late count (4.9): step(fill.claimBlock) + 1 when
+    """The fill's cut of a late count: step(fill.claimBlock) + 1 when
     the request was filled in round `rnd` by another node whose step there
     is above 0 and below `stated`; None otherwise."""
     if fill_node is None or int(fill_round) != int(rnd):
@@ -252,7 +254,7 @@ def fill_cut(fill_node, fill_step, fill_round, fill_claim_block, node, stated, r
 
 
 def recount_due(recorded_units, units_on_fill):
-    """Whether a kind 6 entry asks the recount of a late charge (7.18): the
+    """Whether a kind 6 entry asks the recount of a late charge: the
     charge counted again on the fill record's step is lower."""
     return int(units_on_fill) < int(recorded_units)
 
@@ -264,7 +266,7 @@ def block_full(gas_used, gas_limit, percent):
 
 
 def window_full(blocks, percent):
-    """The members' test of a window (3.12; spec/matching.md section 12):
+    """The members' test of a window (spec/matching.md section 12):
     full when it holds no block, or when every block used at least
     fullBlockPercent of its gas limit (never with fullBlockPercent 0)."""
     if not blocks:
@@ -280,7 +282,7 @@ def time_window(blocks, end, window_seconds):
 
 def full_streak(blocks, percent):
     """How many of the last blocks read, newest last, used at least
-    `percent` of their gas limit without a break (7.18)."""
+    `percent` of their gas limit without a break."""
     streak = 0
     for b in reversed(blocks):
         if not block_full(b['gasUsed'], b['gasLimit'], percent):
@@ -290,8 +292,8 @@ def full_streak(blocks, percent):
 
 
 def full_block_price(price, streak, ceiling):
-    """The gas price of a transaction with a deadline while blocks are full
-    (7.18): from the first full block read the price doubles at each block
+    """The gas price of a transaction with a deadline while blocks are full:
+    from the first full block read the price doubles at each block
     that stays full, up to the fee ceiling; the price itself without a full
     block or without a ceiling above it."""
     if int(streak) <= 0 or int(ceiling) <= int(price):
@@ -303,7 +305,7 @@ def failure_charged(word):
     """Whether a failure record (failureOf's word, PoxMatchingState.Failure:
     `charged` in bits 112 to 119) holds a charge added to its slot's sum,
     the admission of a correction of kinds 2 and 3 whatever the cap let it
-    take (4.9; spec/matching.md section 16 item 13)."""
+    take (spec/matching.md section 16 item 13)."""
     return (int(word) >> 112) & 255 != 0
 
 
@@ -339,8 +341,8 @@ def correction_entry(kind, request_id=0, rnd=0, step=0, order_id=0, slot=0):
 
 
 class CorrectionBook:
-    """The entries the node asks to have corrected (7.18; 3.12, D80, D87):
-    each with the time from which the contract admits it no more (its
+    """The entries the node asks to have corrected: each with the time from
+    which the contract admits it no more (its
     record's time plus correctionWindowSeconds). due() gives at most
     correctionMaxEntries of them once correctionAskSeconds have passed since
     the last list, at most once an hour; an entry stays until the window
@@ -397,7 +399,7 @@ def farm_wallet(join, payout_of):
 
 
 def farm_join_ready(wallet, node, approved_farm, farm):
-    """Whether the node joins a farm (7.13, D89): a node whose wallet
+    """Whether the node joins a farm: a node whose wallet
     (farm_wallet) is zero or its own address joins on its own key; any
     other only once that wallet's approveFarm names the farm
     (farmApprovalOf)."""

@@ -82,9 +82,9 @@ def test_the_heartbeats_two_legs(state, action):
 
 
 def test_the_heartbeats_gas_limit_covers_the_worst_settlement_under_the_bound():
-    # MATCHING-DESIGN.md 6.4, D184: the worst case under settleMax is 329,085
-    # gas above a heartbeat on bloxberg's rules, 474,630 on the default rules
-    # and 645,990 on Polygon.
+    # The worst settlement under settleMax takes 329,085 gas above a heartbeat
+    # on bloxberg's rules, 474,630 on the default rules and 645,990 on
+    # Polygon.
     assert rules.beat_gas_limit(84535, 0, 690000) == 84535
     assert rules.beat_gas_limit(84535, 3, 690000) - 84535 >= 329085
     assert rules.beat_gas_limit(93935, 1, 1200000) - 93935 >= 645990

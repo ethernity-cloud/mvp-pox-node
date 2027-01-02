@@ -1,6 +1,5 @@
 """The ranking rule of PoX 2.0 matching on the node agent's side
-(MATCHING-DESIGN.md 4.4, 4.5, 4.7, 7.5, 7.6; pox-smart-contract-litvm
-spec/matching.md sections 3 to 8 and 18; D183).
+(pox-smart-contract-litvm spec/matching.md sections 3 to 8 and 18).
 
 A node ranks itself on a copy of the roll held in memory and never written
 to disk (RollCopy): the roll entries of the slots its open rounds rank on,
@@ -74,7 +73,7 @@ Order = namedtuple('Order', 'placed_at placed_block freed_at')
 # A request as the ranking reads it (spec/matching.md section 4): `need` the
 # GFLOPS it requires, `ceil` its ceiling (0: none), `g` the GFLOPS its escrow
 # is sized for, `tz` its template's bit (0: not registered before its add),
-# `image` its 31-byte image key, `ranked` whether it has a schedule (4.3),
+# `image` its 31-byte image key, `ranked` whether it has a schedule,
 # `epc` its minimum EPC in units of 64 MiB (0: any), the third value of the
 # PoX's doStamp.
 Request = namedtuple('Request', 'id seed cpu mem storage bandwidth need ceil hours g tz image ranked params epc',
@@ -144,18 +143,18 @@ def uint(value, width):
 
 
 def seed_of(seed_stamp, request_id):
-    """The request's seed: keccak256(bytes22 seedStamp, uint256 id) (3.5)."""
+    """The request's seed: keccak256(bytes22 seedStamp, uint256 id)."""
     return keccak(bytes(seed_stamp) + uint(request_id, 32))
 
 
 def key_of(seed, node):
     """The node's key in a request's order: uint256(keccak256(bytes32 seed,
-    address node)) (4.4)."""
+    address node))."""
     return int.from_bytes(keccak(bytes(seed) + address_bytes(node)), 'big')
 
 
 def round_stamp(request_id, seed_stamp, number, block, time, bid, base):
-    """The stamp of a round (4.1): keccak256(uint256 id, bytes22 seedStamp,
+    """The stamp of a round: keccak256(uint256 id, bytes22 seedStamp,
     uint8 round, uint48 block, uint32 time, uint128 bid, uint128 base)."""
     return keccak(uint(request_id, 32) + bytes(seed_stamp) + uint(number, 1) + uint(block, 6) + uint(time, 4)
                   + uint(min(bid, UINT128_MAX), 16) + uint(min(base, UINT128_MAX), 16))
@@ -163,7 +162,7 @@ def round_stamp(request_id, seed_stamp, number, block, time, bid, base):
 
 def list_link(h, node, fit, match):
     """One link of the list hash: keccak256(bytes32 h, address node, uint8
-    flags), flags = fit + 2 x match (4.5)."""
+    flags), flags = fit + 2 x match."""
     return keccak(bytes(h) + address_bytes(node) + uint(int(bool(fit)) + 2 * int(bool(match)), 1))
 
 
@@ -177,7 +176,7 @@ def metadata1_field(metadata1, index):
 
 
 def template_key(metadata1):
-    """keccak256 of the request's template name, field 2 of metadata1 (4.2)."""
+    """keccak256 of the request's template name, field 2 of metadata1."""
     return keccak(metadata1_field(metadata1, 2))
 
 
@@ -188,7 +187,7 @@ def image_key(metadata1):
 
 
 def need_gflops(max_gflops):
-    """(need, ceil) of a V2 add's maxGflops argument (4.2, D38): the ceiling
+    """(need, ceil) of a V2 add's maxGflops argument: the ceiling
     in its bits 0 to 15, the required GFLOPS in its bits 16 to 31; a request
     that states none requires its ceiling when that is below 100, else
     100."""
@@ -205,8 +204,8 @@ def band_of(score, band_width):
 
 
 def step_at(block, round_block, params):
-    """step(C) of 4.5 on the clock of a round opened in `round_block`,
-    without a bound."""
+    """The step of block `block` on the clock of a round opened in
+    `round_block` (spec/matching.md section 7), without a bound."""
     lead = round_block + params.leadBlocks
     if block <= lead:
         return 0
@@ -214,7 +213,7 @@ def step_at(block, round_block, params):
 
 
 def closed_step(block, round_block, params):
-    """The last step whose last block is `block` or earlier (4.5)."""
+    """The last step whose last block is `block` or earlier."""
     return max(0, step_at(block + 1, round_block, params) - 1)
 
 
@@ -230,15 +229,16 @@ def first_block_of_step(step, round_block, params):
 
 
 def matches(request, price, gflops, bid):
-    """The match of 3.7: price at most the bid, and the order's work at the
-    price within the request's escrow at the bid."""
+    """Whether an entry at `price` matches the request
+    (spec/matching.md section 6): its price at most the bid, and the order's
+    work at the price within the request's escrow at the bid."""
     return price <= bid and price * gflops * request.hours // 100 <= bid * request.g * request.hours // 100
 
 
 def covers(request, period, with_template=True):
     """Whether `period` covers the request as the claim's cover does: cpu,
     memory, storage, bandwidth, the required GFLOPS and the ceiling, the
-    enclave memory need (3.7, D146) and the minimum EPC (D191); with
+    enclave memory need and the minimum EPC; with
     `with_template` also the template, as the list's filter does
     (PoxMatchReaderBase._covers)."""
     return (period.cpu >= request.cpu and period.mem >= request.mem and period.storage >= request.storage
@@ -249,9 +249,10 @@ def covers(request, period, with_template=True):
 
 
 def fits(request, period, params):
-    """The 20% fit rule of 3.7 on CU, memory and storage, and on a request
-    that states a minimum EPC on the EPC, each rounded up to a whole unit
-    (D198; spec/matching.md section 16 item 33)."""
+    """Whether the period fits the request (spec/matching.md section 6): its
+    CU, memory and storage, and on a request that states a minimum EPC its
+    EPC, at most the parameter set's fitPercent above the need, each rounded
+    up to a whole unit (section 16 item 33)."""
     widen = 100 + params.fitPercent
     return (period.gflops * 100 <= request.need * widen and period.mem * 100 <= request.mem * widen + 99
             and period.storage * 100 <= request.storage * widen + 99
@@ -260,7 +261,7 @@ def fits(request, period, params):
 
 def skipped(skip, t, min_listed):
     """Whether a skip (current or previous) is in force at `t` and was made
-    minListedSeconds or more before it (7.15)."""
+    minListedSeconds or more before it."""
     if skip is None:
         return False
     return ((skip.until > t and skip.at + min_listed <= t)
@@ -478,7 +479,7 @@ class RollCopy:
 
     def template_bit(self, key, created_at):
         """1 << the bit of template `key` when it was registered before
-        `created_at`, 0 otherwise (4.2)."""
+        `created_at`, 0 otherwise."""
         found = self.templates.get(bytes(key))
         if found is None:
             return 0
@@ -488,7 +489,7 @@ class RollCopy:
 
 def listed_period(copy, node, t, min_listed):
     """The newest period of `node` announced minListedSeconds or more before
-    `t` (4.4; PoxMatchReaderBase._listedPeriod), None when there is none."""
+    `t` (PoxMatchReaderBase._listedPeriod), None when there is none."""
     for period in reversed(copy.periods.get(address_text(node), [])):
         if period.start == 0:
             return None
@@ -513,7 +514,7 @@ def free_at(copy, node, start, t, min_listed):
 
 def evaluate(copy, request, rnd, node, score, band, index):
     """The entry (node, score) of `band` at `index` on the list of round
-    `rnd` (4.4; PoxMatchReaderBase._evaluate): an Eligible when the node's
+    `rnd` (PoxMatchReaderBase._evaluate): an Eligible when the node's
     listed period is open at T, covers the request with its template,
     enclave memory and EPC, holds no skip of the request's image in force
     at T and the node is free at T from the period's start (free_at); None
@@ -581,7 +582,7 @@ def _scan(copy, request, rnd, slot_seconds, band, index, count, h, found, beyond
 def candidates(copy, request, rnd, slot_seconds, from_band=TOP_BAND, from_index=0, count=None, h=ZERO_HASH,
                match_found=0, beyond=False):
     """The reader's candidates(doRequestId, round, fromBand, from, count, h,
-    matchFound, beyond) on the copy (4.5, 4.6): the eligible entries of
+    matchFound, beyond) on the copy: the eligible entries of
     `count` roll entries from the cursor (all with None), the list hash and
     matching count carried, the next cursor and `done`. An unranked request
     reads nothing and is done."""
@@ -596,8 +597,8 @@ def candidates(copy, request, rnd, slot_seconds, from_band=TOP_BAND, from_index=
 
 
 def mandated(request, eligible):
-    """The mandated sequence of a complete list read (4.5;
-    PoxMatchReaderBase._select): band by band from the highest, the band's
+    """The mandated sequence of a complete list read
+    (PoxMatchReaderBase._select): band by band from the highest, the band's
     entries that fit and match by key then address, then those that match
     and do not fit, up to maxSteps in all."""
     max_steps = request.params.maxSteps
@@ -624,9 +625,9 @@ def ended_by(copy, node, ordinal, step, round_block, params, t):
     `node` through its replacements in blocks of that step or lower, ended in
     the step or before it other than by replacement, or the node's first
     order placed after the round's time `t` (free_at from the start of the
-    period at `ordinal`) was placed in a block of that step or lower (4.8
-    `ended`; PoxMatchReaderBase._ended), with the block it ended or was
-    placed in."""
+    period at `ordinal`) was placed in a block of that step or lower
+    (PoxMatchReaderBase._ended), with the block it ended or was placed
+    in."""
     p = copy.period(node, ordinal)
     start = p.start if p is not None else 0
     while (p is not None and p.to != 0 and p.end_reason == END_REPLACED
@@ -646,7 +647,7 @@ def ended_by(copy, node, ordinal, step, round_block, params, t):
 def turn_of(copy, request, rnd, slot_seconds, node, band, index, from_band=TOP_BAND, from_index=0, count=None,
             carry=0):
     """The reader's turnOf(doRequestId, round, node, band, index, fromBand,
-    from, count, carry) on the copy (4.6): whether the node's entry at
+    from, count, carry) on the copy: whether the node's entry at
     (band, index) is eligible, fits and matches; the counts matchAbove,
     fitBefore, restBefore, fitInBand and restInBand over the matching
     entries read (from the bands above the node's and its own band);
@@ -700,7 +701,7 @@ def turn_of(copy, request, rnd, slot_seconds, node, band, index, from_band=TOP_B
 
 
 def allowed_from(request, eligible, sequence, node):
-    """The first step from which `node` is allowed (4.5): for a node of the
+    """The first step from which `node` is allowed: for a node of the
     list the smallest j whose mandated node stands at or after it in the
     list's order, M + 1 when there is none; M + 1 for a node not on the
     list."""
@@ -716,7 +717,7 @@ def allowed_from(request, eligible, sequence, node):
 
 
 def list_order(request, eligible):
-    """The list's order (4.4): band descending, then key ascending, then
+    """The list's order: band descending, then key ascending, then
     address ascending."""
     return sorted(eligible, key=lambda e: (-e.band, key_of(request.seed, e.node), int(e.node, 16)))
 

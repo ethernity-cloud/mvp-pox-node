@@ -39,8 +39,8 @@ PAIRING CONVENTION `rest = 9081 + (enclave - 19765)`, the enclave port's offset
 from the in-container pair 18765/8081: co-hosted CAS instances stack as
 19765/9081, 19766/9082, 19767/9083, ... and a host running one CAS publishes
 18765/8081 as they are, so one advert names both listeners. An offset that
-leaves the port range pairs with no REST port. The CAS (validator_gov.rs
-`multiaddr_to_rest_url`) and the trustedzone apply the same mapping.
+leaves the port range pairs with no REST port. The CAS and the trustedzone
+apply the same mapping.
 
 Both ranges are chosen to be forwardable as a block (9081-9091 and
 19765-19775): a published port outside what the CAS host's router forwards

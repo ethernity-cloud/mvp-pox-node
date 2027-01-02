@@ -1,5 +1,5 @@
-"""gas_ledger under a gasPriceCapWei of 0 (PHASE-D-PLAN.md divergence 22: a
-2.0 order on a chain without a base fee): no gas wait holds."""
+"""gas_ledger under a gasPriceCapWei of 0 (a 2.0 order on a chain without a
+base fee): no gas wait holds."""
 from types import SimpleNamespace
 
 from gas_ledger import gas_wait_active

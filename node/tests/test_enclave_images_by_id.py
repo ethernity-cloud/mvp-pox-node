@@ -142,8 +142,8 @@ def unknown_option(options, known=()):
 
 class Docker:
     """A model of the docker daemon and of docker-compose as the agent drives
-    them. What it does follows what was measured on docker 29.9.2,
-    docker-compose v5.6.1 and registry:2.
+    them. It does what docker 29.9.2, docker-compose v5.6.1 and registry:2
+    do.
 
     Images. `names` maps each image name to the ID of the image it points at;
     `held` is the set of image IDs docker holds. An argument of DOCKER_ID's

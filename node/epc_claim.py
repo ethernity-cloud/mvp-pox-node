@@ -1,6 +1,6 @@
-"""The EPC a node claims for its memory probe, in MiB (MATCHING-SYNC-PLAN.md
-B03; OD20 A, OD21 A; pox-smart-contract-litvm 2f600f6 spec/bench-record.json
-inputs, ETNY_EPC_MIB): the sum of the platform's EPC sections, read from the
+"""The EPC a node claims for its memory probe, in MiB
+(pox-smart-contract-litvm spec/bench-record.json inputs,
+ETNY_EPC_MIB): the sum of the platform's EPC sections, read from the
 kernel's sysfs where it has it (the sgx_total_bytes of each NUMA node) and
 else from CPUID leaf 0x12 through sgx/epc_sections (built at install from
 sgx/epc_sections.c), lowered by the operator's <NETWORK>_EPC_MIB when that

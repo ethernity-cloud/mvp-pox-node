@@ -232,8 +232,8 @@ class NetworkConfig:
     # (<NETWORK>_APPOINT_ACCEPT): their addresses, 0x and 40 hex digits,
     # separated by commas (broker.appointing_nodes); empty for none.
     appoint_accept: str = ''
-    # PoX 2.0 matching (MATCHING-DESIGN.md section 7), on a network whose
-    # PoX names a matching contract: the settings below. Those of
+    # PoX 2.0 matching, on a network whose PoX names a matching contract: the
+    # settings below. Those of
     # MATCHING_SETTINGS are the operator's (matching_setting);
     # beat_gas_allowance, matching_page_entries and probe_image are of
     # RELEASE_FIELDS. The node's standing (matching_node.Settings) reads
@@ -247,53 +247,53 @@ class NetworkConfig:
     withdraw_above_wei: int = 0
     # A mandated node sends its claim once it has read the block
     # claim_ahead_blocks + 1 blocks before its step's first block
-    # (<NETWORK>_CLAIM_AHEAD_BLOCKS; 7.6): networks.ini gives the bloxberg
+    # (<NETWORK>_CLAIM_AHEAD_BLOCKS): networks.ini gives the bloxberg
     # testnet pair 2, the code every other network 0.
     claim_ahead_blocks: int = 0
     # A node that is not mandated waits one step per claim_spread_nodes nodes
     # ahead of it and sends nothing while claim_stand_limit approvable claims
-    # of nodes ahead stand (7.6); 0 switches either off.
+    # of nodes ahead stand; 0 switches either off.
     claim_spread_nodes: int = 8
     claim_stand_limit: int = 2
     # A mandated node holds its claim while an approvable claim of a node
-    # mandated before it stands (<NETWORK>_CLAIM_HOLD_BACK; 7.6).
+    # mandated before it stands (<NETWORK>_CLAIM_HOLD_BACK).
     claim_hold_back: bool = False
     # Whether the node claims requests whose image was marked likely broken
-    # at their add (<NETWORK>_CLAIM_MARKED_IMAGES; 7.15, D120).
+    # at their add (<NETWORK>_CLAIM_MARKED_IMAGES).
     claim_marked_images: bool = False
     # The node keeps its offer's tip while the tip it computes is within
     # this many percent of it (<NETWORK>_TIP_KEEP_PERCENT; standing.tip_moved).
     tip_keep_percent: int = 10
     # On an EIP-1559 network the node pauses once the fee it would offer
     # reaches this many percent of max_fee_per_gas
-    # (<NETWORK>_FEE_CEILING_PAUSE_PERCENT; 7.8).
+    # (<NETWORK>_FEE_CEILING_PAUSE_PERCENT).
     fee_ceiling_pause_percent: int = 80
     # Whether the node holds its offer while the runner's default minimum is
-    # on and its score is below 5,000 (<NETWORK>_MINIMUM_SCORE_HOLD; 7.19).
+    # on and its score is below 5,000 (<NETWORK>_MINIMUM_SCORE_HOLD).
     minimum_score_hold: bool = True
     # The gas a heartbeat is given above its estimate while late claims are
-    # pending, for the worst-case settlement (7.2, D176), a value of the
+    # pending, for the worst-case settlement, a value of the
     # release: networks.ini's BEAT_GAS_ALLOWANCE gives the bloxberg testnet
     # pair 690,000, the code every other network 1,200,000.
     beat_gas_allowance: int = 1200000
-    # The roll entries of one page of a roll's read (4.7), a value of the
+    # The roll entries of one page of a roll's read, a value of the
     # release: networks.ini's MATCHING_PAGE_ENTRIES gives the bloxberg
     # testnet pair 650 and the LiteForge pair 1,450, the code every other
     # network 800.
     matching_page_entries: int = 800
     # The replica lag of the network's RPC in blocks
-    # (<NETWORK>_MATCHING_LAG_BLOCKS; 1: bloxberg's measured lag, 4.7).
+    # (<NETWORK>_MATCHING_LAG_BLOCKS).
     matching_lag_blocks: int = 1
     # The enclave memory in GiB the operator offers at most; 0: the size the
-    # bench record states (<NETWORK>_ENCLAVE_MEMORY_GIB; 7.24, D146).
+    # bench record states (<NETWORK>_ENCLAVE_MEMORY_GIB).
     enclave_memory_gib: int = 0
     # The EPC in MiB the operator claims and offers at most; 0: the
-    # platform's (<NETWORK>_EPC_MIB; MATCHING-SYNC-PLAN.md A03, B03; OD21 A):
-    # it lowers the probe's claim (epc_claim.claim_mib), and never raises it.
+    # platform's (<NETWORK>_EPC_MIB): it lowers the probe's claim
+    # (epc_claim.claim_mib), and never raises it.
     epc_mib: int = 0
     # The image registry name of the memory probe of each enclave size, with
-    # {size} for the size in GiB (MATCHING-SYNC-PLAN.md B02, OD17), a value
-    # of the release, networks.ini's PROBE_IMAGE: the agent runs the probe
+    # {size} for the size in GiB, a value of the release, networks.ini's
+    # PROBE_IMAGE: the agent runs the probe
     # the registry holds under it, from the newest default release that
     # lists the size; empty, the code's value on every network: no probe
     # runs.
@@ -661,7 +661,8 @@ gas_profile_seed_filepath = base_path / 'gas_profile_seed.json'
 # Enclaves publish an IPFS CID of their encrypted state to this registry. Nodes
 # replicate that state by pinning the CIDs locally, so a dApp's state survives
 # any single node going away. The ABI is a byte copy of
-# pox-smart-contract-litvm abi/EnclaveStateRegistry.json at the commit above.
+# pox-smart-contract-litvm abi/EnclaveStateRegistry.json at the commit
+# node/tests/litvm_spec.py names.
 esr_abi_filepath = base_path / 'esr.abi'
 # The registry of each network whose section of networks.ini holds
 # ESR_CONTRACT_ADDRESS, keyed by network; on a network without one, state
@@ -843,16 +844,14 @@ enclave_image_trees_kept = images_kept_from(os.environ.get('ENCLAVE_IMAGE_TREES_
 # An order's securelock container is started once the trustedzone's enclave
 # is created (utils.ENCLAVE_RUNTIME_UP_MARKERS in its output), or after this
 # many seconds, whichever comes first; 0 starts every container of the
-# compose at once. Two enclaves created at the same time share the EPC: on a
-# 1 GiB EPC with two 1.3 GB enclaves the trustedzone takes 35 s to create and
-# 105 s to reach its application, against 5.9 s and 18 s alone.
+# compose at once. Two enclaves created at the same time share the EPC.
 enclave_start_stagger_seconds = float(os.environ.get('ENCLAVE_START_STAGGER_SECONDS', 90))
 
 # On a network with PoX 2.0 matching the offer states the host's total
 # memory less the larger of OFFER_MEMORY_RESERVE_GIB and the memory in use,
 # and the total storage of the filesystem the tasks are staged on less the
-# larger of OFFER_STORAGE_RESERVE_GIB and the space in use (offer_shape.py;
-# MATCHING-DESIGN.md 7.4), each in GiB.
+# larger of OFFER_STORAGE_RESERVE_GIB and the space in use (offer_shape.py),
+# each in GiB.
 OFFER_MEMORY_RESERVE_GIB_DEFAULT = 1
 OFFER_STORAGE_RESERVE_GIB_DEFAULT = 20
 

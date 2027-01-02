@@ -1,4 +1,4 @@
-"""epc_claim (MATCHING-SYNC-PLAN.md B03; OD20 A, OD21 A): the EPC a node
+"""epc_claim: the EPC a node
 claims for its probe is the sum of its EPC sections in whole MiB, read from
 the kernel's sgx_total_bytes where it has them and else from CPUID leaf 0x12
 through sgx/epc_sections, lowered by the operator's setting only, a plain

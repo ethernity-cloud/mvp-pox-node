@@ -1,5 +1,5 @@
-"""The agent's fixed values of PHASE-E-PLAN.md section 10, shared by
-etny-node.py and the modules beside it."""
+"""The agent's fixed values shared by etny-node.py and the modules beside
+it."""
 from fractions import Fraction
 
 # The trustedzone's integration test: the wait for its result object, which
@@ -10,10 +10,7 @@ INTEGRATION_TEST_SECONDS = 900
 # __order_start_deadline): the start time-out a PoX 2.0 order carries where
 # no parameter set is in force. An order's own deadline is its approval
 # plus the start time-out frozen on it (etny-node.py __order_deadline). A
-# chosen value; measured on docker 29.9.2, an order whose images docker held
-# started its enclaves 94.0 s after it was secured, of which 65.6 s the task
-# data's fetch, and integration tests loaded their images 3.9 to 13.7 s
-# after they began.
+# chosen value.
 ORDER_START_SECONDS = 900
 # The seconds the fetches of an integration test and of the memory probe
 # have, counted from their begin: the bound one swarm pin of a fetch has
@@ -37,8 +34,8 @@ SESSION_MESSAGE_MAX_BYTES = 20_971_520
 # __file_max_bytes). 100 MiB, a chosen value. No setting changes it.
 ORDER_DATA_MAX_BYTES = 104_857_600
 # The longest benchmark run (t1 - t0) a capability record may carry: the
-# validators cancel a request above it (ethernity-cas capability.rs
-# BENCHMARK_MAX_SECONDS, reason RunTooLong).
+# validators cancel a request above it (pox-smart-contract-litvm
+# spec/metadata-keys.md, reason 4 RunTooLong).
 BENCHMARK_MAX_SECONDS = 300
 # A failed integration test is tried again after a backoff doubling from the
 # minimum to the maximum.
@@ -59,17 +56,18 @@ INTEGRATION_BUCKET = 'etny-bucket-integration'
 CU_TTL_SECONDS = 604800
 CU_REMEASURE_MARGIN_SECONDS = 259200
 # The largest gflops a record may claim, CU_MAX x 100 (6,400; one CU is 100
-# GFLOPS): the validators cancel a request above it (ethernity-cas
-# capability.rs CU_MAX_GFLOPS, reason GflopsAboveMax).
+# GFLOPS): the validators cancel a request above it
+# (pox-smart-contract-litvm spec/metadata-keys.md, reason 6 GflopsAboveMax).
 CU_MAX_GFLOPS = 6400
 # The lowest benchmark version (benchmark.json cuv) a record may carry, 4
-# (ethernity-cas capability.rs CU_VERSION_MIN, reason CuVersionBelowMinimum).
+# (pox-smart-contract-litvm spec/metadata-keys.md, reason 8
+# CuVersionBelowMinimum).
 CU_VERSION_MIN = 4
-# The rate bound of a timed record (pox-smart-contract-litvm 2f600f6
+# The rate bound of a timed record (pox-smart-contract-litvm
 # spec/capability-record.json rateBound): a record is refused when
 # gflops x 100 x (t1 - t0 - A) x 10^9 > W x (100 + T), W = fullRounds x
 # workers x opsPerRound of benchmark.json at cuv 4; a window at or below A
-# bounds nothing. A and T are the spec's placeholders (OD16).
+# bounds nothing. A is rateBound's allowanceSeconds, T its tolerancePercent.
 BENCHMARK_FULL_ROUNDS = 50000
 BENCHMARK_OPS_PER_ROUND = 8388608
 RATE_ALLOWANCE_SECONDS = 4

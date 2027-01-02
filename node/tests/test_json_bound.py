@@ -141,8 +141,7 @@ MIB_TEXTS = {
 # traces it: the decoded text and the parsed string are of the text's size
 # (1 MiB) at most.
 MEMORY_MOST = 8 * M
-# The time loads may take for one of those texts: a scan of them took 0.3 to
-# 0.4 s (CPython 3.11.5), and the bound leaves a margin of ten times that.
+# The time loads may take for one of those texts.
 SCAN_SECONDS = 4.0
 
 

@@ -5,8 +5,8 @@ docker. The run's deadline is the order's approval plus its start time-out
 by the newest block's time; nothing of the image is fetched, and an image
 not held ends the run. The challenge is fetched first; its stored
 bytes are the value of ETNY_CLIENT_CHALLENGE, byte for byte, on one line of
-the order's .env where they hold clause 1 of the validators' form of a
-stored challenge, the request names them by their raw CIDv1 and they decode
+the order's .env where they hold the rule of a stored challenge
+(pox-smart-contract-litvm spec/challenge-line.json rule), the request names them by their raw CIDv1 and they decode
 to the envelope of a suite 2 challenge by the tests that need no key
 (utils.order_challenge; test_challenge_envelope), and any other bytes, or a
 CID of another form,
@@ -16,8 +16,8 @@ asked anything for it. The cases of the CID are the table's cid_cases. The
 challenge is read only where os.lstat reads a regular file at its name, and
 no link is followed; any other entry, or none, refuses the order with "is
 not a file"; a challenge file whose read raises refuses it with "is not
-read". The cases of clause 1 of
-the validators' table are held in challenge_form_clause1.json. A value of
+read". The cases of that rule, clause 1 of a stored challenge's form, are
+held in challenge_form_clause1.json. A value of
 the .env that holds a line end or a NUL raises before the object store is
 asked anything. Driven on an EtnyPoXNode built without __init__; the
 environment's start (__start_enclave_environment) is a stand-in that records
@@ -52,8 +52,8 @@ import utils
 from stored_challenges import envelope, line
 
 NODE = Path(__file__).resolve().parents[1]
-# The cases of clause 1 of the validators' form of a stored challenge, copied
-# from ethernity-cas with the answer the agent gives to each.
+# The cases of clause 1 of a stored challenge's form, with the answer the
+# agent gives to each.
 CLAUSE1 = json.loads((Path(__file__).resolve().parent / "challenge_form_clause1.json").read_text(encoding="utf-8"))
 TRUSTEDZONE = "etny-pynithy-testnet"
 CLIENT = "0x" + "22" * 20
@@ -783,12 +783,12 @@ def stored_text(case):
     return (case["stored"] + (tail["text"] * tail["times"] if tail else "")).encode("utf-8")
 
 
-# The agent's refusal for each refusal of clause 1 the validators' table names.
+# The agent's refusal for each refusal of clause 1 the table names.
 CLAUSE1_REFUSALS = {"challenge is not base64": NOT_BASE64, "challenge is longer than 65536 bytes": LONGER}
 
 
 @pytest.mark.parametrize("case", CLAUSE1["cases"], ids=[case["name"] for case in CLAUSE1["cases"]])
-def test_each_case_of_clause_1_of_the_validators_table_is_refused_by_it_or_after_it_for_its_envelope(
+def test_each_case_of_clause_1_is_refused_by_it_or_after_it_for_its_envelope(
         agent, monkeypatch, tmp_path, case):
     """A text that holds clause 1 is a JSON envelope in base64, which is no
     challenge of a suite 2 order."""
@@ -801,15 +801,13 @@ def test_each_case_of_clause_1_of_the_validators_table_is_refused_by_it_or_after
 
 
 def test_the_table_holds_the_29_cases_of_clause_1():
-    """The 29 cases of clause 1 (the source's cases 1 to 18, 85, 86, 97 to
-    104 and 119), their stored texts of 4 to 65,540 bytes."""
+    """The 29 cases of clause 1, three of them with stored texts of 496,
+    65,536 and 65,540 bytes."""
     assert len(CLAUSE1["cases"]) == 29
     assert [len(stored_text(case)) for case in CLAUSE1["cases"]][18:21] == [496, 65536, 65540]
 
 
-def test_standard_base64_takes_and_refuses_the_texts_the_validators_base64_strict_does():
-    """The texts of client_challenge.rs's test of base64_strict, each with
-    the answer it gets there."""
+def test_standard_base64_takes_strict_standard_base64_alone():
     for text in ["", "QUJD", "QUI=", "QQ==", "+/+/", "AAAA"]:
         assert utils.standard_base64(text.encode()), text
     for text in ["QQ", "QQ=", "QUJ", "QUJD\n", "Q===", "====", "QQ==QQ==", "=QQ=", "QUJ=QUJD", "QUJ=", "QR==", "QZ==",

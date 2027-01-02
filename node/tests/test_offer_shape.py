@@ -1,5 +1,4 @@
-"""offer_shape (MATCHING-DESIGN.md 7.4; the owner's decisions of
-2026-11-23): the offer's memory, min(total - OFFER_MEMORY_RESERVE_GIB,
+"""offer_shape: the offer's memory, min(total - OFFER_MEMORY_RESERVE_GIB,
 MemAvailable), and storage, min(total - OFFER_STORAGE_RESERVE_GIB, free), at
 usage below and above each reserve, both at most 255; the settings and their
 defaults of 1 and 20 GiB."""

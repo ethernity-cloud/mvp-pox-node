@@ -1,4 +1,4 @@
-"""capability.RecordStore (PHASE-E-PLAN.md E1, E2, E8): node/<network>/
+"""capability.RecordStore: node/<network>/
 capability.json round-trips a passed test and its record, advertised() picks
 the newest t1 among the runnable images' unexpired records, the probe-first
 flag arms on a new record, is consumed once and survives a reload, the
