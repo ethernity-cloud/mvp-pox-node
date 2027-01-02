@@ -367,7 +367,7 @@ This 4.x line of the agent runs PoX 2.0 alone; the 3.8 line runs PoX 1.0. `-n`/`
 
 A network's settings and files are kept under its name: `<NAME>_<SETTING>` in the operator's `config` and the service's environment, the argument `--<name>_<setting>`, its section of `networks.ini` and the directory `node/<name>/`. The state the agent keeps in that directory belongs to the PoX its `contract.txt` names: where that names another PoX than the network's, the agent removes, at a handle's construction and before it reads any of them, `esr_progress.json`, `capability.json`, `bench.json`, `gas_profile.json`, `farm.json`, `record.json`, `standing.json`, `placement.json`, `verdicts.json`, `acceptance.json`, `keeper.json`, `own_handover.json`, `certified_builds.json`, the tested LAS files and the folder `orders/` with all it holds (`CacheConfig.pox_state_paths`), and `contract.txt` then names the network's PoX; the pin cache (`ipfs_cache.txt`), the files and trees it names, the spool of pending pins and the records of the enclave images stay. A directory without `contract.txt` keeps its state and takes one. The payload intake takes a network's requests under the runners' name of the network, its name without `_pox20` (`/payload/polygon_amoy/`). The installer's list (`networks.ini`) writes the names into the `NETWORK` line of the node's `config`.
 
-A testnet comes in two kinds. `polygon_amoy_pox20`, `bloxberg_testnet_pox20` and `litvm_liteforge_pox20` run trustedzones provisioned by a CAS (`ecld-pynithy-amoy-pox20`, `ecld-nodenithy-amoy-pox20`; `etny-pynithy-testnet-pox20`, `etny-nodenithy-testnet-pox20`; `ecld-pynithy-litvm-testnet-pox20`, `ecld-nodenithy-litvm-testnet-pox20`), which need a platform that produces a DCAP quote (requirement `dcap`, the default for a name in `<NETWORK>_TRUSTEDZONE_IMAGES`). Their `-unsafe` twins have the chain of the network they are named after and run only that network's `-unsafe` trustedzones (each name above with `-unsafe`), which are debug-signed, self-sign their certificate from their measurement and contact no CAS: any platform with hardware SGX runs them (requirement `sgx`, written `name:sgx`), EPID-only and SGX1 with or without FLC included. Loaded together with the network it is named after, an `-unsafe` network joins it as one handle on their shared contract, from the same wallet, on the same chain and RPC, under that network's `MINIMUM_GAS_AT_START`; a twin whose chain or protocol contract is not its network's stops the start with an error, but for a twin that names no protocol contract beside a network that names one, which is loaded alone.
+A testnet comes in two kinds. `polygon_amoy_pox20`, `bloxberg_testnet_pox20` and `litvm_liteforge_pox20` run trustedzones provisioned by a CAS (`ecld-pynithy-amoy-pox20`, `ecld-nodenithy-amoy-pox20`; `etny-pynithy-testnet-pox20`, `etny-nodenithy-testnet-pox20`; `ecld-pynithy-litvm-testnet-pox20`, `ecld-nodenithy-litvm-testnet-pox20`), which need a platform that produces a DCAP quote (requirement `dcap`, the default for a name in `<NETWORK>_TRUSTEDZONE_IMAGES`). Their `-unsafe` twins have the chain of the network they are named after and run only that network's `-unsafe` trustedzones (each name above with `-unsafe`), which are debug-signed, self-sign their certificate from their measurement and contact no CAS: any platform with hardware SGX runs them (requirement `sgx`, written `name:sgx`), EPID-only and SGX1 with or without FLC included. Loaded together with the network it is named after, an `-unsafe` network joins it as one handle on their shared contract, from the same wallet, on the same chain and RPC, under that network's settings, `MINIMUM_GAS_AT_START` and `PAYOUT_ADDRESS` among them: of the twin's own its lists of images alone count; a twin whose chain or protocol contract is not its network's stops the start with an error, but for a twin that names no protocol contract beside a network that names one, which is loaded alone.
 
 The agent runs a trustedzone only after an integration test has passed on this platform: the trustedzone's own (`<NETWORK>_INTEGRATION_TEST_IMAGES`), or one that covers its requirement. A DCAP platform therefore runs both kinds; a platform whose CAS-provisioned test fails and whose `-unsafe` test passes runs the `-unsafe` trustedzones alone. The platform is unsafe-only (`utils.unsafe_only_platform`) while an `-unsafe` test holds a pass and every other integration test of the counted handles holds none, failed twice in a row or more (the test and its retry) and is not due to run again. A handle counts once it is bound to its PoX, whatever its wallet holds (no handle waits for gas); one whose RPC does not answer and one whose construction raised do not. On an unsafe-only platform a handle without an `-unsafe` trustedzone (a testnet loaded without its twin) stops: no tick of matching, no integration test, each stop logged once (`The platform runs the -unsafe trustedzones alone and this network has none: ...`). The rule is read at each look and a stopped handle looks again every 60 s: once a CAS-provisioned test passed or is due again (a stopped network's own at its retry's time, its tests run again then), the handle goes on. The names it runs are logged at start (`Platform meets dcap and sgx: runs ...`), and the run of an order whose image metadata names another trustedzone (field 2) ends with a refusal, the reason logged. Mainnet has no `-unsafe` network. An order's enclaves run with the LAS of a trustedzone tree that passed the integration test; the `etny-las` of the dApp's own tree is never pulled and never started, and a tree without one is served. The pass keeps the LAS reference it ran (`localhost:5000/etny-las:latest`) in `node/<network>/las-tested-<trustedzone>.yml` and, in `node/<network>/las-tested-<trustedzone>.id`, the tested tree with the image ID of its LAS, the one the agent read when it pulled the tree (`{"tree": <tree>, "id": <image ID>}`), and tags that image `localhost:5000/etny-las:tested-<trustedzone>`; the order's LAS image name is tagged from that ID, asked of docker by ID, before the first `up` (logged as `The LAS of <trustedzone>'s tested tree runs this order's enclaves`). An integration test and a memory probe run the LAS of the tree they start, a tree of the image registry's trustedzone table. Every las service starts as the agent's template starts it: `/las_entrypoint.sh` with `/usr/local/bin/las -a 0.0.0.0`. A pass replaces what an earlier pass kept: a tree whose compose has no las service leaves an empty LAS file and no ID file, and a pass whose LAS ID was not read keeps neither file. A trustedzone without a test of its own takes the tested LAS of one with the same platform requirement; a recorded pass loaded at start without a kept LAS of its tested tree runs its test again, and so does one whose tested LAS docker is found not to hold (logged as `The tested LAS of <trustedzone> (<image ID>) is not held by docker; its integration test runs again`) and, where docker holds none for a trustedzone the node runs and no kept ID made a test due, the passed test that covers it (`No tested LAS of <trustedzone> is kept; its integration test runs again`). While docker holds no tested LAS for a CAS-provisioned trustedzone the node runs, whose tested tree has a LAS, the node takes no order on that network (`docker holds no tested LAS of a trustedzone it runs`). Under `SKIP_INTEGRATION_TEST` that stands until a tested LAS is kept by a start of the agent without the setting: the reason ends `; SKIP_INTEGRATION_TEST runs no test that would keep one`, and no test is made due. An `-unsafe` trustedzone runs without a LAS and needs none. The agent runs no `docker image prune`. At every environment's start the agent reads the records and tested LAS files of every network folder under `node/` and names every image they keep and its own registry image again by their IDs; for each tree that left its record (one it cannot read keeps what it names: nothing is removed then) it removes the tree's holder names, each of the form's references under `localhost:5000` that still names the tree's image, and an image only where no name holds it and the reads of the registry image's and the object store's IDs answered: nothing another network keeps, never the registry image or the object store's image. A tree whose images a drop could not remove stays in `node/<network>/.enclave-images-leaving` (the newest 15) and is tried again at the next start. The LAS is in no enclave's measurement.
 
@@ -574,14 +574,19 @@ run (section "An order's run").
 A node is moved while no order runs on it. Here:
 
 1. `NETWORK` of the operator's `config` names a network of this line (section
-   "Networks and platforms"). A name of the 3.8 line's is passed over with one
-   line, and an agent left with no network ends.
+   "Networks and platforms"). The file the agent reads is the VM's,
+   `/home/vagrant/etny/node/config`; the host's `mvp-pox-node/config`, which was
+   copied there as the VM was made, is changed with it. A name of the 3.8 line's
+   is passed over with one line, and an agent left with no network ends.
 2. For an agent that is not root, the three lines above stand in a drop-in of
    its unit.
 3. The two settings of the VM's checkout take this line's branch (section
    "Another branch on a test machine").
 4. `sudo systemctl restart etny-node`. This start makes the store's container
    anew, under the new root and on the same data.
+
+A request the 3.8 line left open stays on its own PoX: an order placed on it
+there is not run by this line.
 
 Back:
 
@@ -592,17 +597,22 @@ Back:
    hand-over stands either: while one does, it names the order, the block its
    successor falls due at and the one the window ends with, each with its
    time, and the node serves that successor to its end.
-2. Only where the bond is wanted back: `--unbond`, then `--withdraw` from the
-   time the answer of `--unbond` names on (section "PoX 2.0 matching"). The
-   bond stays posted otherwise.
+2. Where the bond or the ledger balance is wanted back: both stay in the PoX
+   2.0 otherwise, and the 3.8 line has no command for either (section "PoX 2.0
+   matching"). `--withdraw` alone takes the ledger balance. For the bond
+   `<NETWORK>_POST_BOND=false` is written into `config` first, which keeps a
+   start of the service before step 3 from posting it again; then `--unbond`,
+   and `--withdraw` from the time its answer names on, until which the agent
+   runs on.
 3. `sudo systemctl stop etny-node`.
-4. `docker rm -f etny-swift-stream`, where `docker-compose version --short`
+4. `sudo docker rm -f etny-swift-stream`, where `docker-compose version --short`
    begins with 1: that docker-compose does not make a container anew on a
    current docker. The data directory stays, and the users made for the enclaves
    stay in it until the node runs this line again.
-5. `NETWORK` of `config` names the networks of the 3.8 line again, and the two
-   settings of the checkout are those of a clone (section "Another branch on a
-   test machine").
+5. `NETWORK` of the VM's `/home/vagrant/etny/node/config`, and of the host's
+   `mvp-pox-node/config` with it, names the networks of the 3.8 line again, and
+   the two settings of the checkout are those of a clone (section "Another
+   branch on a test machine").
 6. `sudo systemctl start etny-node`.
 
 ## Fetches from IPFS
@@ -866,8 +876,9 @@ the agent ticks the node's standing there as below.
   The PoX pays what the node earns to the address it holds for the node when
   an order is settled (`payoutAddressOf`), the node itself until it names
   another. With `<NETWORK>_PAYOUT_ADDRESS` the running agent names that
-  wallet, `setPayoutAddress`, once the bond and the record stand and before
-  an offer is added, and at its next look for a node whose offer stands;
+  wallet, `setPayoutAddress`, once the record stands and the bond is posted or
+  waits for the wallet's tokens, before an offer is added, and at its next look
+  for a node whose offer stands;
   while the send waits or is out no offer is added. Under a ban, a leave or an
   operator's command it names none.
   **The wallet is named once: from then on the node's key cannot change it,

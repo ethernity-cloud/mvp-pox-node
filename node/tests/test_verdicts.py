@@ -208,11 +208,11 @@ def test_a_whole_payment_is_one_line_with_its_hours_its_work_its_gas_its_refund_
     found = file_of(tmp_path, net, clocks)
     found.enter(ORDER, order_run.POSTED)
     found.tick()
-    assert lines(caplog) == [(logging.INFO, f"Order {ORDER} is paid (the verdict of {utc(JUDGED)}: task code 0): 2 hours "
-                                            f"billed, its work 2000000 wei and its serving gas 300000 wei credited to the "
-                                            f"payout address the node had at its settlement; 700000 wei refunded to its "
-                                            f"data owner; the ledger balance of its payout address now, the node itself, "
-                                            f"is 2300000 wei")]
+    assert lines(caplog) == [
+        (logging.INFO, f"Order {ORDER} is paid (the verdict of {utc(JUDGED)}: task code 0): 2 hours billed, its work "
+                       f"2000000 wei and its serving gas 300000 wei credited to the payout address the node had at its "
+                       f"settlement; 700000 wei refunded to its data owner; the ledger balance of its payout address "
+                       f"now, the node itself, is 2300000 wei")]
     assert found.orders == {} and held(tmp_path) == {}
 
 
@@ -253,8 +253,8 @@ def test_a_part_is_one_line_with_its_whole_hours_to_its_bound_and_the_payout_add
                                                f"NODE_FAULT, task code 40): 2 hours billed to {utc(until)}, its work "
                                                f"1000000 wei and its serving gas 300000 wei credited to the payout "
                                                f"address the node had at its settlement; 8000000 wei refunded to its "
-                                               f"data owner; the ledger balance of its payout address now, {PAYOUT}, is "
-                                               f"1300005 wei")]
+                                               f"data owner; the ledger balance of its payout address now, {PAYOUT}, "
+                                               f"is 1300005 wei")]
     assert held(tmp_path) == {}
 
 
