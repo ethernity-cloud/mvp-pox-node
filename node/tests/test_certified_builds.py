@@ -4,10 +4,10 @@ storages of real bytes; the registry's list read on from where it was read to
 and kept in a file with each build's digest and what was found for each
 request's tree; the build a request's tree holds, the newest of two that give
 one digest, found only once every newer one it could be is read, none once
-all are; a build not read resting, and read again at once for an order's
-start; and the run of an order whose certified build is not known from a
-placement, which finds it and fetches its compose within its start time-out
-or ends."""
+all are; a build not read resting, longer after each further read that
+fails, and read again at once for an order's start; and the run of an order
+whose certified build is not known from a placement, which finds it and
+fetches its compose within its start time-out or ends."""
 import hashlib
 import io
 import json
@@ -352,11 +352,49 @@ def test_while_a_build_is_not_read_no_tree_is_said_to_hold_none_and_the_build_re
     assert world.paths.count(silent.tree) == 1
     said = [m for m in caplog.messages if silent.tree in m]
     assert said == [f"The certified build {silent.tree} of {NAME} was not read (Kubo did not find it); it is read "
-                    f"again in 3600 s, and a request whose image tree holds none of the others waits"]
+                    f"again in 300 s, and a request whose image tree holds none of the others waits"]
     world.silent.clear()
-    world.clock.t += certified_builds.BUILD_AGAIN_SECONDS
+    world.clock.t += certified_builds.BUILD_AGAIN_FIRST_SECONDS
     assert world.builds.find(request, NAME) == silent
     assert third in world.listing and len([m for m in caplog.messages if "was not read" in m]) == 1
+
+
+def test_the_rest_of_a_build_not_read_doubles_up_to_its_most_by_build_and_begins_anew_in_the_next_process(world,
+                                                                                                         caplog):
+    caplog.set_level(logging.INFO)
+    silent = world.certify("silent")
+    world.silent.add(silent.tree)
+    world.builds.look(NAME)
+    rests = []
+    for reads in range(1, 7):
+        until, seconds = world.builds.rests[silent.tree]
+        assert until == world.clock.t + seconds
+        rests.append(seconds)
+        world.clock.t = until - 1
+        world.builds.look(NAME)
+        assert world.paths.count(silent.tree) == reads
+        world.clock.t = until
+        world.builds.look(NAME)
+        assert world.paths.count(silent.tree) == reads + 1
+    assert rests == [300, 600, 1200, 2400, 3600, 3600]
+    # Another build's rest stands by itself.
+    stands, another = world.builds.rests[silent.tree], world.certify("another")
+    world.silent.add(another.tree)
+    world.builds.look(NAME)
+    assert world.builds.rests == {silent.tree: stands, another.tree: (world.clock.t + 300, 300)}
+    assert [m for m in caplog.messages if "was not read" in m] == [
+        f"The certified build {tree} of {NAME} was not read (Kubo did not find it); it is read again in 300 s, and a "
+        f"request whose image tree holds none of the others waits" for tree in (silent.tree, another.tree)]
+    # In the next process each rests as after its first read, until it is read.
+    again = world.new()
+    again.look(NAME)
+    again.look(NAME)
+    assert {tree: seconds for tree, (_, seconds) in again.rests.items()} == {silent.tree: 300, another.tree: 300}
+    world.silent.clear()
+    world.clock.t += 300
+    again.look(NAME)
+    again.look(NAME)
+    assert again.rests == {} and again.find(world.hold("silent"), NAME) == silent
 
 
 def test_an_orders_start_reads_a_build_that_rests(world):
@@ -395,7 +433,7 @@ def test_a_builds_file_that_is_not_what_its_name_or_digest_asks_for_is_read_agai
     with pytest.raises(NotRead):
         world.builds.find(world.hold("first"), NAME)
     world.remote[build.tree] = tree_files(manifest(sha(b"first")))
-    world.clock.t += certified_builds.BUILD_AGAIN_SECONDS
+    world.clock.t += certified_builds.BUILD_AGAIN_FIRST_SECONDS
     assert world.builds.find(world.hold("first"), NAME) == build
 
 
@@ -478,12 +516,13 @@ def test_the_end_of_a_builds_own_time_is_a_build_not_read_and_no_end_of_the_find
     build = world.certify("first")
     with pytest.raises(NotRead, match="^1 of the 1 certified builds"):
         world.builds.find(request, NAME, time.monotonic() + 60)
-    assert world.builds.rests == {build.tree: world.clock.t + certified_builds.BUILD_AGAIN_SECONDS}
+    first_rest = certified_builds.BUILD_AGAIN_FIRST_SECONDS
+    assert world.builds.rests == {build.tree: (world.clock.t + first_rest, first_rest)}
     assert [m for m in caplog.messages if "was not read" in m] == [
         f"The certified build {build.tree} of {NAME} was not read (the read of a certified build: the deadline "
-        f"passed); it is read again in 3600 s, and a request whose image tree holds none of the others waits"]
+        f"passed); it is read again in 300 s, and a request whose image tree holds none of the others waits"]
     Slow.slow = 1
-    world.clock.t += certified_builds.BUILD_AGAIN_SECONDS
+    world.clock.t += first_rest
     assert world.builds.look(NAME) is False and Slow.slow == 0
     assert world.builds.find(request, NAME, time.monotonic() + 60, resting=False) == build
 
@@ -510,11 +549,11 @@ def test_an_image_whose_build_is_not_read_within_its_own_time_is_asked_for_again
     world, tree = slow_world, slow_world.hold("first")
     build = world.certify("first")
     images, store = images_over(world, build)
-    for wait in (placement.IMAGE_AGAIN_SECONDS, certified_builds.BUILD_AGAIN_SECONDS, 0):
+    for wait in (placement.IMAGE_AGAIN_SECONDS, 0):
         assert images.state(tree, COMPOSE, NAME) == (placement.WANTED, None)
         found = settled(images, tree, trustedzone=NAME)
         world.clock.t += wait
-    # Its build rests over the second ask and is read at the third.
+    # Its build's rest is over at the second ask.
     assert found == (placement.HELD, placement.HeldImage("compose values", "the build's values", build))
     assert store.fetched == [("compose", build.compose)]
 

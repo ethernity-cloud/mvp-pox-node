@@ -65,9 +65,11 @@ DOCUMENT_MAX_DEPTH = 4 + 64
 # documents, takes at most, in seconds: a chosen value.
 BUILD_READ_SECONDS = 60
 # How long a build whose tree was not read rests before it is read again ahead
-# of the requests or for one, in seconds: a chosen value. An order whose start
-# waits for it reads it again at once, and so does any look once the node
-# holds its tree.
+# of the requests or for one, in seconds: after its first read that failed,
+# and twice as long after each further one, up to the most. Chosen values. An
+# order whose start waits for it reads it again at once, and so does any look
+# once the node holds its tree.
+BUILD_AGAIN_FIRST_SECONDS = 300
 BUILD_AGAIN_SECONDS = 3600
 
 # A certified build: its image tree and its compose, both CIDs.
@@ -225,8 +227,8 @@ class CertifiedBuilds:
         # none; {request's tree: {name: [build's tree, its compose, the
         # digest]}}.
         self.lists, self.found = self._kept()
-        # The clock before which a build whose tree was not read rests
-        # (BUILD_AGAIN_SECONDS), by its tree.
+        # {tree: (the clock before which the build rests, the seconds of that
+        # rest)} of each build whose tree was not read (_not_read).
         self.rests = {}
         self.listed = self.reader = self.open_path = None
 
@@ -359,8 +361,8 @@ class CertifiedBuilds:
         where the node holds its tree and that gives its digest
         (_digest_of_directory); None for none."""
         with self.lock:
-            unread = [(tree, self.rests.get(tree, -math.inf)) for tree, _, digest in reversed(self.lists.get(name, ()))
-                      if digest is None and tree not in tried]
+            unread = [(tree, self.rests.get(tree, (-math.inf, 0))[0])
+                      for tree, _, digest in reversed(self.lists.get(name, ())) if digest is None and tree not in tried]
         return next((tree for tree, rests in unread
                      if not resting or self.clock() >= rests or self._digest_of_directory(tree)), None)
 
@@ -400,9 +402,9 @@ class CertifiedBuilds:
         directory the node holds of it where that gives one, else through its
         Kubo; whether it was read. A tree that gives no digest is read: ''. A
         build not read, its own BUILD_READ_SECONDS over among the reasons,
-        rests (BUILD_AGAIN_SECONDS), said in one line. utils.DeadlinePassed
-        is raised where `deadline` passed, and what the thread's waits ask is
-        raised through (utils.WaitGaveWay)."""
+        rests (_not_read). utils.DeadlinePassed is raised where `deadline`
+        passed, and what the thread's waits ask is raised through
+        (utils.WaitGaveWay)."""
         try:
             if not canonical_cid(tree):
                 raise NoDigest("its name is no CID in canonical text")
@@ -429,12 +431,17 @@ class CertifiedBuilds:
         return True
 
     def _not_read(self, name, tree, why):
+        """The build `tree` of `name`, not read for `why`, rests from now on:
+        BUILD_AGAIN_FIRST_SECONDS, said in one line, then twice its last
+        rest, at most BUILD_AGAIN_SECONDS, until it is read or the process
+        ends. False."""
         with self.lock:
-            said = tree in self.rests
-            self.rests[tree] = self.clock() + BUILD_AGAIN_SECONDS
-        if not said:
+            rested = self.rests.get(tree)
+            seconds = BUILD_AGAIN_FIRST_SECONDS if rested is None else min(2 * rested[1], BUILD_AGAIN_SECONDS)
+            self.rests[tree] = (self.clock() + seconds, seconds)
+        if rested is None:
             self.logger.info(f"The certified build {tree} of {name} was not read ({why}); it is read again in "
-                             f"{BUILD_AGAIN_SECONDS} s, and a request whose image tree holds none of the others waits")
+                             f"{seconds} s, and a request whose image tree holds none of the others waits")
         return False
 
     def look(self, name):

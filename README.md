@@ -1589,7 +1589,9 @@ outside the form)`). The node reads the list and each build's digest ahead of
 the requests, at a handle's start and every 300 s from then on, while no image
 is asked for: from the tree it holds of the build, else the tag's link and
 the manifest alone through its Kubo, within 60 s a build, one not read being
-read again 3,600 s later (chosen values), or at the next look once the node
+read again 300 s later and, after each further read that fails, twice as long
+after it as the time before, up to 3,600 s (chosen values; an agent started
+again begins at 300 s), or at the next look once the node
 holds its tree. The digests, and the build found for
 each tree the node holds, are kept in
 `node/<network>/certified_builds.json`, and the IPFS clean-up keeps the
