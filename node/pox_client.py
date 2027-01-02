@@ -119,7 +119,7 @@ GAS_TABLE_LAYOUT = (
     ('second', (('gVote', 0, 24), ('gNotice', 24, 24), ('gExpire', 48, 24), ('gBuy', 72, 24), ('gDrop', 96, 24),
                 ('gEpoch', 120, 24), ('gStep', 144, 24), ('gPlace', 168, 24), ('gFail', 192, 24),
                 ('gContest', 216, 24))),
-    ('third', (('gBack', 0, 24), ('gEnd', 24, 24))),
+    ('third', (('gBack', 0, 24), ('gEnd', 24, 24), ('gPlaceSpot', 48, 24), ('gReject', 72, 24))),
 )
 # The newest gas table: its version (0: none added, every constant 0) and
 # its constants by name.

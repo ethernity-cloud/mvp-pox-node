@@ -6,7 +6,7 @@ row that answers an own input, holding no own file and no state's fetch back
 from then on; each is asked for until an output row acks 2^63 + p (an
 answer, the notice 54 alike), a read of the predecessor shows its input
 answered, it is left or the run ends; fetched and bounded as an own input's
-file, its bytes in no sum of the session's messages; an object already in
+file, its bytes not counted with the order's inputs; an object already in
 the bucket is not staged again and none is removed; agent-objects.json
 vectors.replayAcks whole through a queue that holds the cases' replays
 beside their own inputs; a process started again reads the acks of the rows

@@ -671,10 +671,9 @@ class Files:
     is asked for until an output row of the order answers its replay
     (REPLAY_ACK_BASE + p, the notice 54 among them), a read of the
     predecessor shows its input answered (end_replay), it is left, or the
-    run ends; it is fetched and bounded as an own input's file, its bytes
-    counted in no sum of the session's messages, and an object staged for it
-    stays in the bucket to the run's end. The run's file keeps nothing of
-    it."""
+    run ends; it is fetched and bounded as an own input's file, its bytes not
+    counted with the order's inputs, and an object staged for it stays in the
+    bucket to the run's end. The run's file keeps nothing of it."""
 
     def __init__(self, run, node, kept=None):
         self.run = run

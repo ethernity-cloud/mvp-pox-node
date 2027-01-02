@@ -191,7 +191,7 @@ def test_the_newest_gas_table_is_read_at_the_block():
     found = client_on(chain).gas_table(990)
     assert found.version == 2 and found.gStart == int(table["constants"]["gStart"])
     assert found.gBack == int(table["constants"]["gBack"])
-    for name in ("gNoticeSpot", "gContest", "gEnd"):
+    for name in ("gNoticeSpot", "gContest", "gEnd", "gPlaceSpot", "gReject"):
         assert getattr(found, name) == int(table["constants"][name]), name
     chain.answer(POX, "gasTableCount", 0)
     none = client_on(chain).gas_table(990)

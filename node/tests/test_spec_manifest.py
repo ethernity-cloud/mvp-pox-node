@@ -20,7 +20,7 @@ SPEC_FILES = [
     "session-commits.json", "bench-record.json", "time-statement.json", "abi-selectors.json",
     "reserved-prefixes.json", "words.json", "records.json", "ledger.json", "image-terms.json", "output-seal.json",
     "agent-objects.json", "session-rows.json", "contract-blocks.json", "challenge-line.json", "record-request.json",
-    "approvals.json", "gas-table.json", "verdict-word.json",
+    "approvals.json", "gas-table.json", "verdict-word.json", "suite2-envelope.json", "challenge-blob.json",
 ]
 # A name in backquotes that ends in .json or .md.
 LISTED = re.compile(r"`([^`\s]+\.(?:json|md))`")
