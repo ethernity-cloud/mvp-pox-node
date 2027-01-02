@@ -478,7 +478,9 @@ or a listing whose body is none: such a read says nothing of the object, neither
 that it is there nor that it is not, and is made again. A put whose answer
 carries no `ETag` is made again within its call's bound, a put in parts from its
 beginning; where a call has no bound of its own, twice, and its caller is told
-that the object was not put. Where no connection was had, and where the store
+that the object was not put. A bucket's creation and its removal are read back
+and made again in the same way where the bucket does not stand after the one or
+still stands after the other. Where no connection was had, and where the store
 did not answer, the agent runs `docker start etny-swift-stream`, waits for the
 root's answer and makes the call again, at most three times a call. A store that
 refuses the root (status 403) is not started for it: it is said to stand under

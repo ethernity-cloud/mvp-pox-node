@@ -5,8 +5,9 @@ A put, a stat and a get count as answered where the answer carries the
 object's ETag, a get's body where it is as long as its own answer names, a
 listing where its body reads as one, and no answer of status 499 or of 500
 and above counts, with a body or without. A put not answered is made again,
-within its call's bound or, where the thread holds no deadline, twice; a read
-not answered is made again once the store's container was seen to, and raises
+within its call's bound or, where the thread holds no deadline, twice, as is a
+bucket's creation or removal that was answered and not done; a read not
+answered is made again once the store's container was seen to, and raises
 where it is not answered then: it never says that an object is there, is not
 there or is of a size. The container is seen to where no connection was had
 and where the store did not answer; a store that refuses the root is not
@@ -149,6 +150,8 @@ class Store:
         if kind == "location":
             return xml("<LocationConstraint></LocationConstraint>")
         if kind == "make":
+            if bucket in self.buckets:
+                return self.error(409, "BucketAlreadyOwnedByYou")
             self.buckets[bucket] = {}
             return 200, {}, b""
         objects = self.buckets.get(bucket)
@@ -157,6 +160,8 @@ class Store:
         if kind == "exists":
             return 200, {}, b""
         if kind == "remove":
+            if objects:
+                return self.error(409, "BucketNotEmpty")
             del self.buckets[bucket]
             return 204, {}, b""
         if kind == "list":
@@ -263,7 +268,7 @@ def test_a_put_never_answered_is_not_ok_after_three_where_no_deadline_bounds_it(
     store.answers["put"] = [ENDING] * 100
     done, why = put(service, tmp_path, b"new bytes")
     assert done is False and why == "the object store did not answer the put of an object: its answer carries no ETag"
-    assert store.count("put") == swift_stream_service.STORE_PUTS == 3 and "new" not in store.buckets[BUCKET]
+    assert store.count("put") == swift_stream_service.STORE_TRIES == 3 and "new" not in store.buckets[BUCKET]
 
 
 @PUTS
@@ -274,7 +279,7 @@ def test_a_put_never_answered_is_not_ok_at_the_bound_of_its_call(standing, monke
     begun = time.monotonic()
     with within(service, 1):
         assert put(service, tmp_path, b"new bytes")[0] is False
-    assert 0.4 < time.monotonic() - begun < 1 and store.count("put") > swift_stream_service.STORE_PUTS
+    assert 0.4 < time.monotonic() - begun < 1 and store.count("put") > swift_stream_service.STORE_TRIES
     assert "new" not in store.buckets[BUCKET]
 
 
@@ -316,6 +321,107 @@ def test_the_client_reads_of_each_request_of_a_put_in_parts_an_ending_store_answ
     assert met["begin"].startswith("its answer holds no document (") and met["end"] == met["begin"]
     assert met["part"] == "the upload in parts was not done (InvalidPart)"
     assert "new" not in store.buckets[BUCKET]
+
+
+# ------------------------------------------------ a bucket's creation and removal
+
+NEW = "new-bucket"
+MADE = (True, f"Bucket, {NEW} successfully created!")
+REMOVED = (True, f"Bucket, {BUCKET} successfully deleted!")
+
+
+@BOUNDS
+def test_a_creation_the_store_did_and_answered_499_is_the_calls_own_bucket(standing, seconds):
+    store, service, seen = standing
+    store.answers["make"] = [DONE]
+    with within(service, seconds):
+        assert service.create_bucket(NEW) == MADE
+    assert store.buckets[NEW] == {} and store.count("make") == 2 and seen == []
+
+
+@BOUNDS
+def test_a_creation_answered_200_and_not_done_is_made_again(standing, seconds):
+    store, service, seen = standing
+    store.answers["make"] = [ENDING, ENDING]
+    with within(service, seconds):
+        assert service.create_bucket(NEW) == MADE
+    assert store.buckets[NEW] == {} and store.count("make") == 3 and seen == []
+
+
+@BOUNDS
+def test_a_creation_begun_anew_once_the_container_was_seen_to_finds_its_own_bucket(standing, seconds):
+    """The store makes the bucket, answers 499 and no request after it until
+    its container was seen to."""
+    store, service, seen = standing
+    store.answers["make"] = [DONE] + [500] * 10_000
+    service.restart_etny_swift_stream_and_reconnect = lambda: bool(seen.append(1) or store.answers.pop("make"))
+    with within(service, seconds):
+        assert service.create_bucket(NEW) == MADE
+    assert NEW in store.buckets and seen == [1]
+
+
+@BOUNDS
+def test_a_bucket_that_stood_before_its_creation_is_refused_at_once(standing, seconds):
+    store, service, seen = standing
+    with within(service, seconds):
+        assert service.create_bucket(BUCKET) == (False, f"Bucket, {BUCKET} already exists!")
+    assert store.count("exists") <= 1 and store.count("make") == 0 and store.buckets[BUCKET] == {OBJECT: BYTES}
+
+
+@BOUNDS
+@pytest.mark.parametrize("name", [OBJECT, "another"])
+def test_an_objects_removal_answered_and_not_done_is_made_again_once_the_bucket_is_refused_as_not_empty(
+        standing, seconds, name):
+    store, service, seen = standing
+    store.buckets[BUCKET]["another"] = b"b"
+    store.answers["delete"] = [None, ENDING] if name == max(OBJECT, "another") else [ENDING]
+    with within(service, seconds):
+        assert service.delete_bucket(BUCKET) == REMOVED
+    assert BUCKET not in store.buckets and seen == []
+    assert (store.count("list"), store.count("delete"), store.count("remove")) == (2, 3, 2)
+
+
+@BOUNDS
+def test_a_bucket_that_stands_after_its_removal_is_removed_again(standing, seconds):
+    store, service, seen = standing
+    store.answers["remove"] = [ENDING, ENDING]
+    with within(service, seconds):
+        assert service.delete_bucket(BUCKET) == REMOVED
+    assert BUCKET not in store.buckets and (store.count("list"), store.count("remove")) == (3, 3) and seen == []
+
+
+# Each step of a bucket an ending store answers and does not do, with the
+# requests counted and the text of the call that made the last one.
+UNDONE = pytest.mark.parametrize("ask, kind, counted, said", [
+    (lambda service: service.create_bucket(NEW), "make", "make",
+     f"create_bucket failed: {NEW} does not stand after its creation"),
+    (lambda service: service.delete_bucket(BUCKET), "remove", "remove",
+     f"delete_bucket failed: {BUCKET} exists after its removal"),
+    (lambda service: service.delete_bucket(BUCKET), "delete", "remove", "delete_bucket failed: S3 operation failed")],
+    ids=["a creation", "a removal", "an object's removal"])
+
+
+@UNDONE
+def test_a_step_of_a_bucket_never_done_is_not_ok_after_three_where_no_deadline_bounds_it(standing, ask, kind, counted,
+                                                                                         said):
+    store, service, seen = standing
+    store.answers[kind] = [ENDING] * 100
+    done, why = ask(service)
+    assert done is False and why.startswith(said) and ("BucketNotEmpty" in why) is (kind == "delete")
+    assert store.count(counted) == swift_stream_service.STORE_TRIES == 3 and seen == []
+
+
+@UNDONE
+def test_a_step_of_a_bucket_never_done_is_not_ok_at_the_bound_of_its_call(standing, monkeypatch, ask, kind, counted,
+                                                                          said):
+    store, service, seen = standing
+    monkeypatch.setattr(swift_stream_service, "STORE_RETRY_WAIT_SECONDS", 0.5)
+    store.answers[kind] = [ENDING] * 10_000
+    begun = time.monotonic()
+    with within(service, 1):
+        done, why = ask(service)
+    assert done is False and why.startswith(said)
+    assert 0.4 < time.monotonic() - begun < 1 and store.count(counted) > swift_stream_service.STORE_TRIES
 
 
 # ------------------------------------------------------------------ the reads

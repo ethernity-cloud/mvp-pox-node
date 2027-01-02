@@ -245,16 +245,17 @@ STORE_RESTARTS_PER_CALL = 3
 # and the store's first answer.
 STORE_REPAIR_SECONDS = 60
 # The wait before a request the store did not take is sent again while a
-# deadline holds (_StorePool), and before a put it did not answer is made
-# again (_stored), a chosen value.
+# deadline holds (_StorePool), and before a step it did not do is made again
+# (_again), a chosen value.
 STORE_RETRY_WAIT_SECONDS = 1
 # How long a request the store does not take is sent again under a deadline
 # before the call that made it sees to the store's container (_StorePool,
 # _repaired), a chosen value.
 STORE_UNTAKEN_SECONDS = 10
-# How many puts of an object, each answered by no answer of the store, one
-# call of a thread that holds no deadline makes (_stored), a chosen value.
-STORE_PUTS = 3
+# How many times one call of a thread that holds no deadline makes a step the
+# store did not do (_again): a put of an object answered by no answer of the
+# store, a bucket's creation or its removal; a chosen value.
+STORE_TRIES = 3
 # The parts an upload of the store's client sends at once: one, so that every
 # request of a call is made in the thread that made the call (minio's
 # put_object sends the parts of an object above one part from a pool of its
@@ -310,8 +311,8 @@ UNANSWERED = (StoreUnanswered, HTTPError, ElementTree.ParseError)
 def one_call(method):
     """`method` of SwiftStreamService as one call of the service: the
     outermost call standing in a thread starts its counts of the store's
-    restarts and of the puts not answered at 0, and the calls it makes count
-    into them. An exception the call raises while the thread's deadline
+    restarts and of the steps the store did not do at 0, and the calls it
+    makes count into them. An exception the call raises while the thread's deadline
     (SwiftStreamService.within) has passed, a StoreDeadlinePassed among
     them, is raised as utils.DeadlinePassed from it, in the thread that made
     the call. Where the waits of that thread ask something (utils.asking),
@@ -329,7 +330,7 @@ def one_call(method):
                     return call(self, *args, **kwargs)
             return waited(made)
         if depth == 0:
-            calls.restarts = calls.unstored = 0
+            calls.restarts = calls.undone = 0
         calls.depth = depth + 1
         try:
             return method(self, *args, **kwargs)
@@ -513,8 +514,8 @@ class SwiftStreamService:
     def _calls(self):
         """The state of the calls of the service in this thread
         (threading.local): `depth`, how many calls of the service stand,
-        `restarts`, the restarts the outermost of them made, `unstored`, how
-        many puts of it the store did not answer (_stored), `deadline`, the
+        `restarts`, the restarts the outermost of them made, `undone`, how
+        many steps of it the store did not do (_again), `deadline`, the
         thread's (within), and `once`, whether a request the store does not
         take is sent once (try_connect_minio)."""
         return self.__dict__.setdefault('_call_state', threading.local())
@@ -636,37 +637,61 @@ class SwiftStreamService:
             raise StoreUnanswered("the object store's answer to a stat carries no ETag")
         return stat
 
+    def _again(self):
+        """Whether this call makes a step the store did not do once more,
+        STORE_RETRY_WAIT_SECONDS from here, which are waited here: not where
+        it would begin past the thread's deadline, nor, where the thread
+        holds none, once the call made STORE_TRIES of such steps."""
+        calls, deadline = self._calls(), self.deadline
+        calls.undone += 1
+        over = calls.undone >= STORE_TRIES if deadline is None \
+            else time.monotonic() + STORE_RETRY_WAIT_SECONDS >= deadline
+        if not over:
+            time.sleep(STORE_RETRY_WAIT_SECONDS)
+        return not over
+
     def _stored(self, put, said):
         """(True, `said`) once the store answered the put of an object
-        `put()` makes (_not_stored), made again STORE_RETRY_WAIT_SECONDS
-        after each it did not; (False, why) where the next would begin past
-        the thread's deadline, or where it holds none after STORE_PUTS."""
-        calls, deadline = self._calls(), self.deadline
+        `put()` makes (_not_stored), made again after each it did not
+        (_again); (False, why) where no further one is made."""
         while True:
             why = _not_stored(put)
             if why is None:
                 return True, said
-            calls.unstored += 1
-            over = calls.unstored >= STORE_PUTS if deadline is None \
-                else time.monotonic() + STORE_RETRY_WAIT_SECONDS >= deadline
-            if over:
+            if not self._again():
                 return False, f"the object store did not answer the put of an object: {why}"
-            time.sleep(STORE_RETRY_WAIT_SECONDS)
 
     @one_call
     def create_bucket(self, bucket_name: str) -> (bool, str):
         """(True, text) where this call made the bucket `bucket_name`: the
-        store answered that none of the name exists and make_bucket
-        answered, so the bucket holds no object at that moment; (False,
-        text) where one of the name exists, and where the store did not
-        answer, refused the root or answered an S3 error (_told). Any other
-        exception of the client is raised."""
+        store answered this call's first look that none of the name exists
+        and a later one that it stands, so the bucket holds no object of an
+        earlier writer. The agent's root is the one login a bucket can be
+        made with and the caller holds the task slot, so a bucket that stands
+        after the first look is this call's, whatever its creation was
+        answered: a creation made again after one the store did and did not
+        answer is refused as BucketAlreadyOwnedByYou. A bucket that does not
+        stand after its creation is made again (_again). (False, text) where
+        one of the name stands at the first look, where it does not stand
+        after the last creation, and where the store did not answer, refused
+        the root or answered another S3 error (_told). Any other exception of
+        the client is raised."""
         self._left("creation of a bucket")
+        absent = False
 
         def create():
-            if self.client.bucket_exists(bucket_name):
+            nonlocal absent
+            while not self.client.bucket_exists(bucket_name):
+                if absent and not self._again():
+                    return False, f"create_bucket failed: {bucket_name} does not stand after its creation"
+                absent = True
+                try:
+                    self.client.make_bucket(bucket_name)
+                except S3Error as error:
+                    if error.code != 'BucketAlreadyOwnedByYou':
+                        raise
+            if not absent:
                 return False, f"Bucket, {bucket_name} already exists!"
-            self.client.make_bucket(bucket_name)
             return True, f"Bucket, {bucket_name} successfully created!"
         return self._told("create_bucket", create)
 
@@ -682,31 +707,38 @@ class SwiftStreamService:
         removes an entry of a bucket whose versioning is enabled or
         suspended only by its version ID, a removal by name adding a delete
         marker; the bucket's versioning state
-        is neither read nor changed. (True, text) where the store answers
-        that no bucket of the name exists, before the removal, at a request
-        of it or after it (bucket_exists read back); (False, text) where an
-        object or the bucket was not removed, or the bucket still exists,
-        and where the store did not answer, refused the root or answered
-        another S3 error (_told). Any other exception of the client is
-        raised. The deadline the thread holds (within) is read before the
+        is neither read nor changed. A store can answer a removal it did not
+        do: where it refuses the bucket's as BucketNotEmpty, and where the
+        bucket still stands after it (bucket_exists read back), the steps
+        are made again from the listing on (_again). (True, text) where the
+        store answers that no bucket of the name exists, before the removal,
+        at a request of it or after it; (False, text) where the removal of an
+        object is not answered Ok, where the bucket still stands after the
+        last removal, and where the store did not answer, refused the root or
+        answered another S3 error (_told). Any other exception of the client
+        is raised. The deadline the thread holds (within) is read before the
         bucket is asked about and before each object's removal."""
         self._left("removal of a bucket")
 
         def remove():
-            try:
-                if not self.client.bucket_exists(bucket_name):
-                    return True, f"Bucket, {bucket_name} does not exist"
-                for entry in self.client.list_objects(bucket_name, recursive=True, include_version=True):
-                    status, msg = self.delete_file(bucket_name, entry.object_name, entry.version_id)
-                    if not status:
-                        return False, f"delete_bucket failed: {msg}"
-                self.client.remove_bucket(bucket_name)
-                if self.client.bucket_exists(bucket_name):
-                    return False, f"delete_bucket failed: {bucket_name} exists after its removal"
-            except S3Error as error:
-                if error.code != 'NoSuchBucket':
-                    raise
-            return True, f"Bucket, {bucket_name} successfully deleted!"
+            met = None
+            while self.client.bucket_exists(bucket_name):
+                if met is not None and not self._again():
+                    return False, f"delete_bucket failed: {met}"
+                met = f"{bucket_name} exists after its removal"
+                try:
+                    for entry in self.client.list_objects(bucket_name, recursive=True, include_version=True):
+                        status, msg = self.delete_file(bucket_name, entry.object_name, entry.version_id)
+                        if not status:
+                            return False, f"delete_bucket failed: {msg}"
+                    self.client.remove_bucket(bucket_name)
+                except S3Error as error:
+                    if error.code == 'NoSuchBucket':
+                        break
+                    if error.code != 'BucketNotEmpty':
+                        raise
+                    met = error
+            return True, f"Bucket, {bucket_name} " + ("does not exist" if met is None else "successfully deleted!")
         return self._told("delete_bucket", remove)
 
     @one_call

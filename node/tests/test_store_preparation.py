@@ -503,16 +503,16 @@ def test_the_clean_up_removes_each_entry_by_the_version_id_the_listing_gives(sta
 
 
 @pytest.mark.parametrize("state", ["enabled", "suspended"])
-def test_the_stand_in_keeps_a_versioned_bucket_whose_entries_are_removed_by_name(state):
+def test_the_stand_in_keeps_a_versioned_bucket_whose_entries_are_removed_by_name(monkeypatch, state):
     """What the stand-in holds of the node's MinIO image: where the listing
     gives no version ID in a bucket whose versioning is enabled or
-    suspended, the removal by name adds a delete marker and the bucket
-    stands."""
+    suspended, each removal by name adds a delete marker and the bucket
+    stands after the last try."""
+    monkeypatch.setattr(swift_stream_service, "STORE_RETRY_WAIT_SECONDS", 0)
     store = VersionedStore(state, [("a", "v1", False)], listed_ids=False)
     assert store_over(store).delete_bucket(BUCKET)[0] is False
-    assert store.exists is True and store.calls == [("a", None)]
-    assert [entry for entry in store.entries if entry[2]] == [
-        ("a", "marker-1" if state == "enabled" else "null", True)]
+    assert store.exists is True and set(store.calls) == {("a", None)} and ("a", "v1", False) in store.entries
+    assert ("a", "marker-1" if state == "enabled" else "null", True) in store.entries
 
 
 def test_an_entry_the_listing_gives_no_version_id_is_removed_by_its_name():
@@ -532,9 +532,10 @@ def held_node(agent, client):
 @pytest.mark.parametrize("kind, made", [
     ("clean-up", ["bucket_exists", "list_objects", "remove_bucket", "bucket_exists"]),
     ("creation", ["bucket_exists", "list_objects", "remove_bucket", "bucket_exists", "bucket_exists", "make_bucket",
-                  "bucket_exists", "list_objects", "remove_bucket", "bucket_exists"]),
+                  "bucket_exists", "bucket_exists", "list_objects", "remove_bucket", "bucket_exists"]),
     ("upload", ["bucket_exists", "list_objects", "remove_bucket", "bucket_exists", "bucket_exists", "make_bucket",
-                "put_object", "bucket_exists", "list_objects", "remove_object", "remove_bucket", "bucket_exists"])])
+                "bucket_exists", "put_object", "bucket_exists", "list_objects", "remove_object", "remove_bucket",
+                "bucket_exists"])])
 def test_the_try_of_a_held_bucket_makes_the_step_that_did_not_answer_ok(agent, kind, made):
     client = Client({BUCKET: {}})
     node = held_node(agent, client)
