@@ -56,13 +56,13 @@ file twice and sums the files as the process before it did.
 On a reserved order that succeeded a window (order_windows.Windows) the
 predecessor's inputs it reads no answer to are its replays (Replays,
 agent-objects.json input.replay): the predecessor's session and its input
-and output rows read at each tick's header, the set by the predecessor's
-positions (replay_set), each named session.replay.<seq> by its row's own
-seq (replay_name), its file in the one queue before every file of the
-order's own until an output row of the order answers an own input, asked
-for until an output row of the order acks REPLAY_ACK_BASE + p, a read of
-the predecessor shows its input answered, it is left or the run ends
-(Files)."""
+and output rows all read at each tick's header, the set by the
+predecessor's positions below SESSION_ROW_BOUND (replay_set), each named
+session.replay.<seq> by its row's own seq (replay_name), its file in the
+one queue before every file of the order's own until an output row of the
+order answers an own input, asked for until an output row of the order acks
+REPLAY_ACK_BASE + p, a read of the predecessor shows its input answered, it
+is left or the run ends (Files)."""
 import base64
 import decimal
 import hashlib
@@ -109,10 +109,11 @@ CLOSED_STATUS = 3
 # 0 to a file's own (verdict-word.json memberRecords.sessionFiles.places;
 # Files._past), beyond which the node stages at the most what runs at once,
 # KIND2_RUNNING raw blocks and one tree, whose roots no sum counts before
-# they are read; the input rows
-# a member reads (result-fields.json v6.membersChecks.rowBound), past which
-# no file is staged; the seconds after its row was read from which a file
-# not in hand is said in the log, with its row's position.
+# they are read; the input rows a member reads (result-fields.json
+# v6.membersChecks.rowBound), at and past which no row of the order stages a
+# file and none of a predecessor is a replay (session-rows.json
+# times.figures); the seconds after its row was read from which a file not in
+# hand is said in the log, with its row's position.
 KIND2_RUNNING = 16
 RAW_BLOCK_BYTES = BLOCK_SIZE
 SESSION_BYTES = 1073741824
@@ -342,9 +343,11 @@ def replay_set(input_rows, output_rows, predecessor):
     """[(position, row)] of the replay set of the predecessor `predecessor`
     (agent-objects.json input.replay.set), in the order of its positions:
     each of its input rows `input_rows` (bytes, in their positions from 0)
-    of REPLAY_ROW_BYTES bytes, REPLAY_ROW_VERSION first, naming the
-    predecessor's order and holding a kind of REPLAY_KINDS, whose position
-    no output row of `output_rows` (bytes) of OUTPUT_ROW_BYTES bytes with
+    at a position below SESSION_ROW_BOUND (session-rows.json
+    suite2Inputs.reserved.windows.decided), of REPLAY_ROW_BYTES bytes,
+    REPLAY_ROW_VERSION first, naming the predecessor's order and holding a
+    kind of REPLAY_KINDS, whose position no output row of `output_rows`
+    (bytes, every one the predecessor holds) of OUTPUT_ROW_BYTES bytes with
     OUTPUT_VERSION first holds as its ack, the ack read as 64 bits: an ack of
     REPLAY_ACK_BASE + p answered the predecessor's own replay of position p
     and answers none of its inputs. No tag is read."""
@@ -354,7 +357,7 @@ def replay_set(input_rows, output_rows, predecessor):
         if len(row) == OUTPUT_ROW_BYTES and row[0] == OUTPUT_VERSION:
             acks.add(int.from_bytes(row[1:9], 'big'))
     found = []
-    for position, row in enumerate(input_rows):
+    for position, row in enumerate(input_rows[:SESSION_ROW_BOUND]):
         row = bytes(row)
         if (len(row) == REPLAY_ROW_BYTES and row[0] == REPLAY_ROW_VERSION
                 and int.from_bytes(row[ORDER_AT:ORDER_AT + ORDER_BYTES], 'big') == int(predecessor)
@@ -1429,14 +1432,15 @@ class Replays:
     The rows are taken only where every position of both directions is read
     and each direction folds to its head of that read; else nothing more is
     staged and the read is made again at the next tick. The set
-    (replay_set) is staged by the predecessor's positions, each row named by
-    its own seq (replay_name), its file joining the queue of files
-    (Files.replay); a row that names no object is said once and staged not;
-    a position staged that a later read shows answered by the predecessor
-    ends its replay (Files.end_replay). Where the trustedZoneKey of the two
-    orders' requests (getDORequestImages) differ, nothing is staged for the
-    run, said once (input.replay.otherTemplate). No tag, window, closure of
-    the predecessor's session or bound of toBlock is tested, and no switch
+    (replay_set), which holds no input row at or past SESSION_ROW_BOUND, is
+    staged by the predecessor's positions, each row named by its own seq
+    (replay_name), its file joining the queue of files (Files.replay); a row
+    of the set that names no object is said once and staged not; a position
+    staged that a later read shows answered by the predecessor ends its
+    replay (Files.end_replay). Where the trustedZoneKey of the two orders'
+    requests (getDORequestImages) differ, nothing is staged for the run, said
+    once (input.replay.otherTemplate). No tag, window, closure of the
+    predecessor's session or bound of toBlock is tested, and no switch
     decided. A run taken up, whose first frame read stands past position 0,
     stages nothing until the acks of the order's own output rows below it
     are read from its OutputRow logs (RowLogs): a replay they answer is

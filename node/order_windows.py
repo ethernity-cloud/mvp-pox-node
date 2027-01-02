@@ -15,7 +15,8 @@ another broker since (windows.owner), under the broker's ABI
   no answer: windows.notFound), its answer kept for the run: toBlock 0 names
   no window; any other answer names the window the order succeeded and its
   predecessor, the order whose inputs it reads no answer to are its replays
-  (windows.succeeded; successorPlaced and successor are not read);
+  (order_rows.replay_set; windows.succeeded; successorPlaced and successor
+  are not read);
 - handoverOf(orderId), with the order's reads every order_run.READ_SECONDS
   (read_own): the order's own window where it answers found, predecessor the
   order itself and toBlock not 0, and no other answer (windows.own); once a

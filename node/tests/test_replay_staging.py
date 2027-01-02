@@ -5,8 +5,9 @@ vectors.replays and vectors.replayStaging whole, session-rows.json
 suite2Inputs.reserved.windows.cases' replays, a predecessor's rows named by
 their own seq, read again where a replica gives fewer logs than the counts
 or where a fold is not the head, a predecessor that answers an input between
-two ticks, requests of two templates and a predecessor with no session. On
-rows_net's stand-ins."""
+two ticks, requests of two templates and a predecessor with no session; the
+inputs below result-fields.json v6.membersChecks.rowBound alone, each against
+the acks of all the predecessor's output rows. On rows_net's stand-ins."""
 import logging
 
 from cryptography.hazmat.backends import default_backend
@@ -15,6 +16,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 
 import capability
 import order_rows
+import utils
 from litvm_spec import spec_json
 from rows_net import NO_WINDOW, ORDER, POX, Net, input_row, output_row
 
@@ -156,6 +158,76 @@ def test_a_predecessor_that_answers_an_input_between_two_ticks_takes_it_out_of_t
     net.add_output(output_row(0), net.chain.head, order=PREDECESSOR)
     net.tick(mine=True)
     assert [p for p, _ in replays.set] == [1] and sorted(replays.named) == [0, 1]
+
+
+CLOSE_ROW = b"\x02" + PREDECESSOR.to_bytes(8, "big")
+
+
+def row_bound():
+    """The input rows a member reads, a predecessor's at a hand-off among
+    them, a figure the node agent holds for the files it stages."""
+    session_rows = spec_json("session-rows.json")
+    figure = next(f for f in session_rows["times"]["figures"] if f["name"] == "rowBound")
+    assert figure["count"] == "result-fields.json v6.membersChecks.rowBound"
+    assert figure["from"].endswith("a predecessor's at a hand-off") and "the node agent" in figure["holders"]
+    assert ("its inputs at positions below rowBound (times.figures rowBound) and all its output rows"
+            in session_rows["suite2Inputs"]["reserved"]["windows"]["decided"])
+    bound = spec_json("result-fields.json")["v6"]["membersChecks"]["rowBound"]
+    assert bound == order_rows.SESSION_ROW_BOUND
+    return bound
+
+
+def land(net, event, rows, block):
+    """The rows `rows` of PREDECESSOR's session in the direction of the log
+    `event`, all landed in `block`, the session's first of that direction."""
+    session = net.sessions[PREDECESSOR]
+    held, head = ((session.inputs, bytes(32)) if event == "InputRow" else (session.outputs, session.start_head))
+    for position, row in enumerate(rows):
+        signature = {} if event == "InputRow" else {"signature": b"\x1b" * 65}
+        net.chain.emit(POX, event, block, orderId=PREDECESSOR, position=position,
+                       previousBlock=block if position else session.start_block, previousHead=head, row=row,
+                       **signature)
+        head = order_rows.fold(head, row)
+        held.append((block, row))
+
+
+def test_an_input_at_the_last_position_of_the_row_bound_is_a_replay_and_one_at_the_bound_is_none(tmp_path, caplog):
+    """The rows before the two are close rows, which move no seq: each of
+    the two inputs holds a seq that names an object."""
+    caplog.set_level(logging.INFO)
+    bound = row_bound()
+    net = successor(tmp_path)
+    for data in MESSAGES[:2]:
+        net.node.file(data)
+    land(net, "InputRow", [CLOSE_ROW] * (bound - 1) + [
+        input_row(bound - 1, MESSAGES[0], order=PREDECESSOR, seq=5),
+        input_row(bound, MESSAGES[1], order=PREDECESSOR, seq=6)], 900)
+    for _ in range(3):
+        net.tick(mine=True)
+    replays = net.run.rows.replays
+    assert replays.inputs.held == bound + 1
+    assert [p for p, _ in replays.set] == [bound - 1] and replays.named == {bound - 1: "session.replay.5"}
+    assert net.store.objects["session.replay.5"] == MESSAGES[0] and "session.replay.6" not in net.store.objects
+    assert net.node.fetches == [utils.unixfs_cid(MESSAGES[0])]
+    assert utils.unixfs_cid(MESSAGES[1]) not in net.node.stats
+    said = [m for m in caplog.messages if f"of order {PREDECESSOR} is read without an answer" in m]
+    assert len(said) == 1 and f"the input {bound - 1} of order" in said[0]
+
+
+def test_an_output_row_at_the_row_bound_takes_away_the_replay_of_the_input_it_answers(tmp_path):
+    bound = row_bound()
+    net = successor(tmp_path)
+    for data in MESSAGES[:2]:
+        net.node.file(data)
+    land(net, "InputRow", [input_row(p, MESSAGES[p], order=PREDECESSOR) for p in range(2)], 900)
+    land(net, "OutputRow", [output_row(order_rows.NO_ACK)] * bound + [output_row(0)], 910)
+    for _ in range(3):
+        net.tick(mine=True)
+    replays = net.run.rows.replays
+    assert replays.outputs.held == bound + 1
+    assert [p for p, _ in replays.set] == [1] and replays.named == {1: "session.replay.1"}
+    assert net.node.fetches == [utils.unixfs_cid(MESSAGES[1])]
+    assert "session.replay.0" not in net.store.objects
 
 
 def test_requests_of_two_templates_stage_nothing_and_say_it_once(tmp_path, caplog):
