@@ -6,24 +6,39 @@ the PoX 2.0 networks alone: polygon_amoy_pox20, bloxberg_testnet_pox20,
 a handle binds a PoX whose VERSION() answers "2.0" and its six contracts; any
   other is logged once, nothing is sent, its PoX is read again every 10 minutes;
   the node bonds, offers, announces and places its own order, one at a time, or
-  runs a broker's; the idle loop ticks matching; an order's run sends its start,
-  rows and result, else the node's closing; a line tells its outcome; a start
-  takes up an order whose enclaves SIGHUP or a stop left running; no thread
-  waits for the slot: the daily restart starts each network again by itself
-the state in node/<network>/, orders/ with it, is removed when contract.txt
-  names another PoX; the pin cache and the records of the enclave images stay
+  runs a broker's; an order's run sends its start, rows and result, else the
+  node's closing; a line tells its outcome; a start takes up an order whose
+  enclaves SIGHUP or a stop left running
+run as root from node/ as etny-node.py --<command> --network <name>: --leave
+  drains the node, --unbond then unbonds its bond, --withdraw takes out the
+  unbonded bond and the ledger balance, --handover hands a reserved order over
 HEARTBEAT_CONTRACT_ADDRESS, TASK_EXECUTION_PRICE, NETWORK_FEE, ENCLAVE_FEE,
-  REWARD_TYPE, ESR_RELAY_GAS_BUDGET_WEI, DO_REQUEST_SCAN_REQUESTS, --price,
-  IPFS_INTAKE_UNSIGNED_PER_REQUEST and IPFS_INTAKE_MAX_ROWS are no settings; a
-  gas price cap of 0 bounds nothing; --handover hands a reserved order over
+  REWARD_TYPE, GAS_LIMIT, ESR_RELAY_GAS_BUDGET_WEI, DO_REQUEST_SCAN_REQUESTS,
+  IPFS_INTAKE_UNSIGNED_PER_REQUEST, IPFS_INTAKE_MAX_ROWS, --price, --cpu,
+  --memory, --storage, --duration, --access_key and --secret_key are no settings
 the settings of PoX 2.0 matching, each <NETWORK>_<SETTING>: WITHDRAW_ABOVE_WEI
-  (0), CLAIM_AHEAD_BLOCKS (networks.ini 2 on the bloxberg testnet pair, else
-  0), CLAIM_SPREAD_NODES (8), CLAIM_STAND_LIMIT (2), CLAIM_HOLD_BACK (false),
-  CLAIM_MARKED_IMAGES (false), TIP_KEEP_PERCENT (10), FEE_CEILING_PAUSE_PERCENT
-  (80), MINIMUM_SCORE_HOLD (true), MATCHING_LAG_BLOCKS (1), ENCLAVE_MEMORY_GIB
-  (0), EPC_MIB (0); of no network OFFER_MEMORY_RESERVE_GIB (1),
-  OFFER_STORAGE_RESERVE_GIB (20). A value not of its type, or below 0, is read
-  as its default with one warning naming it
+  (0), TIP_KEEP_PERCENT (10), FEE_CEILING_PAUSE_PERCENT (80), MINIMUM_SCORE_HOLD
+  (true), ENCLAVE_MEMORY_GIB (0), EPC_MIB (0); of no network
+  OFFER_MEMORY_RESERVE_GIB (1), OFFER_STORAGE_RESERVE_GIB (20)
+a node moves from the 3.8 line to this one and back while no order runs on it.
+  The state in node/<network>/, orders/ with it, is removed when contract.txt
+  names another PoX. On the way back docker rm -f etny-swift-stream is run
+  first where docker-compose version --short begins with 1
+
+v3.8.27
+a DO request one of whose metadata strings is not UTF-8 is skipped at its
+  first read and not judged again: "Skipping DO Request <id>: one of its
+  metadata strings is not UTF-8"
+an Enclave State Registry record whose CID is not UTF-8 is set aside, with
+  one log line where the registry is read by getEntriesFrom, and the scan of
+  the registry's StateCommitted logs leaves out a log whose CID is not UTF-8
+the installer runs the tasks that read the config file and check its
+  PRIVATE_KEY with no_log. Where no address is derived from the key it ends
+  with "No address was derived from the PRIVATE_KEY line of the config file:
+  its value is no private key of 64 hexadecimal digits, or
+  roles/validate_config_file/files/ethkey did not run on this host."
+no setting and no state file of an earlier release changes its name, its
+  form or its default
 
 v3.8.26
 at the first start of this release the image tree of each trustedzone with a
