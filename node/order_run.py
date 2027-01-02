@@ -1617,7 +1617,9 @@ class Run:
         send of the order still out (its start waiting or out, a row's out,
         or waiting where the call's cover counts it:
         order_rows.Service.out); None where nothing does or the read is not
-        made yet."""
+        made yet. Asked only once no row of the cover holds the result,
+        one whose frame is not read among them, or the run's wait is over
+        (_post)."""
         last = max(int(self.state['receipt'] or 0), int(getattr(self.session, 'startBlock', 0) or 0))
         try:
             head = self.chain.head()

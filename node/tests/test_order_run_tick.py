@@ -145,18 +145,22 @@ class Sender:
 
 class Store:
     """The order's bucket: its objects by name, each read recorded in
-    `reads`; `down` while its port is closed. An object read into a file
-    `path` is written there and its count answered."""
+    `reads`; `down` while its port is closed, `unanswered` the names a read
+    of which it gives no answer. An object read into a file `path` is
+    written there and its count answered."""
 
     def __init__(self):
         self.objects = {}
         self.down = False
+        self.unanswered = set()
         self.reads = []
 
     def __call__(self, name, max_bytes, path=None):
         self.reads.append(name)
         if self.down:
             raise ConnectionError("the object store's port is closed")
+        if name in self.unanswered:
+            raise ConnectionError(f"the object store gave no answer for {name}")
         data = self.objects.get(name)
         if data is None:
             return False, "is not in the bucket"

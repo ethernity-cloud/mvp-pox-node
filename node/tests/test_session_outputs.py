@@ -9,11 +9,14 @@ object waited for at most 30 s; rows strictly
 in position order, eight out at once, each landing once; a row whose send
 is lost is handed again; a process ended between a row's send and its
 receipt sends the row once; a session closed with frames left asks none;
-the result waits for the rows its cover counts to the end of the run's wait
-for transaction.call, and from then on goes behind the rows that are read,
-whatever rows wait; the rows' files enter the members' running count. On rows_net's stand-ins with the real queue."""
+the result waits for the rows its cover counts, those whose frames are not
+read yet among them, to the end of the run's wait for transaction.call, and
+from then on goes behind the rows that are read, whatever rows wait; a row
+the chain holds holds it no more, nor does a frame not read once the order's
+rows stop or its session is closed; the rows' files enter the members' running count. On rows_net's stand-ins with the real queue."""
 import hashlib
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -23,8 +26,10 @@ import order_rows
 import order_run
 import sends
 import utils
+from constants import RPC_REPLICA_LAG_BLOCKS
 from litvm_spec import spec_json
-from rows_net import ACCOUNT, LOG, Net, START_HEAD
+from pox_client import ReadEnd
+from rows_net import ACCOUNT, LOG, Net, START_HEAD, TASK_WALLET
 from test_order_run_tick import EPOCH, ORDER
 
 NODE = Path(__file__).resolve().parents[1]
@@ -258,8 +263,21 @@ def its_commits_outside_their_form(net):
     net.store.objects["session.output.0.commits"] = b"{}"
 
 
-@pytest.mark.parametrize("unread", [its_bin_not_in_the_bucket, its_commits_outside_their_form],
-                         ids=lambda f: f.__name__.replace("_", " "))
+def its_frame_not_in_the_bucket(net):
+    del net.store.objects["session.output.0.proof"]
+
+
+def its_frame_outside_its_grammar(net):
+    net.store.objects["session.output.0.proof"] = b"v2"
+
+
+def its_frame_given_no_answer_for(net):
+    net.store.unanswered.add("session.output.0.proof")
+
+
+@pytest.mark.parametrize("unread", [its_bin_not_in_the_bucket, its_commits_outside_their_form,
+                                    its_frame_not_in_the_bucket, its_frame_outside_its_grammar,
+                                    its_frame_given_no_answer_for], ids=lambda f: f.__name__.replace("_", " "))
 def test_a_row_never_read_holds_the_result_to_the_end_of_the_wait_then_the_pox_refuses_it_and_the_node_closes(
         tmp_path, unread):
     """The result asked from the end of the wait on names the row as the
@@ -288,6 +306,127 @@ def test_a_row_never_read_holds_the_result_to_the_end_of_the_wait_then_the_pox_r
     assert text == net.run.state["closing"] and tuple(cover.values()) == (0, 0, START_HEAD, bytes(32))
     assert text.startswith(f"v3:Order {ORDER}: Task execution failed, its result was refused (result does not cover "
                            f"the outputs) and the session holds 0 outputs and 0 inputs to the heads ")
+
+
+def waits_with_nothing_asked(net, blocks):
+    """`blocks` ticks of the run, a block each: neither its result nor its
+    own closing is asked."""
+    for _ in range(blocks):
+        net.tick(mine=True)
+        assert net.queue.status(f"result:{ORDER}") is None and net.run.state["closing"] is None
+
+
+def posted_after_its_rows(net, rows):
+    """The run goes on to its end: POSTED, each of its `rows` rows mined
+    once, in their order, and the result after them."""
+    assert until(net, lambda: net.run.end is not None, ticks=120) and net.run.end.kind == order_run.POSTED
+    assert [t["name"] for t in net.chain.mined] == ["addOutput"] * rows + ["_addResultToOrderV2"]
+    assert rows_sent(net) == list(range(rows))
+
+
+# More blocks than the run waits past the last receipt of the order's sends
+# before sessionOf contradicts its call.
+PAST_THE_LAG = RPC_REPLICA_LAG_BLOCKS + 4
+
+
+@pytest.mark.parametrize("taken_up", [False, True], ids=["the process that read the call", "the next process"])
+def test_a_call_read_and_no_answer_for_the_frames_of_its_rows_closes_nothing_and_posts_once_the_store_answers(
+        tmp_path, caplog, taken_up):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    path = str(tmp_path / "sends_31337.json")
+    net.queue.take_up(path)
+    for position in range(3):
+        net.stage(position, data=PIECE[position])
+    frames = {order_rows.OUTPUT_FRAME.format(position=position) for position in range(3)}
+    net.store.unanswered |= frames
+    net.finish(3)
+    net.tick(mine=True)
+    assert net.run.state["call"]["cover"][0] == 3 and net.run.state["result"] is not None
+    if taken_up:
+        net.restart(path)
+    waits_with_nothing_asked(net, PAST_THE_LAG)
+    assert net.run.rows.pending == {} and net.chain.handed == []
+    net.store.unanswered -= frames
+    posted_after_its_rows(net, 3)
+    assert [r.getMessage() for r in caplog.records if "its result waits" in r.getMessage()] == [
+        f"Order {ORDER}: its result waits for its output rows below position 3 to be sent"] * (1 + taken_up)
+
+
+def test_a_store_silent_after_the_first_rows_a_tick_reads_holds_the_result_for_the_rows_behind_them(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(order_rows, "ROWS_A_TICK", 3)
+    net = Net(tmp_path)
+    for position in range(5):
+        net.stage(position, data=PIECE[position])
+    net.store.unanswered.add("session.output.3.proof")
+    net.finish(5)
+    waits_with_nothing_asked(net, PAST_THE_LAG + 6)
+    assert len(net.session.outputs) == 3 and net.run.rows.pending == {} and net.run.rows.frame_next == 3
+    net.store.unanswered.clear()
+    posted_after_its_rows(net, 5)
+
+
+def test_a_chain_that_gives_the_rows_no_session_holds_the_result_until_it_is_read(tmp_path):
+    """The run's file holds the result and its start's block; the first
+    reads of the process started again give no answer."""
+    net = Net(tmp_path)
+    path = str(tmp_path / "sends_31337.json")
+    net.queue.take_up(path)
+    net.stage(0, data=PIECE[0])
+    net.store.unanswered.add("session.output.0.proof")
+    net.finish(1)
+    net.tick(mine=True)
+    net.run.state["start"] = {"wallet": TASK_WALLET, "attestation": "0x01", "block": 900}
+    net.run._keep()
+    net.restart(path)
+    net.store.unanswered.clear()
+    view, silent = net.run.chain.view, [True]
+
+    def answering(name, block, *args):
+        if silent[0]:
+            raise ReadEnd("the RPC gives no answer")
+        return view(name, block, *args)
+    net.run.chain.view = answering
+    waits_with_nothing_asked(net, 3)
+    assert net.run.rows.session is None and net.run._start_recorded()
+    silent[0] = False
+    posted_after_its_rows(net, 1)
+
+
+def test_rows_the_chain_holds_hold_no_result_though_their_frames_are_not_read(tmp_path):
+    """The rows' sends of the process before land while the store gives the
+    next one no answer for their frames."""
+    net = Net(tmp_path)
+    path = str(tmp_path / "sends_31337.json")
+    net.queue.take_up(path)
+    for position in range(2):
+        net.stage(position, data=PIECE[position])
+    net.finish(2)
+    net.tick()
+    net.tick()
+    assert [net.queue.status(f"row:{ORDER}:{position}").state for position in range(2)] == [sends.OUT] * 2
+    net.restart(path)
+    net.store.unanswered |= {"session.output.0.proof", "session.output.1.proof"}
+    assert until(net, lambda: net.run.end is not None) and net.run.end.kind == order_run.POSTED
+    assert net.run.rows.frame_next == 0
+    assert [t["name"] for t in net.chain.mined] == ["addOutput", "addOutput", "_addResultToOrderV2"]
+
+
+@pytest.mark.parametrize("ended", ["the order's rows stopped", "the session closed"])
+def test_a_row_whose_frame_is_not_read_holds_no_result_once_no_row_can_be_sent(tmp_path, ended):
+    net = Net(tmp_path)
+    net.stage(0)
+    net.stage(1)
+    net.store.unanswered.add("session.output.1.proof")
+    net.finish(2)
+    waits_with_nothing_asked(net, 2)
+    if ended == "the session closed":
+        net.session.closed_at = net.chain.head
+    else:
+        net.run.state[order_run.ENDS_MEMBER] = {f"row:{ORDER}:0": sends.SENDS_OF_ONE_MAX}
+    net.tick()
+    assert net.queue.status(f"result:{ORDER}") is not None
 
 
 def test_the_node_closes_no_order_while_the_send_of_a_row_below_the_cover_is_out(tmp_path):

@@ -1867,18 +1867,21 @@ class Service:
         """Whether the result's send waits for the order's rows below
         position `outputs` while the run's wait for transaction.call lasts
         (order_run.Run._post; agent-objects.json result.agent.lastPass): one
-        read and not seen landed whose objects are not read or whose pins'
-        wait is not over, or that is not asked yet, or whose send is out,
-        mined and not seen landed, taken off its nonce (CANCELLED) and asked
-        again once the gas wait is over, or waiting where its last end was no
-        refusal at its estimate. A row the PoX's estimate refused holds it
-        no more, nor any once the session is closed; once the order's rows
-        stop (order_run.Run.rows_stop) a row holds it only while its send is
+        whose frame is not read (_unread), or one read and not seen landed
+        whose objects are not read or whose pins' wait is not over, or that
+        is not asked yet, or whose send is out, mined and not seen landed,
+        taken off its nonce (CANCELLED) and asked again once the gas wait is
+        over, or waiting where its last end was no refusal at its estimate.
+        A row the PoX's estimate refused holds it no more, nor any once the
+        session is closed; once the order's rows stop
+        (order_run.Run.rows_stop) a row holds it only while its send is
         waiting, out, or mined and not seen landed."""
         if self.closed:
             return False
         run = self.run
         stopped = run.rows_stop() is not None
+        if not stopped and self._unread(outputs):
+            return True
         for position, row in self.pending.items():
             if position >= int(outputs):
                 continue
@@ -1914,6 +1917,13 @@ class Service:
 
     def _key(self, position):
         return ROW_KEY.format(order=self.run.order_id, position=position)
+
+    def _unread(self, outputs):
+        """Whether a row below position `outputs` is not on the chain by the
+        session last read and its frame is not read (_read_frames): before
+        the first read of the session neither is known of any row."""
+        landed = 0 if self.session is None else int(self.session.outputs)
+        return max(landed, self.frame_next or 0) < int(outputs)
 
     def _read_frames(self):
         """The frames from the next position on, at most ROWS_A_TICK and
