@@ -5796,9 +5796,11 @@ class EtnyPoXNode:
 
     def __reset_state_of_another_pox(self, network):
         """The network's state under its base path
-        (CacheConfig.pox_state_paths: the order data, the replication's
-        progress, the capability and bench records, the gas profile, the
-        farm's refusal, the orders' folders and the tested LAS files)
+        (CacheConfig.pox_state_paths: the replication's progress, the
+        capability and bench records, the gas profile, the farm's refusal,
+        the node's record, the files of the standing, the placement, the
+        verdicts, the acceptance, the keeper and the node's own hand-over,
+        the certified builds, the orders' folders and the tested LAS files)
         belongs to the PoX that POX_FILE beside it names. Where that file
         names another PoX than the network's, each of them is removed, a
         folder with all it holds, before the handle reads any of them, and
