@@ -44,7 +44,7 @@ def test_a_put_round_trips_through_the_file(tmp_path):
     reloaded = capability.RecordStore(path)
     assert reloaded.entries == on_disk
     assert reloaded.get("a-tz")["image_hash"] == HASH_A
-    assert not path.with_suffix(".json.tmp").exists()
+    assert [entry.name for entry in tmp_path.iterdir()] == ["capability.json"]
 
 
 def test_a_passed_test_without_a_record_is_kept_with_record_null(tmp_path):

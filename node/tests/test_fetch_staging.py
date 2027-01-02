@@ -141,6 +141,8 @@ OTHER = utils.unixfs_cid(b"another fetched file")
 OLD, YOUNG = time.time() - 2 * 3600, time.time() - 10 * 60
 REMOVED_WHEN_OLD = [f"{CID}.tar.gz", f"temp_{OTHER}.tar", ".extracted-image-trees.ab12cd34.writing",
                     ".enclave-images.a_b2c3d4.writing", "ipfs_cache.txt.zzzzzzzz.writing",
+                    "capability.json.c4p4b1l1.writing", "bench.json.b3nchb3n.writing",
+                    "esr_progress.json.pr0gr3ss.writing", "ipfs_version.txt.v3rs10n_.writing",
                     "las-tested-etny-pynithy-testnet.id.q9w8e7r6.writing",
                     "las-tested-etny-pynithy-testnet.yml.00000000.writing"]
 KEPT = [CID.upper() + ".tar.gz", f"temp_{CID[:-1]}.tar", f"{CID}.k3j2h1g0.tar", f"{CID}.k3j2h1g0.tar.gz",

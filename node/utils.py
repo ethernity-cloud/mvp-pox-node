@@ -52,7 +52,8 @@ import contextlib
 
 import threading
 
-from cache_config import IPFS_CACHE_FILE, TESTED_LAS_PREFIX, tested_las_files
+from cache_config import (BENCH_FILE, CAPABILITY_FILE, ESR_PROGRESS_FILE, IPFS_CACHE_FILE, IPFS_VERSION_FILE,
+                          TESTED_LAS_PREFIX, tested_las_files)
 import compose_form
 import json_bound
 
@@ -1002,12 +1003,16 @@ def earlier_files(base_path, now):
     agent wrote the answer of Kubo's compressed `get` and the gateway's
     archive under; and <name>.<8 characters of RANDOM_NAME_CHARACTERS>
     .writing, the file write_beside writes beside <name> and leaves where
-    the process stops before its rename, <name> one of the files it writes
+    the process stops before its rename, <name> one of these files it writes
     under a network's base path: EXTRACTED_TREES_MARKER,
-    ENCLAVE_IMAGES_MARKER, the pin cache (cache_config.IPFS_CACHE_FILE) and
-    a tested LAS's ID file and block (cache_config.TESTED_LAS_PREFIX
-    <trustedzone>.id and .yml)."""
-    beside = '|'.join(re.escape(name) for name in (EXTRACTED_TREES_MARKER, ENCLAVE_IMAGES_MARKER, IPFS_CACHE_FILE))
+    ENCLAVE_IMAGES_MARKER, the pin cache (cache_config.IPFS_CACHE_FILE), the
+    passed tests (CAPABILITY_FILE), the bench record (BENCH_FILE), the
+    replication's progress (ESR_PROGRESS_FILE) and a tested LAS's ID file and
+    block (cache_config.TESTED_LAS_PREFIX <trustedzone>.id and .yml); or the
+    Kubo version's file, which stands under node/ (IPFS_VERSION_FILE)."""
+    beside = '|'.join(re.escape(name) for name in (
+        EXTRACTED_TREES_MARKER, ENCLAVE_IMAGES_MARKER, IPFS_CACHE_FILE, CAPABILITY_FILE, BENCH_FILE, ESR_PROGRESS_FILE,
+        IPFS_VERSION_FILE))
     writing = re.compile(f"(?:{beside}|{re.escape(TESTED_LAS_PREFIX)}.+\\.(?:id|yml))"
                          f"\\.[{re.escape(RANDOM_NAME_CHARACTERS)}]{{8}}\\.writing")
     found = []
@@ -6549,17 +6554,15 @@ class Cache:
 
     def _update_file(self):
         """Write the content as one json.dumps snapshot -- the C encoder, which
-        no other thread interleaves with -- to a temporary file that then
-        replaces the file, so the file is always a whole snapshot."""
+        no other thread interleaves with -- beside the file and move it over
+        it (write_beside, with no sync), so the file is always a whole
+        snapshot, of one Cache where two of one file write at once."""
         with self._lock:
             try:
                 text = json.dumps(self.mem)
             except TypeError:
                 text = json.dumps(list(self.mem))
-            temporary = f"{self.filepath}.tmp"
-            with open(temporary, 'w') as f:
-                f.write(text)
-            os.replace(temporary, self.filepath)
+            write_beside(self.filepath, text, sync=False)
 
     def _reload_cache(self):
         if os.path.exists(self.filepath):

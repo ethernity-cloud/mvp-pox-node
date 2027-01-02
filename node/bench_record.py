@@ -17,6 +17,7 @@ import threading
 
 import capability
 from constants import BENCHMARK_OPS_PER_ROUND, CU_TTL_SECONDS, CU_VERSION_MIN
+from utils import write_beside
 
 BENCH_TAG = 'etny-pb'
 BENCH_VERSION = 'v1'
@@ -310,8 +311,9 @@ class BenchStore:
     it, the record the dict of bench_record_from and `unjudged` the largest
     enclave size in GiB above the record's that a run did not judge
     (probe_run.ProbeNotJudged) and none judged since, None for none, or
-    nothing. Every change is written as a whole snapshot through a temporary
-    file."""
+    nothing. Every change is written as a whole snapshot beside the file and
+    moved over it (utils.write_beside): each handle of the network holds a
+    store of the one file."""
 
     def __init__(self, filepath):
         self.filepath = str(filepath)
@@ -333,10 +335,7 @@ class BenchStore:
 
     def _write(self):
         os.makedirs(os.path.dirname(os.path.abspath(self.filepath)), exist_ok=True)
-        temporary = f'{self.filepath}.tmp'
-        with open(temporary, 'w') as f:
-            json.dump(self.entry, f)
-        os.replace(temporary, self.filepath)
+        write_beside(self.filepath, json.dumps(self.entry))
 
     def put(self, record, image_hash, passed_at, unjudged=None):
         with self._lock:

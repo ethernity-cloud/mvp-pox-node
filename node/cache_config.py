@@ -8,6 +8,15 @@ import os
 TESTED_LAS_PREFIX = 'las-tested-'
 # The pin cache's file under a network's base path (CacheConfig.ipfs_cache_filepath).
 IPFS_CACHE_FILE = 'ipfs_cache.txt'
+# The files under a network's base path of its passed integration tests, of
+# its memory probe's bench record and of its replication's progress
+# (CacheConfig.capability_filepath, bench_filepath, esr_progress_filepath).
+CAPABILITY_FILE = 'capability.json'
+BENCH_FILE = 'bench.json'
+ESR_PROGRESS_FILE = 'esr_progress.json'
+# The file under node/ of the Kubo version each network's handles last read
+# (CacheConfig.ipfs_version_filepath).
+IPFS_VERSION_FILE = 'ipfs_version.txt'
 # The folder of a network's orders under its base path
 # (EtnyPoXNode.orders_dir): each order's folder.
 ORDERS_DIR = 'orders'
@@ -48,18 +57,18 @@ class CacheConfig:
         
         # Define all file paths
         self.base_path = base_path
-        self.ipfs_version_filepath = Path(__file__).parent / 'ipfs_version.txt'
+        self.ipfs_version_filepath = Path(__file__).parent / IPFS_VERSION_FILE
         self.ipfs_cache_filepath = base_path / IPFS_CACHE_FILE
         # ESR/protocol replication progress, per network: the scan resume
         # points (last scanned block, last scanned order) and the last pinned
         # version per (enclave, key), so replication resumes there on restart.
-        self.esr_progress_filepath = base_path / 'esr_progress.json'
+        self.esr_progress_filepath = base_path / ESR_PROGRESS_FILE
         # The passed integration tests and their capability records
         # (capability.RecordStore).
-        self.capability_filepath = base_path / 'capability.json'
+        self.capability_filepath = base_path / CAPABILITY_FILE
         # The bench record of this network's memory probe
         # (bench_record.BenchStore).
-        self.bench_filepath = base_path / 'bench.json'
+        self.bench_filepath = base_path / BENCH_FILE
         # The gas this node's matching transactions used
         # (gas_profile.GasProfile).
         self.gas_profile_filepath = base_path / 'gas_profile.json'

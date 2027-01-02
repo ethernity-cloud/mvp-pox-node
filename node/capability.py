@@ -21,6 +21,7 @@ import json_bound
 from constants import (BENCHMARK_FULL_ROUNDS, BENCHMARK_MAX_SECONDS, BENCHMARK_OPS_PER_ROUND, CU_MAX_GFLOPS,
                        CU_REMEASURE_MARGIN_SECONDS, CU_TTL_SECONDS, CU_VERSION_MIN, RATE_ALLOWANCE_SECONDS,
                        RATE_TOLERANCE_PERCENT)
+from utils import write_beside
 
 RECORD_TAG = 'etny-cu'
 # The form of the trustedzone record line (pox-smart-contract-litvm
@@ -387,8 +388,9 @@ class RecordStore:
     capability_record_from or None; an entry
     whose record load() dropped, or whose last pass admitted none where one
     is expected (put_pass), also carries retest_pending true until the
-    next put. Every change is written as a whole snapshot through a
-    temporary file."""
+    next put. Every change is written as a whole snapshot beside the file and
+    moved over it (utils.write_beside): each handle of the network holds a
+    store of the one file."""
 
     def __init__(self, filepath):
         self.filepath = str(filepath)
@@ -424,10 +426,7 @@ class RecordStore:
 
     def _write(self):
         os.makedirs(os.path.dirname(os.path.abspath(self.filepath)), exist_ok=True)
-        temporary = f'{self.filepath}.tmp'
-        with open(temporary, 'w') as f:
-            json.dump(self.entries, f)
-        os.replace(temporary, self.filepath)
+        write_beside(self.filepath, json.dumps(self.entries))
 
     def get(self, image):
         return self.entries.get(image)
