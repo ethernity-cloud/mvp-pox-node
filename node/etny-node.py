@@ -6632,11 +6632,11 @@ class EtnyPoXNode:
         (utils.RequestCids) and of the trustedzone `trustedzone` (metadata1
         field 2) name, as the placement judges a request's image: not now
         while the node is kept off its tree (placement.Images.kept_off), the
-        image neither named nor asked for; refused where the image registry's record of its tree holds no certificate or names
-        another compose than metadata1 field 3; else placement.Images.state
-        of the network's images (with `ahead`, the image asked for ahead of
-        every request's while it is not held); wanted while the registry
-        gives no answer."""
+        image neither named nor asked for; refused where the image registry's
+        record of its tree holds no certificate or names another compose than
+        metadata1 field 3; else placement.Images.state of the network's
+        images (with `ahead`, the image asked for ahead of every request's
+        while it is not held); wanted while the registry gives no answer."""
         images = placement.images_of(self.__network, self.logger)
 
         def kept_off():

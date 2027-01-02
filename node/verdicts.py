@@ -21,10 +21,11 @@ order ended (paid, paid a part, refunded, expired, rejected or reclaimed),
 the time of the verdict that judged it and what the verdict's word names
 (verdictOf: a fault by its name, BAN, STRIKE, LIVE, the task code), the
 hours billed, to the bound the verdict billed the order to where it marks
-one (orderPaidUntil), the work and the serving gas credited to the node's
-payout address and the refund to the order's data owner (the reader's
-settlementOf), and the ledger balance of that payout address, the node
-itself where it names none (payoutAddressOf, balanceOfLedger). The file is
+one (orderPaidUntil), the work and the serving gas credited to the payout
+address the node had at the settlement, which the line does not name, and the
+refund to the order's data owner (the reader's settlementOf), and the payout
+address at the block of the reads, the node itself where it names none, with
+its ledger balance (payoutAddressOf, balanceOfLedger). The file is
 written before the lines are logged. An order whose outcome stays 0 stays in
 the file, and one line tells it once a day (DAY_SECONDS) from its entry. A
 read that gives no answer is made again at the next minute, said at DEBUG
@@ -103,8 +104,10 @@ def verdict_line(order_id, outcome, verdict, settlement, bound, node, payee, bal
     the payee's balanceOfLedger. An order of outcome 1, and one of outcome
     2 its verdict billed to a bound (a part, verdict-word.json
     memberRecords.part), is paid: the hours billed, to the bound where one
-    is marked, and its work and serving gas (chainPaidWei) credited to the
-    payee; any other is credited nothing. The amounts are the token's weis.
+    is marked, and its work and serving gas (chainPaidWei), which the PoX
+    credited to the node's payout address of the settlement's block, `payee`
+    or the one before a change; any other is credited nothing. The amounts
+    are the token's weis.
     The level is INFO for an order paid whose verdict names no fault, BAN or
     STRIKE, else WARNING."""
     word, judged_at = int(verdict.word), int(verdict.judgedAt)
@@ -116,17 +119,17 @@ def verdict_line(order_id, outcome, verdict, settlement, bound, node, payee, bal
     if judged_at:
         names = verdict_names(word)
         text += f" (the verdict of {utc(judged_at)}" + (f": {', '.join(names)}" if names else "") + ")"
-    account = "the node" if str(payee).lower() == str(node).lower() else f"its payout address {payee}"
     if paid:
         hours = int(settlement.hoursBilled)
         text += (f": {hours} hour{'' if hours == 1 else 's'} billed"
                  + (f" to {utc(bound.paidUntil)}" if marked else "")
                  + f", its work {int(settlement.workWei)} wei and its serving gas {int(settlement.chainPaidWei)} "
-                   f"wei credited to {account}")
+                   f"wei credited to the payout address the node had at its settlement")
     else:
         text += ": nothing is credited to the node"
-    text += (f"; {int(settlement.refundWei)} wei refunded to its data owner; the ledger balance of {account} is "
-             f"{int(balance)} wei")
+    account = "the node itself" if str(payee).lower() == str(node).lower() else payee
+    text += (f"; {int(settlement.refundWei)} wei refunded to its data owner; the ledger balance of its payout address "
+             f"now, {account}, is {int(balance)} wei")
     charged = bool(judged_at) and (_fault(word) != 0 or _flag(word, 'BAN') or _flag(word, 'STRIKE'))
     return (logging.INFO if paid and not charged else logging.WARNING), text
 

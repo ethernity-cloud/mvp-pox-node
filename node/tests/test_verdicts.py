@@ -210,12 +210,35 @@ def test_a_whole_payment_is_one_line_with_its_hours_its_work_its_gas_its_refund_
     found.tick()
     assert lines(caplog) == [(logging.INFO, f"Order {ORDER} is paid (the verdict of {utc(JUDGED)}: task code 0): 2 hours "
                                             f"billed, its work 2000000 wei and its serving gas 300000 wei credited to the "
-                                            f"node; 700000 wei refunded to its data owner; the ledger balance of the node "
+                                            f"payout address the node had at its settlement; 700000 wei refunded to its "
+                                            f"data owner; the ledger balance of its payout address now, the node itself, "
                                             f"is 2300000 wei")]
     assert found.orders == {} and held(tmp_path) == {}
 
 
-def test_a_part_is_one_line_with_its_whole_hours_to_its_bound_credited_to_the_payout_address(
+@pytest.mark.parametrize("settled_to, read", [(NODE, PAYOUT), (PAYOUT, NODE)],
+                         ids=["a wallet named after the settlement", "the node again after it"])
+def test_an_order_settled_before_the_payout_address_changed_is_told_with_the_address_and_the_balance_of_the_read(
+        tmp_path, net, clocks, caplog, settled_to, read):
+    """The credit stands in the ledger of the address of the settlement; the
+    line gives the address the PoX answers at the block of the reads, as the
+    one it is now, and credits nothing to it."""
+    caplog.set_level(logging.INFO)
+    found = file_of(tmp_path, net, clocks)
+    found.enter(ORDER, order_run.POSTED)
+    net.payout = settled_to
+    net.orders[ORDER] = (1, 0x10, JUDGED, (2, 2_000_000, 140_000, 300_000, 700_000, 1), False, 0)
+    net.balances.update({settled_to.lower(): 2_300_000, read.lower(): 9})
+    net.payout = read
+    found.tick()
+    (level, text), = lines(caplog)
+    assert text.endswith(f"its work 2000000 wei and its serving gas 300000 wei credited to the payout address the node "
+                         f"had at its settlement; 700000 wei refunded to its data owner; the ledger balance of its "
+                         f"payout address now, {'the node itself' if read == NODE else read}, is 9 wei")
+    assert level == logging.INFO and settled_to not in text
+
+
+def test_a_part_is_one_line_with_its_whole_hours_to_its_bound_and_the_payout_address_now(
         tmp_path, net, clocks, caplog):
     caplog.set_level(logging.INFO)
     low, until, hours = part_word()
@@ -228,9 +251,10 @@ def test_a_part_is_one_line_with_its_whole_hours_to_its_bound_credited_to_the_pa
     found.tick()
     assert lines(caplog) == [(logging.WARNING, f"Order {ORDER} is paid a part (the verdict of {utc(JUDGED)}: fault "
                                                f"NODE_FAULT, task code 40): 2 hours billed to {utc(until)}, its work "
-                                               f"1000000 wei and its serving gas 300000 wei credited to its payout "
-                                               f"address {PAYOUT}; 8000000 wei refunded to its data owner; the ledger "
-                                               f"balance of its payout address {PAYOUT} is 1300005 wei")]
+                                               f"1000000 wei and its serving gas 300000 wei credited to the payout "
+                                               f"address the node had at its settlement; 8000000 wei refunded to its "
+                                               f"data owner; the ledger balance of its payout address now, {PAYOUT}, is "
+                                               f"1300005 wei")]
     assert held(tmp_path) == {}
 
 
@@ -249,7 +273,8 @@ def test_an_order_not_paid_is_one_line_with_its_refund_and_its_fault_by_its_name
     found.enter(ORDER, order_run.CLOSED_OWN)
     found.tick()
     assert lines(caplog) == [(logging.WARNING, f"Order {ORDER} {text}: nothing is credited to the node; {refund} wei "
-                                               f"refunded to its data owner; the ledger balance of the node is 7 wei")]
+                                               f"refunded to its data owner; the ledger balance of its payout address "
+                                               f"now, the node itself, is 7 wei")]
     assert held(tmp_path) == {}
 
 
@@ -274,8 +299,8 @@ def test_a_process_ended_between_the_post_and_the_verdict_and_started_again_tell
     third.tick()
     assert [text for _, text in lines(caplog)] == [
         f"Order {ORDER} is paid (the verdict of {utc(JUDGED)}: task code 0): 1 hour billed, its work 5 wei and its "
-        f"serving gas 1 wei credited to the node; 0 wei refunded to its data owner; the ledger balance of the node is "
-        f"0 wei"]
+        f"serving gas 1 wei credited to the payout address the node had at its settlement; 0 wei refunded to its data "
+        f"owner; the ledger balance of its payout address now, the node itself, is 0 wei"]
     assert third.orders == {} and net.calls("settlementOutcome") == reads
 
 
@@ -294,7 +319,8 @@ def test_two_orders_judged_in_one_minute_are_two_lines_at_one_balance_and_leave_
     assert len(told) == 2
     assert told[0].startswith(f"Order {ORDER} is paid (the verdict of {utc(JUDGED)}: task code 0): 1 hour billed")
     assert told[1].startswith(f"Order {ORDER + 1} is expired: nothing is credited to the node; 4 wei refunded")
-    assert all(text.endswith("the ledger balance of the node is 12 wei") for text in told)
+    assert all(text.endswith("the ledger balance of its payout address now, the node itself, is 12 wei")
+               for text in told)
     assert net.calls("balanceOfLedger") == 1 and net.calls("payoutAddressOf") == 1
     assert set(held(tmp_path)) == {ORDER + 2}
 
