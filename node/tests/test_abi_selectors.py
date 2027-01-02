@@ -71,6 +71,7 @@ CALLS = {
         "farmJoinOf(address)",
         "farmApprovalOf(address,address)",
         "payoutAddressOf(address)",
+        "setPayoutAddress(address)",
         # pox_client.VIEWS of the PoX.
         "recordOf(address)",
         "offerOf(uint256)",

@@ -6059,7 +6059,8 @@ class EtnyPoXNode:
         for none) and <NETWORK>_ACCEPT_RESERVED, by which the offer accepts
         reserved orders and the node keeps its commitment to them;
         <NETWORK>_WITHDRAW_ABOVE_WEI, above which it withdraws its payout
-        address's ledger balance; what the node's acceptance of a
+        address's ledger balance; <NETWORK>_PAYOUT_ADDRESS, the rewards
+        wallet it names on the PoX; what the node's acceptance of a
         hand-over asks of its offer (acceptance.Acceptance.facts); and the
         records of the node's own announced hand-overs, into which each
         window --handover announces is written (own_handover.HandoverFile of
@@ -6076,7 +6077,8 @@ class EtnyPoXNode:
             broker=self.__broker, accept_reserved=network.accept_reserved,
             withdraw_above=network.withdraw_above_wei,
             accepting=lambda: None if self.__acceptance is None else self.__acceptance.facts(),
-            handover_file=self.__own_handover.file, logs_chunk=network.logs_chunk_blocks)
+            handover_file=self.__own_handover.file, logs_chunk=network.logs_chunk_blocks,
+            payout_address=network.payout_address, payout_setting=f"{network.name.upper()}_PAYOUT_ADDRESS")
 
     def __bind_own_handover(self):
         """The void of the acceptance of the node's own announced hand-overs

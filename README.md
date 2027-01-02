@@ -265,6 +265,7 @@ network's section of `networks.ini`, else from the agent's code
 | `DO_REQUEST_MAX_AGE_SECONDS`: the age past which a DO request takes no order | `DO_REQUEST_MAX_AGE_SECONDS` (86400) |
 | `TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_INVITE`, `FARM_ACCEPT`, `APPOINT_ACCEPT` | the code: 0, false, empty, false, empty |
 | `POST_BOND`: whether the node posts the bond its offer needs; false: none, and while the bond lacks the node serves nothing on the network | the code: true |
+| `PAYOUT_ADDRESS`: the node's rewards wallet, an address with its EIP-55 checksum, which the node names on the PoX once and its own key changes no more (section "PoX 2.0 matching"); empty names none, and the node itself is paid | the code: empty |
 | `WITHDRAW_ABOVE_WEI`: the token weis of the ledger balance of the node's payout address on the PoX above which the running agent withdraws that balance (section "PoX 2.0 matching"); 0 withdraws nothing | the code: 0 |
 | `CLAIM_AHEAD_BLOCKS`: the blocks before its step a mandated node claims | the table where it sets one (2 on the bloxberg testnet pair), else 0 |
 | `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`: the spread and the stand limit of a node that is not mandated | the code: 8, 2 |
@@ -273,11 +274,14 @@ network's section of `networks.ini`, else from the agent's code
 | `MATCHING_LAG_BLOCKS`: the replica lag of the network's RPC, in blocks | the code: 1 |
 | `ENCLAVE_MEMORY_GIB`, `EPC_MIB`: the enclave memory and the EPC the offer states at most; 0 for the bench record's | the code: 0, 0 |
 
-The settings of PoX 2.0 matching, from `WITHDRAW_ABOVE_WEI` on, take any text as
+The settings of PoX 2.0 matching, from `PAYOUT_ADDRESS` on, take any text as
 their argument: a value that is not of the setting's type (a whole number,
 or a boolean as `true` or `false`), or a number below 0, is read as the
 setting's default with one warning that names its variable, and the start
-goes on. This line sends no claim; its offer
+goes on; a `PAYOUT_ADDRESS` that is no address with its EIP-55 checksum (a
+digit wrong, the letters of one case), or is the zero address or the PoX's
+own, names no wallet and is said at ERROR by its variable and the rule,
+without the value. This line sends no claim; its offer
 states the tip `TIP_PER_CU_HOUR_WEI` and the gas of the node's placement
 (`node/gas_profile.py`, the average of its placements' receipts, seeded at
 246,589 on the bloxberg testnet pair) at the reader's average gas price and
@@ -829,7 +833,8 @@ the agent ticks the node's standing there as below.
   tokens do not cover it); after a draw a top-up of at most one offer's
   bond, one in 7 days unless an order placed since the last one was paid
   (`settlementOutcome` 1), and past that one line and the AVAILABLE offer
-  taken back; the record (section "The 2.0 PoX"); one offer,
+  taken back; the record (section "The 2.0 PoX"); the node's rewards wallet
+  (below); one offer,
   `addDPRequestV2` with the record's word (the cores, memory, storage and
   bandwidth each at most 255), the tip, the templates of the node's
   trustedzones that PoxMatching registers and the flag of reserved orders
@@ -852,7 +857,35 @@ the agent ticks the node's standing there as below.
   announces again. `node/<network>/standing.json`, a file of the PoX,
   holds its offer, its adds' count, its bond posts and its cancels, the
   count of its own withdrawals mined, the one asked and not yet ended, and
-  a refusal of one kept with the payee and the balance it was decided on.
+  a refusal of one kept with the payee and the balance it was decided on,
+  the count of its `setPayoutAddress` mined, and a refusal of one kept with
+  the address it named and the one `payoutAddressOf` answered.
+  The PoX pays what the node earns to the address it holds for the node when
+  an order is settled (`payoutAddressOf`), the node itself until it names
+  another. With `<NETWORK>_PAYOUT_ADDRESS` the running agent names that
+  wallet, `setPayoutAddress`, once the bond and the record stand and before
+  an offer is added, and at its next look for a node whose offer stands;
+  while the send waits or is out no offer is added. Under a ban, a leave or an
+  operator's command it names none.
+  **The wallet is named once: from then on the node's key cannot change it,
+  the named wallet alone can (`changePayoutAddress`). Name a wallet whose key
+  you hold.** Where the PoX holds another wallet than the setting's, the node
+  sends nothing and one line says so: `The PoX pays what the node earns to
+  <named>, not to the wallet <wallet> of <NETWORK>_PAYOUT_ADDRESS: the change
+  is the transaction changePayoutAddress(<node>, <wallet>) of <named>; the
+  node sends nothing for it`. While a farm's join of the PoX's broker is
+  stored for the node (`farmJoinOf`) its farm is paid, and nothing is sent or
+  said. A join that a broker the PoX names no more reported is undone, with
+  and without the setting: by the node's `setPayoutAddress` of the setting's
+  wallet, else of the node itself, where the join stored no other wallet, and
+  by the `changePayoutAddress` of the wallet it stored, which one line names,
+  otherwise; `farmJoinOf` is read for this at the standing's first look (at a
+  start of the agent, and at each daily restart). A `setPayoutAddress`
+  refused at its estimate or reverted is said once and not asked again until
+  the setting or `payoutAddressOf`'s answer changes, and the offer is added
+  all the same. The ledger balance the node holds from before the naming stays
+  the node's: `--withdraw` pays it, and `WITHDRAW_ABOVE_WEI` watches the named
+  wallet's.
   The operator's commands, `etny-node.py` with `--leave`, `--handover`,
   `--withdraw` or `--unbond`, are run as root, from `node/` of the agent's
   checkout in the VM: `sudo ./etny-node.py --leave --network <name>`.

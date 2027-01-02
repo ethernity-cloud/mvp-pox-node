@@ -51,7 +51,8 @@ def test_the_400_entry_names_the_networks_the_binding_the_run_the_commands_the_s
                  "TASK_EXECUTION_PRICE", "NETWORK_FEE", "ENCLAVE_FEE", "REWARD_TYPE", "GAS_LIMIT",
                  "ESR_RELAY_GAS_BUDGET_WEI", "DO_REQUEST_SCAN_REQUESTS", "IPFS_INTAKE_UNSIGNED_PER_REQUEST",
                  "IPFS_INTAKE_MAX_ROWS", "--price", "--cpu", "--memory", "--storage", "--duration",
-                 "--access_key and --secret_key are no settings", "WITHDRAW_ABOVE_WEI (0)", "TIP_KEEP_PERCENT (10)",
+                 "--access_key and --secret_key are no settings", "PAYOUT_ADDRESS (none)", "WITHDRAW_ABOVE_WEI (0)",
+                 "TIP_KEEP_PERCENT (10)",
                  "FEE_CEILING_PAUSE_PERCENT (80)", "MINIMUM_SCORE_HOLD (true)", "ENCLAVE_MEMORY_GIB (0)", "EPC_MIB (0)",
                  "OFFER_MEMORY_RESERVE_GIB (1)", "OFFER_STORAGE_RESERVE_GIB (20)",
                  "a node moves from the 3.8 line to this one and back while no order runs on it",
@@ -60,10 +61,11 @@ def test_the_400_entry_names_the_networks_the_binding_the_run_the_commands_the_s
                  "etny-swift-stream where docker-compose version --short begins with 1, NETWORK and the checkout's "
                  "settings, the start"):
         assert item in text, item
-    assert set(config.MATCHING_SETTINGS) == {"withdraw_above_wei", "claim_ahead_blocks", "claim_spread_nodes",
-                                             "claim_stand_limit", "claim_hold_back", "claim_marked_images",
-                                             "tip_keep_percent", "fee_ceiling_pause_percent", "minimum_score_hold",
-                                             "matching_lag_blocks", "enclave_memory_gib", "epc_mib"}
+    assert set(config.MATCHING_SETTINGS) == {"payout_address", "withdraw_above_wei", "claim_ahead_blocks",
+                                             "claim_spread_nodes", "claim_stand_limit", "claim_hold_back",
+                                             "claim_marked_images", "tip_keep_percent", "fee_ceiling_pause_percent",
+                                             "minimum_score_hold", "matching_lag_blocks", "enclave_memory_gib",
+                                             "epc_mib"}
 
 
 def test_the_3827_entry_names_the_texts_that_are_not_utf8_and_the_installers_check_of_the_key():

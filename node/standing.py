@@ -2,7 +2,8 @@
 offer and the offer's listing in PoxMatching (pox-smart-contract-litvm
 interfaces/IEthernityCloudV2.sol bond, bondOf, endTerms, addDPRequestV2,
 offerOf, _cancelDPRequest, unbond, withdrawBond, withdrawFor,
-payoutAddressOf; PoxMatchingNodes.sol announce).
+payoutAddressOf, farmJoinOf, setPayoutAddress; PoxMatchingNodes.sol
+announce).
 
 decide is one function from what was read at one block (Reading) and what
 the node holds beside the chain (Held) to at most one step, in this order:
@@ -16,7 +17,11 @@ parameter set is in force, the bond and the record alone; a ban,
 under which the AVAILABLE offer is cancelled and nothing else is sent; a
 leave (--leave, a request file the running agent answers), under which the
 AVAILABLE offer is cancelled, a BOOKED one after its order and paused
-before where others place on it, and nothing else is sent; the bond; the record, whose step is the record step's tick (record_step); the
+before where others place on it, and nothing else is sent; the bond; the
+record, whose step is the record step's tick (record_step); the node's
+rewards wallet (payout_step), named once, where <NETWORK>_PAYOUT_ADDRESS
+holds one and the PoX pays the node itself, and the undoing of a farm's join
+that a change of the PoX's broker left behind; the
 one offer, a second AVAILABLE one cancelled and, with none, addDPRequestV2;
 the renewal of the record from CU_REMEASURE_MARGIN_SECONDS before its end
 or after a changed setting, with no order and no test running (setRecord
@@ -155,6 +160,8 @@ ZERO_ADDRESS = '0x' + '00' * 20
 # The kind of the node's own withdrawal (withdraw_step), which is none of
 # MONEY_SENDS: its send is written into no request file.
 WITHDRAWAL = 'withdrawal'
+# The kind of setPayoutAddress (payout_step).
+PAYOUT = 'payout'
 
 # What the node's state is at one block: the block's header
 # (pox_client.Header), the parameter set in force at its time (None for
@@ -172,10 +179,13 @@ WITHDRAWAL = 'withdrawal'
 # (payoutAddressOf), that address's balanceOfLedger and whether a farm's
 # join is stored for the node (farmJoinOf's joined), None else; where a
 # --handover request stands, what its step is decided on (HandoverReading,
-# None where no reserved order runs).
+# None where no reserved order runs); payoutAddressOf the node where the
+# look read it (None else) and farmJoinOf the node as the standing last read
+# it (Standing._payout_reads).
 Reading = namedtuple('Reading', 'head params record offers bond terms ledger allowance tokens standing period orders '
-                                'paid payout payout_ledger commitment broker account account_ledger joined handover',
-                     defaults=(None,) * 8)
+                                'paid payout payout_ledger commitment broker account account_ledger joined handover '
+                                'named join',
+                     defaults=(None,) * 10)
 # What an order's run hands the standing (Standing.requests_tick): its
 # order, its windows (order_windows.Windows, None for none), its end by the
 # chain's time (orderPlacedAt plus its hours, None for unknown) and the
@@ -217,12 +227,15 @@ HandoverReading = namedtuple('HandoverReading', 'order owner id reservation temp
 # refusal of its commitment with the state it was refused on
 # (standing.json, None for none), what its own withdrawal is decided on
 # (Withdrawal, None for none), what its acceptance of a hand-over asks
-# of it (Accepting, None for none), and whether the integration tests of the
+# of it (Accepting, None for none), whether the integration tests of the
 # node's start, whose passes name the templates its offer serves, are still
-# to run.
+# to run, and what the naming of its rewards wallet is decided on (Naming,
+# None for none).
 Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts due free stated renewing leaving '
-                          'keep tip_slot slot command reserved commit_refused withdrawal accepting tests_pending',
-                  defaults=(False, True, None, None, False, 10, None, None, None, False, None, None, None, False))
+                          'keep tip_slot slot command reserved commit_refused withdrawal accepting tests_pending '
+                          'naming',
+                  defaults=(False, True, None, None, False, 10, None, None, None, False, None, None, None, False,
+                            None))
 # What the node's acceptance of a hand-over asks of its standing
 # (acceptance.Acceptance.facts; Held's `accepting`, None for none): the
 # GFLOPS the offer states at most, the announced order's (None once an
@@ -235,6 +248,12 @@ Accepting = namedtuple('Accepting', 'gflops stands')
 # whether the wallet holds less than MINIMUM_GAS_AT_START, and the refusal
 # standing.json keeps ([reason, payee, balance], None for none).
 Withdrawal = namedtuple('Withdrawal', 'node above idle short refused')
+# What the naming of the node's rewards wallet is decided on (payout_step):
+# the node's address, the wallet its setting names (payout_wallet, None for
+# none), the setting's variable, the broker the PoX names (the zero address
+# for none), and the refusal standing.json keeps ([reason, the address the
+# send named, payoutAddressOf's answer], None for none).
+Naming = namedtuple('Naming', 'node wallet setting broker refused')
 # A command's request as its file holds it: the command (of ASKED_COMMANDS),
 # its send asked of the queue and not yet seen mined (None for none), its
 # sends mined, and what the request names (a --handover's appointee). A
@@ -275,7 +294,7 @@ def tip_moved(stated, computed, keep_percent):
 # 'announce', 'pause', 'renew': the cancel of the offer a renewal's word
 # does not cover; 'commit': the commitment to reserved orders; 'unlist':
 # the end of the offer's listing by setOfferTip at its own tip, for an
-# acceptance of a hand-over; of
+# acceptance of a hand-over; PAYOUT: setPayoutAddress; of
 # MONEY_SENDS or HANDOVER_SENDS; WITHDRAWAL: the node's own withdrawal;
 # 'answer': a command's answer, which sends nothing) and its arguments.
 Step = namedtuple('Step', 'kind args')
@@ -344,7 +363,8 @@ def decide(r, held):
 
 
 def standing_step(r, held, lines):
-    """The step of the bond, the record, the one offer, its renewal or
+    """The step of the bond, the record, the rewards wallet, the one offer,
+    its renewal or
     replacement, the commitment, the hold, the tip and the announce, in that
     order (decide), or None where none of them sends anything. While the
     record of an acceptance of a hand-over stands (held.accepting) the
@@ -371,6 +391,9 @@ def standing_step(r, held, lines):
     if r.params.claims:
         lines.append(Line('claims', "The parameter set in force serves its requests by claims, which this agent "
                                     "sends none of: the node takes no order on this network"))
+    step = payout_step(r, held, lines)
+    if step is not None:
+        return step
     kept = kept_offer(r.offers, held.offer)
     for offer_id, offer in r.offers:
         if kept is not None and offer_id != kept[0] and int(offer.status) == AVAILABLE:
@@ -419,6 +442,79 @@ def standing_step(r, held, lines):
             return None
         return Step('announce', (offer_id, mask))
     return None
+
+
+def payout_wallet(text, node, pox):
+    """(wallet, why) of the <NETWORK>_PAYOUT_ADDRESS `text` of the node `node`
+    on the PoX `pox`: the wallet it names, an address with its EIP-55
+    checksum (Web3.is_checksum_address) other than the zero address and the
+    PoX's, which setPayoutAddress refuses; (None, None) for an empty text and
+    for the node's own address, which is no wallet to name; (None, the rule
+    it breaks) for any other text."""
+    if not text:
+        return None, None
+    if not Web3.is_checksum_address(text):
+        return None, "is no address of 0x and 40 hex digits whose letters' cases are its EIP-55 checksum"
+    if text.lower() == ZERO_ADDRESS:
+        return None, "is the zero address"
+    if text.lower() == str(pox).lower():
+        return None, "is the PoX's own address"
+    return (None if text.lower() == str(node).lower() else text), None
+
+
+def left_behind(join, broker):
+    """Whether farmJoinOf's answer `join` is a join that another reservation
+    broker than the one the PoX names (`broker`, in lower case, the zero
+    address for none) reported (Ethernity20Extension2.sol _leftBehind)."""
+    return bool(join.joined) and str(join.broker).lower() != broker
+
+
+def payout_step(r, held, lines):
+    """setPayoutAddress of the node's rewards wallet (held.naming, Naming),
+    said: of the wallet its setting names, where the PoX names the node
+    itself (r.named, payoutAddressOf) and no farm's join is stored (r.join,
+    farmJoinOf); and, where a join is left behind (left_behind) whose stored
+    wallet is zero or the node, of the setting's wallet, else of the node,
+    which undoes the join. None, said: where the PoX names another wallet
+    than the setting's, or the join left behind stored a wallet, whose own
+    transaction changePayoutAddress is the change; and while the refusal
+    standing.json keeps stands on the same address and the same answer of
+    payoutAddressOf. None otherwise: a join the PoX's broker reported, whose
+    farm is paid until the node leaves it, a wallet named already, and no
+    setting."""
+    n = held.naming
+    if n is None or r.named is None:
+        return None
+    node, named = str(n.node).lower(), str(r.named).lower()
+    if left_behind(r.join, n.broker):
+        stored = str(r.join.payout).lower()
+        if stored not in (ZERO_ADDRESS, node):
+            lines.append(Line('payout', f"The PoX stores a farm's join of the node that a broker it names no more "
+                                        f"reported, and pays what the node earns to {r.named}: the change is the "
+                                        f"transaction changePayoutAddress({n.node}, {n.wallet or r.join.payout}) of "
+                                        f"the wallet {r.join.payout} the join stored, which undoes the join; the "
+                                        f"node sends nothing for it"))
+            return None
+        target = n.wallet or n.node
+        said = (f"The PoX stores a farm's join of the node that a broker it names no more reported, and pays what the "
+                f"node earns to {r.named}: setPayoutAddress({target}) is sent, which undoes the join")
+    elif r.join.joined or n.wallet is None or named == n.wallet.lower():
+        return None
+    elif named != node:
+        lines.append(Line('payout', f"The PoX pays what the node earns to {r.named}, not to the wallet {n.wallet} of "
+                                    f"{n.setting}: the change is the transaction changePayoutAddress({n.node}, "
+                                    f"{n.wallet}) of {r.named}; the node sends nothing for it"))
+        return None
+    else:
+        target = n.wallet
+        said = (f"The PoX pays what the node earns to the node: setPayoutAddress({target}) is sent, the wallet of "
+                f"{n.setting}, which alone changes it from then on")
+    if n.refused is not None and [str(part).lower() for part in n.refused[1:]] == [target.lower(), named]:
+        lines.append(Line('payout', f"setPayoutAddress({target}) ended {shown(str(n.refused[0]))}; it is not asked "
+                                    f"again before {n.setting} or the PoX's payoutAddressOf the node changes"))
+        return None
+    lines.append(Line('payout', said))
+    return Step(PAYOUT, (target,))
 
 
 def withdraw_step(r, held, lines):
@@ -883,7 +979,8 @@ def add_step(r, held, lines):
 class StandingFile:
     """standing.json of the PoX `pox`: {pox, offer, adds, posts, cancels,
     refused, block, renewing, settings, tips, tipSlot, commands,
-    commitRefused, withdrawals, withdrawal, withdrawRefused}: the id of
+    commitRefused, withdrawals, withdrawal, withdrawRefused, payouts,
+    payoutRefused}: the id of
     the offer the node holds (None for none), how many adds of the node were
     mined, its bond posts mined ([time, amount], the time of the block the
     post was decided at), the offers it cancelled itself, the (version,
@@ -897,14 +994,16 @@ class StandingFile:
     refusal of the node's commitment, [reason, until, recommitAfter,
     commitMinSeconds] of the reading it was decided on (None for none), how
     many of the node's own withdrawals were mined, the one asked of the
-    queue and not yet ended ([key, payee, balance], None for none), and the
+    queue and not yet ended ([key, payee, balance], None for none), the
     refusal of one, [reason, payee, balance] of the reading it was decided
-    on (None for none). An absent file, one that does not read or one of
-    another PoX is a file of none."""
+    on (None for none), how many setPayoutAddress of the node were mined,
+    and the refusal of one, [reason, the address it named, payoutAddressOf's
+    answer at the reading it was decided on] (None for none). An absent file,
+    one that does not read or one of another PoX is a file of none."""
 
     FIELDS = {'offer': None, 'adds': 0, 'posts': [], 'cancels': [], 'refused': None, 'block': 0, 'renewing': None,
               'settings': None, 'tips': 0, 'tipSlot': None, 'commands': 0, 'commitRefused': None, 'withdrawals': 0,
-              'withdrawal': None, 'withdrawRefused': None}
+              'withdrawal': None, 'withdrawRefused': None, 'payouts': 0, 'payoutRefused': None}
 
     def __init__(self, path, pox):
         self.path = str(path)
@@ -962,13 +1061,18 @@ class Standing:
     standing (Accepting, None for none); `handover_file` the records of the
     node's own announced hand-overs (own_handover.HandoverFile, None: none
     is kept), into which each window a --handover announced is written;
-    `logs_chunk` the most blocks of one eth_getLogs (logs_chunk_blocks).
+    `logs_chunk` the most blocks of one eth_getLogs (logs_chunk_blocks);
+    `payout_address` the text of <NETWORK>_PAYOUT_ADDRESS, whose variable is
+    `payout_setting`: the rewards wallet the node names (payout_step), where
+    it is of its form (payout_wallet), else one line at ERROR and none is
+    named.
     `clock` is time.monotonic in the agent."""
 
     def __init__(self, node, pox, token, client, sender, matching, record_tick, file, names, tip, logger,
                  clock=time.monotonic, post_bond=True, stated=None, busy=lambda: False, settings=tuple,
                  request_folder=None, keep_percent=10, broker=None, accept_reserved=False, withdraw_above=0,
-                 accepting=lambda: None, handover_file=None, logs_chunk=9000, tests_pending=lambda: False):
+                 accepting=lambda: None, handover_file=None, logs_chunk=9000, tests_pending=lambda: False,
+                 payout_address='', payout_setting='PAYOUT_ADDRESS'):
         self.node = str(node).lower()
         self.pox = pox
         self.token = token
@@ -994,6 +1098,17 @@ class Standing:
         self.logs_chunk = int(logs_chunk)
         self.logger = logger
         self.clock = clock
+        self.payout_setting = str(payout_setting)
+        self.payout_wallet, why = payout_wallet(payout_address, self.node, pox.address)
+        if why is not None:
+            self.logger.error(f"{self.payout_setting} {why}: it names no rewards wallet, nothing is sent for it and the "
+                              f"node goes on")
+        # The broker the PoX names, in lower case, the zero address for none;
+        # farmJoinOf the node and payoutAddressOf the node in lower case as
+        # the standing last read them (None: to be read), _payout_reads.
+        self.broker_named = ZERO_ADDRESS if broker is None else str(broker.address).lower()
+        self.join = None
+        self.named = None
         self.out = None
         self.look_at = None
         self.said = {}
@@ -1155,10 +1270,12 @@ class Standing:
         """What a send of the standing that ended unmined (`status`, None
         where the queue holds it no more) leaves: the line of an ended send,
         and the next look in LOOK_SECONDS; a command's answered (_ended); a
-        refusal of the commitment, or of the node's own
-        withdrawal, refused at its estimate or reverted, kept in
+        refusal of the commitment, of the node's own
+        withdrawal or of its setPayoutAddress, refused at its estimate or
+        reverted, kept in
         standing.json with what it was decided on; the node's own withdrawal
-        no more out in standing.json."""
+        no more out in standing.json; farmJoinOf read again after a
+        setPayoutAddress."""
         self.look_at = self.clock() + LOOK_SECONDS
         self._say('send', f"The standing's send {out.key} ended {status.state if status is not None else 'unknown'}"
                           f"{f' ({status.reason})' if status is not None and status.reason else ''}; "
@@ -1172,6 +1289,11 @@ class Standing:
             payee, balance = out.step.args
             self.file.update(withdrawal=None, withdrawRefused=([status.reason or status.state, payee.lower(), balance]
                                                                if refused else self.file['withdrawRefused']))
+        if out.step.kind == PAYOUT:
+            self.join = None
+            if refused:
+                self.file.update(payoutRefused=[status.reason or status.state, out.step.args[0].lower(),
+                                                str(out.reading.named).lower()])
 
     def _withdrawal_held(self):
         """The node's own withdrawal standing.json names out where this
@@ -1227,7 +1349,8 @@ class Standing:
         where the RPC's head is below it. The payout address and its ledger
         balance are read where the look found a --withdraw request standing,
         and at a look of the idle loop with WITHDRAW_ABOVE_WEI above 0, with
-        farmJoinOf the node, for its own withdrawal; a --handover's reads
+        farmJoinOf the node, for its own withdrawal; both for its rewards
+        wallet as _payout_reads says; a --handover's reads
         where its request stands (_handover_reading)."""
         seen = self.seen()
         if self.run is not None and self.run.head is not None:
@@ -1249,15 +1372,15 @@ class Standing:
         payout = payout_ledger = account = account_ledger = joined = None
         withdrawing = self.asked is not None and self.asked.command == WITHDRAW
         own = self.idle and self.withdraw_above > 0
+        named = self._payout_reads(block, withdrawing or own, own)
         if withdrawing or own:
-            named = str(view('payoutAddressOf', self.node, block=block))
             other = named.lower() != self.node
             named_ledger = view('balanceOfLedger', named, block=block) if other else ledger
             if withdrawing and other:
                 payout, payout_ledger = named, named_ledger
             if own:
                 account, account_ledger = named, named_ledger
-                joined = bool(view('farmJoinOf', self.node, block=block).joined)
+                joined = bool(self.join.joined)
         commitment = broker = None
         if self._reserved():
             commitment, broker = view('commitmentOf', self.node, block=block), view('params', block=block)
@@ -1266,7 +1389,33 @@ class Standing:
         return Reading(head, self.matching.params(head.timestamp), record, offers, bond, terms, ledger, allowance,
                        tokens, view('nodeStanding', self.node, block=block), self.matching.own_period(block),
                        orders, paid, payout, payout_ledger, commitment, broker, account, account_ledger, joined,
-                       handover)
+                       handover, named, self.join)
+
+    def _payout_reads(self, block, asked, join_asked):
+        """payoutAddressOf the node at `block`, None where the look needs it
+        not, farmJoinOf the node read beside it into `join`. The first is
+        read where the look asks it (`asked`), with a wallet to name
+        (payout_wallet) and while the join is left behind (left_behind); the
+        second where the look asks it (`join_asked`), at the standing's first
+        look (each handle binds a standing over the broker the PoX names
+        then), after a setPayoutAddress of the node, where payoutAddressOf
+        answers another address than at its last read, and, with a wallet to
+        name, while it answers the node."""
+        def payout():
+            return str(self.client.view('payoutAddressOf', self.node, block=block))
+
+        def behind():
+            return self.join is not None and left_behind(self.join, self.broker_named)
+        named = payout() if asked or self.payout_wallet is not None or behind() else None
+        if (join_asked or self.join is None
+                or (named is not None and (named.lower() != self.named
+                                           or (self.payout_wallet is not None and named.lower() == self.node)))):
+            self.join = self.client.view('farmJoinOf', self.node, block=block)
+            if named is None and behind():
+                named = payout()
+        if named is not None:
+            self.named = named.lower()
+        return named
 
     def _reserved_run(self):
         """The order's run the look is made in where it is of a reserved
@@ -1347,7 +1496,9 @@ class Standing:
         commitment, what its own withdrawal is decided on (Withdrawal:
         WITHDRAW_ABOVE_WEI, the caller's facts, standing.json's refusal of
         one where it is of its form), what its acceptance of a hand-over
-        asks of it, and whether the tests of its start are still to run."""
+        asks of it, whether the tests of its start are still to run, and
+        what the naming of its rewards wallet is decided on (Naming, with
+        standing.json's refusal of one where it is of its form)."""
         of, now = (int(r.record.version), sorted(self.names())), self.clock()
         if self.templates is None or self.templates[0] != of or now - self.templates[2] >= TEMPLATES_READ_SECONDS:
             self.templates = (of, self.matching.template_mask(of[1]), now)
@@ -1362,11 +1513,14 @@ class Standing:
         withdraw_refused = (kept if isinstance(kept, list) and len(kept) == 3 and isinstance(kept[1], str)
                             and type(kept[2]) is int else None)
         withdrawal = Withdrawal(self.node, self.withdraw_above, self.idle, self.wallet_short, withdraw_refused)
+        kept = self.file['payoutRefused']
+        naming = Naming(Web3.to_checksum_address(self.node), self.payout_wallet, self.payout_setting,
+                        self.broker_named, kept if isinstance(kept, list) and len(kept) == 3 else None)
         return Held(self.file['offer'], tuple(refused) if refused is not None else None, self.templates[1], tip,
                     self.holding, self.post_bond, tuple(tuple(post) for post in self.file['posts']), due, free,
                     stated, renewing, self.leaving, self.keep_percent, self.file['tipSlot'], slot, self.asked,
                     self._reserved(), self.file['commitRefused'], withdrawal, self.accepting(),
-                    bool(self.tests_pending()))
+                    bool(self.tests_pending()), naming)
 
     def _changed(self, r):
         """Whether a setting a record's word is made of changed since the
@@ -1480,6 +1634,13 @@ class Standing:
             until = step.args[0]
             return self._want(f"commit:{r.commitment.until}", self.broker.functions.commitReserved(until), 'commit',
                               at(lambda b: int(view('commitmentOf', node, block=b).until) >= until))
+        if step.kind == PAYOUT:
+            wallet = step.args[0]
+            return self._want(f"{PAYOUT}:{wallet.lower()}:{self.file['payouts']}",
+                              self.pox.functions.setPayoutAddress(wallet), PAYOUT,
+                              at(lambda b: (str(view('payoutAddressOf', node, block=b)).lower() == wallet.lower()
+                                            and not left_behind(view('farmJoinOf', node, block=b),
+                                                                self.broker_named))))
         if step.kind == WITHDRAWAL:
             payee, balance = step.args
             key = f"{WITHDRAWAL}:{payee.lower()}:{self.file['withdrawals']}"
@@ -1524,6 +1685,8 @@ class Standing:
         block, and an add counted, a bond post recorded, a tip change
         counted with the slot of the reading it was decided at, a money
         command's send counted (_count_out), a commitment's refusal cleared,
+        a setPayoutAddress counted, its refusal cleared and farmJoinOf to be
+        read again, its line said,
         or the node's own withdrawal counted, no more out and its refusal
         cleared, its line said (_paid_text); the next look is made at
         once."""
@@ -1541,6 +1704,14 @@ class Standing:
             self._count_out(status)
         elif kind == 'commit':
             self.file.update(block=block, commitRefused=None)
+        elif kind == PAYOUT:
+            self.file.update(block=block, payouts=int(self.file['payouts']) + 1, payoutRefused=None)
+            self.join = None
+            wallet = out.step.args[0]
+            kept = ("" if wallet.lower() == self.node else "; the ledger balance the node itself holds from before "
+                                                           "stays the node's, and --withdraw pays it")
+            self.logger.info(f"setPayoutAddress({wallet}) is mined (block {status.block}): the PoX pays what the node "
+                             f"earns to {'the node' if wallet.lower() == self.node else 'that wallet'}{kept}")
         elif kind == WITHDRAWAL:
             self.file.update(block=block, withdrawals=int(self.file['withdrawals']) + 1, withdrawal=None,
                              withdrawRefused=None)

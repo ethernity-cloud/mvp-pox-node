@@ -1,8 +1,8 @@
 """config.NetworkConfig's defaulted fields: a network loaded from the
 required variables alone carries tip_per_cu_hour_wei 0, accept_reserved
-False, farm_invite '', farm_accept False, appoint_accept '' and
-withdraw_above_wei 0; <NETWORK>_<FIELD> sets each, a bool through
-strtobool, appoint_accept as its text."""
+False, farm_invite '', farm_accept False, appoint_accept '',
+payout_address '' and withdraw_above_wei 0; <NETWORK>_<FIELD> sets each, a
+bool through strtobool, appoint_accept and payout_address as their text."""
 import argparse
 import logging
 from dataclasses import MISSING, fields
@@ -58,6 +58,7 @@ def test_the_fields_from_the_required_values_alone_take_their_defaults():
     assert network.farm_accept is False
     assert network.appoint_accept == ""
     assert network.withdraw_above_wei == 0
+    assert network.payout_address == ""
 
 
 def test_a_network_without_the_variables_keeps_the_defaults(monkeypatch):
@@ -68,6 +69,7 @@ def test_a_network_without_the_variables_keeps_the_defaults(monkeypatch):
     assert network.farm_accept is False
     assert network.appoint_accept == ""
     assert network.withdraw_above_wei == 0
+    assert network.payout_address == ""
 
 
 def test_the_variables_set_the_fields(monkeypatch):
@@ -78,6 +80,7 @@ def test_the_variables_set_the_fields(monkeypatch):
         f"{PREFIX}_FARM_ACCEPT": "true",
         f"{PREFIX}_APPOINT_ACCEPT": " 0x" + "AB" * 20 + ", 0x" + "cd" * 20,
         f"{PREFIX}_WITHDRAW_ABOVE_WEI": "2500000000000000000000",
+        f"{PREFIX}_PAYOUT_ADDRESS": "0x" + "AB" * 20,
     })
     assert network.tip_per_cu_hour_wei == 25 * 10**15
     assert network.accept_reserved is True
@@ -85,6 +88,7 @@ def test_the_variables_set_the_fields(monkeypatch):
     assert network.farm_accept is True
     assert network.appoint_accept == " 0x" + "AB" * 20 + ", 0x" + "cd" * 20
     assert network.withdraw_above_wei == 2500 * 10**18
+    assert network.payout_address == "0x" + "AB" * 20
 
 
 @pytest.mark.parametrize("text", ["-1", "1e18", "lots", "1.5"])

@@ -19,6 +19,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from web3 import Web3
 
 import gas_profile
 import matching_rules
@@ -890,10 +891,12 @@ def test_a_handle_binds_its_standing_with_its_broker_and_its_setting_of_reserved
     node._EtnyPoXNode__sender = "sender"
     node._EtnyPoXNode__matching = "matching"
     node._EtnyPoXNode__record_step = None
-    node._EtnyPoXNode__network_config = SimpleNamespace(accept_reserved=accept, contract_address=POX,
-                                                        tip_per_cu_hour_wei=25, post_bond=not accept,
-                                                        tip_keep_percent=15, withdraw_above_wei=7 * 10**18,
-                                                        logs_chunk_blocks=3000)
+    wallet = Web3.to_checksum_address("0x" + "d7" * 20)
+    node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet_pox20", accept_reserved=accept,
+                                                        contract_address=POX, tip_per_cu_hour_wei=25,
+                                                        post_bond=not accept, tip_keep_percent=15,
+                                                        withdraw_above_wei=7 * 10**18, logs_chunk_blocks=3000,
+                                                        payout_address=wallet if accept else wallet.lower())
     node.cache_config = SimpleNamespace(standing_filepath=tmp_path / "standing.json", base_path=tmp_path)
     # The reader's quote(): (pricePerCuHourWei, tokenPerPol, avgGasPriceWei, ...).
     node._EtnyPoXNode__reader = SimpleNamespace(caller=lambda: SimpleNamespace(
@@ -913,6 +916,9 @@ def test_a_handle_binds_its_standing_with_its_broker_and_its_setting_of_reserved
     assert bound.broker is node._EtnyPoXNode__broker and bound.accept_reserved is accept
     assert bound._reserved() is accept and bound.withdraw_above == 7 * 10**18 and bound.logs_chunk == 3000
     assert not [m for m in caplog.messages if "ACCEPT_RESERVED" in m]
+    assert bound.payout_wallet == (wallet if accept else None) and bound.broker_named == "0x" + "b7" * 20
+    assert len([m for m in caplog.messages if m.startswith("BLOXBERG_TESTNET_POX20_PAYOUT_ADDRESS is no address of ")]
+               ) == (0 if accept else 1)
     # The task slot alone is what runs: the tests of the handle's start that
     # are still to run are told beside it.
     running = {"on": None}

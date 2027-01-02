@@ -16,9 +16,9 @@ HEARTBEAT_CONTRACT_ADDRESS, TASK_EXECUTION_PRICE, NETWORK_FEE, ENCLAVE_FEE,
   IPFS_INTAKE_UNSIGNED_PER_REQUEST, IPFS_INTAKE_MAX_ROWS, --price, --cpu,
   --memory, --storage, --duration, --access_key and --secret_key are no settings
 the settings of PoX 2.0 matching, each <NETWORK>_<SETTING>: WITHDRAW_ABOVE_WEI
-  (0), TIP_KEEP_PERCENT (10), FEE_CEILING_PAUSE_PERCENT (80), MINIMUM_SCORE_HOLD
-  (true), ENCLAVE_MEMORY_GIB (0), EPC_MIB (0); of no network
-  OFFER_MEMORY_RESERVE_GIB (1), OFFER_STORAGE_RESERVE_GIB (20)
+  (0), PAYOUT_ADDRESS (none), TIP_KEEP_PERCENT (10), FEE_CEILING_PAUSE_PERCENT
+  (80), MINIMUM_SCORE_HOLD (true), ENCLAVE_MEMORY_GIB (0), EPC_MIB (0); of no
+  network OFFER_MEMORY_RESERVE_GIB (1), OFFER_STORAGE_RESERVE_GIB (20)
 a node moves from the 3.8 line to this one and back while no order runs on it.
   Here: NETWORK, three unit lines for an agent not root, the checkout's
   settings, the restart. Back: --leave on each network, --unbond and --withdraw

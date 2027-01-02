@@ -10,7 +10,7 @@ provisioned by a CAS name the memory probe ecld-probe-{size}g."""
 # code's defaults where the table states none.
 DEFAULTS = dict(logs_chunk_blocks=9000, do_request_max_age_seconds=86400, tip_per_cu_hour_wei=0,
                 accept_reserved=False, post_bond=True, farm_invite="", farm_accept=False, appoint_accept="",
-                withdraw_above_wei=0, claim_ahead_blocks=0, claim_spread_nodes=8,
+                payout_address="", withdraw_above_wei=0, claim_ahead_blocks=0, claim_spread_nodes=8,
                 claim_stand_limit=2, claim_hold_back=False, claim_marked_images=False,
                 tip_keep_percent=10, fee_ceiling_pause_percent=80, minimum_score_hold=True,
                 beat_gas_allowance=1200000, matching_page_entries=800, matching_lag_blocks=1, enclave_memory_gib=0,

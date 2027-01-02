@@ -1,11 +1,13 @@
 """A PoX 2.0 network on the chain stand-in (chain_stand_in.Chain) for the
 node's standing: the PoX, PoxMatching and the token, whose views answer the
 state the node's mined transactions (bond, addDPRequestV2, _cancelDPRequest,
-setOfferTip, unbond, withdrawBond, withdrawFor, the token's approve of the
+setOfferTip, unbond, withdrawBond, withdrawFor, setPayoutAddress under the
+PoX's own rules, the token's approve of the
 PoX or of a broker, a broker's requestHandover, which pulls `deposit` of the
 node's tokens, announce, pause, beat) and the test's events (a draw of the bond, a drop,
 the validators' cancel, a ban, a new record, an order, a credit or a debit
-of a ledger balance) leave at a block, a mined withdrawFor's receipt
+of a ledger balance, a farm joined or left, a change of the payout by its
+wallet) leave at a block, a mined withdrawFor's receipt
 holding the PoX's log of what it moved; with the wallet's real
 queue of sends (sends.Sends), the release's PoX reads (pox_client.PoxClient),
 the node's matching standing (matching_node.MatchingNode on a
@@ -71,7 +73,7 @@ BROKER_SENDS = W3.eth.contract(address=Web3.to_checksum_address(BROKER),
 COMMIT_MIN = 604800
 SENT = [e for e in ABIS["pox"] if (e.get("type") == "function"
                                    and e["name"] in ("bond", "addDPRequestV2", "_cancelDPRequest", "setOfferTip",
-                                                     "unbond", "withdrawBond", "withdrawFor"))
+                                                     "unbond", "withdrawBond", "withdrawFor", "setPayoutAddress"))
         or (e.get("type") == "event" and e["name"] == "Withdrawn")]
 POX_SENDS = W3.eth.contract(address=Web3.to_checksum_address(POX), abi=SENT)
 TOKEN_SENDS = W3.eth.contract(address=Web3.to_checksum_address(TOKEN), abi=ABIS["token"])
@@ -105,7 +107,7 @@ class Net:
     def __init__(self, folder, bond=0, ledger=0, tokens=10**21, allowance=0, sets=None, record=True,
                  offers=(), post_bond=True, network=NETWORK_PRICE, unbonding=0, withdrawable_at=0, payout=None,
                  payout_ledger=0, unbond_seconds=0, broker=False, accept_reserved=False, withdraw_above=0,
-                 joined=False):
+                 join=None, payout_address=''):
         """`unbonding` and `withdrawable_at` the node's amount being unbonded
         and its time, `payout` the address payoutAddressOf names (None: the
         node) and `payout_ledger` its ledger balance, `unbond_seconds` the
@@ -116,8 +118,12 @@ class Net:
         `commit_min`, its estimate of commitReserved the reason
         `commit_refusal` refuses it by (None: taken); `accept_reserved` the
         node's <NETWORK>_ACCEPT_RESERVED, `withdraw_above` its
-        <NETWORK>_WITHDRAW_ABOVE_WEI; `joined` whether farmJoinOf answers a
-        farm's join stored for the node. The idle loop's tick tells the
+        <NETWORK>_WITHDRAW_ABOVE_WEI; `join` the farm's join stored for the
+        node (farmJoinOf), (the payout it stored, the broker that reported
+        it), None for none; `payout_address` the node's
+        <NETWORK>_PAYOUT_ADDRESS. The estimate of setPayoutAddress is
+        refused by the PoX's own rules at the head (_naming_refused), or by
+        the reason `naming_refusal`. The idle loop's tick tells the
         standing whether the wallet holds less than MINIMUM_GAS_AT_START by
         `short`."""
         self.folder = folder
@@ -127,7 +133,8 @@ class Net:
         self.broker = broker
         self.accept_reserved = accept_reserved
         self.withdraw_above = withdraw_above
-        self.joined = joined
+        self.payout_address = payout_address
+        self.naming_refusal = None
         self.short = False
         self.commit_min = COMMIT_MIN
         self.commit_refusal = None
@@ -142,7 +149,7 @@ class Net:
         self.deposit = 0
         self.start = dict(bond=bond, ledger=ledger, tokens=tokens, allowance=allowance, broker_allowance=0,
                           offers=dict(offers), unbonding=unbonding, withdrawableAt=withdrawable_at,
-                          payout=payout or NODE, payout_ledger=payout_ledger,
+                          payout=payout or NODE, payout_ledger=payout_ledger, join=join,
                           commitment=dict(until=0, breachedAt=0, recommitAfter=0, lastHandoverAt=0,
                                           handoverAllowedAfter=0, suspendedUntil=0, since=0))
         self.events = []
@@ -188,7 +195,8 @@ class Net:
                                  settings=lambda: self.settings,
                                  request_folder=self.folder, broker=BROKER_SENDS if self.broker else None,
                                  accept_reserved=self.accept_reserved, withdraw_above=self.withdraw_above,
-                                 handover_file=self.handover_file)
+                                 handover_file=self.handover_file, payout_address=self.payout_address,
+                                 payout_setting="LOCAL_PAYOUT_ADDRESS")
 
     def restart(self):
         """The process ended and started again: a new queue taking up its
@@ -326,6 +334,8 @@ class Net:
             if payee == NODE.lower():
                 s["tokens"] += s[key]
             s[key] = 0
+        elif name == "setPayoutAddress":
+            self._name_payout(s, args[0])
         elif name == "announce":
             s["period"] = dict(offer=args[0], start=when, to=0, reason=0, mask=args[1],
                                ordinal=(s["period"]["ordinal"] + 1) if s["period"] else 0)
@@ -334,6 +344,35 @@ class Net:
             s["period"].update(to=when, reason=matching.END_PAUSED)
         elif name == "beat":
             s["beat"] = when // SLOT
+
+    def _name_payout(self, s, payout):
+        """The PoX pays what the node earns to `payout` (_setPayout): a join
+        left behind is undone, and the ledger balance of a payout address
+        named before, another than the node, stays that address's."""
+        if s["join"] is not None and s["join"][1].lower() != self._broker_named().lower():
+            s["join"] = None
+        if payout.lower() != s["payout"].lower():
+            s["payout_ledger"] = 0
+        s["payout"] = Web3.to_checksum_address(payout)
+
+    def _broker_named(self):
+        """reservationBrokerAddress of the PoX, the zero address for none."""
+        return BROKER if self.broker else ZERO
+
+    def _naming_refused(self, payout):
+        """The reason setPayoutAddress(`payout`) of the node is refused by at
+        the head, None where it is taken (Ethernity20Extension2.sol
+        setPayoutAddress, _leftBehind, _setPayout)."""
+        s = self.state(self.chain.head)
+        own = (ZERO.lower(), NODE.lower())
+        behind = s["join"] is not None and s["join"][1].lower() != self._broker_named().lower()
+        if not (behind and s["join"][0].lower() in own) and s["payout"].lower() not in own:
+            return "rewards wallet named"
+        return "payout invalid" if payout.lower() in (ZERO.lower(), POX.lower()) else None
+
+    def _naming_estimate(self, args):
+        reason = self.naming_refusal or self._naming_refused(args[0])
+        return 50_000 if reason is None else Revert(reason)
 
     def _cancel(self, s, offer_id, at):
         """An offer cancelled: the period open on it ends REMOVED."""
@@ -377,6 +416,16 @@ class Net:
             # The ledger balance of the node or of its payout address taken
             # whole by a send of another wallet.
             s["ledger" if e["to"] == "node" else "payout_ledger"] = 0
+        elif kind == "payout":
+            # The named wallet's changePayoutAddress of the node to `payout`.
+            self._name_payout(s, e["payout"])
+        elif kind == "join":
+            # The PoX's broker reports the node's join of a farm whose reward
+            # address is `reward` (onFarmJoin).
+            s["join"], s["payout"] = (s["payout"], BROKER), e["reward"]
+        elif kind == "left":
+            # The PoX's broker reports that the node left it (onFarmLeave).
+            s["payout"], s["join"] = s["join"][0] if s["join"][0] != ZERO else NODE, None
         elif kind == "commitment":
             s["commitment"].update({k: v for k, v in e.items() if k not in ("kind", "block")})
         elif kind == "order":
@@ -431,9 +480,9 @@ class Net:
         chain.answer(POX, "balanceOfLedger", at(lambda s, a, b: s["ledger"] if a[0].lower() == NODE.lower()
                                                 else s["payout_ledger"] if a[0].lower() == s["payout"].lower() else 0))
         chain.answer(POX, "payoutAddressOf", at(lambda s, a, b: s["payout"]))
-        chain.answer(POX, "farmJoinOf", lambda a, b: {"payout": NODE if self.joined else ZERO,
-                                                      "broker": BROKER if self.joined else ZERO,
-                                                      "joined": self.joined})
+        chain.answer(POX, "farmJoinOf", at(lambda s, a, b: dict(zip(("payout", "broker"), s["join"] or (ZERO, ZERO)),
+                                                                joined=s["join"] is not None)))
+        chain.contracts[POX.lower()].estimates["setPayoutAddress"] = self._naming_estimate
         chain.answer(POX, "ordersOfNode", at(lambda s, a, b: {
             "liveOrders": s["live"], "found": bool(s["orders"]),
             "lastOrderId": s["orders"][-1]["id"] if s["orders"] else 0}))

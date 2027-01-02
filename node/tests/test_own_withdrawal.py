@@ -18,7 +18,7 @@ from web3 import Web3
 import sends
 import standing
 from chain_stand_in import Revert
-from standing_net import BOND_PER_OFFER, NODE, POX, START, Net
+from standing_net import BOND_PER_OFFER, BROKER, NODE, POX, START, Net
 from test_money_commands import QUIET, ask, answered
 from test_standing import STANDING_OFFER
 
@@ -99,7 +99,8 @@ def test_a_balance_above_the_setting_is_withdrawn_once_to_the_node_at_its_estima
 def test_a_setting_of_0_sends_nothing_and_reads_nothing_more(tmp_path):
     net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, ledger=BALANCE)
     looks(net, 3)
-    assert net.sent() == [] and calls(net, "payoutAddressOf") == 0 and calls(net, "farmJoinOf") == 0
+    # farmJoinOf is read once, at the first look, for the rewards wallet.
+    assert net.sent() == [] and calls(net, "payoutAddressOf") == 0 and calls(net, "farmJoinOf") == 1
 
 
 def test_a_balance_equal_to_the_setting_stays(tmp_path):
@@ -124,8 +125,8 @@ def test_a_payout_address_of_another_wallet_is_withdrawn_and_the_nodes_own_balan
 @pytest.mark.parametrize("payout", [REWARD, PAYOUT], ids=["the farm's reward address", "another payout named since"])
 def test_a_farms_join_stored_withdraws_nothing_said_once(tmp_path, caplog, payout):
     caplog.set_level(logging.INFO)
-    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, payout=payout, payout_ledger=BALANCE, joined=True,
-              withdraw_above=ABOVE)
+    net = Net(tmp_path, bond=BOND_PER_OFFER, sets=QUIET, payout=payout, payout_ledger=BALANCE, broker=True,
+              join=(NODE, BROKER), withdraw_above=ABOVE)
     looks(net, 4)
     assert net.sent() == []
     assert said(caplog, f"A farm's join is stored for the node on the PoX: WITHDRAW_ABOVE_WEI withdraws nothing of its "
