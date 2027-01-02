@@ -18,11 +18,11 @@ without __init__ whose commands act on Docker, a model of the docker daemon
 and of docker-compose, through the agent's command runners: no docker, no
 chain. What these tests show is the same on Windows and on POSIX."""
 import contextlib
+import copy
 import hashlib
 import importlib.util
 import json
 import logging
-import math
 import os
 import re
 import threading
@@ -580,6 +580,7 @@ def node_on(agent, monkeypatch, tmp_path, docker, keep=5, start=True, base=None)
     monkeypatch.setattr(agent, "integration_test_remeasure", set())
     monkeypatch.setattr(agent, "integration_test_retry", {})
     monkeypatch.setattr(agent, "TESTED_LAS_AGAIN_SECONDS", 0.05)
+    monkeypatch.setattr(agent, "_tested_las_unanswered", {})
     monkeypatch.setattr(agent.placement, "_images", {})
     monkeypatch.chdir(base)
     node = object.__new__(agent.EtnyPoXNode)
@@ -595,7 +596,6 @@ def node_on(agent, monkeypatch, tmp_path, docker, keep=5, start=True, base=None)
     node._EtnyPoXNode__enclave_up = False
     node._EtnyPoXNode__tested_las_answer = (None, None)
     node._EtnyPoXNode__tested_las_ask_at = 0.0
-    node._EtnyPoXNode__tested_las_unanswered = (0, -math.inf)
     node._EtnyPoXNode__trustedzones = {NAME: "dcap", OTHER_NAME: "dcap"}
     node._EtnyPoXNode__integration_images = [NAME, OTHER_NAME]
     docker.files = {}
@@ -1589,6 +1589,37 @@ def test_a_docker_that_gives_no_answer_to_three_looks_in_turn_is_a_reason_until_
     docker.unanswered = True
     now[0] += agent.TESTED_LAS_ASK_SECONDS
     assert reasons(node) == stood
+
+
+def test_the_looks_docker_gives_no_answer_to_count_on_in_a_new_handle_and_stay_while_the_node_runs_no_name_with_a_las(
+        agent, monkeypatch, tmp_path, caplog):
+    """Two looks of one handle and one of the handle the daily restart builds
+    after it; then the node runs an `-unsafe` name alone, and the first one
+    again, docker silent throughout."""
+    caplog.set_level(logging.WARNING, logger="test")
+    docker = Docker({TREE_C: tree_images(TREE_C)})
+    node = holding_node(agent, monkeypatch, tmp_path, docker)
+    now = [1000.0]
+    monkeypatch.setattr(agent.time, "monotonic", lambda: now[0])
+    monkeypatch.setitem(agent.registry_image, "held", True)
+    pass_integration_test(node, tmp_path, NAME, TREE_C)
+    docker.unanswered = True
+    for _ in range(2):
+        assert reasons(node) == [] and caplog.messages == []
+        now[0] += agent.TESTED_LAS_ASK_SECONDS
+    again = copy.copy(node)
+    again._EtnyPoXNode__tested_las_answer, again._EtnyPoXNode__tested_las_ask_at = (None, None), 0.0
+    assert reasons(again) == [NO_ANSWER] and len(caplog.messages) == 1
+    runnable = again._EtnyPoXNode__runnable_trustedzones
+    again._EtnyPoXNode__runnable_trustedzones = lambda: {NAME + "-unsafe"}
+    for _ in range(3):
+        assert reasons(again) == []
+        now[0] += agent.TESTED_LAS_ASK_SECONDS
+    again._EtnyPoXNode__runnable_trustedzones = runnable
+    assert reasons(again) == [NO_ANSWER] and len(caplog.messages) == 1
+    docker.unanswered = False
+    now[0] += agent.TESTED_LAS_ASK_SECONDS
+    assert reasons(again) == [] and agent._tested_las_unanswered == {}
 
 
 def test_an_image_docker_does_not_hold_is_asked_for_twice_around_its_daemons_answer(agent, monkeypatch, tmp_path):

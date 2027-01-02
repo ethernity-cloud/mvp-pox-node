@@ -483,7 +483,6 @@ def hold_node(agent):
                                                              logging.getLogger("test"))
     node._EtnyPoXNode__runnable_trustedzones = lambda: {"etny-nodenithy-testnet-pox20"}
     node._EtnyPoXNode__without_tested_las = lambda: None
-    node._EtnyPoXNode__tested_las_unanswered = (0, 0.0)
     assert node._EtnyPoXNode__matching_hold_reasons() == ["the wallet holds less than MINIMUM_GAS_AT_START"]
     balance["wei"] = 10**17
     assert node._EtnyPoXNode__matching_hold_reasons() == []
@@ -496,7 +495,8 @@ def test_the_hold_list_names_the_registry_image_the_tested_las_the_store_and_the
     node = hold_node(agent)
     monkeypatch.setitem(agent.registry_image, "held", False)
     node._EtnyPoXNode__without_tested_las = lambda: "etny-nodenithy-testnet-pox20"
-    node._EtnyPoXNode__tested_las_unanswered = (3, 0.0)
+    node._EtnyPoXNode__tested_las_answer = (["etny-nodenithy-testnet-pox20"], "etny-nodenithy-testnet-pox20")
+    monkeypatch.setitem(agent._tested_las_unanswered, "bloxberg_testnet_pox20", (3, 0.0))
     monkeypatch.setitem(agent._buckets_unprepared, "etny-nodenithy-testnet-pox20-v3", (None, 0.0, "clean-up"))
     monkeypatch.setattr(agent, "_environment_standing", ("etny-trustedzone", 0.0))
     monkeypatch.setattr(agent, "_store_users_unmade", ["a step", 0.0, 0])

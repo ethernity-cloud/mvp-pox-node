@@ -132,7 +132,6 @@ def test_the_tick_reads_the_sets_ticks_the_standing_with_the_holds_and_beats_and
     node._EtnyPoXNode__network = "polygon_amoy"
     node._EtnyPoXNode__runnable_trustedzones = lambda: set()
     node._EtnyPoXNode__without_tested_las = lambda: None
-    node._EtnyPoXNode__tested_las_unanswered = (0, 0.0)
     stub = StubMatching(reasons=["the task slot is taken on another network"])
     node._EtnyPoXNode__matching = stub
     node._EtnyPoXNode__standing = StubStanding(stub.calls, requested)

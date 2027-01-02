@@ -1036,12 +1036,9 @@ class EtnyPoXNode:
         # Docker's last answer on the tested LASes of the trustedzones this
         # node runs (__without_tested_las): (the names asked, the first
         # without one, None for none), and the time.monotonic() from which
-        # docker is asked again; and the looks docker gave no answer to since
-        # its last one, as they count, with the time.monotonic() of the last
-        # of them.
+        # docker is asked again.
         self.__tested_las_answer = (None, None)
         self.__tested_las_ask_at = 0.0
-        self.__tested_las_unanswered = (0, -math.inf)
         self.__file_windows = self.__bind_file_windows()
         # The CAS selected for this network's tasks and when (__resolve_cas_for_task).
         self.__cas_selection = None
@@ -1075,8 +1072,11 @@ class EtnyPoXNode:
         self.cache_config = CacheConfig(network.name)
         self.__reset_state_of_another_pox(network)
         # The passed integration tests and their capability records of this
-        # network, kept across process starts (capability.RecordStore).
+        # network, kept across process starts (capability.RecordStore). A
+        # pass it dropped at its load stands in its file no more: it is said
+        # before a later step of the construction can fail.
         self.__record_store = capability.RecordStore(self.cache_config.capability_filepath)
+        self.__say_forgotten_passes()
         # The bench record of this network's memory probe, kept across
         # process starts (bench_record.BenchStore).
         self.__bench_store = bench_record.BenchStore(self.cache_config.bench_filepath)
@@ -5057,11 +5057,12 @@ class EtnyPoXNode:
         (__start_first_services) or a tested LAS was kept
         (__keep_tested_las), and TESTED_LAS_ASK_SECONDS after it was last
         asked. Where docker gives no answer the one that stood stands, and
-        the look counts (`__tested_las_unanswered`) where the last that
-        counted is TESTED_LAS_ASK_SECONDS old; the
+        the look counts (_tested_las_unanswered, the process's) where the
+        last that counted is TESTED_LAS_ASK_SECONDS old; the
         TESTED_LAS_UNANSWERED_LOOKS-th in turn is said at WARNING, and from it
-        on that is a reason to take no order (__matching_hold_state), to the
-        first look docker answers."""
+        on that is a reason to take no order (__tested_las_silent), to the
+        first look docker answers. With no name to ask for docker is asked
+        nothing and the count stays."""
         names = sorted(name for name in self.__runnable_trustedzones()
                        if not name.endswith(UNSAFE_TRUSTEDZONE_SUFFIX))
         asked, lacking = self.__tested_las_answer
@@ -5070,12 +5071,13 @@ class EtnyPoXNode:
             self.__tested_las_ask_at = now + TESTED_LAS_ASK_SECONDS
             try:
                 lacking = next((name for name in names if not self.__tested_las_held(name)), None)
-                self.__tested_las_unanswered = (0, -math.inf)
+                if names:
+                    _tested_las_unanswered.pop(self.__network, None)
             except OSError as e:
                 self.logger.debug(f"The tested LASes were not looked up ({e})")
-                looks, at = self.__tested_las_unanswered
+                looks, at = _tested_las_unanswered.get(self.__network, (0, -math.inf))
                 if now >= at + TESTED_LAS_ASK_SECONDS:
-                    self.__tested_las_unanswered = (looks + 1, now)
+                    _tested_las_unanswered[self.__network] = (looks + 1, now)
                     if looks + 1 == TESTED_LAS_UNANSWERED_LOOKS:
                         self.logger.warning(f"Docker gave no answer to {TESTED_LAS_UNANSWERED_LOOKS} looks in turn, "
                                             f"each {TESTED_LAS_ASK_SECONDS} s or more after the one before, for the "
@@ -5083,6 +5085,14 @@ class EtnyPoXNode:
                                             f"that is a reason the node takes no order")
             self.__tested_las_answer = (names, lacking)
         return lacking
+
+    def __tested_las_silent(self):
+        """Whether docker gave no answer to TESTED_LAS_UNANSWERED_LOOKS looks
+        in turn for the tested LASes of the names the node ran at the last
+        one (__without_tested_las); False where it ran none that has a
+        las."""
+        looks, _ = _tested_las_unanswered.get(self.__network, (0, None))
+        return looks >= TESTED_LAS_UNANSWERED_LOOKS and bool(self.__tested_las_answer[0])
 
     def __tested_las_held(self, name):
         """Whether an order of trustedzone `name` finds its LAS: docker holds
@@ -6009,12 +6019,12 @@ class EtnyPoXNode:
         with _environment_standing_lock:
             environment = _environment_standing is not None
         no_tested_las = self.__without_tested_las() is not None
-        unanswered = self.__tested_las_unanswered[0] >= TESTED_LAS_UNANSWERED_LOOKS
         reasons = self.__matching.hold_reasons(holder is not None and holder != self.__network, fee, ceiling,
                                                self.__network_config.fee_ceiling_pause_percent, wallet_short,
                                                no_registry_image=no_image, store_unprepared=store,
                                                store_users_unmade=users, environment_unprepared=environment,
-                                               no_tested_las=no_tested_las, tested_las_unanswered=unanswered,
+                                               no_tested_las=no_tested_las,
+                                               tested_las_unanswered=self.__tested_las_silent(),
                                                tests_skipped=bool(config.skip_integration_test),
                                                leaving=self.__standing is not None and self.__standing.leaving)
         if acceptance.accepted_elsewhere(self.__network) and self.__standing is not None and self.__standing.others:
@@ -7414,6 +7424,16 @@ class EtnyPoXNode:
                     f"validator {record['validator']}, t1 {record['t1']}, blocks {record['block0']}..{record['block1']})")
         return record
 
+    def __say_forgotten_passes(self):
+        """One line for each integration test of this network whose pass the
+        record store dropped at its load (RecordStore.forgotten): the test is
+        due as one that never passed."""
+        for image in self.__integration_images:
+            if image in self.__record_store.forgotten:
+                self.logger.info(f"Integration test of {image}: its stored pass does not say that its enclaves ran "
+                                 f"with users of the object store; it is dropped with its capability record, and the "
+                                 f"test runs again")
+
     def __load_passed_integration_tests(self):
         """Loads the passed tests of this network's images from the record
         store into integration_test_passed, one due for its re-measure
@@ -7424,17 +7444,11 @@ class EtnyPoXNode:
         admitted) into integration_test_remeasure
         as well (it runs again at once, the pass standing), and drops the records
         that reached CU_TTL_SECONDS; then marks the loaded tests the image
-        registry's latest made stale. A pass the store forgot at its load
-        (RecordStore.forgotten) is said, and its test is due as one that
-        never passed."""
+        registry's latest made stale."""
         now = time.time()
         for image in self.__integration_images:
             entry = self.__record_store.get(image)
             if entry is None:
-                if image in self.__record_store.forgotten:
-                    self.logger.info(f"Integration test of {image}: its stored pass does not say that its enclaves "
-                                     f"ran with users of the object store; it is dropped with its capability record, "
-                                     f"and the test runs again")
                 continue
             if entry.get('record') is not None and capability.record_expired(entry['record']['t1'], now):
                 self.logger.info(f"The capability record of {image} reached CU_TTL_SECONDS; dropped")
@@ -8753,6 +8767,13 @@ def record_store_users(logger, failed, retry=False):
 _environment_standing = None
 _environment_standing_lock = threading.Lock()
 ENVIRONMENT_REMOVAL_RETRY_SECONDS = 300
+
+# {network: (the looks in turn for the tested LASes of the trustedzones it
+# runs that docker gave no answer to, as they count, time.monotonic() of the
+# last of them)}, one store for every handle of the process, those that the
+# daily restart builds anew among them; a network whose last look docker
+# answered stands not in it (EtnyPoXNode.__without_tested_las).
+_tested_las_unanswered = {}
 
 
 def record_environment_removal(logger, standing):

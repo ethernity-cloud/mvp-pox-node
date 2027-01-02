@@ -1332,7 +1332,9 @@ the agent ticks the node's standing there as below.
   docker, a refusal while `docker version` finds no daemon among them,
   leaves the last one standing and makes no test due), docker giving no
   answer to three such looks in turn, each 300 s or more after the one before
-  (said once at WARNING, until the first look it answers), the object
+  (said once at WARNING, until the first look it answers, the daily restart
+  between them counting for nothing; none while the node runs no trustedzone
+  that has a LAS), the object
   store's bucket or the enclave environment not prepared, the wallet under
   `MINIMUM_GAS_AT_START`, the fee it would offer at the ceiling's
   `<NETWORK>_FEE_CEILING_PAUSE_PERCENT`, and, under a parameter set that

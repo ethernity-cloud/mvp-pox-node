@@ -496,25 +496,31 @@ def test_the_process_starts_the_store_once_its_containers_are_removed_and_before
     assert sorted(calls, key=text.index) == calls
 
 
-def constructed(agent, monkeypatch, tmp_path):
-    """The service a network's handle builds over its object store:
-    EtnyPoXNode.__init__ on test_pin_cache_of_handles' stand-ins, ended once
-    the service is built."""
+def network_with_a_store(agent, monkeypatch, tmp_path, service):
+    """The network of test_pin_cache_of_handles, whose handle that runs
+    orders EtnyPoXNode.__init__ builds up to its object store's service,
+    `service` in place of SwiftStreamService."""
     from test_pin_cache_of_handles import network_of_handles
+    network = network_of_handles(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent, "SwiftStreamService", service)
+    for name in ("bind_record", "bind_file_windows"):
+        monkeypatch.setattr(agent.EtnyPoXNode, f"_EtnyPoXNode__{name}", lambda node: None)
+    monkeypatch.setattr(agent.sends, "queue_of", lambda *args: None)
+    monkeypatch.setattr(agent.sends, "Sender", lambda *args: SimpleNamespace(
+        queue=SimpleNamespace(attach=lambda *args: None)))
+    return network
 
+
+def constructed(agent, monkeypatch, tmp_path):
+    """The service a network's handle builds over its object store, its
+    construction (network_with_a_store) ended once the service is built."""
     class Built(BaseException):
         pass
 
     def built(logger, endpoint):
         assert endpoint is None
         raise Built(swift_stream_service.SwiftStreamService(logger, "127.0.0.1:9000"))
-    network = network_of_handles(agent, monkeypatch, tmp_path)
-    monkeypatch.setattr(agent, "SwiftStreamService", built)
-    for name in ("bind_record", "bind_file_windows"):
-        monkeypatch.setattr(agent.EtnyPoXNode, f"_EtnyPoXNode__{name}", lambda node: None)
-    monkeypatch.setattr(agent.sends, "queue_of", lambda *args: None)
-    monkeypatch.setattr(agent.sends, "Sender", lambda *args: SimpleNamespace(
-        queue=SimpleNamespace(attach=lambda *args: None)))
+    network = network_with_a_store(agent, monkeypatch, tmp_path, built)
     with pytest.raises(Built) as service:
         agent.EtnyPoXNode(network)
     return service.value.args[0]

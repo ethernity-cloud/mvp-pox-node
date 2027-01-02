@@ -8,6 +8,7 @@ test_tests_give_way's node with the specification's capability fixture, whose
 statements a seated validator signed."""
 import json
 import logging
+import os
 import time
 from types import SimpleNamespace
 
@@ -17,6 +18,7 @@ import capability
 from test_capability_record import (CAPABILITY, CAPABILITY_TIME, CHAIN_ID, NODE, NOW, POX, REGISTRY, VALIDATOR,
                                     with_field)
 from test_enclave_compose_runs import IMAGE, TREE, agent  # noqa: F401
+from test_store_start import network_with_a_store
 from test_tests_give_way import giving_node
 
 EARLIER = "Qm" + "e" * 44
@@ -164,9 +166,6 @@ def test_a_stored_pass_that_does_not_say_its_enclaves_ran_with_store_users_serve
     node._EtnyPoXNode__record_store = capability.RecordStore(tested.path)
     node._EtnyPoXNode__load_passed_integration_tests()
     runnable = node._EtnyPoXNode__runnable_trustedzones
-    line = (f"Integration test of {IMAGE}: its stored pass does not say that its enclaves ran with users of the object "
-            f"store; it is dropped with its capability record, and the test runs again")
-    assert caplog.messages.count(line) == (0 if store_user else 1)
     if store_user:
         assert runnable() == {IMAGE} and agent.integration_test_passed == {IMAGE: TREE}
         assert node._EtnyPoXNode__record_store.advertised({IMAGE}, NOW)[0] == IMAGE
@@ -177,6 +176,36 @@ def test_a_stored_pass_that_does_not_say_its_enclaves_ran_with_store_users_serve
     assert tested.run() is True and len(tested.started) == 2
     assert runnable() == {IMAGE} and json.loads(tested.path.read_text())[IMAGE]["store_user"] is True
     assert node._EtnyPoXNode__record_store.advertised({IMAGE}, NOW)[0] == IMAGE
+
+
+@pytest.mark.parametrize("store_user", [True, None], ids=["with store users", "not said"])
+def test_a_stored_pass_that_is_dropped_is_said_once_though_the_handles_construction_fails_after_it(
+        agent, monkeypatch, tmp_path, caplog, store_user):
+    """The object store does not come up at two constructions in turn: the
+    first drops the pass from the file."""
+    caplog.set_level(logging.INFO)
+    monkeypatch.setattr(agent, "object_store_start", lambda logger, allowed: None)
+
+    def no_store(logger, endpoint):
+        raise RuntimeError("the object store does not come up")
+    network = network_with_a_store(agent, monkeypatch, tmp_path, no_store)
+    path = agent.CacheConfig(network.name).capability_filepath
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    capability.RecordStore(path).put_pass(network.integration_test_images, TREE, NOW)
+    with open(path) as file:
+        entries = json.load(file)
+    if store_user is None:
+        del entries[network.integration_test_images]["store_user"]
+    with open(path, "w") as file:
+        json.dump(entries, file)
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="the object store does not come up"):
+            agent.EtnyPoXNode(network)
+    line = (f"Integration test of {network.integration_test_images}: its stored pass does not say that its enclaves ran "
+            f"with users of the object store; it is dropped with its capability record, and the test runs again")
+    assert sum(line in message for message in caplog.messages) == (0 if store_user else 1)
+    with open(path) as file:
+        assert set(json.load(file)) == ({network.integration_test_images} if store_user else set())
 
 
 @pytest.mark.parametrize("requirement, registry", [("epid", REGISTRY), ("dcap", "")],
