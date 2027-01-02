@@ -47,14 +47,10 @@ def appointing_nodes(value):
     return found
 
 
-def farm_refusal_path(base_path):
-    """node/<network>/farm.json: the invitation a broker refused, never
-    sent again to that broker."""
-    return os.path.join(str(base_path), 'farm.json')
-
-
 def farm_join_refused(path, invite, broker_address):
-    """Whether farm.json records `invite` refused by `broker_address`."""
+    """Whether `path`, farm.json of the network's folder
+    (CacheConfig.farm_refusal_filepath), records `invite` refused by
+    `broker_address`: one a broker refused is never sent to it again."""
     try:
         with open(path) as f:
             record = json.load(f)

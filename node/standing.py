@@ -336,7 +336,7 @@ def decide(r, held):
                 return Step('cancel', (offer_id,)), lines
         return None, lines
     if held.leaving:
-        return leave_step(r, held, lines), lines
+        return leave_step(r, lines), lines
     step = standing_step(r, held, lines)
     if step is None:
         step = withdraw_step(r, held, lines)
@@ -477,7 +477,7 @@ def tip_step(held, kept, lines):
     return Step('tip', (offer_id, tip))
 
 
-def leave_step(r, held, lines):
+def leave_step(r, lines):
     """The leave's step (--leave): an AVAILABLE offer cancelled; a BOOKED
     one, where others place on it, its open period paused, and cancelled
     once its order ends; nothing else is sent (the heartbeat goes on while

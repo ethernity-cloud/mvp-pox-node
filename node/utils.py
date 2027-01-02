@@ -25,7 +25,6 @@ import errno
 import hashlib
 import json
 import os
-import io
 import shutil
 import socket
 import stat
@@ -38,10 +37,8 @@ import secrets
 import signal
 import requests
 from pathlib import Path
-from urllib.parse import urljoin, urlparse
-from bs4 import BeautifulSoup
 import concurrent.futures
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from requests.adapters import HTTPAdapter
 import urllib3.exceptions
 from urllib3.fields import RequestField
@@ -112,7 +109,7 @@ _ipfs_storage_lock = threading.Lock()
 # The CIDs a holder of this process holds (Storage.fetch_of): {cid: [the
 # holders, whether one of them made its pin]}. A holder is a fetch (from
 # before its first ask of Kubo to its end), a replication road and the
-# node's own pins (pin_bytes_deferred, drain_pending_pins) across their pin
+# node's own pins (pin_file_deferred, drain_pending_pins) across their pin
 # and their record; the pin a fetch made is released by the last holder of
 # the CID to end. _releases_in_flight names the CIDs whose release runs; a
 # new holder waits on _fetches_holding_changed for its end. The registry is
@@ -129,18 +126,6 @@ _fetches_holding_changed = threading.Condition()
 # (hold_collection, Storage.collect_garbage): their count.
 _collection_holds = [0]
 _collection_holds_lock = threading.Lock()
-# The files Storage.spooled_read makes in the directory of the spool of
-# pending pins (Storage._pending_pin_dir), each named SPOOL_READ_PREFIX, a
-# random part and SPOOL_READ_SUFFIX: an object of an order's bucket read
-# there before Storage.pin_spooled_read files it under its CID. The reads
-# of this process under way are _spool_reads (their absolute paths), under
-# _spool_reads_lock; drain_pending_pins removes every other file of those
-# names in the directory, which a process stopped between a read and its
-# filing leaves.
-SPOOL_READ_PREFIX = 'bucket-object.'
-SPOOL_READ_SUFFIX = '.read'
-_spool_reads = set()
-_spool_reads_lock = threading.Lock()
 # The files whose asked pin (Storage.pin_file_deferred) has attempts that
 # wait on an executor of the process or run (Storage.pinning): {the absolute
 # path of the file's spool: the asks whose attempts are not over}.
@@ -3185,13 +3170,8 @@ def result_transaction(text, order_id, pox_address, chain_id):
     return ResultTransaction('0x' + digits.decode('ascii'), named, '0x' + to.hex(), signed_chain, result), None
 
 
-def retry(func, *func_args, attempts, delay=1, callback=None):
+def retry(func, *func_args, attempts, delay=1):
     for _ in range(attempts):
-        try:
-            if callback != None:
-                callback(_)
-        except Exception as e:
-            print('error = ', e)
         try:
             resp = func(*func_args)
             return True, resp
@@ -4639,7 +4619,7 @@ class Storage:
             self._download_from_local_ipfs(data, out_path, kind, deadline, limit)
         except (requests.ConnectionError, requests.Timeout) as e:
             if not self.daemon_answers():
-                self._handle_download_error(e, data, out_path)
+                self._handle_download_error(e, data)
             if isinstance(e, requests.Timeout) and not isinstance(e, requests.ConnectTimeout):
                 timed_out.add(data)
             raise BrokenAnswer(f"Kubo's get of {data} failed ({e}); the daemon answers its probe") from e
@@ -5311,7 +5291,7 @@ class Storage:
         finally:
             resp.close()
 
-    def _handle_download_error(self, e, data, out_path):
+    def _handle_download_error(self, e, data):
         """Restarts a local IPFS daemon (restart_ipfs_service, at most one
         restart in IPFS_RESTART_COOLDOWN seconds for the process, the drain
         of pending pins and a garbage collection with it) after Kubo's `get`
@@ -5377,40 +5357,19 @@ class Storage:
     # computes the CID for.
     RAW_ADD_PARAMS = {'cid-version': '1', 'raw-leaves': 'true', 'chunker': f'size-{BLOCK_SIZE}'}
 
-    @staticmethod
-    def cid_of(content_bytes):
-        """The CID add_bytes_raw stores `content_bytes` under, computed locally
-        (unixfs_cid)."""
-        return unixfs_cid(content_bytes)
-
-    def pin_bytes_deferred(self, content_bytes, name='blob', attempts=10, delay=30):
-        """Pin `content_bytes` in the background: its CID is computed locally
-        (cid_of) and returned at once, the bytes are spooled under it
-        (_spool_pending_pin), and the add and pin run on the executor,
-        `attempts` times `delay` seconds apart. The pin cache names the CID
-        once Kubo answered the add with it, the bytes stored and pinned; an
-        attempt holds the CID among the fetches of the process (fetch_of)
-        from before the add until that record, so the release of a pin a
-        fetch of it made, which spares a CID a pin cache names, waits for the
-        record. The spool is removed only once a write of the pin cache's
-        file that holds the record has ended (add_written). An add that
-        answers another CID leaves the spool and has that CID's pin removed
-        (_unpin_stray_add). A spool whose pin does not land stays for
-        drain_pending_pins. Never raises."""
-        cid = self.cid_of(content_bytes)
+    def pin_file_deferred(self, path, name='blob', attempts=10, delay=30):
+        """Pins the file `path` in the background, its bytes never held
+        whole: its CID is computed one block at a time (unixfs_file_cid) and
+        returned, the file is copied into the spool under it
+        (_spool_pending_file), and the add and pin run on the executor,
+        `attempts` times `delay` seconds apart (_pin_in_background), the
+        add's body read from the spool (add_file_raw), or from `path` where
+        the copy failed. A spool whose pin does not land stays for
+        drain_pending_pins. pinning answers True for the CID from here until
+        the attempts are over."""
+        cid = unixfs_file_cid(path)
         # Spooled before the pin is queued: the bytes outlive the process, and
         # drain_pending_pins pins them after a restart.
-        self._spool_pending_pin(cid, content_bytes, name)
-        return self._pin_in_background(cid, lambda: self.add_bytes_raw(content_bytes, name=name), name, attempts,
-                                       delay)
-
-    def pin_file_deferred(self, path, name='blob', attempts=10, delay=30):
-        """pin_bytes_deferred of the bytes of the file `path`, never held
-        whole: the CID computed one block at a time (unixfs_file_cid), the
-        file copied into the spool, and the add's body read from the spool
-        (add_file_raw), or from `path` where the copy failed. pinning
-        answers True for the CID from here until the attempts are over."""
-        cid = unixfs_file_cid(path)
         spool = self._spool_pending_file(cid, path, name)
         key = self._file_pin_key(cid)
         with _file_pins_lock:
@@ -5439,8 +5398,15 @@ class Storage:
 
     def _pin_in_background(self, cid, add, name, attempts, delay, gone=None, ended=None, spooled=True):
         """Queues on the executor the add and pin of `cid` (`add`, a call
-        that answers the CID Kubo stored) and its record, as
-        pin_bytes_deferred describes, and returns `cid`. Where `gone`, which
+        that answers the CID Kubo stored) and its record, and returns `cid`.
+        The pin cache names the CID once Kubo answered the add with it, the
+        bytes stored and pinned; an attempt holds the CID among the fetches
+        of the process (fetch_of) from before the add until that record, so
+        the release of a pin a fetch of it made, which spares a CID a pin
+        cache names, waits for the record. A spool of `cid` is removed only
+        once a write of the pin cache's file that holds the record has ended
+        (add_written). An add that answers another CID leaves the spool and
+        has that CID's pin removed (_unpin_stray_add). Where `gone`, which
         answers and says whether the one file `add` reads is gone, is given,
         it is asked before each attempt and after an attempt whose add
         raised; where it answers True the work ends there: no further
@@ -5461,7 +5427,7 @@ class Storage:
                 if gone is not None and gone():
                     return
                 try:
-                    # add_bytes_raw raises off self.api_up without calling
+                    # add_file_raw raises off self.api_up without calling
                     # the API; the connection is re-established first.
                     if not self.api_up:
                         if self.connect():
@@ -5512,52 +5478,19 @@ class Storage:
                 ended()
         return cid
 
-    def _spool_gone(self, cid, spool, name):
-        """Whether `spool`, the spool of the queued pin of `cid`, is gone.
-        Where it is, one line says why: at info level where a pin cache of
-        the process names `cid` (the Storage's own or a network's, as
-        _release_pin reads them), whose record a drain_pending_pins of the
-        folder made after its add; at error level, naming `cid`, where none
-        names it: its bytes stand in no spool."""
-        if os.path.exists(spool):
-            return False
-        if self.cache.contains(cid) or any(cache.contains(cid) for cache in _pin_caches_of_the_process()):
-            self.logger.info(f"{name} ({cid}): its spool's pin was recorded by another add; its queued pin ends")
-        else:
-            self.logger.error(f"{name} ({cid}): its bytes stand in no spool and no pin cache names it; its queued "
-                              f"pin ends")
-        return True
-
     def _pending_pin_dir(self):
         d = os.path.join(self.target, 'pending_pins')
         os.makedirs(d, exist_ok=True)
         return d
 
-    def _spool_pending_pin(self, cid, content_bytes, name):
-        """Write `content_bytes` under `cid` in the pending-pins directory, its
-        `name` beside it, through a temporary file and a rename, so no partly
-        written blob is filed under the CID. Nothing is written when `cid` is
-        spooled already. Never raises."""
-        try:
-            path = os.path.join(self._pending_pin_dir(), cid)
-            if os.path.exists(path):
-                return
-            tmp = f"{path}.tmp"
-            with open(tmp, 'wb') as f:
-                f.write(content_bytes)
-            os.replace(tmp, path)
-            meta = os.path.join(self._pending_pin_dir(), f"{cid}.name")
-            with open(meta, 'w') as f:
-                f.write(name)
-        except Exception as e:
-            # Not raised: the queued attempts still run; only a restart before
-            # one lands loses the pin.
-            self.logger.warning(f"Could not spool pending pin for {name} ({cid}): {e}")
-
     def _spool_pending_file(self, cid, path, name):
-        """_spool_pending_pin of the bytes of the file `path`, copied in
-        blocks (shutil.copyfile) through a temporary file and a rename; the
-        spool's path, or None where it could not be written. Never raises."""
+        """Copies the file `path` under `cid` into the pending-pins
+        directory, its `name` beside it, in blocks (shutil.copyfile) through
+        a temporary file and a rename, so no partly written blob is filed
+        under the CID; nothing is written where `cid` is spooled already.
+        The spool's path, or None where it could not be written: the queued
+        attempts still run, and only a restart before one lands loses the
+        pin. Never raises."""
         try:
             spool = os.path.join(self._pending_pin_dir(), cid)
             if not os.path.exists(spool):
@@ -5573,68 +5506,6 @@ class Storage:
     def spooled_files(self):
         """The spooled pins of the network (spooled_pins)."""
         return spooled_pins(self.target)
-
-    @contextlib.contextmanager
-    def spooled_read(self):
-        """A new empty file in the spool's directory (_pending_pin_dir),
-        named SPOOL_READ_PREFIX, a random part and SPOOL_READ_SUFFIX, for the
-        caller to write an object into and pin_spooled_read to file under
-        its CID. The file is one of the process's reads under way
-        (_spool_reads) while the block runs, and is removed at the block's
-        end where it was not filed."""
-        with _spool_reads_lock:
-            descriptor, path = tempfile.mkstemp(prefix=SPOOL_READ_PREFIX, suffix=SPOOL_READ_SUFFIX,
-                                                dir=self._pending_pin_dir())
-            os.close(descriptor)
-            path = os.path.abspath(path)
-            _spool_reads.add(path)
-        try:
-            yield path
-        finally:
-            with _spool_reads_lock:
-                _spool_reads.discard(path)
-                try:
-                    os.remove(path)
-                except FileNotFoundError:
-                    pass
-                except OSError as e:
-                    self.logger.warning(f"Could not remove the spool's read {os.path.basename(path)}: {e}")
-
-    def pin_spooled_read(self, path, name, attempts=10, delay=30):
-        """Files the file `path` of spooled_read under its CID
-        (unixfs_file_cid, one block at a time) in the spool, by a rename,
-        with `name` beside it, and queues its add and pin as
-        pin_bytes_deferred does (_pin_in_background, the add's body read
-        from the spool, which the work reads before each attempt: a spool a
-        drain took ends it); returns the CID. A read the rename filed is
-        queued and its CID answered where the write of its name raises: a
-        drain logs such a spool by its CID. Where the spool holds the CID
-        already, `path` is removed (left to spooled_read's end where the
-        removal raises) and nothing is queued: that spool waits for its own
-        queued pin of this process, or, where none is queued or its
-        attempts have ended, for the next drain_pending_pins. None, the file
-        left to spooled_read's end, only where the read was not filed: its
-        CID was not computed, or the rename raised. Never raises."""
-        try:
-            cid = unixfs_file_cid(path)
-            spool = os.path.join(self._pending_pin_dir(), cid)
-            with _spool_reads_lock:
-                if os.path.exists(spool):
-                    with contextlib.suppress(OSError):
-                        os.remove(path)
-                    return cid
-                os.replace(path, spool)
-        except Exception as e:
-            self.logger.warning(f"Could not file the read of {name} in the spool of pending pins: {e}")
-            return None
-        try:
-            with open(f"{spool}.name", 'w') as f:
-                f.write(name)
-        except Exception as e:
-            self.logger.warning(f"{name} ({cid}) is filed in the spool of pending pins and its pin queued; its name "
-                                f"was not written beside it: {e}")
-        return self._pin_in_background(cid, lambda: self.add_file_raw(spool, name=name), name, attempts, delay,
-                                       gone=lambda: self._spool_gone(cid, spool, name))
 
     def _pin_taken_file(self, cid, path, attempts=10, delay=30):
         """Asks in the background (_pin_in_background) for the add to Kubo of
@@ -5663,28 +5534,6 @@ class Storage:
             return True
         self._pin_in_background(cid, add, name, attempts, delay, gone=gone, spooled=False)
 
-    def _remove_stopped_reads(self, directory):
-        """Removes each file of `directory` named SPOOL_READ_PREFIX ...
-        SPOOL_READ_SUFFIX that no read of this process is writing
-        (_spool_reads): the reads a stopped process left. Never raises."""
-        with _spool_reads_lock:
-            try:
-                names = os.listdir(directory)
-            except OSError as e:
-                self.logger.warning(f"Could not list the spool of pending pins: {e}")
-                return
-            for name in names:
-                path = os.path.abspath(os.path.join(directory, name))
-                if not name.startswith(SPOOL_READ_PREFIX) or not name.endswith(SPOOL_READ_SUFFIX) or \
-                        path in _spool_reads:
-                    continue
-                try:
-                    os.remove(path)
-                    self.logger.info(f"Removed {name} of the spool of pending pins: no read of this process "
-                                     f"writes it")
-                except OSError as e:
-                    self.logger.warning(f"Could not remove {name} of the spool of pending pins: {e}")
-
     def _unspool_pending_pin(self, cid):
         for suffix in ('', '.name', '.tmp'):
             try:
@@ -5695,7 +5544,7 @@ class Storage:
                 self.logger.warning(f"Could not clear spooled pin {cid}{suffix}: {e}")
 
     def drain_pending_pins(self, limit=25):
-        """Add and pin up to `limit` of the spooled pins (_spool_pending_pin)
+        """Add and pin up to `limit` of the spooled pins (_spool_pending_file)
         and return how many landed, each spool read from disk one block at a
         time (unixfs_file_cid, add_file_raw); a spool whose CID the pin cache
         names in memory is not added again: it goes once a write of the
@@ -5706,17 +5555,12 @@ class Storage:
         Each add holds its CID among the fetches of the process (fetch_of)
         until the pin cache names it, and its spool is removed only once a
         write of the pin cache's file that holds the record has ended, as
-        pin_bytes_deferred's is; an add that answers another CID has that
-        CID's pin removed (_unpin_stray_add). Before the spools are listed,
-        the files of spooled_read that no read of this process is writing
-        are removed (_remove_stopped_reads); no such file is taken for a
-        spool. What the thread's waits ask (asking) is asked before each
-        add."""
+        _pin_in_background's is; an add that answers another CID has that
+        CID's pin removed (_unpin_stray_add). What the thread's waits ask
+        (asking) is asked before each add."""
         try:
             d = self._pending_pin_dir()
-            self._remove_stopped_reads(d)
-            names = [n for n in os.listdir(d)
-                     if not n.endswith('.name') and not n.endswith('.tmp') and not n.endswith(SPOOL_READ_SUFFIX)]
+            names = [n for n in os.listdir(d) if not n.endswith('.name') and not n.endswith('.tmp')]
         except Exception as e:
             self.logger.warning(f"Could not list pending pins: {e}")
             return 0
@@ -6704,19 +6548,18 @@ _shared_caches_lock = threading.Lock()
 
 
 class Cache:
-    def __init__(self, items_limit, filepath, store_type=OrderedDict):
+    def __init__(self, items_limit, filepath):
         self.items_limit = items_limit
         self.filepath = filepath
-        self.store_type = store_type
         self._lock = threading.RLock()
         try:
             if not os.path.exists(filepath):
                 os.makedirs(os.path.dirname(filepath), exist_ok=True)
                 raise
             with open(filepath, 'r') as f:
-                self.mem = store_type(json.load(f))
+                self.mem = OrderedDict(json.load(f))
         except Exception as e:
-            self.mem = store_type({})
+            self.mem = OrderedDict()
             self._update_file()
 
     @classmethod
@@ -6748,9 +6591,9 @@ class Cache:
     def _reload_cache(self):
         if os.path.exists(self.filepath):
             with open(self.filepath, 'r') as f:
-                self.mem = self.store_type(json.load(f))
+                self.mem = OrderedDict(json.load(f))
         else:
-            self.mem = self.store_type({})
+            self.mem = OrderedDict()
 
     def add(self, key, value):
         with self._lock:
@@ -6767,12 +6610,6 @@ class Cache:
         return None
     def get(self, key):
         return self.mem.get(key)
-    def wipe(self):
-        self.mem = None
-        self._update_file()
-    @property
-    def get_values(self):
-        return self.mem.values()
 
 
 # The one ListCacheWithTimestamp of each file in this process
@@ -7136,11 +6973,6 @@ class ListCacheWithTimestamp:
             self._record(value)
         self._write_unless_in_batch()
 
-    def get(self, value):
-        """`value` when the cache names it, else None."""
-        with self._lock:
-            return value if value in self.mem else None
-
     def rem(self, value):
         """Removes the entry of `value`, if any."""
         with self._lock:
@@ -7167,16 +6999,6 @@ class ListCacheWithTimestamp:
         with self._lock:
             entry = self.mem.get(value)
             return entry['timestamp'] if entry else None
-
-    def __iter__(self):
-        return iter(self.get_values)
-
-    def __len__(self):
-        with self._lock:
-            return len(self.mem)
-
-    def __contains__(self, item):
-        return self.contains(item)
 
     def wipe(self):
         """Removes every entry."""

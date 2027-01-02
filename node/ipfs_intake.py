@@ -214,8 +214,7 @@ RESOLVER_INTERFACE_ID = bytes.fromhex('3bec051b')
 # flag: ERC-165's supportsInterface and the resolver's holderOf, both declared
 # by the broker's ABI (node/broker.abi, IReservationBroker, which extends
 # IReservationResolver in pox-smart-contract-litvm
-# interfaces/IReservationBroker.sol); node/resolver.abi declares no
-# supportsInterface.
+# interfaces/IReservationBroker.sol).
 RESOLVER_ABI = json.loads(config.broker_abi_filepath.read_text(encoding='utf-8'))
 # The names of doTerms' outputs, in their order, as the PoX's ABI
 # (node/docker/pox.abi) gives them: a request's flag `reserved` and whether

@@ -49,7 +49,6 @@ import pox20
 # blocks; parent, its parent chain's.
 OWN = 'own'
 PARENT = 'parent'
-BLOCK_NUMBERS = (OWN, PARENT)
 # The contract of a chain that counts its parent's blocks that answers the
 # parent's number of an own block (contract-blocks.json `calls`), and
 # blockL1Num(uint64)'s selector.

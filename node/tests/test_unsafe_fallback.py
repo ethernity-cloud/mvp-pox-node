@@ -564,7 +564,7 @@ def test_a_stopped_handle_runs_no_integration_test_at_its_start(agent, monkeypat
 
 # --- gas -------------------------------------------------------------------
 
-GAS_FIELDS = ("rpc_url", "chain_id", "contract_address", "minimum_gas_at_start", "gas_price", "gas_limit",
+GAS_FIELDS = ("rpc_url", "chain_id", "contract_address", "minimum_gas_at_start", "gas_price",
               "max_fee_per_gas", "max_priority_fee_per_gas", "eip1559")
 
 

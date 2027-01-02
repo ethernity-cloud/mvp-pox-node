@@ -1,11 +1,11 @@
-"""The deferred pins of the node's own objects (Storage.pin_bytes_deferred,
+"""The deferred pins of the node's own files (Storage.pin_file_deferred,
 drain_pending_pins): the pin cache names a CID once Kubo answered its add
 with it, the bytes stored and pinned, and not before. Each add holds its CID
 among the fetches of the process (Storage.fetch_of) until the record, so a
 fetch of the same CID that made its own pin and ends meanwhile leaves the
 release to the add's hold, which spares the pin the cache names by then. The
-pin of a file (Storage.pin_file_deferred) is one asked for (Storage.pinning)
-until its attempts are over. Driven on Storage objects built without
+pin of a file is one asked for (Storage.pinning) until its attempts are
+over. Driven on Storage objects built without
 __init__, over a stand-in of Kubo's API; the same on Windows and on
 POSIX."""
 import contextlib
@@ -64,12 +64,24 @@ def storage_on(tmp_path, kubo):
     return s, queued
 
 
+def blob_file(tmp_path, blob=BLOB):
+    """The path of a file of `blob` under tmp_path."""
+    path = tmp_path / "blob"
+    path.write_bytes(blob)
+    return path
+
+
+def deferred(storage, tmp_path):
+    """Storage.pin_file_deferred of a file of BLOB, in one attempt."""
+    return storage.pin_file_deferred(blob_file(tmp_path), name="state.k.enc", attempts=1, delay=0)
+
+
 @pytest.mark.parametrize("answer, recorded", [(CID, True), (utils.unixfs_cid(b"other bytes"), False)],
                          ids=["Kubo answers the CID", "Kubo answers another CID"])
 def test_a_deferred_pin_is_recorded_once_kubo_stored_its_bytes_under_its_cid_and_not_before(
         tmp_path, answer, recorded):
     storage, queued = storage_on(tmp_path, Kubo(answer=answer))
-    assert storage.pin_bytes_deferred(BLOB, name="state.k.enc", attempts=1, delay=0) == CID
+    assert deferred(storage, tmp_path) == CID
     assert not storage.cache.contains(CID) and len(queued) == 1
     queued[0]()
     assert storage.cache.contains(CID) is recorded
@@ -89,10 +101,10 @@ def test_a_spool_is_removed_only_once_the_pin_caches_file_holds_its_record(tmp_p
 
     storage._unspool_pending_pin = reading
     if road == "a deferred pin":
-        storage.pin_bytes_deferred(BLOB, name="state.k.enc", attempts=1, delay=0)
+        deferred(storage, tmp_path)
         queued[0]()
     else:
-        storage._spool_pending_pin(CID, BLOB, "state.k.enc")
+        storage._spool_pending_file(CID, blob_file(tmp_path), "state.k.enc")
         with storage.cache.batch():
             assert storage.drain_pending_pins() == 1
     assert len(at_unspool) == 1 and CID in at_unspool[0]
@@ -105,10 +117,10 @@ def test_an_add_that_answers_another_cid_has_that_cids_pin_removed_and_keeps_the
     kubo = Kubo(answer=other)
     storage, queued = storage_on(tmp_path, kubo)
     if road == "a deferred pin":
-        storage.pin_bytes_deferred(BLOB, name="state.k.enc", attempts=1, delay=0)
+        deferred(storage, tmp_path)
         queued[0]()
     else:
-        storage._spool_pending_pin(CID, BLOB, "state.k.enc")
+        storage._spool_pending_file(CID, blob_file(tmp_path), "state.k.enc")
         assert storage.drain_pending_pins() == 0
     assert kubo.calls == ["add", "pin/rm"] and other not in kubo.pinned
     assert not storage.cache.contains(other) and (tmp_path / "pending_pins" / CID).exists()
@@ -119,7 +131,7 @@ def test_an_add_that_answers_a_cid_a_pin_cache_names_leaves_its_pin(tmp_path):
     kubo = Kubo(answer=other)
     storage, queued = storage_on(tmp_path, kubo)
     storage.cache.add(other)
-    storage.pin_bytes_deferred(BLOB, name="state.k.enc", attempts=1, delay=0)
+    deferred(storage, tmp_path)
     queued[0]()
     assert kubo.calls == ["add"] and other in kubo.pinned
 
@@ -129,7 +141,7 @@ def test_a_deferred_pin_whose_add_raises_is_not_recorded_and_stays_spooled(tmp_p
         raise Exception("IPFS API error: add 500")
 
     storage, queued = storage_on(tmp_path, refused)
-    storage.pin_bytes_deferred(BLOB, name="state.k.enc", attempts=1, delay=0)
+    deferred(storage, tmp_path)
     queued[0]()
     assert not storage.cache.contains(CID) and (tmp_path / "pending_pins" / CID).exists()
 
@@ -140,7 +152,7 @@ def test_a_files_pin_is_pinning_from_its_ask_until_its_attempts_are_over_for_eve
     def refused(*args, **kwargs):
         raise Exception("IPFS API error: add 500")
 
-    (tmp_path / "blob").write_bytes(BLOB)
+    path = blob_file(tmp_path)
     storage, queued = storage_on(tmp_path, refused if road == "its add raises" else Kubo())
     other, _ = storage_on(tmp_path, Kubo())
     another_network, _ = storage_on(tmp_path / "other", Kubo())
@@ -150,7 +162,7 @@ def test_a_files_pin_is_pinning_from_its_ask_until_its_attempts_are_over_for_eve
             raise RuntimeError("cannot schedule new futures after shutdown")
         storage.executor = SimpleNamespace(submit=full)
     assert not storage.pinning(CID)
-    assert storage.pin_file_deferred(tmp_path / "blob", name="blob", attempts=1, delay=0) == CID
+    assert storage.pin_file_deferred(path, name="blob", attempts=1, delay=0) == CID
     if road != "its work not queued":
         assert storage.pinning(CID) and other.pinning(CID) and not another_network.pinning(CID)
         queued[0]()
@@ -163,7 +175,7 @@ def test_a_fetch_that_ends_during_a_deferred_pins_add_leaves_the_pin_the_add_rec
     kubo = Kubo(on_add=fetch.close, pinned=[CID])
     storage, queued = storage_on(tmp_path, kubo)
     fetch.enter_context(storage.fetch_of(CID)).add(CID)
-    storage.pin_bytes_deferred(BLOB, name="state.k.enc", attempts=1, delay=0)
+    deferred(storage, tmp_path)
     queued[0]()
     assert kubo.on_add is None and kubo.calls == ["add"] and CID in kubo.pinned
     assert storage.cache.contains(CID)
@@ -173,7 +185,7 @@ def test_a_fetch_that_ends_during_a_drained_pins_add_leaves_the_pin_the_add_reco
     fetch = contextlib.ExitStack()
     kubo = Kubo(on_add=fetch.close, pinned=[CID])
     storage, queued = storage_on(tmp_path, kubo)
-    storage._spool_pending_pin(CID, BLOB, "state.k.enc")
+    storage._spool_pending_file(CID, blob_file(tmp_path), "state.k.enc")
     fetch.enter_context(storage.fetch_of(CID)).add(CID)
     assert storage.drain_pending_pins() == 1
     assert kubo.on_add is None and kubo.calls == ["add"] and CID in kubo.pinned

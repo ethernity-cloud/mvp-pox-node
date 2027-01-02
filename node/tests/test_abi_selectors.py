@@ -13,7 +13,8 @@ do not name;
 the functions, events and errors of each copied file that abi-selectors.json
 covers are exactly its entries of that file; the image registry's events
 and records etny-node.py binds in code are the registry file's; the
-resolver's two selectors XOR to broker-interface-id.json's id; the
+resolver's two calls in the broker's file XOR to broker-interface-id.json's
+id, which the intake asks for; the
 ValidatorRegistry's ABI of cas_resolver holds setEpoch(); and
 utils.result_transaction reads a signed _addResultToOrder(uint256,string),
 the seven result-v5.json examples' fields by position."""
@@ -31,6 +32,7 @@ from web3 import Web3
 
 import cas_resolver
 import config
+import ipfs_intake
 import pox20
 import pox_client
 from litvm_spec import SPEC_COMMIT, litvm_checkout, not_held, spec_json
@@ -44,10 +46,8 @@ COPIED_ABIS = {
     config.reader_abi_filepath: "PoxReader.json",
     config.pricing_abi_filepath: "PoxPricing.json",
     config.broker_abi_filepath: "ReservationBroker.json",
-    config.resolver_abi_filepath: "IReservationResolver.json",
     config.erc20_abi_filepath: "IEthernityCloudERC20.json",
     config.matching_abi_filepath: "IPoxMatching.json",
-    config.match_reader_abi_filepath: "IPoxMatchReader.json",
     config.esr_abi_filepath: "EnclaveStateRegistry.json",
     config.approvals_abi_filepath: "IPoxApprovals.json",
 }
@@ -71,7 +71,6 @@ CALLS = {
         "farmJoinOf(address)",
         "farmApprovalOf(address,address)",
         "payoutAddressOf(address)",
-        "setPayoutAddress(address)",
         # pox_client.VIEWS of the PoX.
         "recordOf(address)",
         "offerOf(uint256)",
@@ -267,9 +266,9 @@ OTHER_CONTRACTS = {
 }
 
 # A call or an event in a source: of a contract's caller(), functions or
-# events, through matching_node.ChainAdapter.function or pox_function, and
-# of an image registry's caller.
-CALLED = re.compile(r"\.(?:caller\(\)|functions|events)\.(\w+)\(|\b(?:pox_)?function\('(\w+)'|"
+# events, through matching_node.ChainAdapter.function, and of an image
+# registry's caller.
+CALLED = re.compile(r"\.(?:caller\(\)|functions|events)\.(\w+)\(|\bfunction\('(\w+)'|"
                     r"\bregistry\.(?!caller\()(\w+)\(")
 
 
@@ -453,15 +452,16 @@ def test_the_image_registry_records_etny_node_binds_in_code_are_the_registry_fil
         assert form(entry) == form(registry[entry["name"]]), entry["name"]
 
 
-def test_the_resolver_selectors_make_the_fixtures_interface_id():
-    fixture = spec_json("broker-interface-id.json")
-    found = {sig.partition("(")[0]: sel for sel, sig in selectors(Path(config.resolver_abi_filepath),
-                                                                  "function").items()}
-    assert {name: "0x" + sel.hex() for name, sel in found.items()} == fixture["resolver"]["selectors"]
+def test_the_resolvers_calls_make_the_fixtures_interface_id():
+    resolver = spec_json("broker-interface-id.json")["resolver"]
+    found = {sig.partition("(")[0]: sel for sel, sig in selectors(Path(config.broker_abi_filepath),
+                                                                  "function").items()
+             if sig.partition("(")[0] in resolver["selectors"]}
+    assert {name: "0x" + sel.hex() for name, sel in found.items()} == resolver["selectors"]
     xor = 0
     for sel in found.values():
         xor ^= int.from_bytes(sel, "big")
-    assert f"0x{xor:08x}" == fixture["resolver"]["interfaceId"]
+    assert f"0x{xor:08x}" == resolver["interfaceId"] == "0x" + ipfs_intake.RESOLVER_INTERFACE_ID.hex()
 
 
 def test_the_validator_registry_abi_reads_the_set_epoch():

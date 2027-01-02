@@ -1,4 +1,4 @@
-import os, re, sys, signal
+import os, re
 import argparse
 import logging.handlers
 from dataclasses import dataclass, fields, replace, MISSING
@@ -10,10 +10,8 @@ from distutils.util import strtobool
 
 dependency_manager.check_dependencies()
 
-import psutil
 from requests.utils import requote_uri
-from utils import HardwareInfoProvider, UNSAFE_TRUSTEDZONE_SUFFIX
-from minio import Minio
+from utils import UNSAFE_TRUSTEDZONE_SUFFIX
 # The agent's release (node/version.py).
 from version import VERSION as version
 
@@ -165,8 +163,8 @@ kubo_version_default = os.environ.get('KUBO_VERSION', "0.36.0")
 # gives the LitVM LiteForge pair 3000.
 logs_chunk_blocks_default = 9000
 # A DO request created more than this many seconds before the timestamp of
-# the chain's latest block takes no order from the agent (etny-node.py
-# __do_request_within_age). <NETWORK>_DO_REQUEST_MAX_AGE_SECONDS sets a
+# the chain's latest block takes no order from the agent
+# (placement.within_age). <NETWORK>_DO_REQUEST_MAX_AGE_SECONDS sets a
 # network's; DO_REQUEST_MAX_AGE_SECONDS (86400) every other's.
 do_request_max_age_seconds_default = int(os.environ.get('DO_REQUEST_MAX_AGE_SECONDS', 86400))
 
@@ -178,7 +176,6 @@ do_request_max_age_seconds_default = int(os.environ.get('DO_REQUEST_MAX_AGE_SECO
 @dataclass(frozen=True)
 class NetworkConfig:
     name: str
-    network_type: str
     rpc_url: str
     rpc_delay: int
     chain_id: int
@@ -187,7 +184,6 @@ class NetworkConfig:
     # binds none and sends nothing there).
     contract_address: str
     image_registry_contract_address: str
-    token_name: str
     gas_price_measure: str
     minimum_gas_at_start: int
     # The trustedzones the node tests (comma-separated names from
@@ -200,7 +196,6 @@ class NetworkConfig:
     eip1559: bool
     middleware: str
     gas_price: int
-    gas_limit: int
     max_priority_fee_per_gas: int
     max_fee_per_gas: int
     # Whose blocks the network's contracts count (BLOCK_NUMBERS_KINDS):
@@ -245,9 +240,6 @@ class NetworkConfig:
     # minimum_score_hold and beat_gas_allowance, standing.Standing
     # tip_keep_percent and withdraw_above_wei; the claim settings,
     # matching_page_entries and matching_lag_blocks are read by nothing.
-    # The wallet the node's earnings are paid to, named once while none is
-    # named (<NETWORK>_PAYOUT_ADDRESS; 7.13, D34); empty for none.
-    payout_address: str = ''
     # The token weis of the ledger balance of the node's payout address on
     # the PoX above which the running agent sends withdrawFor of it
     # (<NETWORK>_WITHDRAW_ABOVE_WEI; standing.withdraw_step); 0 withdraws
@@ -479,19 +471,17 @@ NETWORKS_TABLE = Path(__file__).resolve().parents[1] / "networks.ini"
 # for them. One with a default in code (beat_gas_allowance,
 # matching_page_entries, probe_image) takes it on a network whose section
 # states none.
-RELEASE_FIELDS = ("network_type", "chain_id", "block_time", "contract_address",
-                  "image_registry_contract_address", "token_name", "gas_price_measure", "eip1559", "middleware",
-                  "integration_test_images", "trustedzone_images", "block_numbers",
-                  "beat_gas_allowance", "matching_page_entries", "probe_image")
+RELEASE_FIELDS = ("chain_id", "block_time", "contract_address", "image_registry_contract_address",
+                  "gas_price_measure", "eip1559", "middleware", "integration_test_images", "trustedzone_images",
+                  "block_numbers", "beat_gas_allowance", "matching_page_entries", "probe_image")
 # The values of BLOCK_NUMBERS (pox_client.OWN and pox_client.PARENT).
 BLOCK_NUMBERS_KINDS = ("own", "parent")
 # The NetworkConfig fields of PoX 2.0 matching the operator sets: their
 # argument takes any text, and a text that is no value of the field's type
 # is read as the network's default with one warning (matching_setting).
-MATCHING_SETTINGS = ("payout_address", "withdraw_above_wei", "claim_ahead_blocks", "claim_spread_nodes",
-                     "claim_stand_limit", "claim_hold_back", "claim_marked_images", "tip_keep_percent",
-                     "fee_ceiling_pause_percent", "minimum_score_hold", "matching_lag_blocks", "enclave_memory_gib",
-                     "epc_mib")
+MATCHING_SETTINGS = ("withdraw_above_wei", "claim_ahead_blocks", "claim_spread_nodes", "claim_stand_limit",
+                     "claim_hold_back", "claim_marked_images", "tip_keep_percent", "fee_ceiling_pause_percent",
+                     "minimum_score_hold", "matching_lag_blocks", "enclave_memory_gib", "epc_mib")
 # The keys of the addresses the table holds for a network beside its
 # NetworkConfig fields; a network without such an address has no key or an
 # empty one.
@@ -645,10 +635,6 @@ RELEASE_VARIABLES = frozenset(
     + list(ADDRESS_KEYS))
 
 
-network = None
-gas_price_measure = None
-image_registry_address = None
-
 base_path = Path(__file__).parent
 
 # The ABI files of the release's contracts, each a byte copy of its file of
@@ -659,18 +645,14 @@ base_path = Path(__file__).parent
 # (ECImageRegistryV4.json), the contracts the PoX names (readerAddress
 # PoxReader.json, pricingAddress PoxPricing.json, reservationBrokerAddress
 # ReservationBroker.json, erc20Address IEthernityCloudERC20.json,
-# matchingAddress IPoxMatching.json, approvalsAddress IPoxApprovals.json),
-# the reader PoxMatching names (IPoxMatchReader.json) and the resolver
-# interface a reserved request's owner answers (IReservationResolver.json).
+# matchingAddress IPoxMatching.json, approvalsAddress IPoxApprovals.json).
 abi_filepath = base_path / 'docker/pox.abi'
 image_registry_abi_filepath = base_path / 'image_registry.abi'
 reader_abi_filepath = base_path / 'reader.abi'
 pricing_abi_filepath = base_path / 'pricing.abi'
 broker_abi_filepath = base_path / 'broker.abi'
-resolver_abi_filepath = base_path / 'resolver.abi'
 erc20_abi_filepath = base_path / 'erc20.abi'
 matching_abi_filepath = base_path / 'matching.abi'
-match_reader_abi_filepath = base_path / 'match_reader.abi'
 approvals_abi_filepath = base_path / 'approvals.abi'
 # The first sample of each network's gas profile (gas_profile.load_seed).
 gas_profile_seed_filepath = base_path / 'gas_profile_seed.json'
@@ -898,8 +880,6 @@ offer_storage_reserve_gib = reserve_gib_from(
     'OFFER_STORAGE_RESERVE_GIB', os.environ.get('OFFER_STORAGE_RESERVE_GIB', str(OFFER_STORAGE_RESERVE_GIB_DEFAULT)),
     OFFER_STORAGE_RESERVE_GIB_DEFAULT)
 
-contract_call_frequency = int(os.environ.get('CONTRACT_CALL_FREQUENCY', 43200))
-
 
 def add_network_override_arguments(parser: argparse.ArgumentParser, network_names: list):
     """Adds to `parser`, for each network of the families `network_names`
@@ -1044,44 +1024,12 @@ def parse_arguments(network_names: list) -> argparse.ArgumentParser:
         required=True
     )
     parser.add_argument(
-        "-c",
-        "--cpu",
-        help="Number of CPUs (count)",
-        type=int,
-        required=False,
-        default=HardwareInfoProvider.get_number_of_cpus()
-    )
-    parser.add_argument(
-        "-m",
-        "--memory",
-        help="Amount of memory (GB)",
-        type=int,
-        required=False,
-        default=HardwareInfoProvider.get_free_memory()
-    )
-    parser.add_argument(
-        "-s",
-        "--storage",
-        help="Amount of storage (GB)",
-        type=int,
-        required=False,
-        default=HardwareInfoProvider.get_free_storage()
-    )
-    parser.add_argument(
         "-b",
         "--bandwidth",
-        help="Amount of bandwidth (GB)",
+        help="The bandwidth in Mbit/s the node's record and its offer state",
         type=int,
         required=False,
         default=1
-    )
-    parser.add_argument(
-        "-t",
-        "--duration",
-        help="Amount of time allocated for task (minutes)",
-        type=int,
-        required=False,
-        default=60
     )
     parser.add_argument(
         "-e",
@@ -1172,5 +1120,5 @@ arguments = {
     str: [
        'privatekey', 'endpoint', 'network',  'ipfs_connect_url', 'ipfs_gateway_url', 'ipfs_swarm', 'kubo_url', 'kubo_version'
     ],
-    int: ['cpu', 'memory', 'storage', 'bandwidth', 'duration', 'ipfs_timeout'],
+    int: ['bandwidth', 'ipfs_timeout'],
 }

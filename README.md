@@ -199,17 +199,15 @@ the agent serves. The installer's menu is its numbered sections, which hold
 `load_table`) as the network its `shortname` names; any other key is the
 value of the setting `<NETWORK>_<KEY>` of that network. A section holds:
 
-- the network's release facts, which the table alone sets: `NETWORK_TYPE`
-  (`MAINNET` or `TESTNET`), `CHAIN_ID`, `BLOCK_TIME` (seconds),
-  `CONTRACT_ADDRESS` (the PoX; `bloxberg_testnet_pox20` names the one
-  deployed on the bloxberg testnet, every other network of this table
-  none),
-  `IMAGE_REGISTRY_CONTRACT_ADDRESS`, `TOKEN_NAME`, `GAS_PRICE_MEASURE` (the
-  unit of the gas settings), `EIP1559`, `MIDDLEWARE`,
-  `INTEGRATION_TEST_IMAGES` (the trustedzones
-  the node tests), `TRUSTEDZONE_IMAGES` (the network's trustedzones, a
-  name followed by `:sgx` for one that runs without a CAS) and
-  `BLOCK_NUMBERS` (whose blocks the network's contracts count: `own`, the
+- the network's release facts, which the table alone sets: `CHAIN_ID`,
+  `BLOCK_TIME` (seconds), `CONTRACT_ADDRESS` (the PoX;
+  `bloxberg_testnet_pox20` names the one deployed on the bloxberg testnet,
+  every other network of this table none),
+  `IMAGE_REGISTRY_CONTRACT_ADDRESS`, `GAS_PRICE_MEASURE` (the unit of the
+  gas settings), `EIP1559`, `MIDDLEWARE`, `INTEGRATION_TEST_IMAGES` (the
+  trustedzones the node tests), `TRUSTEDZONE_IMAGES` (the network's
+  trustedzones, a name followed by `:sgx` for one that runs without a CAS)
+  and `BLOCK_NUMBERS` (whose blocks the network's contracts count: `own`, the
   chain's own, on the Amoy and bloxberg pairs, `parent`, its parent
   chain's, on the LiteForge pair), and where the
   network has them `ESR_CONTRACT_ADDRESS` (the Enclave State Registry),
@@ -262,12 +260,11 @@ network's section of `networks.ini`, else from the agent's code
 | `RPC_URL`: the network's RPC | the table |
 | `RPC_DELAY`: milliseconds slept before most chain calls | the table |
 | `MINIMUM_GAS_AT_START`: below it the node takes no order on the network; its heartbeats and a running order go on | the table |
-| `GAS_PRICE`, `GAS_LIMIT`, `MAX_FEE_PER_GAS`, `MAX_PRIORITY_FEE_PER_GAS`: in `GAS_PRICE_MEASURE` | the table |
+| `GAS_PRICE`, `MAX_FEE_PER_GAS`, `MAX_PRIORITY_FEE_PER_GAS`: in `GAS_PRICE_MEASURE` | the table |
 | `LOGS_CHUNK_BLOCKS`: the blocks one `eth_getLogs` call reads | the table where it sets one, else 9000 |
 | `DO_REQUEST_MAX_AGE_SECONDS`: the age past which a DO request takes no order | `DO_REQUEST_MAX_AGE_SECONDS` (86400) |
 | `TIP_PER_CU_HOUR_WEI`, `ACCEPT_RESERVED`, `FARM_INVITE`, `FARM_ACCEPT`, `APPOINT_ACCEPT` | the code: 0, false, empty, false, empty |
 | `POST_BOND`: whether the node posts the bond its offer needs; false: none, and while the bond lacks the node serves nothing on the network | the code: true |
-| `PAYOUT_ADDRESS`: the rewards wallet named on a network with PoX 2.0 matching | the code: empty |
 | `WITHDRAW_ABOVE_WEI`: the token weis of the ledger balance of the node's payout address on the PoX above which the running agent withdraws that balance (section "PoX 2.0 matching"); 0 withdraws nothing | the code: 0 |
 | `CLAIM_AHEAD_BLOCKS`: the blocks before its step a mandated node claims | the table where it sets one (2 on the bloxberg testnet pair), else 0 |
 | `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`: the spread and the stand limit of a node that is not mandated | the code: 8, 2 |
@@ -276,7 +273,7 @@ network's section of `networks.ini`, else from the agent's code
 | `MATCHING_LAG_BLOCKS`: the replica lag of the network's RPC, in blocks | the code: 1 |
 | `ENCLAVE_MEMORY_GIB`, `EPC_MIB`: the enclave memory and the EPC the offer states at most; 0 for the bench record's | the code: 0, 0 |
 
-The settings of PoX 2.0 matching, from `PAYOUT_ADDRESS` on, take any text as
+The settings of PoX 2.0 matching, from `WITHDRAW_ABOVE_WEI` on, take any text as
 their argument: a value that is not of the setting's type (a whole number,
 or a boolean as `true` or `false`), or a number below 0, is read as the
 setting's default with one warning that names its variable, and the start
@@ -306,10 +303,10 @@ that appoint the node announced by a node `APPOINT_ACCEPT` names (section
 `APPOINT_ACCEPT` holds the announcing nodes' addresses, each 0x and 40 hex
 digits, separated by commas; a value with an entry of another form names no
 node and is said once at ERROR, without the value; one that names nodes
-beside `FARM_ACCEPT` false is said once. `PAYOUT_ADDRESS`, `ENCLAVE_MEMORY_GIB`,
-`CLAIM_AHEAD_BLOCKS`, `CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`,
-`CLAIM_HOLD_BACK`, `CLAIM_MARKED_IMAGES` and `MATCHING_LAG_BLOCKS` are read
-and used by nothing.
+beside `FARM_ACCEPT` false is said once. `CLAIM_AHEAD_BLOCKS`,
+`CLAIM_SPREAD_NODES`, `CLAIM_STAND_LIMIT`, `CLAIM_HOLD_BACK`,
+`CLAIM_MARKED_IMAGES` and `MATCHING_LAG_BLOCKS` are read and used by
+nothing.
 
 ### The settings of no network
 
@@ -347,11 +344,11 @@ holds at once, in bodies of the largest size (503 past it);
 (30) the time of a request's line and headers and of one read of its
 connection; `IPFS_INTAKE_BODY_BYTES_PER_SECOND` (65536) the least rate of a
 body (408 below it). The agent's own arguments
-are `-k`/`--privatekey`, `-n`/`--network`, `-c`/`--cpu`, `-m`/`--memory`,
-`-s`/`--storage`, `-b`/`--bandwidth`, `-t`/`--duration` and
-`-e`/`--endpoint` (the object store's address, `localhost:9000`); `-c`, `-m`,
-`-s`, `-b` and `-t` are read and used by nothing. The object store's login
-is no setting: the agent draws it itself (section "The object store").
+are `-k`/`--privatekey`, `-n`/`--network`, `-b`/`--bandwidth` (1: the
+bandwidth in Mbit/s the node's record and its offer state) and
+`-e`/`--endpoint` (the object store's address, `localhost:9000`). The object
+store's login is no setting: the agent draws it itself (section "The object
+store").
 `-u`/`--access_key` and `-p`/`--secret_key` are options the agent does not
 define: an agent started with them goes on without them, and the warning
 `Ignored unrecognized arguments: ...` names `--access_key` and
@@ -581,9 +578,8 @@ The pin cache, `node/<network>/ipfs_cache.txt`, names the CIDs the agent pinned 
 
 A DO request created more than `DO_REQUEST_MAX_AGE_SECONDS` (86400) before
 the timestamp of the chain's newest block is not within the agent's age
-rule (`placement.within_age`; `__do_request_within_age` reads the newest
-block and the request's `createdAt` of `getDORequestStamp` at that block,
-each after the network's `RPC_DELAY`); `<NETWORK>_DO_REQUEST_MAX_AGE_SECONDS`
+rule (`placement.within_age`, by the request's `createdAt` of
+`getDORequestStamp`); `<NETWORK>_DO_REQUEST_MAX_AGE_SECONDS`
 or the argument `--<network>_do_request_max_age_seconds` sets one network's.
 The placement's pass (section "The placement") reads the requests from the
 newest down to the first one past it.
@@ -708,7 +704,7 @@ and never waits for a receipt.
 - Its gas limit: a start's, a row's and a result's the larger of the newest
   gas table's figure and the estimate, a heartbeat's its estimate and
   `BEAT_GAS_ALLOWANCE` while late claims are pending, any other the
-  estimate and a quarter. `GAS_LIMIT` bounds no send.
+  estimate and a quarter.
 - A start, a row or a result whose estimate the PoX refuses ends refused,
   nothing sent, but where the send of its order it follows (a row the row
   before it or the start, the result the last row its cover counts) stands

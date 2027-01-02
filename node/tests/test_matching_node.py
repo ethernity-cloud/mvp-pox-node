@@ -1,15 +1,14 @@
-"""matching_node.MatchingNode (MATCHING-DESIGN.md section 7) on a chain that
+"""matching_node.MatchingNode on a chain that
 FakeChain stands in for: the heartbeat once per slot at the node's offset at
 43,200 and 3,600 seconds, its two legs, the announce as the heartbeat, its
 pause after an end, a stale heartbeat at once and its gas limit; the
 parameter sets read at a changed count and the last one read again while
-it is not in force; the pause and the hold list; the ban; and the rewards
-wallet and the farm join."""
+it is not in force; the pause and the hold list; the ban; and the farm
+join."""
 import logging
 from types import SimpleNamespace
 
 import pytest
-from eth_utils import to_checksum_address
 
 import matching
 import matching_node
@@ -19,9 +18,7 @@ import sends
 LOG = logging.getLogger("test")
 WALLET = "0x" + "33" * 20
 ZERO = "0x" + "00" * 20
-POX = "0x" + "ee" * 20
 BROKER = "0x" + "55" * 20
-OLD_BROKER = "0x" + "56" * 20
 FARM = "0x" + "44" * 20
 SETTINGS = matching_node.Settings(minimum_score_hold=True, beat_gas_allowance=690000)
 
@@ -80,7 +77,6 @@ class FakeChain:
         self.estimates = 80000
         self.join = (ZERO, ZERO, False)
         self.approvals = {}
-        self.broker = BROKER
 
     # --- the chain
     def head_number(self):
@@ -136,18 +132,9 @@ class FakeChain:
     def farm_approval(self, wallet):
         return self.approvals.get(matching.address_text(wallet), ZERO)
 
-    def broker_address(self):
-        return self.broker
-
-    def pox_address(self):
-        return POX
-
     # --- sends
     def function(self, name, *args):
         return (name, args)
-
-    def pox_function(self, name, *args):
-        return ('pox.' + name, args)
 
     def want(self, key, fn, kind, test, gas=None, urgent=False, percent=0):
         held = self.statuses.get(key)
@@ -255,7 +242,6 @@ def test_a_counted_slot_and_a_ban_send_nothing():
     assert node.heartbeat_tick(offer(), False) == 'done'
     chain, node = beat_node(banned_until=10**10)
     assert node.heartbeat_tick(offer(), False) == 'banned'
-    assert node.is_banned()
     assert chain.sent == []
 
 
@@ -514,61 +500,6 @@ def standing_node():
     return chain, node
 
 
-def test_the_rewards_wallet_is_named_once_and_never_changed():
-    chain, node = standing_node()
-    assert node.payout_tick('') == 'none'
-    assert node.payout_tick(WALLET) == 'set'
-    assert chain.sent[-1][:2] == ('pox.setPayoutAddress', (WALLET,))
-    chain.payout = WALLET
-    assert node.payout_tick(WALLET) == 'none'
-    chain.payout = "0x" + "44" * 20
-    assert node.payout_tick(WALLET) == 'differs'
-    assert len(chain.sent) == 1
-
-
-@pytest.mark.parametrize("setting", [ZERO, POX])
-def test_a_rewards_wallet_setting_the_pox_refuses_sends_nothing(caplog, setting):
-    chain, node = standing_node()
-    caplog.set_level(logging.ERROR)
-    assert node.payout_tick(setting) == 'refused'
-    assert node.payout_tick(setting) == 'refused'
-    assert chain.sent == []
-    assert sum("the PoX refuses it" in m for m in caplog.messages) == 1
-
-
-@pytest.mark.parametrize("stored, setting, named", [
-    (ZERO, WALLET, WALLET), (ME, WALLET, WALLET), (ZERO, '', ME), (ME, '', ME)])
-def test_a_join_left_behind_by_a_broker_replacement_is_undone_by_the_node(stored, setting, named):
-    # The join stored zero or the node itself and was reported by a broker
-    # the PoX no longer names: the node's setPayoutAddress undoes it, naming
-    # the setting, else the node (OD31 A).
-    chain, node = standing_node()
-    chain.join = (stored, OLD_BROKER, True)
-    chain.payout = "0x" + "77" * 20
-    assert node.payout_tick(setting) == 'recovered'
-    # web3 encodes an address argument only in its checksum form.
-    assert chain.sent[-1][:2] == ('pox.setPayoutAddress', (to_checksum_address(named),))
-
-
-def test_a_join_left_behind_that_stored_another_wallet_is_named_not_sent(caplog):
-    chain, node = standing_node()
-    caplog.set_level(logging.WARNING)
-    chain.join = (WALLET, OLD_BROKER, True)
-    chain.payout = "0x" + "77" * 20
-    assert node.payout_tick(WALLET) == 'left'
-    assert node.payout_tick(WALLET) == 'left'
-    assert chain.sent == []
-    assert sum("changePayoutAddress" in m and f"broker {BROKER}" in m for m in caplog.messages) == 1
-
-
-def test_a_join_the_named_broker_reported_is_left_to_the_farm():
-    chain, node = standing_node()
-    chain.join = (ZERO, BROKER, True)
-    chain.payout = "0x" + "77" * 20
-    assert node.payout_tick(WALLET) == 'differs'
-    assert chain.sent == []
-
-
 def test_the_farm_join_reads_the_wallet_and_its_approval():
     chain, node = standing_node()
     assert node.farm_join_ready(FARM) == (True, matching.address_text(ME))
@@ -587,18 +518,17 @@ def test_the_farm_join_reads_the_wallet_and_its_approval():
 
 def test_the_adapter_reads_the_standing_of_poxmatching_and_the_pox():
     # ChainAdapter over contracts whose calls answer what the test sets.
-    def contract(answers, address=None):
+    def contract(answers):
         def fn(name):
             return lambda *args: SimpleNamespace(call=lambda *a, **k: answers[name](*args))
-        return SimpleNamespace(address=address, functions=SimpleNamespace(**{n: fn(n) for n in answers}))
+        return SimpleNamespace(functions=SimpleNamespace(**{n: fn(n) for n in answers}))
     matching_contract = contract({
         'slotSeconds': lambda: 3600, 'parameterSetCount': lambda: 1,
         'parameterSet': lambda i: params(), 'nodeStanding': lambda node: (24700, 1, 0),
         'beatCounts': lambda node: True, 'minimumOn': lambda: False,
         'recordOf': lambda node: (1, 2, 3, 4, 5, 6, 7), 'periodsOf': lambda nodes: [5, 6],
         'templateOf': lambda key: ((1 << 48) | (7 << 8) | 3, "provider")})
-    pox = contract({'payoutAddressOf': lambda node: WALLET, 'farmJoinOf': lambda node: (ZERO, BROKER, 1),
-                    'reservationBrokerAddress': lambda: BROKER}, address=POX)
+    pox = contract({'payoutAddressOf': lambda node: WALLET, 'farmJoinOf': lambda node: (ZERO, BROKER, 1)})
     w3 = SimpleNamespace(to_checksum_address=lambda a: a)
     adapter = matching_node.ChainAdapter(w3, matching_contract, pox, ME, None)
     assert adapter.slot_seconds() == 3600 and adapter.parameter_set_count() == 1
@@ -607,4 +537,3 @@ def test_the_adapter_reads_the_standing_of_poxmatching_and_the_pox():
     assert adapter.record()[5] == 6 and adapter.current_period(ME) == (5, 6)
     assert adapter.template(b"k") == (3, 7)
     assert adapter.payout_of() == WALLET and adapter.farm_join() == (ZERO, BROKER, True)
-    assert adapter.broker_address() == BROKER and adapter.pox_address() == POX

@@ -48,7 +48,7 @@ def test_the_signer_recovered_under_the_fixture_domain_is_the_farm_owner():
 
 
 def test_the_refusal_record_is_keyed_by_invitation_and_broker(tmp_path):
-    path = broker.farm_refusal_path(tmp_path)
+    path = tmp_path / "farm.json"
     invite = EXAMPLE["configString"]
     assert broker.farm_join_refused(path, invite, "0xB0A0") is False
     broker.record_farm_join_refused(path, invite, "0xb0a0", "invitation used")

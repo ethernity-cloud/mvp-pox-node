@@ -264,7 +264,7 @@ def test_a_request_logged_twice_in_its_block_is_no_answer_of_its_strings():
 def test_each_networks_block_numbers_are_the_specifications_for_its_chain():
     blocks = spec_json("contract-blocks.json")
     chains = spec_json("gas-table.json")["networks"]
-    assert set(pox_client.BLOCK_NUMBERS) == set(blocks["networks"].values()) == set(config.BLOCK_NUMBERS_KINDS)
+    assert {pox_client.OWN, pox_client.PARENT} == set(blocks["networks"].values()) == set(config.BLOCK_NUMBERS_KINDS)
     for name, row in config.network_table.items():
         names = [spec for spec, network in chains.items() if network.get("chainId") == row.fields["chain_id"]]
         assert names, name

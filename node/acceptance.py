@@ -740,7 +740,7 @@ class Acceptance:
             if why is not None:
                 self._once(f"{key} {why}", f"{what}: {why}")
             elif held and not waits:
-                self._accept(head, a, ready)
+                self._accept(a, ready)
                 return 'asked'
         return 'none'
 
@@ -946,7 +946,7 @@ class Acceptance:
                         f"broker excludes the node from it at its booking")
         return None
 
-    def _accept(self, head, a, ready):
+    def _accept(self, a, ready):
         """The record of `a` written, then acceptHandover asked of the queue."""
         record = self._recorded(a, ready, None)
         self._want(record, ACCEPT)

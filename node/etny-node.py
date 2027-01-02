@@ -21,9 +21,6 @@ from web3 import Web3
 from web3 import exceptions
 from web3.middleware import ExtraDataToPOAMiddleware
 from web3.providers.rpc.utils import ExceptionRetryConfiguration
-from web3 import middleware
-from web3.gas_strategies.time_based import fast_gas_price_strategy
-from web3.gas_strategies.rpc import rpc_gas_price_strategy
 
 from utils import order_bucket_name, scone_queues, enclave_compose_env, run_subprocess_status, run_subprocess_bounded, environment_failure, record_enclave_image_tree, enclave_image_record, ENCLAVE_IMAGES_LEAVING, ENCLAVE_IMAGES_LEAVING_MAX, network_keeps, write_beside, enclave_image_ids, image_id, await_enclave_runtime, tree_image_tag, las_of_tested_tree, passed_las_tag, candidate_las_names, block_ranges, retry, Storage, Cache, ListCacheWithTimestamp, subprocess, get_node_geo, HardwareInfoProvider, canonical_cid, request_cids, PEER_MULTIADDR, next_registered_image, enclave_failure, enclave_may_have_failed, docker_container_states, docker_container_log_tail, stale_integration_tests, integration_tests_due, runnable_trustedzones, unsafe_only_platform, UNSAFE_TRUSTEDZONE_SUFFIX, image_trees, extracted_image_trees, record_extracted_image_tree, forget_extracted_image_tree, stale_image_trees, directory_size, remove_tree, pin_reasons, removal_leftovers, earlier_files, unreadable_pin_caches, ArchiveRefused, refused_content, REQUEST_CID_FIELDS, OtherBytes, hold_collection, FILE_KIND, DIRECTORY_KIND, integration_env, order_challenge, CHALLENGE_MAX_BYTES, env_file_text, order_env, GFLOPS_PER_CU, CONTEXT_TEST_OBJECT_MAX_BYTES, CAPABILITY_OBJECT_MAX_BYTES, CAPABILITY_TIME_OBJECT_MAX_BYTES, DeadlinePassed, time_left, read_within, FetchLimit, BoundReached
 from utils import ComposeUp, compose_up_of, compose_v1, compose_api_version, file_gives_cid
@@ -44,7 +41,6 @@ from probe_run import ProbeNotJudged
 import gas_profile
 import broker
 import matching_node
-import matching_rules
 import offer_shape
 import node_record
 import record_request
@@ -58,8 +54,7 @@ import acceptance
 import keeper_place
 import own_handover
 from constants import ORDER_START_SECONDS, ORDER_FETCH_SECONDS, ORDER_TREE_MAX_BYTES, ORDER_DATA_MAX_BYTES, SESSION_MESSAGE_MAX_BYTES,INTEGRATION_BUCKET, INTEGRATION_TEST_SECONDS, INTEGRATION_TEST_RETRY_MIN_SECONDS, INTEGRATION_TEST_RETRY_MAX_SECONDS, INTEGRATION_TEST_REGISTRY_CHECK_SECONDS, CU_VERSION_MIN, RPC_REPLICA_LAG_BLOCKS
-from models import *
-from error_messages import errorMessages
+from models import DORequest, Order
 import store_access
 from swift_stream_service import SwiftStreamService, object_store_start, object_store_up, OBJECT_STORE_UP_SECONDS, \
     STORE_DATA, StoreNotReached
@@ -891,13 +886,7 @@ class EtnyPoXNode:
 
         self.__address = None
         self.__privatekey = None
-        self.__resultaddress = None
-        self.__resultprivatekey = None
-        self.__cpu = None
-        self.__memory = None
-        self.__storage = None
         self.__bandwidth = None
-        self.__duration = None
         self.__endpoint = None
         self.__network = None
         self.__ipfs_swarm = None
@@ -1059,7 +1048,6 @@ class EtnyPoXNode:
         self.__file_windows = self.__bind_file_windows()
         # The CAS selected for this network's tasks and when (__resolve_cas_for_task).
         self.__cas_selection = None
-        self.__order_id = 0
         # {trustedzone name: platform requirement} and the images whose
         # integration tests prove those requirements on this platform.
         self.__trustedzones = config.trustedzone_requirements(self.__network_config.trustedzone_images)
@@ -1101,7 +1089,7 @@ class EtnyPoXNode:
         self.__record_step = None if self.__replication_only else self.__bind_record()
         # The probe runs that admitted no record in a row and when the next
         # may run (time.monotonic), on the integration test's backoff
-        # (__run_probe_if_due; OD22 A).
+        # (__run_probe_if_due).
         self.__probe_retry = (0, 0.0)
         # The gas of this node's placements (gas_profile.GasProfile),
         # seeded for the network at its first start.
@@ -1642,9 +1630,9 @@ class EtnyPoXNode:
         except Exception as e:
             self.logger.warning(f"ESR state replication skipped: {e}")
 
-    def __replicate_protocol_results(self, scan_limit=None):
-        """Pins the files the results of the newest `scan_limit` orders
-        (config.esr_result_scan_orders where None) name.
+    def __replicate_protocol_results(self):
+        """Pins the files the results of the newest
+        config.esr_result_scan_orders orders name.
 
         A result is the text 'v<n>:<transaction_hex>:<result_cid>' of the
         order's OrderResult log, in the block orderResultAt names
@@ -1678,9 +1666,7 @@ class EtnyPoXNode:
                 self.logger.debug(f"protocol replication: the orders were not read ({e})")
                 return None
 
-            limit = scan_limit if scan_limit is not None else int(
-                getattr(config, 'esr_result_scan_orders', 200))
-            start = max(0, total - limit)
+            start = max(0, total - int(getattr(config, 'esr_result_scan_orders', 200)))
             orders = [str(order_id) for order_id in range(total - 1, start - 1, -1)]
             pox = str(self.__network_config.contract_address).lower()
             kept = self.esr_progress.get('results_read') or {}
@@ -3123,7 +3109,7 @@ class EtnyPoXNode:
                              f"{age / 86400:.1f} days ago")
 
     def parse_arguments(self, arguments, parser):
-        parser, unknown_args = parser.parse_known_args()
+        parser, _ = parser.parse_known_args()
         for args_type, args in arguments.items():
             for arg in args:
                 setattr(self, "_" + self.__class__.__name__ + "__" + arg, args_type(getattr(parser, arg)))
@@ -5465,18 +5451,17 @@ class EtnyPoXNode:
                 return reason
         return None
 
-    def __bucket_object(self, bucket_name, name, max_bytes, path=None):
+    def __bucket_object(self, bucket_name, name, max_bytes):
         """(True, the bytes) of the object `name` of `bucket_name` where
         SwiftStreamService.read_object reads it whole within `max_bytes`
-        bytes (None where the network has none); where `path` is given, the object is written
-        to that file and (True, its count of bytes) answered. (False, why)
-        otherwise, `why` a text with no ':' that quotes nothing of the
-        object: read_object's (not in the bucket, past the bound) or
+        bytes (None where the network has none). (False, why) otherwise,
+        `why` a text with no ':' that quotes nothing of the object:
+        read_object's (not in the bucket, past the bound) or
         OBJECT_NOT_READ where it raises, as where the store did not answer,
         the exception logged at debug. utils.DeadlinePassed is raised
         on."""
         try:
-            return self.swift_stream_service.read_object(bucket_name, name, max_bytes, path)
+            return self.swift_stream_service.read_object(bucket_name, name, max_bytes)
         except Exception as e:
             self.logger.debug(f"{name} of {bucket_name} was not read ({e})")
             return False, OBJECT_NOT_READ
@@ -5830,20 +5815,6 @@ class EtnyPoXNode:
             self.logger.warning(f"Order {order_id}: the trustedzone was not started again ({e})")
             return False
         return True
-
-    def __do_request_within_age(self, request_id):
-        """Whether DO request `request_id` is within the network's
-        do_request_max_age_seconds (DO_REQUEST_MAX_AGE_SECONDS, 86400 by
-        default) of the newest block's timestamp: its createdAt
-        (getDORequestStamp), read at the newest block, at or past that
-        timestamp less the age. A request created earlier is neither judged
-        nor placed (placement.within_age, the placement's rule). The reads
-        are the network's PoxClient's, which sleeps the network's rpc_delay
-        before each; a read that gives no value raises its
-        pox_client.ReadEnd."""
-        head = self.__pox_client.header()
-        stamp = self.__pox_client.view('getDORequestStamp', int(request_id), block=head.number)
-        return placement.within_age(stamp.createdAt, head.timestamp, self.__network_config.do_request_max_age_seconds)
 
     def __reset_state_of_another_pox(self, network):
         """The network's state under its base path
@@ -8798,16 +8769,14 @@ def enclave_environment_left(names, bound):
     return None
 
 
-# The label docker-compose gives each container of a project, whose value is
-# the folder it ran the project's compose file from.
-COMPOSE_WORKING_DIR_LABEL = 'com.docker.compose.project.working_dir'
 # The project docker-compose gives a compose run from an order's folder
 # (orders/<order id>/) with no project name: the folder's name.
 ORDER_FOLDER_PROJECT = re.compile(r'[0-9]+')
 # The listings of order_folder_projects, (what, command): the containers,
 # then the networks, that carry COMPOSE_PROJECT_LABEL, each line the ID, the
-# project and, of a container, COMPOSE_WORKING_DIR_LABEL's value, separated by
-# tabs.
+# project and, of a container, the folder docker-compose ran the project's
+# compose file from (its label com.docker.compose.project.working_dir),
+# separated by tabs.
 ORDER_FOLDER_LISTINGS = (
     ('containers', ['docker', 'ps', '-a', '--filter', f'label={COMPOSE_PROJECT_LABEL}', '--format',
                     '{{.ID}}\t{{.Label "com.docker.compose.project"}}\t'
@@ -8820,8 +8789,7 @@ def order_folder_projects(orders_dirs, keep=None):
     """({'containers': IDs, 'networks': IDs}, None) of the compose projects
     of orders' folders that docker holds: a container whose project is a run
     of ASCII decimal digits (ORDER_FOLDER_PROJECT) or whose working directory
-    (COMPOSE_WORKING_DIR_LABEL) lies under one of the folders `orders_dirs`,
-    and a network whose project is such a run or the project of such a
+    lies under one of the folders `orders_dirs`, and a network whose project is such a run or the project of such a
     container; none of the project `keep` (None for none). No other
     project's container or network is listed. Each
     listing (ORDER_FOLDER_LISTINGS) runs for at most DOCKER_INSPECT_SECONDS;

@@ -1,11 +1,11 @@
-"""matching_rules (MATCHING-DESIGN.md section 7): the heartbeat once per
+"""matching_rules: the heartbeat once per
 slot at the address's offset at 43,200 and 3,600 seconds and its legs, the
 heartbeat's gas limit for the worst-case settlement, its pause after an
 end, the holds, the claim's statement and when a mandated node sends it ahead, the
-rule of 7.6 for a node that is not mandated with its two settings, the
+rule for a node that is not mandated with its two settings, the
 full-window test on the shared fixture's windows, the correction list sent
-at most once an hour, the higher gas price in full blocks, the rewards
-wallet and the farm step.
+at most once an hour, the higher gas price in full blocks, and the farm
+step.
 pox-smart-contract-litvm spec/matching-rank.json is read at
 SPEC_COMMIT (tests/litvm_spec.py; the tests that read it skip where no
 checkout holds the commit)."""
@@ -93,15 +93,6 @@ def test_the_heartbeats_gas_limit_covers_the_worst_settlement_under_the_bound():
 
 def test_the_ban_lasts_to_its_end():
     assert rules.banned(99, 100) and not rules.banned(100, 100) and not rules.banned(5, 0)
-
-
-# ------------------------------------------------------------ the offer
-
-def test_the_offer_shape_is_the_setting_or_the_hosts_total_less_the_reserve():
-    assert rules.offer_shape(2, 64, 4) == 2
-    assert rules.offer_shape(0, 64, 4) == 60
-    assert rules.offer_shape(0, 900, 4) == 255
-    assert rules.offer_shape(0, 2, 4) == 1
 
 
 def test_the_heartbeats_pause_doubles_from_5_s_to_60_s():
@@ -326,15 +317,7 @@ def test_a_recount_entry_leaves_the_book_once_asked():
     assert book.due(100 + 3600, 3600, 16) == []
 
 
-# ------------------------------------------------- the rewards wallet
-
-def test_the_payout_setting_names_the_wallet_once_and_never_changes_it():
-    assert rules.payout_action("", NODE, NODE) == "none"
-    assert rules.payout_action(WALLET, NODE, NODE) == "set"
-    assert rules.payout_action(WALLET, NODE, WALLET) == "none"
-    assert rules.payout_action(WALLET, NODE, OTHER) == "differs"
-    assert rules.payout_action(WALLET.upper().replace("0X", "0x"), NODE, WALLET) == "none"
-
+# ------------------------------------------------------ the farm join
 
 def test_the_farm_step_waits_for_the_wallets_approval():
     assert rules.farm_join_ready(NODE, NODE, None, FARM)
@@ -346,14 +329,6 @@ def test_the_farm_step_waits_for_the_wallets_approval():
 
 ZERO = "0x" + "00" * 20
 BROKER = "0x" + "55" * 20
-OLD_BROKER = "0x" + "56" * 20
-
-
-def test_the_payout_settings_the_pox_refuses():
-    pox = "0x" + "ee" * 20
-    assert rules.payout_setting_refused(ZERO, pox)
-    assert rules.payout_setting_refused(pox.upper().replace("0X", "0x"), pox)
-    assert not rules.payout_setting_refused(WALLET, pox)
 
 
 @pytest.mark.parametrize("join, payout_of, wallet", [
@@ -364,17 +339,3 @@ def test_the_payout_settings_the_pox_refuses():
 ])
 def test_the_wallet_a_join_reads(join, payout_of, wallet):
     assert rules.farm_wallet(join, payout_of) == wallet
-
-
-@pytest.mark.parametrize("join, left, route", [
-    ((ZERO, ZERO, False), False, None),
-    ((ZERO, BROKER, True), False, None),
-    ((ZERO, OLD_BROKER, True), True, ('set', WALLET)),
-    ((NODE, OLD_BROKER, True), True, ('set', WALLET)),
-    ((OTHER, OLD_BROKER, True), True, ('wallet', OTHER)),
-])
-def test_each_stored_join_state_after_a_broker_replacement(join, left, route):
-    assert rules.join_left_behind(join, BROKER) is left
-    if left:
-        assert rules.left_behind_route(join, NODE, WALLET) == route
-    assert rules.left_behind_route((ZERO, OLD_BROKER, True), NODE, '') == ('set', NODE)

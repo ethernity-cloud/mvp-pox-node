@@ -85,7 +85,7 @@ def network_of_handles(agent, monkeypatch, tmp_path, rpc_url="http://rpc.invalid
     monkeypatch.setattr(agent, "Storage", Storage)
     return SimpleNamespace(name="bloxberg_testnet", rpc_url=rpc_url,
                            middleware=None, contract_address=ADDRESS, minimum_gas_at_start=0,
-                           image_registry_contract_address=ADDRESS, chain_id=8995, token_name="tETNY",
+                           image_registry_contract_address=ADDRESS, chain_id=8995,
                            trustedzone_images="etny-pynithy-testnet", integration_test_images="etny-pynithy-testnet")
 
 

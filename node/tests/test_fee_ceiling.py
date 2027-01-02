@@ -145,5 +145,4 @@ def test_the_ceiling_holds_a_send_back_on_an_eip1559_network_alone(monkeypatch):
     assert sends.network_price(polygon, 425_454_545_456) is None
     bloxberg = load(monkeypatch, "bloxberg_testnet_pox20")
     assert (bloxberg.eip1559, bloxberg.max_fee_per_gas) == (False, 128_000_000)
-    # GAS_LIMIT bounds no send.
     assert sends.network_price(bloxberg, None) == {"gasPrice": 2_000_000}

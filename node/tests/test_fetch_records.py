@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 import utils
-from test_deferred_pins import BLOB, CID, Kubo, storage_on
+from test_deferred_pins import CID, Kubo, blob_file, storage_on
 from utils import Storage
 
 NODE = Path(__file__).resolve().parents[1]
@@ -134,11 +134,12 @@ class HeldCache:
 
 
 def test_a_drain_passes_over_a_spool_whose_record_no_write_holds_and_drains_the_ones_after_it(tmp_path):
-    held = utils.unixfs_cid(b"a blob whose record the held file does not write")
+    blob = b"a blob whose record the held file does not write"
+    held = utils.unixfs_cid(blob)
     s, queued = storage_on(tmp_path, Kubo())
     s.cache = HeldCache(held)
-    s._spool_pending_pin(held, b"a blob whose record the held file does not write", "held")
-    s._spool_pending_pin(CID, BLOB, "state")
+    s._spool_pending_file(held, blob_file(tmp_path, blob), "held")
+    s._spool_pending_file(CID, blob_file(tmp_path), "state")
     assert s.drain_pending_pins(limit=1) == 1
     assert sorted(p.name for p in (tmp_path / "pending_pins").iterdir()) == sorted([held, f"{held}.name"])
     assert s._api_call.calls == ["add"]

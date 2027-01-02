@@ -38,10 +38,8 @@ METADATA4_KEYS = ('pbgflops', 'pbcuv', 'pbsig', 'pbheap', 'pbworkers', 'pbencmem
 METADATA3_KEYS = ('pbval', 'pbn', 'pbs', 'pbt0', 'pbt1', 'pbb0', 'pbb1', 'pbsig0', 'pbsig1')
 BENCH_KEYS = METADATA4_KEYS + METADATA3_KEYS
 
-# The members' bench checks in their order (benchChecks.order) and their
-# figures, placeholders to be calibrated on bare metal (OD16).
-CHECKS = ('keys', 'line', 'signature', 'node', 'statements', 'order', 'windowBound', 'expiry', 'region', 'share',
-          'floor', 'cuv')
+# The figures of the members' bench checks (spec/bench-record.json
+# benchChecks.parameters).
 SHARE_MILLI = 100
 FLOOR_GFLOPS_BY_ISA = {'sse2': 7, 'avx2-fma': 7, 'avx512f': 7}
 WINDOW_BOUND_SECONDS = {1: 80, 2: 80, 4: 80, 8: 80, 16: 80, 32: 80, 64: 80}
@@ -143,8 +141,8 @@ def lowest_floor():
 
 def bench_verdict(keys, chain_id, pox, dproc, registry, probe_keys, trustedzone_keys, is_seated, read_time, cugflops):
     """None when the seventeen pb keys `keys` carry a verified bench record,
-    else the first check of CHECKS that fails (bench-record.json
-    benchChecks): keys (all seventeen, None when absent); line (the rebuilt
+    else the first check that fails, in their order (bench-record.json
+    benchChecks.order): keys (all seventeen, None when absent); line (the rebuilt
     line's readings in the grammar); signature (pbsig verifies in the plain
     form under one of `probe_keys`, the probe certificates of size pbencmem,
     and under none of `trustedzone_keys`); node (the rebuild bakes
@@ -255,7 +253,7 @@ def bench_record_from(probe_etny, probe_time_etny, size, node_address, now, chai
     the line's node, validator, times and signatures; then bench_verdict
     over the record's seventeen keys passes, read at `now` with the
     trustedzone record's `cugflops`. A refusal reads '<check>: <why>' with
-    the check's name (CHECKS, equalBodies, statements). The record: the
+    the check's name (benchChecks.order, equalBodies, statements). The record: the
     line's fields (network, node, gflops, cuv, validator, nonce, salt, t0,
     t1, sig0, sig1), its readings (heap, workers, encmem, custorage, epc),
     line, sig_der_hex, platform_line, block0 and block1 of the answers, size

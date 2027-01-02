@@ -1,5 +1,4 @@
 from pathlib import Path
-from os.path import expanduser
 import os
 
 # The prefix of a tested LAS's files under a network's base path: its las
@@ -64,7 +63,7 @@ class CacheConfig:
         # The gas this node's matching transactions used
         # (gas_profile.GasProfile).
         self.gas_profile_filepath = base_path / 'gas_profile.json'
-        # The farm invitation a broker refused (broker.farm_refusal_path).
+        # The farm invitation a broker refused (broker.farm_join_refused).
         self.farm_refusal_filepath = base_path / 'farm.json'
         # The orders' folders (ORDERS_DIR).
         self.orders_path = base_path / ORDERS_DIR

@@ -1,24 +1,12 @@
-class Request:
+"""What the agent reads of an order and of a DO request: the members it takes
+of the PoX's answers to _getOrder and _getDORequest."""
+
+
+class DORequest:
     def __init__(self, req):
-        self.cpu = req[1]
-        self.memory = req[2]
-        self.storage = req[3]
-        self.bandwidth = req[4]
         self.duration = req[5]
-        self.price = req[6]
-        self.status = req[7]
-
-
-class DORequest(Request):
-    def __init__(self, req):
-        self.downer = req[0]
-        super().__init__(req)
 
 
 class Order:
     def __init__(self, req):
-        self.downer = req[0]
-        self.dproc = req[1]
         self.do_req = req[2]
-        self.dp_req = req[3]
-        self.status = req[4]

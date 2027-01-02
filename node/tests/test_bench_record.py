@@ -85,7 +85,6 @@ def test_the_region_work_is_the_fixtures():
 
 def test_the_check_figures_are_the_fixtures_placeholders():
     p = BENCH["benchChecks"]["parameters"]
-    assert bench_record.CHECKS == tuple(BENCH["benchChecks"]["order"])
     assert bench_record.SHARE_MILLI == p["shareMilli"]
     assert bench_record.FLOOR_GFLOPS_BY_ISA == p["floorGflopsByIsa"]
     assert {str(k): v for k, v in bench_record.WINDOW_BOUND_SECONDS.items()} == p["windowBoundSeconds"]

@@ -1,16 +1,14 @@
 """The node agent's standing on the matching contract a network's PoX names
-(MATCHING-DESIGN.md section 7): the slot and the node's offset in it, the
+(spec/matching.md): the slot and the node's offset in it, the
 parameter sets, the template bits of its trustedzones, its period, its
 standing (nodeStanding) and its ban, the heartbeat once per slot, the
-announce and the pause, the rewards wallet and the farm join. ChainAdapter
+announce and the pause, and whether the node may join a farm. ChainAdapter
 binds PoxMatching and the PoX through web3; MatchingNode decides with
 matching.py and matching_rules.py and asks the handle's sends
 (sends.Sender) for its transactions, whose receipts it never waits for: it
 looks at each send again at its next tick."""
 import time
 from collections import namedtuple
-
-from eth_utils import to_checksum_address
 
 import matching
 import matching_rules as rules
@@ -103,18 +101,8 @@ class ChainAdapter:
         the zero address for none."""
         return self.pox.functions.farmApprovalOf(self.address, self.w3.to_checksum_address(wallet)).call()
 
-    def broker_address(self):
-        """The reservation broker the PoX names (reservationBrokerAddress)."""
-        return self.pox.functions.reservationBrokerAddress().call()
-
-    def pox_address(self):
-        return self.pox.address
-
     def function(self, name, *args):
         return getattr(self.matching.functions, name)(*args)
-
-    def pox_function(self, name, *args):
-        return getattr(self.pox.functions, name)(*args)
 
     def want(self, key, fn, kind, test, gas=None, urgent=False, percent=0):
         return self.sender.want(key, fn, kind, test, gas=gas, urgent=urgent, percent=percent)
@@ -155,7 +143,6 @@ class MatchingNode:
         self.stale_read = (None, False)
         self.end_logged = None
         self.ban_logged = None
-        self.payout_logged = None
         self.no_set_logged = False
 
     def params(self, t=None):
@@ -323,14 +310,6 @@ class MatchingNode:
             self.logger.warning(f"Matching: this node is banned until {banned_until}; it sends no heartbeat or "
                                 f"announce until then and places no order on a request pinned to it")
 
-    def is_banned(self):
-        """Whether the node is banned (7.12); the ban's end is logged once."""
-        _, _, until = self.chain.standing()
-        if rules.banned(self.now(), until):
-            self._log_ban(until)
-            return True
-        return False
-
     def own_period(self, block='latest'):
         """The node's current period as PoxMatching holds it at `block`,
         None for none."""
@@ -381,7 +360,7 @@ class MatchingNode:
                                   wallet_short, no_registry_image, store_unprepared, environment_unprepared, leaving,
                                   no_tested_las, store_users_unmade, tests_skipped)
 
-    # --------------------------------------------------- the rewards wallet
+    # -------------------------------------------------------- the farm join
 
     def farm_join_ready(self, farm):
         """(ready, wallet) of a join of `farm` (7.13, D89): the node's wallet
@@ -393,70 +372,3 @@ class MatchingNode:
         if rules.farm_join_ready(wallet, self.address, None, farm):
             return True, wallet
         return rules.farm_join_ready(wallet, self.address, self.chain.farm_approval(wallet), farm), wallet
-
-    def payout_tick(self, setting):
-        """Names the rewards wallet of the setting once (7.13, D34): sent when
-        the PoX answers the node's own address for payoutAddressOf; logged
-        once when another wallet is named. A setting the PoX refuses, zero or
-        its own address, is logged once and sends nothing ('refused'). A farm
-        join another broker than the one the PoX names reported
-        (rules.join_left_behind) is undone first by the route
-        rules.left_behind_route names: the node's setPayoutAddress
-        ('recovered'), or, for a wallet stored at the join, that wallet's
-        change, logged once ('left'). A setPayoutAddress is asked of the
-        queue under `payout:<wallet>`, its test payoutAddressOf naming the
-        wallet at the block; while it is waiting or out the tick answers
-        'sent', after its end 'failed'."""
-        if setting and rules.payout_setting_refused(setting, self.chain.pox_address()):
-            if self.payout_logged != ('refused', setting):
-                self.payout_logged = ('refused', setting)
-                self.logger.error(f"Matching: the rewards wallet setting {setting} is the zero address or the PoX's "
-                                  f"own; the PoX refuses it and nothing is sent")
-            return 'refused'
-        join = self.chain.farm_join()
-        broker = self.chain.broker_address()
-        if rules.join_left_behind(join, broker):
-            route, wallet = rules.left_behind_route(join, self.address, setting)
-            if route == 'set':
-                answer = self._name_payout(to_checksum_address(wallet), 'recovered')
-                if answer == 'recovered':
-                    self.logger.info(f"Matching: the farm join broker {join[1]} reported, which the PoX no longer "
-                                     f"names, is undone; the rewards wallet is {wallet}")
-                return answer
-            if self.payout_logged != ('left', join[1]):
-                self.payout_logged = ('left', join[1])
-                self.logger.warning(f"Matching: the farm join broker {join[1]} reported, which the PoX no longer "
-                                    f"names, stored the rewards wallet {wallet}: that wallet undoes it with "
-                                    f"changePayoutAddress({self.address}, <payout>), or a join reported by broker "
-                                    f"{broker} carries it over")
-            return 'left'
-        if not setting:
-            return 'none'
-        action = rules.payout_action(setting, self.address, self.chain.payout_of())
-        if action == 'set':
-            answer = self._name_payout(setting, 'set')
-            if answer == 'set':
-                self.logger.info(f"Matching: the rewards wallet {setting} is named")
-            return answer
-        if action == 'differs' and self.payout_logged != ('differs', setting):
-            self.payout_logged = ('differs', setting)
-            self.logger.warning(f"Matching: another rewards wallet than {setting} is named; a change is the named "
-                                f"wallet's own transaction, changePayoutAddress")
-        return action
-
-    def _name_payout(self, wallet, done):
-        """`done` once the setPayoutAddress of `wallet` is mined, 'sent'
-        while it is waiting or out, 'failed' after its end."""
-        def named(block):
-            return matching.address_text(self.chain.payout_of(block)) == matching.address_text(wallet)
-        return _answer(done, self.chain.want(f"payout:{matching.address_text(wallet)}",
-                                             self.chain.pox_function('setPayoutAddress', wallet), 'setPayoutAddress',
-                                             named))
-
-
-def _answer(done, status):
-    """`done` for a send mined, 'sent' for one waiting or out, 'failed' for
-    one that ended."""
-    if status.state == sends.MINED:
-        return done
-    return 'failed' if status.state in sends.ENDS else 'sent'

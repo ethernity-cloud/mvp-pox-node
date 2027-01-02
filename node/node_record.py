@@ -189,16 +189,10 @@ def fields_of(word):
     return {name: (int(word) >> at) & ((1 << bits) - 1) for name, at, bits in WORD_FIELDS}
 
 
-def covers(word, demand):
-    """Whether the word `word` covers `demand`: each of its fields at least
-    the demand's (records.json resourceRecord rule)."""
-    have, want = fields_of(word), fields_of(demand)
-    return all(have[name] >= want[name] for name, _, _ in WORD_FIELDS)
-
-
 def covers_together(word, offers):
-    """Whether the word `word` covers the offers' records `offers` together,
-    field by field their sum, as setRecord holds a node's standing offers
+    """Whether the word `word` covers the offers' records `offers` together:
+    each of its fields at least the sum of theirs (records.json
+    resourceRecord rule for one), as setRecord holds a node's standing offers
     inside its word ("offers above the record")."""
     have = fields_of(word)
     for name, _, _ in WORD_FIELDS:

@@ -104,7 +104,7 @@ class Chain:
 def network(contract_address=POX, name="bloxberg_testnet_pox20"):
     return SimpleNamespace(name=name, rpc_url="http://rpc.invalid", middleware=None,
                            contract_address=contract_address, minimum_gas_at_start=0,
-                           image_registry_contract_address=ADDRESS, chain_id=8995, token_name="tETNY",
+                           image_registry_contract_address=ADDRESS, chain_id=8995,
                            trustedzone_images="t", integration_test_images="t")
 
 

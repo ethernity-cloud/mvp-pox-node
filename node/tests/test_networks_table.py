@@ -214,9 +214,9 @@ def test_an_import_with_a_table_that_lacks_a_network_stops_naming_the_file_and_t
 
 @pytest.mark.parametrize("character", list(config.TABLE_REFUSED_CHARACTERS))
 def test_a_line_holding_a_character_the_installer_cuts_or_breaks_on_is_refused(tmp_path, character):
-    text = replaced("TOKEN_NAME=tETNY\n", f"TOKEN_NAME=tET{character}NY\n")
+    text = replaced("MIDDLEWARE=POA\n", f"MIDDLEWARE=P{character}OA\n")
     path = table_with(tmp_path, text)
-    number = line_number(text, f"TOKEN_NAME=tET{character}NY")
+    number = line_number(text, f"MIDDLEWARE=P{character}OA")
     with pytest.raises(EnvironmentError, match=f"line {number}: holds one of"):
         config.load_table(path)
 

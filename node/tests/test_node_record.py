@@ -205,8 +205,8 @@ def test_a_field_outside_its_bits_makes_no_word():
 
 
 @pytest.mark.parametrize("case", RESOURCE["coversVectors"], ids=lambda case: case["why"])
-def test_covers_holds_the_resource_records_rule(case):
-    assert node_record.covers(int(case["offer"], 16), int(case["demand"], 16)) is case["covers"]
+def test_the_word_covers_one_offer_by_the_resource_records_rule(case):
+    assert node_record.covers_together(int(case["offer"], 16), [int(case["demand"], 16)]) is case["covers"]
 
 
 def test_the_word_covers_the_standing_offers_together():
@@ -219,7 +219,8 @@ def test_the_word_covers_the_standing_offers_together():
     assert not node_record.covers_together(word, [half, half, node_record.word_of({"storageGB": 2})])
     # Each offer alone within the word, the two together above it.
     over = node_record.word_of({"gflops": 1})
-    assert node_record.covers(word, half + over) and not node_record.covers_together(word, [half + over, half])
+    assert node_record.covers_together(word, [half + over])
+    assert not node_record.covers_together(word, [half + over, half])
 
 
 def test_the_attested_word_states_the_trustedzone_records_gflops_and_what_the_bench_record_proves():

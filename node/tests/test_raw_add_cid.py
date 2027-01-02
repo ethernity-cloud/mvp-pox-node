@@ -1,9 +1,8 @@
 """utils.unixfs_cid and Storage: content is named by the CID Kubo's `add
 --cid-version=1 --raw-leaves` gives it with the default 256 KiB chunker, which
-Storage.add_bytes_raw passes, computed from the bytes (bloxberg testnet order
-2011: a 1 MiB result was published under its raw CID, which Kubo, storing it
-in four blocks, did not use). No daemon: the API is a stand-in that records its
-calls."""
+Storage.add_bytes_raw passes, computed from the bytes: the CID of a file of
+more than one block is its UnixFS root's, no raw CID. No daemon: the API is a
+stand-in that records its calls."""
 import logging
 
 import pytest
@@ -120,8 +119,9 @@ def test_a_result_is_published_under_the_cid_kubo_stores_it_under(tmp_path):
     storage.target = str(tmp_path)
     queued = []
     storage.executor = type("Executor", (), {"submit": lambda self, fn: queued.append(fn)})()
-    content = pattern(1048576)
-    assert storage.pin_bytes_deferred(content, name="result-1.txt") == "bafybeiedpcapwld4tkgtzwahfofgn4wex5ryysf4se6hwpmlrsh4ntnrau"
-    assert (tmp_path / "pending_pins" / "bafybeiedpcapwld4tkgtzwahfofgn4wex5ryysf4se6hwpmlrsh4ntnrau").exists()
+    cid = "bafybeiedpcapwld4tkgtzwahfofgn4wex5ryysf4se6hwpmlrsh4ntnrau"
+    (tmp_path / "result.txt").write_bytes(pattern(1048576))
+    assert storage.pin_file_deferred(tmp_path / "result.txt", name="result-1.txt") == cid
+    assert (tmp_path / "pending_pins" / cid).exists()
     assert storage.calls == []
     assert len(queued) == 1

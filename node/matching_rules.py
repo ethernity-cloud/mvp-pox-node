@@ -99,16 +99,6 @@ def banned(now, banned_until):
     return int(now) < int(banned_until)
 
 
-# ------------------------------------------------------------ the offer
-
-def offer_shape(setting, total, reserve):
-    """One resource of the offer (7.4): the operator's setting when it is
-    above 0, else the host's total less the reserve; at least 1 and at most
-    255, the widths the PoX takes."""
-    value = int(setting) if int(setting) > 0 else int(total) - int(reserve)
-    return max(1, min(255, value))
-
-
 # ------------------------------------------------------------- holding
 
 def fee_near_ceiling(fee, ceiling, percent):
@@ -395,29 +385,7 @@ class CorrectionBook:
                 self.entries.pop(int(entry), None)
 
 
-# ------------------------------------------------ the rewards wallet
-
-def payout_action(setting, node, payout_of):
-    """What the agent does with the rewards wallet setting (7.13, 3.18,
-    D34): 'set' when the setting names a wallet and the PoX answers the
-    node's own address for payoutAddressOf (never named, or handed back);
-    'none' without a setting or when the wallet named is the setting;
-    'differs' when another wallet is named, whose change is that wallet's
-    own transaction."""
-    if not setting:
-        return 'none'
-    setting = matching.address_text(setting)
-    current = matching.address_text(payout_of)
-    if current == matching.address_text(node):
-        return 'set'
-    return 'none' if current == setting else 'differs'
-
-
-def payout_setting_refused(setting, pox):
-    """Whether the rewards wallet setting is one the PoX refuses ("payout
-    invalid"): the zero address or the PoX's own address."""
-    return int(matching.address_text(setting), 16) == 0 or matching.address_text(setting) == matching.address_text(pox)
-
+# ----------------------------------------------------- the farm join
 
 def farm_wallet(join, payout_of):
     """The node's wallet as onFarmJoin and approveFarm read it: the payout
@@ -437,27 +405,3 @@ def farm_join_ready(wallet, node, approved_farm, farm):
     if int(wallet, 16) == 0 or wallet == matching.address_text(node):
         return True
     return approved_farm is not None and matching.address_text(approved_farm) == matching.address_text(farm)
-
-
-def join_left_behind(join, broker):
-    """Whether the stored farm join (farmJoinOf's (payout, broker, joined))
-    was reported by another reservation broker than the one the PoX names
-    (`broker`, reservationBrokerAddress): the PoX's _leftBehind, after which
-    only the routes of left_behind_route undo the join."""
-    _, reported_by, joined = join
-    return bool(joined) and matching.address_text(reported_by) != matching.address_text(broker)
-
-
-def left_behind_route(join, node, setting):
-    """How the node's payout is recovered from a join left behind by a
-    broker replacement (OD31 A; the PoX's setPayoutAddress and
-    changePayoutAddress at pox-smart-contract-litvm 52e36e0): ('set',
-    wallet) when the join stored zero or the node itself, the node's own
-    setPayoutAddress naming the setting, else the node; ('wallet', stored)
-    otherwise, the stored wallet's changePayoutAddress, which only that
-    wallet sends, or the next join reported by the broker the PoX names,
-    which carries the stored wallet over."""
-    stored = matching.address_text(join[0])
-    if int(stored, 16) == 0 or stored == matching.address_text(node):
-        return 'set', matching.address_text(setting) if setting else matching.address_text(node)
-    return 'wallet', stored

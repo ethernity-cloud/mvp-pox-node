@@ -10,26 +10,25 @@ provisioned by a CAS name the memory probe ecld-probe-{size}g."""
 # code's defaults where the table states none.
 DEFAULTS = dict(logs_chunk_blocks=9000, do_request_max_age_seconds=86400, tip_per_cu_hour_wei=0,
                 accept_reserved=False, post_bond=True, farm_invite="", farm_accept=False, appoint_accept="",
-                payout_address="",
-                withdraw_above_wei=0, claim_ahead_blocks=0,
-                claim_spread_nodes=8, claim_stand_limit=2, claim_hold_back=False, claim_marked_images=False,
+                withdraw_above_wei=0, claim_ahead_blocks=0, claim_spread_nodes=8,
+                claim_stand_limit=2, claim_hold_back=False, claim_marked_images=False,
                 tip_keep_percent=10, fee_ceiling_pause_percent=80, minimum_score_hold=True,
                 beat_gas_allowance=1200000, matching_page_entries=800, matching_lag_blocks=1, enclave_memory_gib=0,
                 epc_mib=0, probe_image="")
-AMOY = dict(network_type="TESTNET", rpc_url="https://polygon-amoy-bor-rpc.publicnode.com", rpc_delay=200,
+AMOY = dict(rpc_url="https://polygon-amoy-bor-rpc.publicnode.com", rpc_delay=200,
             chain_id=80002, block_time=2, contract_address="", image_registry_contract_address="",
-            token_name="tECLD", gas_price_measure="gwei", minimum_gas_at_start=100000000000000000, eip1559=True,
-            middleware="POA", gas_price=0, gas_limit=0, max_priority_fee_per_gas=32, max_fee_per_gas=500,
+            gas_price_measure="gwei", minimum_gas_at_start=100000000000000000, eip1559=True,
+            middleware="POA", gas_price=0, max_priority_fee_per_gas=32, max_fee_per_gas=500,
             block_numbers="own")
-BLOXBERG = dict(network_type="TESTNET", rpc_url="https://bloxberg.ethernity.cloud", rpc_delay=0, chain_id=8995,
-                block_time=5, contract_address="", image_registry_contract_address="", token_name="tETNY",
+BLOXBERG = dict(rpc_url="https://bloxberg.ethernity.cloud", rpc_delay=0, chain_id=8995,
+                block_time=5, contract_address="", image_registry_contract_address="",
                 gas_price_measure="wei", minimum_gas_at_start=100000000000, eip1559=False, middleware="POA",
-                gas_price=2000000, gas_limit=2000000, max_priority_fee_per_gas=0, max_fee_per_gas=128000000,
+                gas_price=2000000, max_priority_fee_per_gas=0, max_fee_per_gas=128000000,
                 block_numbers="own", claim_ahead_blocks=2, beat_gas_allowance=690000, matching_page_entries=650)
-LITVM = dict(network_type="TESTNET", rpc_url="https://rpc.testnet.liteforge.zeeve.net/", rpc_delay=200,
+LITVM = dict(rpc_url="https://rpc.testnet.liteforge.zeeve.net/", rpc_delay=200,
              chain_id=4441, block_time=2, contract_address="", image_registry_contract_address="",
-             token_name="tECLD", gas_price_measure="gwei", minimum_gas_at_start=10000000000000000, eip1559=True,
-             middleware="", gas_price=0, gas_limit=0, max_priority_fee_per_gas=0, max_fee_per_gas=2,
+             gas_price_measure="gwei", minimum_gas_at_start=10000000000000000, eip1559=True,
+             middleware="", gas_price=0, max_priority_fee_per_gas=0, max_fee_per_gas=2,
              block_numbers="parent", logs_chunk_blocks=3000, matching_page_entries=1450)
 # The registry name of the memory probe of each size on the networks of
 # trustedzones provisioned by a CAS.

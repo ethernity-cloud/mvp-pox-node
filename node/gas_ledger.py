@@ -1,31 +1,7 @@
-"""An order's terms, the gas wait and the capped fees of an order's sends,
-which its caller gives the queue of sends (sends.Sends.want). It counts no
-gas.
+"""The gas wait and the capped fees of an order's sends, which its caller
+gives the queue of sends (sends.Sends.want). It counts no gas.
 
 Every amount is an int of wei."""
-from collections import namedtuple
-
-OrderTerms = namedtuple('OrderTerms', 'price_per_cu_hour_wei gflops chain_fee_wei gas_price_cap_wei gas_allocated token_per_pol')
-
-TERMS_FIELDS = ('pricePerCuHourWei', 'gflops', 'chainFeeWei', 'gasPriceCapWei', 'gasAllocated', 'tokenPerPol')
-
-
-def _field(raw, name, index):
-    if isinstance(raw, dict):
-        return raw[name]
-    if hasattr(raw, name):
-        return getattr(raw, name)
-    return raw[index]
-
-
-def order_terms(raw):
-    """OrderTerms from orderTerms(orderId) (a sequence in the ABI's order, or
-    a mapping by name); None when every field is zero: an order the PoX did
-    not record (a 1.1 placement on a 2.0 PoX) is judged as legacy."""
-    values = [int(_field(raw, name, index)) for index, name in enumerate(TERMS_FIELDS)]
-    if not any(values):
-        return None
-    return OrderTerms(*values)
 
 
 def gas_wait_active(base_fee_wei, params, cap_wei, now, order_end, in_window=False):
