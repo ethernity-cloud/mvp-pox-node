@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import pytest
 
 import gas_profile
+import matching_rules
 import sends
 import standing
 from standing_net import BOND_PER_OFFER, DIGEST, NAMES, NODE, POX, SLOT, TEMPLATE_BIT, W3, WORD, Net
@@ -481,6 +482,7 @@ def hold_node(agent):
                                                              logging.getLogger("test"))
     node._EtnyPoXNode__runnable_trustedzones = lambda: {"etny-nodenithy-testnet-pox20"}
     node._EtnyPoXNode__without_tested_las = lambda: None
+    node._EtnyPoXNode__tested_las_unanswered = (0, 0.0)
     assert node._EtnyPoXNode__matching_hold_reasons() == ["the wallet holds less than MINIMUM_GAS_AT_START"]
     balance["wei"] = 10**17
     assert node._EtnyPoXNode__matching_hold_reasons() == []
@@ -493,11 +495,13 @@ def test_the_hold_list_names_the_registry_image_the_tested_las_the_store_and_the
     node = hold_node(agent)
     monkeypatch.setitem(agent.registry_image, "held", False)
     node._EtnyPoXNode__without_tested_las = lambda: "etny-nodenithy-testnet-pox20"
+    node._EtnyPoXNode__tested_las_unanswered = (3, 0.0)
     monkeypatch.setitem(agent._buckets_unprepared, "etny-nodenithy-testnet-pox20-v3", (None, 0.0, "clean-up"))
     monkeypatch.setattr(agent, "_environment_standing", ("etny-trustedzone", 0.0))
     monkeypatch.setattr(agent, "_store_users_unmade", ["a step", 0.0, 0])
     assert node._EtnyPoXNode__matching_hold_reasons() == [
         "docker holds no registry image", "docker holds no tested LAS of a trustedzone it runs",
+        "docker gives no answer whether it holds the tested LASes of the trustedzones it runs",
         "the object store's bucket is not prepared", "the object store's users of the enclaves are not made",
         "the enclave environment is not prepared"]
 
@@ -522,12 +526,16 @@ def test_with_claims_off_a_hold_pauses_nothing_and_the_offer_is_announced(tmp_pa
     assert net.sent() == ["approve", "bond", "addDPRequestV2", "announce"] and net.sent("pause") == []
 
 
-def test_with_claims_on_a_hold_pauses_the_open_period_and_cancels_an_offer_with_no_listing(tmp_path, caplog):
+@pytest.mark.parametrize("holding", [HOLD, matching_rules.hold_reasons(False, False, False,
+                                                                       tested_las_unanswered=True)],
+                         ids=["the task slot elsewhere", "no answer of docker for the tested LASes"])
+def test_with_claims_on_a_hold_pauses_the_open_period_and_cancels_an_offer_with_no_listing(tmp_path, caplog, holding):
     caplog.set_level(logging.INFO)
     net = Net(tmp_path, sets=[params(effectAt=0, claims=True)])
     stands(net)
     assert sum("serves its requests by claims" in m for m in caplog.messages) == 1
-    net.holding = HOLD
+    assert len(holding) == 1
+    net.holding = holding
     net.clock.t += standing.LOOK_SECONDS
     net.run(10)
     # The pause, and then, no listing open, the AVAILABLE offer's cancel;
@@ -565,8 +573,7 @@ def test_the_score_is_a_reason_under_claims_alone_and_an_accepted_handover_is_no
 
 
 def standing_rules_reasons():
-    import matching_rules
-    return matching_rules.hold_reasons(True, True, True, True, True, True, True, True, True, True)
+    return matching_rules.hold_reasons(True, True, True, True, True, True, True, True, True, True, True, True)
 
 
 # ----------------------------------------------------------- the renewal

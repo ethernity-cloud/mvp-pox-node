@@ -474,9 +474,11 @@ def test_the_hold_list_names_every_reason_in_its_order():
     chain, node = beat_node(score=0, minimum=True)
     assert node.hold_reasons(True, 80, 100, 80, wallet_short=True, no_registry_image=True, store_unprepared=True,
                              environment_unprepared=True, leaving=True, no_tested_las=True,
-                             store_users_unmade=True) == [
+                             store_users_unmade=True, tested_las_unanswered=True) == [
         'the task slot is taken on another network', 'docker holds no registry image',
-        'docker holds no tested LAS of a trustedzone it runs', "the object store's bucket is not prepared",
+        'docker holds no tested LAS of a trustedzone it runs',
+        'docker gives no answer whether it holds the tested LASes of the trustedzones it runs',
+        "the object store's bucket is not prepared",
         "the object store's users of the enclaves are not made", 'the enclave environment is not prepared',
         'the wallet holds less than MINIMUM_GAS_AT_START', 'the fee it would offer is near its fee ceiling',
         'the node leaves this network', "its score is below the runner's default minimum"]

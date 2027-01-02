@@ -129,6 +129,7 @@ class Steps(Order):
                                                                                             **flags))})
         self.node._EtnyPoXNode__runnable_trustedzones = lambda: {BUCKET[:-3]}
         self.node._EtnyPoXNode__without_tested_las = lambda: None
+        self.node._EtnyPoXNode__tested_las_unanswered = (0, 0.0)
         self.node._EtnyPoXNode__standing = None
         held = self.node._EtnyPoXNode__matching_hold_reasons()
         self.node._EtnyPoXNode__matching = matching

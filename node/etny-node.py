@@ -250,9 +250,12 @@ ENCLAVE_PULL_RETRY_SECONDS = 2
 # (__tag_tested_las) the second is made, in seconds, and at most how often
 # docker is asked whether it holds the tested LASes of the trustedzones the
 # node runs for the reasons to take no order (__without_tested_las), in
-# seconds: chosen values.
+# seconds; and after how many such looks in turn, each TESTED_LAS_ASK_SECONDS
+# or more after the one before, that docker gave no answer to, that is a
+# reason of its own: chosen values.
 TESTED_LAS_AGAIN_SECONDS = 2
 TESTED_LAS_ASK_SECONDS = 300
+TESTED_LAS_UNANSWERED_LOOKS = 3
 # How long the pull of a request's images before its placement
 # (__placement_pull) takes in all, in seconds: a chosen value. Its commands
 # end PLACEMENT_PULL_CLOSING_SECONDS before that, which are left for those
@@ -1031,9 +1034,12 @@ class EtnyPoXNode:
         # Docker's last answer on the tested LASes of the trustedzones this
         # node runs (__without_tested_las): (the names asked, the first
         # without one, None for none), and the time.monotonic() from which
-        # docker is asked again.
+        # docker is asked again; and the looks docker gave no answer to since
+        # its last one, as they count, with the time.monotonic() of the last
+        # of them.
         self.__tested_las_answer = (None, None)
         self.__tested_las_ask_at = 0.0
+        self.__tested_las_unanswered = (0, -math.inf)
         self.__file_windows = self.__bind_file_windows()
         # The CAS selected for this network's tasks and when (__resolve_cas_for_task).
         self.__cas_selection = None
@@ -5041,7 +5047,12 @@ class EtnyPoXNode:
         again once the names changed, once an environment was started
         (__start_first_services) or a tested LAS was kept
         (__keep_tested_las), and TESTED_LAS_ASK_SECONDS after it was last
-        asked. Where docker gives no answer the one that stood stands."""
+        asked. Where docker gives no answer the one that stood stands, and
+        the look counts (`__tested_las_unanswered`) where the last that
+        counted is TESTED_LAS_ASK_SECONDS old; the
+        TESTED_LAS_UNANSWERED_LOOKS-th in turn is said at WARNING, and from it
+        on that is a reason to take no order (__matching_hold_state), to the
+        first look docker answers."""
         names = sorted(name for name in self.__runnable_trustedzones()
                        if not name.endswith(UNSAFE_TRUSTEDZONE_SUFFIX))
         asked, lacking = self.__tested_las_answer
@@ -5050,8 +5061,17 @@ class EtnyPoXNode:
             self.__tested_las_ask_at = now + TESTED_LAS_ASK_SECONDS
             try:
                 lacking = next((name for name in names if not self.__tested_las_held(name)), None)
+                self.__tested_las_unanswered = (0, -math.inf)
             except OSError as e:
                 self.logger.debug(f"The tested LASes were not looked up ({e})")
+                looks, at = self.__tested_las_unanswered
+                if now >= at + TESTED_LAS_ASK_SECONDS:
+                    self.__tested_las_unanswered = (looks + 1, now)
+                    if looks + 1 == TESTED_LAS_UNANSWERED_LOOKS:
+                        self.logger.warning(f"Docker gave no answer to {TESTED_LAS_UNANSWERED_LOOKS} looks in turn, "
+                                            f"each {TESTED_LAS_ASK_SECONDS} s or more after the one before, for the "
+                                            f"tested LASes of the trustedzones this node runs: until it answers one, "
+                                            f"that is a reason the node takes no order")
             self.__tested_las_answer = (names, lacking)
         return lacking
 
@@ -5949,7 +5969,8 @@ class EtnyPoXNode:
         this network, one list (MatchingNode.hold_reasons): the task slot
         taken on another network, docker holding no registry image
         (held_registry_image's last answer) or no tested LAS of a runnable
-        trustedzone (__without_tested_las), the object store's bucket of a
+        trustedzone, or giving no answer whether it holds them
+        (__without_tested_las), the object store's bucket of a
         runnable trustedzone or the integration bucket not prepared
         (_buckets_unprepared), its users of the enclaves not made
         (_store_users_unmade), the enclave environment not prepared
@@ -5976,11 +5997,13 @@ class EtnyPoXNode:
             users = _store_users_unmade is not None
         with _environment_standing_lock:
             environment = _environment_standing is not None
+        no_tested_las = self.__without_tested_las() is not None
+        unanswered = self.__tested_las_unanswered[0] >= TESTED_LAS_UNANSWERED_LOOKS
         reasons = self.__matching.hold_reasons(holder is not None and holder != self.__network, fee, ceiling,
                                                self.__network_config.fee_ceiling_pause_percent, wallet_short,
                                                no_registry_image=no_image, store_unprepared=store,
                                                store_users_unmade=users, environment_unprepared=environment,
-                                               no_tested_las=self.__without_tested_las() is not None,
+                                               no_tested_las=no_tested_las, tested_las_unanswered=unanswered,
                                                tests_skipped=bool(config.skip_integration_test),
                                                leaving=self.__standing is not None and self.__standing.leaving)
         if acceptance.accepted_elsewhere(self.__network) and self.__standing is not None and self.__standing.others:

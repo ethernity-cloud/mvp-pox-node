@@ -22,6 +22,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import math
 import os
 import re
 import threading
@@ -33,6 +34,7 @@ import pytest
 
 import capability
 import compose_form
+import matching_rules
 import utils
 from store_standin import ORDER_STORE, TEST_STORE, AdminStore, without_users
 
@@ -593,6 +595,7 @@ def node_on(agent, monkeypatch, tmp_path, docker, keep=5, start=True, base=None)
     node._EtnyPoXNode__enclave_up = False
     node._EtnyPoXNode__tested_las_answer = (None, None)
     node._EtnyPoXNode__tested_las_ask_at = 0.0
+    node._EtnyPoXNode__tested_las_unanswered = (0, -math.inf)
     node._EtnyPoXNode__trustedzones = {NAME: "dcap", OTHER_NAME: "dcap"}
     node._EtnyPoXNode__integration_images = [NAME, OTHER_NAME]
     docker.files = {}
@@ -1501,13 +1504,15 @@ def test_the_tested_lases_are_asked_of_docker_again_by_time_by_name_and_after_a_
 @pytest.mark.parametrize("away, answer, asked", [
     (0, True, ["inspect"]), (1, True, ["inspect", "version", "inspect"]), (2, None, ["inspect", "version"])],
     ids=["the daemon runs", "away for one ask", "away for both"])
-def test_a_docker_that_is_away_is_asked_again_and_is_none_without_the_image(agent, monkeypatch, tmp_path, away, answer,
-                                                                            asked):
+def test_a_docker_that_is_away_is_asked_again_and_its_two_first_looks_are_none_without_the_image(
+        agent, monkeypatch, tmp_path, away, answer, asked):
     """A passed test whose tested LAS docker holds: an inspect the daemon
-    does not answer makes the node no reason to take no order and no test
-    due, and is no answer of the image at a start either."""
+    does not answer makes the node no reason to take no order at two looks in
+    turn and no test due, and is no answer of the image at a start either."""
     docker = Docker({TREE_C: tree_images(TREE_C)})
     node = holding_node(agent, monkeypatch, tmp_path, docker)
+    now = [1000.0]
+    monkeypatch.setattr(agent.time, "monotonic", lambda: now[0])
     node._EtnyPoXNode__trustedzones = {NAME: "dcap"}
     pass_integration_test(node, tmp_path, NAME, TREE_C)
     las = tree_images(TREE_C)[LAS]
@@ -1519,9 +1524,71 @@ def test_a_docker_that_is_away_is_asked_again_and_is_none_without_the_image(agen
     assert [limit for command, limit in docker.limits[-len(asked):]] == [agent.DOCKER_INSPECT_SECONDS] * len(asked)
     docker.away = away
     assert node._EtnyPoXNode__tested_las_kept(NAME, TREE_C) is answer
-    docker.away = away
-    assert node._EtnyPoXNode__without_tested_las() is None
+    for _ in range(2):
+        docker.away = away
+        assert reasons(node) == []
+        now[0] += agent.TESTED_LAS_ASK_SECONDS
     assert agent.integration_test_remeasure == set() and agent.integration_test_retry == {}
+
+
+def reasons(node):
+    """The reasons the node takes no order, with a wallet that holds enough
+    and nothing else against it."""
+    node._EtnyPoXNode__address = "0x" + "ab" * 20
+    node._EtnyPoXNode__standing = None
+    node._EtnyPoXNode__network_config = SimpleNamespace(eip1559=False, max_fee_per_gas=0, minimum_gas_at_start=0,
+                                                        fee_ceiling_pause_percent=80)
+    node._EtnyPoXNode__w3 = SimpleNamespace(eth=SimpleNamespace(get_balance=lambda address: 1))
+    node._EtnyPoXNode__matching = SimpleNamespace(
+        hold_reasons=lambda slot, fee, ceiling, percent, short, **flags: matching_rules.hold_reasons(
+            slot, False, False, short, **flags))
+    return node._EtnyPoXNode__matching_hold_reasons()
+
+
+NO_ANSWER = "docker gives no answer whether it holds the tested LASes of the trustedzones it runs"
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["a tested LAS held", "none held at the last answer"])
+def test_a_docker_that_gives_no_answer_to_three_looks_in_turn_is_a_reason_until_its_first_answer(
+        agent, monkeypatch, tmp_path, caplog, held):
+    """What docker said last stands beside it, and no test is due for it; a
+    look sooner than TESTED_LAS_ASK_SECONDS after the one before counts for
+    none."""
+    caplog.set_level(logging.WARNING, logger="test")
+    docker = Docker({TREE_C: tree_images(TREE_C)})
+    node = holding_node(agent, monkeypatch, tmp_path, docker)
+    now = [1000.0]
+    monkeypatch.setattr(agent.time, "monotonic", lambda: now[0])
+    monkeypatch.setitem(agent.registry_image, "held", True)
+    pass_integration_test(node, tmp_path, NAME, TREE_C)
+    if not held:
+        docker.forget(tree_images(TREE_C)[LAS])
+    stood = [] if held else ["docker holds no tested LAS of a trustedzone it runs"]
+    assert reasons(node) == stood
+    due = (set(agent.integration_test_remeasure), dict(agent.integration_test_retry))
+    docker.unanswered = True
+    for look in range(2):
+        now[0] += agent.TESTED_LAS_ASK_SECONDS
+        # The names the node runs change, and change back.
+        for trustedzones in ({NAME: "dcap"}, {NAME: "dcap", OTHER_NAME: "dcap"}):
+            node._EtnyPoXNode__trustedzones = trustedzones
+            assert reasons(node) == stood
+    now[0] += agent.TESTED_LAS_ASK_SECONDS - 1
+    assert reasons(node) == stood and caplog.messages == []
+    now[0] += 1
+    for look in range(3):
+        assert reasons(node) == stood + [NO_ANSWER]
+        now[0] += agent.TESTED_LAS_ASK_SECONDS
+    assert caplog.messages == [
+        "Docker gave no answer to 3 looks in turn, each 300 s or more after the one before, for the tested LASes of the "
+        "trustedzones this node runs: until it answers one, that is a reason the node takes no order"]
+    assert (agent.integration_test_remeasure, agent.integration_test_retry) == due
+    docker.unanswered = False
+    assert reasons(node) == stood
+    # The count begins again with docker's answer.
+    docker.unanswered = True
+    now[0] += agent.TESTED_LAS_ASK_SECONDS
+    assert reasons(node) == stood
 
 
 def test_an_image_docker_does_not_hold_is_asked_for_twice_around_its_daemons_answer(agent, monkeypatch, tmp_path):

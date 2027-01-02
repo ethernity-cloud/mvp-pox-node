@@ -1211,7 +1211,9 @@ the agent ticks the node's standing there as below.
   of a trustedzone the node runs (asked of docker every 300 s at the most,
   after each environment's start and once a tested LAS is kept; no answer of
   docker, a refusal while `docker version` finds no daemon among them,
-  leaves the last one standing and makes no test due), the object
+  leaves the last one standing and makes no test due), docker giving no
+  answer to three such looks in turn, each 300 s or more after the one before
+  (said once at WARNING, until the first look it answers), the object
   store's bucket or the enclave environment not prepared, the wallet under
   `MINIMUM_GAS_AT_START`, the fee it would offer at the ceiling's
   `<NETWORK>_FEE_CEILING_PAUSE_PERCENT`, and, under a parameter set that
