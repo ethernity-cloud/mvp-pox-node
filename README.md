@@ -992,10 +992,10 @@ the agent ticks the node's standing there as below.
   acceptance, `node/<network>/acceptance.json`, a file of the PoX, is
   written before the send (`acceptHandover:<order>`, its estimate and a
   quarter, the network's price); one the broker refuses or reverts is not
-  asked again (refused as `already accepted`, which the broker answers the
-  acceptor itself too, its hand-over is recorded as the node's at the first
-  look inside the claim that reads the node the acceptor), and one that left the queue unmined is asked again inside the
-  claim where the same reads pass then: it waits while the image or the
+  asked again (reverted, or refused as `already accepted`, which the broker
+  answers the acceptor itself too, its hand-over is recorded as the node's at
+  the first look inside the claim that reads the node the acceptor), and one
+  that left the queue unmined is asked again inside the claim where the same reads pass then: it waits while the image or the
   challenge is not held, the node's offer was not read since the agent's
   start or the trustedzone's integration test is waited for as below, and its record
   ends where the claim is over, a leave is asked, a reason to take no order

@@ -44,6 +44,7 @@ from eth_utils.abi import collapse_if_tuple
 import acceptance
 import broker
 import capability
+import keeper_place
 import matching_rules
 import node_record
 import placement
@@ -1269,6 +1270,76 @@ def test_a_hand_over_refused_for_an_acceptor_that_stands_is_asked_for_no_more_an
     h.net.jump(PARAMS["farmClaimSeconds"] + 100)
     h.net.chain.mine()
     assert look(h) == "none" and not h.acc.recorded and not h.acc.unasked and len(h.asked()) == handed
+
+
+def reverted(h, acceptor):
+    """The node's acceptance asked of the queue and out as the broker holds
+    `acceptor` the acceptor: mined, it reverts. Its block."""
+    for _ in range(12):
+        if look(h) == "asked":
+            break
+        h.net.chain.mine()
+    key = f"acceptHandover:{ANNOUNCED}"
+    h.net.queue.step()
+    assert h.net.queue.status(key).state == sends.OUT and len(h.asked()) == 1
+    h.broker.write(h.net.chain.head, lambda s: s["windows"][ANNOUNCED].__setitem__("acceptedBy", acceptor.lower()))
+    h.net.chain.mine()
+    h.net.queue.step()
+    assert h.net.queue.status(key).state == sends.REVERTED and h.accepted() == []
+    return h.net.queue.status(key).block
+
+
+def reverted_line(block):
+    return (f"The node's acceptance of the hand-over of order {ANNOUNCED} (reservation {RESERVATION}) reverted in block "
+            f"{block}; it is not asked again, and is recorded as the node's at the first look inside its claim that "
+            f"reads the node the acceptor")
+
+
+def test_an_acceptance_that_reverted_while_the_node_is_the_acceptor_is_recorded_and_its_successor_placed(tmp_path,
+                                                                                                         caplog):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path, params=dict(PARAMS, **NEAR), results=True)
+    offer = int(h.net.standing.offer.dp_request_id)
+    h.broker.offers[offer] = (NODE.lower(), 250)
+    h.net.chain.answer(POX, "_getOrder", lambda a, b: {"downer": BROKER, "dproc": NODE, "doRequest": 0,
+                                                       "dpRequest": offer, "status": 1})
+    block = h.net.chain.head + 1
+    h.broker.announce(block, block + 60, block + 80, farm=FARM)
+    mined = reverted(h, NODE)
+    assert look(h) == "taken up" and said(caplog, reverted_line(mined)) == 1
+    record = h.file.record
+    assert record["accepted"] == h.net.chain.head and record["dueBlock"] == block + 40 and h.file.refused == []
+    assert acceptance.accepted_on("this network") and h.acc.facts() == standing_accepting(250, True)
+    place = keeper_place.AcceptorPlace(NODE, CLIENT, h.net.sender, h.acc, lambda: h.net.standing.offer, lambda: False,
+                                       LOG)
+    for _ in range(80):
+        if h.broker.state(h.net.chain.head)["successor"] is not None:
+            break
+        place.tick()
+        h.tick()
+    assert h.broker.state(h.net.chain.head)["successor"] == 42
+    assert [t["status"] for t in h.net.chain.mined if t["name"] == "place"] == [1] and len(h.asked()) == 1
+    h.run(3)
+    assert h.file.record is None
+    assert said(caplog, "is served: order 42 of the reservation is placed on the node's offer") == 1
+
+
+def test_an_acceptance_that_reverted_for_another_acceptor_is_asked_no_more_and_nothing_is_recorded(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    h.announce()
+    mined = reverted(h, APPOINTEE)
+    for _ in range(3):
+        assert look(h) == "none" and h.file.record is None and h.file.refused == []
+        assert not h.acc.found and set(h.acc.recorded) == {(RESERVATION, ANNOUNCED)}
+        h.net.queue.step()
+        h.net.chain.mine()
+    assert said(caplog, reverted_line(mined)) == 1 and not acceptance.accepted_on("this network")
+    h.net.jump(PARAMS["farmClaimSeconds"] + 100)
+    h.net.chain.mine()
+    assert look(h) == "none" and not h.acc.recorded and not h.acc.unasked
+    h.run(3)
+    assert len(h.asked()) == 1 and h.file.record is None
 
 
 # ----------------------------------------------------- while it stands

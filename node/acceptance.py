@@ -81,9 +81,10 @@ asked of
 the queue under acceptHandover:<order>, the record written first, its test
 that reservationOf names the node the acceptor; one the broker refuses or
 reverts ends the record and is not asked again: one refused for an acceptor
-that stands (ALREADY_ACCEPTED), which may be the node itself, is no hand-over
-refused to the node, and is recorded as its acceptance at the first look
-inside the claim whose head names the node the acceptor. One the queue lost, or
+that stands (ALREADY_ACCEPTED), which may be the node itself, and one that
+reverted, whose receipt gives no reason, is no hand-over refused to the node,
+and is recorded as its acceptance at the first look inside the claim whose
+head names the node the acceptor. One the queue lost, or
 holds no more, unmined, is asked again inside its claim once the same reads
 pass at a later head (_ask_again): it waits while the image or the challenge
 is not held, the free disk is short, the node's offer is not read since its start or the
@@ -469,8 +470,8 @@ class Acceptance:
         # again (_taken_up).
         self.recorded = {}
         # The (reservation, order) the broker refused the node for an
-        # acceptor that stands (ALREADY_ACCEPTED): each is kept in
-        # `recorded`, in `found` no more.
+        # acceptor that stands (ALREADY_ACCEPTED), and those whose acceptance
+        # reverted: each is kept in `recorded`, in `found` no more.
         self.unasked = set()
         # The image tree of each of them whose reads before the send passed,
         # the offer's GFLOPS and a test that is due aside, at the last look
@@ -512,8 +513,9 @@ class Acceptance:
         """At each pass: the record's acceptance and withdrawal looked at in
         the queue (statuses alone): the acceptance mined recorded with its
         block, refused at its estimate or reverted ending the record (not
-        asked again; one refused for an acceptor that stands is looked for on
-        the chain to its claim's end, _taken_up); the withdrawal mined ending
+        asked again; one refused for an acceptor that stands or reverted,
+        whose receipt gives no reason, is looked for on the chain to its
+        claim's end, _taken_up); the withdrawal mined ending
         the record, one refused or reverted written into it
         (WITHDRAW_REFUSED), said then and not asked again."""
         record = self.record
@@ -529,9 +531,11 @@ class Acceptance:
                              f"for the successor, due at block {record['dueBlock']}, and no order of the node's own "
                              f"ending after {standing.utc(record['dueAt'])} is placed meanwhile")
         elif status is not None and status.state in (REFUSED, REVERTED):
-            text = (f"The broker refused the node's acceptance of {what} "
+            text = (f"The node's acceptance of {what} reverted in block {status.block}; it is not asked again"
+                    if status.state == REVERTED else
+                    f"The broker refused the node's acceptance of {what} "
                     f"({shown(str(status.reason or status.state))}); it is not asked again")
-            if status.reason == ALREADY_ACCEPTED:
+            if status.state == REVERTED or status.reason == ALREADY_ACCEPTED:
                 of = (record['reservation'], record['order'])
                 self.unasked.add(of)
                 if of in self.found:
@@ -627,8 +631,8 @@ class Acceptance:
         {reservation, order, fromBlock, toBlock, farm, appointed, block,
         index, time}; an appointment of the node by another announcing node
         said once; those past farmClaimSeconds, refused or of the node's own
-        order dropped, one refused for an acceptor that stands (`unasked`)
-        kept in `recorded`, one whose reads passed and whose claim is over
+        order dropped, one refused for an acceptor that stands or whose
+        acceptance reverted (`unasked`) kept in `recorded`, one whose reads passed and whose claim is over
         said (`awaited`)."""
         last = head.number - RPC_REPLICA_LAG_BLOCKS
         farm = str(self.client.view('farmOf', self.node, block=head.number, at=self.broker)).lower()
