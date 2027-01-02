@@ -409,6 +409,9 @@ class Net:
             s["bond"] -= e.get("amount", 0)
         elif kind == "cancel":
             self._cancel(s, e["offer"], at)
+        elif kind == "pause":
+            # A pause of the node's open period this process did not ask.
+            s["period"].update(to=self.chain.time_of(at), reason=matching.END_PAUSED)
         elif kind == "ban":
             s["banned"] = e["until"]
         elif kind == "record":
@@ -493,6 +496,12 @@ class Net:
                                        "unbondSeconds": self.unbond_seconds, "graceSeconds": 0})
         chain.answer(POX, "balanceOfLedger", at(lambda s, a, b: s["ledger"] if a[0].lower() == NODE.lower()
                                                 else s["payout_ledger"] if a[0].lower() == s["payout"].lower() else 0))
+        # The node's record, bond, live orders and pause; of its past orders
+        # none is stated.
+        chain.answer(POX, "nodeTermsOf", at(lambda s, a, b: {
+            "recordInForce": s["record"]["admitted"] and s["record"]["expiresAt"] > self.chain.time_of(b),
+            "bonded_": s["bond"] >= BOND_PER_OFFER, "since": 0, "live": s["live"], "found": False, "lastOrderId": 0,
+            "freedAt": 0, "paused": s["period"] is not None and s["period"]["reason"] == matching.END_PAUSED}))
         chain.answer(POX, "payoutAddressOf", at(lambda s, a, b: s["payout"]))
         chain.answer(POX, "farmJoinOf", at(lambda s, a, b: dict(zip(("payout", "broker"), s["join"] or (ZERO, ZERO)),
                                                                 joined=s["join"] is not None)))

@@ -83,6 +83,7 @@ STATE_COMMITTED = keccak(text='StateCommitted(address,bytes32,uint8,bytes32,uint
 VIEWS = {
     'recordOf': 'pox', 'offerOf': 'pox', 'orderOfDPRequest': 'pox', 'ordersOfNode': 'pox', 'orderLinkOf': 'pox',
     'bondOf': 'pox', 'endTerms': 'pox', 'balanceOfLedger': 'pox', 'payoutAddressOf': 'pox', 'farmJoinOf': 'pox',
+    'nodeTermsOf': 'pox',
     '_getDORequestsCount': 'pox', '_getDORequest': 'pox', 'getDORequestStamp': 'pox', 'getDORequestBid': 'pox',
     'doStamp': 'pox', 'doTerms': 'pox', 'doFees': 'pox', 'getDORequestImages': 'pox', 'imageOf': 'pox',
     '_getOrder': 'pox', 'getOrderStatus': 'pox', 'sessionOf': 'pox', 'orderTerms': 'pox', 'orderDeclared': 'pox',

@@ -353,6 +353,12 @@ def period_open_on(period, offer_id):
     return period is not None and int(period.to) == 0 and int(period.dp_request_id) == int(offer_id)
 
 
+def paused(r):
+    """Whether the node is paused at the reading `r`: its newest period ended
+    by a pause, which its next announce alone ends (PoxMatchingNodes.sol)."""
+    return r.period is not None and int(r.period.end_reason) == matching.END_PAUSED
+
+
 def decide(r, held):
     """(Step or None, [Line]) of the Reading `r` and the Held `held`."""
     lines = []
@@ -492,11 +498,9 @@ def standing_step(r, held, lines):
     if step is not None:
         return step
     if int(offer.status) == AVAILABLE and not period_open_on(r.period, offer_id):
-        paused = r.period is not None and int(r.period.end_reason) == matching.END_PAUSED
-        paused_at = int(r.period.to) if paused else None
-        if paused_at is not None and t < paused_at + int(r.params.minPauseSeconds):
+        if paused(r) and t < int(r.period.to) + int(r.params.minPauseSeconds):
             lines.append(Line('announce', f"Offer {offer_id} is announced once {r.params.minPauseSeconds} s have "
-                                          f"passed since the pause at {paused_at}"))
+                                          f"passed since the pause at {r.period.to}"))
             return None
         mask = int(offer.templates) & int(held.templates)
         if not mask:
@@ -854,7 +858,8 @@ def renewal_step(r, held, kept, lines):
     (held.accepting): while its record stands every renewal and replacement
     waits for its end; while an announcement waits for it, an AVAILABLE
     offer that states more GFLOPS than it asks is cancelled and added at
-    that figure; once one ended in the process (Accepting with no GFLOPS),
+    that figure, but not while the node is paused (paused), when nothing is
+    accepted; once one ended in the process (Accepting with no GFLOPS),
     an AVAILABLE offer that states fewer GFLOPS than the record's word gives
     is cancelled and added at the word's. None where none stands (said where
     the renewal waits)."""
@@ -873,7 +878,8 @@ def renewal_step(r, held, kept, lines):
             lines.append(Line('renewal', f"The renewal or replacement of offer {offer_id} waits for the end of the "
                                          f"node's acceptance of a hand-over"))
         return None
-    if accepting is not None and accepting.gflops is not None and available and gflops > int(accepting.gflops):
+    if (accepting is not None and accepting.gflops is not None and available and gflops > int(accepting.gflops)
+            and not paused(r)):
         lines.append(Line('replace', f"Offer {offer_id} states {gflops} GFLOPS, more than the {accepting.gflops} of "
                                      f"the order whose hand-over the node accepts: it is cancelled, added at "
                                      f"{accepting.gflops} and announced again"))

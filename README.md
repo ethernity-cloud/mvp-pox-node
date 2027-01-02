@@ -1039,7 +1039,13 @@ the agent ticks the node's standing there as below.
   ...`). Each look is made at a head at or past the node's last send to the
   broker and the block its acceptance stands from, and waits for the next one
   where the RPC is behind them. Before `acceptHandover(order)`,
-  every read at one head: the reservation ACTIVE with a broker and the
+  every read at one head: the node not paused in PoxMatching (`nodeTermsOf`)
+  and no pause of it waiting to be mined, which its next `announce` alone
+  ends, `minPauseSeconds` after the pause at the earliest: until then the
+  hand-over is not accepted and the offer not replaced for it, said once
+  (`... is not accepted at block <b>: the node is paused in PoxMatching until
+  its next announce`), and it is looked at again to its claim's end; the
+  reservation ACTIVE with a broker and the
   announced order its current order with its window, no successor and no
   acceptor; no reason to take no order and no leave; the node's commitment
   open and not suspended and its exclusion passed; the window's template

@@ -35,7 +35,10 @@ reservation names the node the acceptor while no record stands is recorded
 as the node's acceptance, mined at the look's head
 (Acceptance._taken_up). Before acceptHandover(order)
 every read at one head, and no acceptance where one fails or gives no
-answer: the reservation ACTIVE with a broker, its current order the
+answer: the node not paused in PoxMatching (nodeTermsOf) and no pause of it
+in the queue, since its next announce alone ends a pause and an acceptance
+that stands sends none, the announcement read again at each look until
+then; the reservation ACTIVE with a broker, its current order the
 announced one with its window and no successor or acceptor; no reason to
 take no order and no leave; the node's commitment open and not suspended,
 its exclusion from the reservation passed; the window's template version
@@ -51,7 +54,8 @@ reader's reservedOffer of the node's offer with the version's resources,
 the announced order's GFLOPS (orderTerms) as the most and the keys of its
 metadata1 (keysOf), fitting whatever status it answers beside it, where it
 fits with no bound of GFLOPS alone the standing first replacing an
-AVAILABLE offer by one that states that figure (standing.Accepting); the
+AVAILABLE offer by one that states that figure (standing.Accepting), not
+while the node is paused; the
 node's record in force past the projected time of toBlock; no order of the
 process held (by the placement of any network) with its result deadline
 unstated or after the successor's due moment; the bond of one offer; the
@@ -187,6 +191,7 @@ import placement
 import standing
 from constants import RPC_REPLICA_LAG_BLOCKS
 from keeper_place import NONE, Strings, lacking_text
+from matching_node import PAUSE_KEYS
 from matching_rules import SLOT_ELSEWHERE
 from pox_client import NotText, NotYet, ReadEnd, Refused
 from sends import LOST, MINED, OUT, REFUSED, REVERTED, WAITING
@@ -213,6 +218,11 @@ REFUSED_KEPT = 64
 # between an offer's cancel and the add of the one that replaces it among
 # others.
 NO_OFFER = 'the node keeps no offer'
+# Why a node paused in PoxMatching accepts no hand-over, and withdraws the
+# acceptance it holds inside its claim: the broker places no order on a
+# paused node (ReservationPlacements.sol _nodeTermsFault, "node paused"), and
+# no announce is sent while an acceptance stands.
+PAUSED = 'the node is paused in PoxMatching until its next announce'
 # How long before its claim's end the next try of an integration test whose
 # failures judged nothing falls due at the latest for an acceptance that
 # stands to wait for it, in seconds; a figure of the agent's own, for the
@@ -817,7 +827,8 @@ class Acceptance:
 
     def _checks(self, head, params, a, accepted=False):
         """(why, drop, ready) of the reads before the acceptance of `a` at
-        `head` (the module's text): `why` the first that fails (None where
+        `head` (the module's text), the node's pause first (nodeTermsOf, or a
+        pause of it the queue holds): `why` the first that fails (None where
         all pass), `drop` whether the announcement is asked for no more,
         `ready` {version, gflops, offer, dueBlock, dueAt} where all pass or
         where all but the trustedzone do, whose integration test is due or
@@ -832,6 +843,8 @@ class Acceptance:
         pox_client.ReadEnd."""
         view, b, t, node = self.client.view, head.number, int(head.timestamp), self.node
         broker, rid, order = (self.record['broker'] if accepted else self.broker), a['reservation'], a['order']
+        if self.sender.holds(PAUSE_KEYS) or view('nodeTermsOf', node, block=b).paused:
+            return PAUSED, False, None
         r = view('reservationOf', rid, block=b, at=broker)
         if int(r.state) != ACTIVE or str(r.broker).lower() == ZERO_ADDRESS:
             return f"reservation {rid} is not ACTIVE with a broker", False, None

@@ -325,6 +325,12 @@ class Sends:
             send = self.sends.get(key)
             return None if send is None else send.status()
 
+    def holds(self, prefix):
+        """Whether the queue holds a send whose key begins with `prefix`:
+        waiting, out, or mined up to RPC_REPLICA_LAG_BLOCKS below the head."""
+        with self.lock:
+            return any(key.startswith(prefix) and send.state in HELD for key, send in self.sends.items())
+
     def reprice(self, key, fees):
         """The send `key`, waiting or out, priced by `fees` from now on (an
         order's fee fields, None for its network's price): a waiting one is
@@ -1039,6 +1045,10 @@ class Sender:
 
     def status(self, key):
         return self.queue.status(key)
+
+    def holds(self, prefix):
+        """Sends.holds."""
+        return self.queue.holds(prefix)
 
     def reprice(self, key, fees):
         """Sends.reprice."""

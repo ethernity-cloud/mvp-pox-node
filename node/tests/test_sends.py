@@ -292,6 +292,25 @@ def test_a_mined_send_stays_until_the_lag_and_one_whose_receipt_is_gone_is_hande
     assert stand.nonces() == [0]
 
 
+def test_the_queue_holds_the_sends_of_a_prefix_waiting_out_and_mined_up_to_the_lag_and_none_that_ended():
+    stand = Stand()
+    sender = sends.Sender(stand.queue, stand.network)
+    assert not sender.holds("beat:")
+    stand.want("beat:41550", stand.beat(), "beat")
+    found = []
+    for _ in range(RPC_REPLICA_LAG_BLOCKS + 4):
+        status = stand.queue.status("beat:41550")
+        found.append((status and status.state, sender.holds("beat:"), sender.holds("row:")))
+        stand.step()
+        stand.chain.mine()
+    assert found[:3] == [(sends.WAITING, True, False), (sends.OUT, True, False), (sends.MINED, True, False)]
+    assert set(found[3:-1]) == {(sends.MINED, True, False), (None, False, False)} and found[-1][0] is None
+    stand.chain.contracts[MATCHING.lower()].estimates["beat"] = Revert("BeatRefused")
+    stand.want("beat:41551", stand.beat(), "beat")
+    stand.step()
+    assert state(stand, "beat:41551") == sends.REFUSED and not sender.holds("beat:")
+
+
 def test_a_send_found_by_the_count_and_its_test_is_mined_with_no_receipt():
     stand = Stand()
     stand.want("beat:41550", stand.beat(), "beat")

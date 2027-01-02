@@ -77,6 +77,7 @@ CALLS = {
         "offerOf(uint256)",
         "orderOfDPRequest(uint256)",
         "ordersOfNode(address)",
+        "nodeTermsOf(address)",
         "orderLinkOf(uint256)",
         "bondOf(address)",
         "endTerms()",

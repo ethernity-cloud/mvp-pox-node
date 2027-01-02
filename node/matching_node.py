@@ -21,6 +21,8 @@ Offer = namedtuple('Offer', 'dp_request_id available tip mask', defaults=(0,))
 # The matching settings of one network (config.NetworkConfig) the standing
 # reads.
 Settings = namedtuple('Settings', 'minimum_score_hold beat_gas_allowance')
+# What the key of every pause of the node begins with (MatchingNode.pause).
+PAUSE_KEYS = 'pause:'
 
 
 class ChainAdapter:
@@ -342,7 +344,7 @@ class MatchingNode:
         def closed(block):
             now = self.own_period(block)
             return now is None or int(now.ordinal) != ordinal or now.to != 0
-        key = f"pause:{ordinal}"
+        key = f"{PAUSE_KEYS}{ordinal}"
         return key, self.chain.want(key, self.chain.function('pause'), 'pause', closed)
 
     def hold_reasons(self, slot_elsewhere, fee, ceiling, fee_percent, wallet_short=False, no_registry_image=False,
