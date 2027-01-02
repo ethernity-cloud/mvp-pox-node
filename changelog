@@ -22,8 +22,8 @@ the settings of PoX 2.0 matching, each <NETWORK>_<SETTING>: WITHDRAW_ABOVE_WEI
 a node moves from the 3.8 line to this one and back while no order runs on it.
   Here: NETWORK, three unit lines for an agent not root, the checkout's
   settings, the restart. Back: --leave on each network until it holds no offer,
-  --unbond and --withdraw for the bond, the stop, the removal of the container
-  etny-swift-stream, NETWORK and the checkout's settings, the start (README)
+  --unbond and --withdraw for the bond, the stop, docker rm -f etny-swift-stream
+  where docker-compose is 1.x, NETWORK and the checkout's settings, the start
 
 v3.8.27
 a DO request one of whose metadata strings is not UTF-8 is skipped at its

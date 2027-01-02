@@ -57,8 +57,8 @@ def test_the_400_entry_names_the_networks_the_binding_the_run_the_commands_the_s
                  "OFFER_MEMORY_RESERVE_GIB (1)", "OFFER_STORAGE_RESERVE_GIB (20)",
                  "a node moves from the 3.8 line to this one and back while no order runs on it",
                  "Here: NETWORK, three unit lines for an agent not root, the checkout's settings, the restart.",
-                 "Back: --leave on each network, --unbond and --withdraw for the bond, the stop, docker rm -f "
-                 "etny-swift-stream where docker-compose version --short begins with 1, NETWORK and the checkout's "
+                 "Back: --leave on each network until it holds no offer, --unbond and --withdraw for the bond, the "
+                 "stop, docker rm -f etny-swift-stream where docker-compose is 1.x, NETWORK and the checkout's "
                  "settings, the start"):
         assert item in text, item
     assert set(config.MATCHING_SETTINGS) == {"payout_address", "withdraw_above_wei", "claim_ahead_blocks",
