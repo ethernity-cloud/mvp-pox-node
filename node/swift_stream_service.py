@@ -150,7 +150,7 @@ def _bring_up(logger, until):
     try:
         root = store_access.store_root(logger)
         store_access.keep_root_file(logger)
-        form =store_access.store_form(SWIFT_STREAM_COMPOSE, root)
+        form = store_access.store_form(SWIFT_STREAM_COMPOSE, root)
     except OSError as error:
         logger.warning(f"The object store was not started: a file of it was not read or written ({error})")
         return False

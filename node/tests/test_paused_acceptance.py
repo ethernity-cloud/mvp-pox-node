@@ -15,7 +15,7 @@ import sends
 import standing
 from standing_net import NODE
 from test_acceptance import ANNOUNCED, CLIENT, REASON, Handover, accepted_net, process, said  # noqa: F401
-from test_standing import HELD, leaves, reading  # noqa: F401
+from test_standing import HELD, reading
 
 PAUSED = "the node is paused in PoxMatching until its next announce"
 # minPauseSeconds of the parameter set in force.
