@@ -24,10 +24,11 @@ neither the call nor the result; the run taken up goes on from its file,
 nothing fetched, removed, cleaned or started (__run_order, __go_on; the runs
 that go on with no container are test_run_restart's); a file that names a
 start sessionOf holds and no transaction.call, its bucket holding none,
-closes the order at once (__start_stands, __call_in_bucket); no start test
-runs while the slot the start took is held. SIGHUP writes the run's file once its tick in progress is over
-and the queues' files, removes nothing and ends the process
-(install_sighup_handler, order_run.keep_running, sends.keep_files).
+closes the order at once (__start_stands, __call_in_bucket; the starts whose
+send the queue still holds are test_run_restart's); no start test runs while
+the slot the start took is held. SIGHUP writes the run's file once its tick
+in progress is over and the queues' files, removes nothing and ends the
+process (install_sighup_handler, order_run.keep_running, sends.keep_files).
 placement: an order found PROCESSING at the process's start is taken up and
 run (Placement._take_up)."""
 import json

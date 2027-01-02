@@ -3505,8 +3505,14 @@ class EtnyPoXNode:
         # its run not gone on above: no enclave is started for it again.
         # Where its bucket holds its transaction.call the run goes on from
         # the file's state, its first tick reading the call; where it holds
-        # none the node closes the order at once.
-        if self.__start_stands(order_id, state):
+        # none the node closes the order at once. A start sessionOf does not
+        # hold while the wallet's queue holds its send is waited for up to
+        # the order's deadline, at which the node closes the order.
+        try:
+            stands = self.__start_stands(order_id, state, fetch_deadline)
+        except DeadlinePassed:
+            return self.__close_order(order_id, f"Order {order_id}: Task execution failed, {fetch_passed}")
+        if stands:
             if (not goes_on and state['end'] is None and self.__call_in_bucket(order_id, state['bucket'])
                     and self.__go_on(order_id, metadata, state)):
                 return
@@ -3936,15 +3942,45 @@ class EtnyPoXNode:
                             order.do_req, compose, approved_at, state, self.__run_keep(order_id), image)
         return True
 
-    def __start_stands(self, order_id, state):
+    def __start_stands(self, order_id, state, deadline):
         """Whether the state `state` of order `order_id`'s run file (None for
-        none) names a start that sessionOf holds, read at the newest header
-        until it answers (__read_until), past the order's start deadline too:
-        its task wallet that of the file's start and its startedAt not 0.
-        False where the file names none."""
+        none) names a start that sessionOf holds (__start_recorded). False
+        where the file names none, and where the chain holds it not and the
+        wallet's queue has no send of it that a block may still take: none,
+        one that ended, or one waiting, which is taken out of the queue
+        (order_run.take_off_nonces, by which one out at the order's capped
+        fee fields is taken off its nonce once the base fee stands above
+        them). While the queue holds it out or mined its end is waited for,
+        said once: the queue and sessionOf are read again every block time,
+        with the tick made beside what runs long (__tick_meanwhile), until
+        `deadline` (time.monotonic(); utils.DeadlinePassed)."""
         start = None if state is None else state['start']
         if start is None:
             return False
+        key, said = order_run.START_KEY.format(order=order_id), False
+        while True:
+            # The queue is read before the chain: a send mined between the
+            # two reads is found by the second.
+            order_run.take_off_nonces(self.__sender, [key])
+            status = self.__sender.status(key)
+            if self.__start_recorded(order_id, start):
+                return True
+            if status is None or status.state not in sends.HELD:
+                return False
+            left = time_left(deadline, "the wait for the end of its start's send")
+            if not said:
+                self.logger.info(f"Order {order_id}: the start its run file names is not recorded and its send {key} "
+                                 f"is {status.state}: its end is waited for within the order's start time-out, and no "
+                                 f"enclave is started for the order before it")
+                said = True
+            self.__tick_meanwhile()
+            time.sleep(min(left, max(1, int(self.__network_config.block_time))))
+
+    def __start_recorded(self, order_id, start):
+        """Whether sessionOf holds the start `start` of order `order_id`'s run
+        file, read at the newest header until it answers (__read_until), past
+        the order's start deadline too: its task wallet that of `start` and
+        its startedAt not 0."""
         session = self.__read_until(lambda: self.__pox_client.view(
             'sessionOf', int(order_id), block=self.__pox_client.header().number), f"Order {order_id}: its session")
         return int(session.startedAt) != 0 and str(session.taskWallet).lower() == start['wallet']

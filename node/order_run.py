@@ -240,6 +240,8 @@ class MemberRefusals:
         return self.round and self.last
 
 
+# The key of an order's start in the wallet's queue (sends).
+START_KEY = 'start:{order}'
 # The run's file in the order's folder, the most bytes of it read (a chosen
 # bound), and its members, those of the run's state (run_state).
 RUN_FILE = 'run.json'
@@ -627,17 +629,18 @@ def order_keys(order_id, state):
     below the next position its run's state `state` keeps (`rows`), which
     names no row's key; no row's where `state` is None or keeps none."""
     rows = (state or {}).get('rows') or {}
-    return [f"start:{order_id}", f"result:{order_id}", f"close:{order_id}"] + [
+    return [START_KEY.format(order=order_id), f"result:{order_id}", f"close:{order_id}"] + [
         order_rows.ROW_KEY.format(order=order_id, position=position) for position in range(int(rows.get('next', 0)))]
 
 
 def take_off_nonces(sender, keys):
-    """The sends of `keys`, those of an order that has ended, in the queue of
-    `sender` (sends.Sender): one waiting is taken out (Sender.drop), and one
-    out with its caller's fee fields is taken off its nonce once the base
-    fee stands above them (Sender.cancel, `behind`), its own bytes mined
-    meanwhile where a block takes them; one out without is left to the
-    queue's price. The keys of those taken off their nonce so."""
+    """The sends of `keys`, those of an order that has ended or the start of
+    a run no trustedzone stands for, in the queue of `sender` (sends.Sender):
+    one waiting is taken out (Sender.drop), and one out with its caller's fee
+    fields is taken off its nonce once the base fee stands above them
+    (Sender.cancel, `behind`), its own bytes mined meanwhile where a block
+    takes them; one out without is left to the queue's price. The keys of
+    those taken off their nonce so."""
     marked = []
     for key in keys:
         status = sender.status(key)
@@ -916,7 +919,7 @@ class Run:
 
     @property
     def start_key(self):
-        return f"start:{self.order_id}"
+        return START_KEY.format(order=self.order_id)
 
     @property
     def close_key(self):

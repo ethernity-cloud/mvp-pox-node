@@ -21,11 +21,19 @@ bucket before its pin is asked; where the bucket holds none the result is
 posted without it. An order whose compose gives its enclaves no file of a
 store user goes on by the agent's own reads where its run file or its bucket
 holds transaction.call (test_run_file holds its end where neither does).
-Every user of the store is removed with the enclaves at a run's end. On
+Every user of the store is removed with the enclaves at a run's end. A start
+whose send the wallet's queue holds out or mined while sessionOf does not
+hold it is waited for within the order's start time-out, no enclave started
+meanwhile: landed, the order is posted from its transaction.call or closed;
+replaced, reverted or taken off its nonce, its run begins anew, as at once
+where the queue holds none or one waiting; the time-out passed, it is closed.
+On
 rows_net's chain, bucket and rows, with a real queue and its file, docker
 answering no container (test_run_file's start_state)."""
 import contextlib
+import functools
 import json
+import logging
 import os
 import time
 from types import SimpleNamespace
@@ -53,6 +61,8 @@ STRINGS = pox_client.RequestStrings(3, *METADATA[1:5])
 START_TIMEOUT = 900
 ANSWERS = [b"the answer of step %d" % n for n in range(2)]
 RESULT = b"the result of the session"
+START = f"start:{ORDER}"
+CLOSE_ORDER = order_run.close_order
 
 
 class Processes:
@@ -60,8 +70,9 @@ class Processes:
     orders and its queue on its file: `net.run` and `net.queue` are the
     process that ends, which a test ticks; again() is the process started
     after it, its reads, its queue and its bucket the net's, whose every
-    sleep is a pass of the queue, a block of the chain and 5 s of its clock,
-    the pins asked before it recorded then. Both read result.txt into
+    sleep is a pass of the queue, a block of the chain, which takes the
+    pool's transactions where `takes`, and 5 s of its clock, the pins asked
+    before it recorded then. Both read result.txt into
     `result_path` and ask its pin of the net's node. The order's compose
     gives its enclaves the files of their store users, of which none stands;
     the store's admin calls are `admin`'s."""
@@ -85,10 +96,12 @@ class Processes:
         # The certified builds the node knows, none at first.
         self.builds = certified_builds.CertifiedBuilds(self.base / "certified_builds.json", POX, LOG)
         # The lines at ERROR of the process started again, its sleeps, what
-        # runs at each, and what the start answered and took up.
+        # runs before its order's run and at each sleep, and what the start
+        # answered and took up.
         self.errors = []
         self.sleeps = 0
-        self.on_sleep = lambda: None
+        self.takes = True
+        self.on_start = self.on_sleep = lambda: None
         self.kept = self.taken = None
 
     def run_file(self):
@@ -111,7 +124,10 @@ class Processes:
         self.taken = dict(self.agent._runs_taken_up)
         self.monkeypatch.setattr(self.agent, "time", SimpleNamespace(
             sleep=self.sleep, monotonic=time.monotonic, time=time.time, strftime=time.strftime, gmtime=time.gmtime))
+        self.monkeypatch.setattr(order_run, "close_order", functools.partial(CLOSE_ORDER, sleep=self.sleep,
+                                                                             clock=net.clock))
         node = self.handle(approved_ago)
+        self.on_start()
         try:
             node.process_order(ORDER, STRINGS)
         finally:
@@ -124,7 +140,7 @@ class Processes:
         assert self.sleeps < 200, "the order's run ends"
         net.node.recorded |= {cid for cid, _ in net.node.pins}
         net.queue.step()
-        net.chain.mine()
+        net.chain.mine(take=self.takes)
         net.clock.t += 5
         self.on_sleep()
 
@@ -351,6 +367,163 @@ def test_a_start_not_recorded_rows_not_sent_and_a_stored_result_go_to_the_chain_
     assert NETWORK in p.taken
     posted_once(p, start_state, ["start", "addOutput", "addOutput", "_addResultToOrderV2"], rows=2)
     assert [row for _, row in p.net.session.outputs] == sorted(p.net.signed, key=p.net.signed.get)
+
+
+# ------------------------------------------ a start the queue still holds
+
+STANDS = (f"Order {ORDER}: Task execution failed, its start is recorded and its trustedzone does not run: no enclave "
+          f"is started for it again")
+PAST = (f"Order {ORDER}: Task execution failed, the enclave environment did not start within the order's start "
+        f"time-out of {START_TIMEOUT} s from its approval")
+ANEW = "its run begins anew"
+
+
+def with_its_start(agent, monkeypatch, tmp_path, state=sends.OUT, prepare=lambda net: None):
+    """The Processes on the net `prepare` prepared whose first process ended
+    with its start object read, its transaction.call not, and its start in
+    the queue as `state`: waiting, which the queue's file does not hold, out
+    in the chain's pool, or mined."""
+    p = Processes(agent, monkeypatch, tmp_path, started=False)
+    prepare(p.net)
+    for _ in range(10):
+        p.net.run.tick()
+        status = p.net.queue.status(START)
+        if status is not None and status.state == state:
+            break
+        p.net.queue.step()
+        if state == sends.MINED:
+            p.net.chain.mine()
+    kept = p.run_file()
+    assert p.net.queue.status(START).state == state and START in kept["sends"] and kept["call"] is None
+    return p
+
+
+def begins_anew(agent, monkeypatch):
+    """A run that begins anew ends at its request's strings, refused with
+    ANEW: the line it is closed with."""
+    monkeypatch.setattr(agent, "request_cids", lambda metadata: (None, ANEW))
+    return f"Refusing order {ORDER}: {ANEW}"
+
+
+def waits_said(caplog):
+    return [m for m in caplog.messages if "is waited for" in m]
+
+
+def waits(state):
+    return [f"Order {ORDER}: the start its run file names is not recorded and its send {START} is {state}: its end is "
+            f"waited for within the order's start time-out, and no enclave is started for the order before it"]
+
+
+def closed_by_the_node(p, start_state, text, mined):
+    """The order ended with the node's own closing of `text`, the
+    transactions of the wallet `mined` as (name, status) in their order, and
+    of docker the start's one look at the trustedzone alone was asked."""
+    assert [(t["name"], t["status"]) for t in p.net.chain.mined] == mined
+    assert p.net.result_text == order_run.close_text(text) and [said for _, said in p.errors] == [text]
+    assert [c[:3] for c in start_state.commands] == [["docker", "container", "inspect"]]
+
+
+def test_a_start_that_is_out_is_waited_for_and_its_order_closed_once_it_lands(agent, monkeypatch, tmp_path,
+                                                                              start_state, caplog):
+    caplog.set_level(logging.INFO)
+    p, ticked = with_its_start(agent, monkeypatch, tmp_path), []
+    monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__tick_meanwhile", lambda node: ticked.append(p.sleeps))
+    p.again()
+    closed_by_the_node(p, start_state, STANDS, [("start", 1), ("_addResultToOrderV2", 1)])
+    assert waits_said(caplog) == waits("out") and ticked == [0]
+
+
+def test_a_start_that_is_out_and_lands_is_gone_on_with_from_the_call_in_the_bucket(agent, monkeypatch, tmp_path,
+                                                                                   start_state, caplog):
+    caplog.set_level(logging.INFO)
+    p = with_its_start(agent, monkeypatch, tmp_path)
+    p.net.finish(0)
+    p.again()
+    posted_once(p, start_state, ["start", "_addResultToOrderV2"])
+    assert waits_said(caplog) == waits("out")
+
+
+def test_a_start_mined_in_a_block_the_rpc_does_not_hold_yet_is_waited_for(agent, monkeypatch, tmp_path, start_state,
+                                                                         caplog):
+    caplog.set_level(logging.INFO)
+    p = with_its_start(agent, monkeypatch, tmp_path, sends.MINED)
+    p.net.chain.lag = p.net.chain.head - p.net.session.start_block + 2
+    p.again()
+    closed_by_the_node(p, start_state, STANDS, [("start", 1), ("_addResultToOrderV2", 1)])
+    assert waits_said(caplog) == waits("mined")
+
+
+def replaced(p):
+    """Another transaction of the wallet takes the start's nonce."""
+    p.net.chain.outside(ACCOUNT.address)
+    return (None, 1)
+
+
+def reverted(p):
+    outcome = p.net.chain.outcome
+    p.net.chain.outcome = lambda transaction: 0 if transaction["name"] == "start" else outcome(transaction)
+    return ("start", 0)
+
+
+def taken_off_its_nonce(p):
+    """The base fee stands above the order's gas price cap until the start's
+    send has ended."""
+    from test_capped_order_sends import base_fee
+    base_fee(p.net, 10)
+
+    def falls():
+        if p.net.queue.status(START).state == sends.CANCELLED:
+            base_fee(p.net, 1)
+            p.on_sleep = lambda: None
+    p.on_sleep = falls
+    return (None, 1)
+
+
+@pytest.mark.parametrize("ends", [replaced, reverted, taken_off_its_nonce], ids=lambda f: f.__name__.replace("_", " "))
+def test_the_run_of_a_start_that_is_out_and_does_not_land_begins_anew_once_its_send_has_ended(
+        agent, monkeypatch, tmp_path, start_state, caplog, ends):
+    from test_capped_order_sends import capped
+    caplog.set_level(logging.INFO)
+    p = with_its_start(agent, monkeypatch, tmp_path, prepare=capped)
+    text, took = begins_anew(agent, monkeypatch), []
+    p.on_start = lambda: took.append(ends(p))
+    p.again()
+    closed_by_the_node(p, start_state, text, took + [("_addResultToOrderV2", 1)])
+    assert waits_said(caplog) == waits("out") and p.net.queue.status(START).state in sends.ENDS
+
+
+@pytest.mark.parametrize("held", [True, False], ids=["a start waiting in the queue", "a start the queue does not hold"])
+def test_a_run_whose_start_was_never_signed_begins_anew_at_once_and_sends_none(agent, monkeypatch, tmp_path,
+                                                                              start_state, caplog, held):
+    caplog.set_level(logging.INFO)
+    p = with_its_start(agent, monkeypatch, tmp_path, sends.WAITING)
+    text, start = begins_anew(agent, monkeypatch), p.run_file()["start"]
+    if held:
+        p.on_start = lambda: p.net.queue.want(START, p.net.run.chain.start_call(start["wallet"], start["attestation"]),
+                                              "start", lambda block: False)
+    p.again()
+    closed_by_the_node(p, start_state, text, [("_addResultToOrderV2", 1)])
+    assert waits_said(caplog) == [] and [t["name"] for t in p.net.chain.handed] == ["_addResultToOrderV2"]
+
+
+@pytest.mark.parametrize("approved_ago, said", [(START_TIMEOUT - 30, waits("out")), (START_TIMEOUT + 30, [])],
+                         ids=["while it is waited for", "before the process's start"])
+def test_an_order_whose_start_is_out_when_its_start_time_out_passes_is_closed(agent, monkeypatch, tmp_path,
+                                                                             start_state, caplog, approved_ago, said):
+    """The start and the closing behind it are mined once the closing is
+    asked; the closing's cover is sessionOf's at its ask, which a start
+    mined before it changes, and it is asked again with the cover since."""
+    caplog.set_level(logging.INFO)
+    p = with_its_start(agent, monkeypatch, tmp_path)
+    monkeypatch.setattr(agent, "time_left", lambda deadline, step: utils.time_left(deadline - 5 * p.sleeps, step))
+    p.takes = False
+
+    def closing():
+        p.takes = bool(p.errors)
+    p.on_sleep = closing
+    p.again(approved_ago)
+    closed_by_the_node(p, start_state, PAST, [("start", 1), ("_addResultToOrderV2", 0), ("_addResultToOrderV2", 1)])
+    assert waits_said(caplog) == said
 
 
 # ------------------------------------------------------------- result.txt
