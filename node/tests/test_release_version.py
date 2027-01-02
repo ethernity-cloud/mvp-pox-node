@@ -33,18 +33,18 @@ def test_the_changelog_opens_with_the_release():
     assert top == "4.0.0"
 
 
-def test_the_400_entry_names_the_networks_the_binding_the_run_the_commands_the_settings_the_state_and_the_way_back():
+def test_the_400_entry_names_the_networks_the_binding_the_run_the_commands_the_settings_and_the_ways_here_and_back():
     text = " ".join(dict(entries())["4.0.0"].split())
     assert len(dict(entries())["4.0.0"].splitlines()) <= 25
     for item in ("polygon_amoy_pox20", "bloxberg_testnet_pox20", "litvm_liteforge_pox20", "their -unsafe twins",
                  "of which networks.ini names the PoX of bloxberg_testnet_pox20 alone",
                  "pox20, auto, all, testnet and no --network",
                  "another word is passed over with one line", 'a handle binds a PoX whose VERSION() answers "2.0"',
-                 "its PoX is read again every 10 minutes",
+                 "another is sent nothing and read again every 10 minutes",
                  "the node bonds, offers, announces and places its own order, one at a time",
                  "an order's run sends its start, rows and result, else the node's closing",
-                 "a line tells its outcome",
-                 "a start takes up an order whose enclaves SIGHUP or a stop left running",
+                 "a start takes up an order whose enclaves run",
+                 "another PoX in contract.txt clears node/<network>/ of its state",
                  "run as root from node/ as etny-node.py --<command> --network <name>", "--leave drains the node",
                  "--unbond then unbonds its bond", "--withdraw takes out the unbonded bond and the ledger balance",
                  "--handover hands a reserved order over", "HEARTBEAT_CONTRACT_ADDRESS",
@@ -55,8 +55,10 @@ def test_the_400_entry_names_the_networks_the_binding_the_run_the_commands_the_s
                  "FEE_CEILING_PAUSE_PERCENT (80)", "MINIMUM_SCORE_HOLD (true)", "ENCLAVE_MEMORY_GIB (0)", "EPC_MIB (0)",
                  "OFFER_MEMORY_RESERVE_GIB (1)", "OFFER_STORAGE_RESERVE_GIB (20)",
                  "a node moves from the 3.8 line to this one and back while no order runs on it",
-                 "The state in node/<network>/, orders/ with it, is removed when contract.txt names another PoX",
-                 "docker rm -f etny-swift-stream is run first where docker-compose version --short begins with 1"):
+                 "Here: NETWORK, three unit lines for an agent not root, the checkout's settings, the restart.",
+                 "Back: --leave on each network, --unbond and --withdraw for the bond, the stop, docker rm -f "
+                 "etny-swift-stream where docker-compose version --short begins with 1, NETWORK and the checkout's "
+                 "settings, the start"):
         assert item in text, item
     assert set(config.MATCHING_SETTINGS) == {"withdraw_above_wei", "claim_ahead_blocks", "claim_spread_nodes",
                                              "claim_stand_limit", "claim_hold_back", "claim_marked_images",

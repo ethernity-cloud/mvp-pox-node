@@ -381,7 +381,7 @@ Once the enclaves are up the order's run is one object (`node/order_run.py`, `Ru
 
 Once an order is judged: every order whose run ends (its result posted, the node's closing posted, a closing before the enclaves are up among them, or the order closed on the chain otherwise) enters `node/<network>/verdicts.json` (`node/verdicts.py`) before the line its run ends with, and a process started again reads that file. Every 60 s, in the idle loop and in an order's run alike, the newest header is read and, at its block, `settlementOutcome` of each order the file holds; once it is not 0 the order leaves the file, which is written first, and one line tells it, its other reads made at that block: `Order <id> is paid (the verdict of <time>: task code <c>): <h> hours billed, its work <w> wei and its serving gas <g> wei credited to the node; <r> wei refunded to its data owner; the ledger balance of the node is <b> wei`. In place of `paid` a line says `paid a part` (outcome 2 of a verdict that billed the order to a bound: its whole hours to that bound, `billed to <time>`), `refunded`, `expired`, `rejected` or `reclaimed`; an order that is not paid says `nothing is credited to the node` in place of its hours and its credits; the verdict's word names its fault by its name (`fault NODE_FAULT`, `NOT_RUN`, `NEVER_STARTED`, `LIVENESS`), `BAN`, `STRIKE`, `LIVE` and the task code where they stand, and a line names no verdict where none judged the order; `the node` is `its payout address <address>` where the node names one. The verdict's word and time are `verdictOf`'s, the hours, the work, the serving gas and the refund the reader's `settlementOf`, the bound `orderPaidUntil`'s and the balance `balanceOfLedger` of `payoutAddressOf` the node, in the token's weis. A paid order whose verdict names no fault, ban or strike is told at INFO, any other at WARNING. An order whose outcome stays 0 stays in the file and is told once a day from its entry (`Order <id>: the chain holds no outcome of it <n> days after its run ended (<time>); it stays in verdicts.json, its outcome read every 60 s`); a read the chain does not answer is made again at the next minute, with no line.
 
-An agent started again during an order: the run's state is its file, `node/<network>/orders/<id>/run.json` (`order_run.RUN_FILE`): the order, the PoX, its bucket, what the agent stages for it (the bucket's objects and the files of the order's folder), the start object read and the block its start was mined in, the restarts for the registry's next member, `transaction.call` read, the stored result taken, the receipts' highest block, the blocks its result and its closing were mined in, the keys of the sends asked of the wallet's queue, the ends of its sends refused or reverted counted by key, those of its sends taken off their nonces while the gas wait held them counted by key where there are any (`cancels`; an output row's until the chain holds the row), and the end, with the end the members' window of the order's files where one opens (`window`: the time and the bytes of `result.txt` it is counted from, its `limitSeconds`, its end once every output row on the chain is in the count of the order's files and the registry's `validatorCount()` is read, and the rows whose stored object's pin was not recorded). It is written whole (a stop leaves the file before a write or after it) before the bucket is prepared, before each send of the run is asked of the queue, whose key it then names, before each start of the trustedzone for the registry's next member, and at the end of each tick where the state changed; a write that fails takes no step until one succeeds. At most 65,536 bytes of it are read (`RUN_FILE_MAX_BYTES`): a text above that is said before it is written (`Order <id>: its run file passes 65536 bytes, the most the agent reads of it at a start: started again, it takes the order up as one that begins`). A process's start reads the run files of every network it serves before any handle is built, and the container `etny-trustedzone` once, and takes up one run at most, with no end and of the network's PoX: the one whose order's folder is the working directory of the compose project `etny-enclave` whose `etny-trustedzone` is running, else the first whose file holds `transaction.call` read and whose order the network's `placement.json` names; such a run needs no container, since the enclave wrote its end. Neither is taken up where its enclaves have no file of their object store user (section "The object store"). Its network takes the task slot then, with Kubo's collection held off; the start's removal passes over the project of a run whose trustedzone runs (of the fixed names it removes `etny-validator` and `registry` alone), the handle's construction makes no clean-up pass, and no integration test or memory probe of any network runs before the order: the run goes on from its file once the placement takes the order up, nothing of it fetched, removed, cleaned or started, its sends asked by their keys, so that a send the queue's file holds is not handed a second time, and the enclave's result, taken before the stop or still in the bucket, is posted. With no run taken up, the slot is taken for the first network whose `placement.json` names an order or a placement in flight. The slot so taken stays the network's through a construction of its handle that fails, until its placement takes it over or reads that the node holds no order there. An order whose run the start did not take up has its run file read once the placement takes it up: where the file holds `transaction.call`, the run goes on from it in the same way; where it names a start that `sessionOf` holds, the run goes on where the order's bucket holds `transaction.call` (within 256 bytes, asked until the object store answers), and where the bucket holds none the order is closed at once by the node (`Order <id>: Task execution failed, its start is recorded and its trustedzone does not run: no enclave is started for it again`); any other order of the node found at the start, with no run file, a file of another bucket or no start recorded, runs as one that begins: inside its start window from its beginning, past it closed. An order the chain holds `CLOSED` or `CANCELED` once the placement takes it up, its run file with no end, has its run gone on from the file to its end, under the task slot, before the node places again (`Order <id>: the chain holds its end and its run file holds none: its run goes on from the file to its end`): the result the chain holds is the run's own where the PoX's `orderResultDigest` is the keccak256 of the stored result or of the closing the file names, in the block and at the time `orderResultAt` gives, and the members' window of the order's files is opened with the pins not recorded, as at any run's end.
+An agent started again during an order: the run's state is its file, `node/<network>/orders/<id>/run.json` (`order_run.RUN_FILE`): the order, the PoX, its bucket, what the agent stages for it (the bucket's objects and the files of the order's folder), the start object read and the block its start was mined in, the restarts for the registry's next member, `transaction.call` read, the stored result taken, the receipts' highest block, the blocks its result and its closing were mined in, the keys of the sends asked of the wallet's queue, the ends of its sends refused or reverted counted by key, those of its sends taken off their nonces while the gas wait held them counted by key where there are any (`cancels`; an output row's until the chain holds the row), and the end, with the end the members' window of the order's files where one opens (`window`: the time and the bytes of `result.txt` it is counted from, its `limitSeconds`, its end once every output row on the chain is in the count of the order's files and the registry's `validatorCount()` is read, and the rows whose stored object's pin was not recorded). It is written whole (a stop leaves the file before a write or after it) before the bucket is prepared, before each send of the run is asked of the queue, whose key it then names, before each start of the trustedzone for the registry's next member, and at the end of each tick where the state changed; a write that fails takes no step until one succeeds. At most 65,536 bytes of it are read (`RUN_FILE_MAX_BYTES`): a text above that is said before it is written (`Order <id>: its run file passes 65536 bytes, the most the agent reads of it at a start: started again, it takes the order up as one that begins`). A process's start reads the run files of every network it serves before any handle is built, and the container `etny-trustedzone` once, and takes up one run at most, with no end and of the network's PoX: the one whose order's folder is the working directory of the compose project `etny-enclave` whose `etny-trustedzone` is running, else the first whose file holds `transaction.call` read and whose order the network's `placement.json` names; such a run needs no container, since the enclave wrote its end. Neither is taken up where its enclaves were given no file of an object store user, or where one of those files is gone before `transaction.call` is read (section "The object store"). Its network takes the task slot then, with Kubo's collection held off; the start's removal passes over the project of a run whose trustedzone runs (of the fixed names it removes `etny-validator` and `registry` alone), the handle's construction makes no clean-up pass, and no integration test or memory probe of any network runs before the order: the run goes on from its file once the placement takes the order up, nothing of it fetched, removed, cleaned or started, its sends asked by their keys, so that a send the queue's file holds is not handed a second time, and the enclave's result, taken before the stop or still in the bucket, is posted. With no run taken up, the slot is taken for the first network whose `placement.json` names an order or a placement in flight. The slot so taken stays the network's through a construction of its handle that fails, until its placement takes it over or reads that the node holds no order there. An order whose run the start did not take up has its run file read once the placement takes it up: where the file holds `transaction.call`, the run goes on from it in the same way; where it names a start that `sessionOf` holds, the run goes on where the order's bucket holds `transaction.call` (within 256 bytes, asked until the object store answers), and where the bucket holds none the order is closed at once by the node (`Order <id>: Task execution failed, its start is recorded and its trustedzone does not run: no enclave is started for it again`); any other order of the node found at the start, with no run file, a file of another bucket or no start recorded, runs as one that begins: inside its start window from its beginning, past it closed. An order the chain holds `CLOSED` or `CANCELED` once the placement takes it up, its run file with no end, has its run gone on from the file to its end, under the task slot, before the node places again (`Order <id>: the chain holds its end and its run file holds none: its run goes on from the file to its end`): the result the chain holds is the run's own where the PoX's `orderResultDigest` is the keccak256 of the stored result or of the closing the file names, in the block and at the time `orderResultAt` gives, and the members' window of the order's files is opened with the pins not recorded, as at any run's end.
 
 From the placement's taking of the task slot to its release at the order's end, Kubo's garbage collection is held off for every network of the process (`utils.CollectionHold`): a collection a network's clean-up asks meanwhile is skipped, with one line. The members' window of an order's files holds it off beside that from its opening to its end. The open windows are the network's, kept in the process: the handle the daily restart builds takes them up with their holds, reads their ends, tries their pins on and gives each hold back once, at its window's end, whatever `IPFS_PEER_SYNC_SECONDS` is. A process started again before a window's end takes it up from the order's `run.json` before any handle is built (`[<network>] Order <id>: the members' window of its files stands open: ...` once): Kubo's collection is held off to its end, and the pins of `result.txt` and of the rows' objects whose files the order's folder or the spool of pending pins still holds are asked until each is recorded or the window is over; of a window that is over, and of a run file that names none, nothing is held or asked. A handle that ends while its placement holds the task slot gives the placement's hold back, and the next handle's placement takes its own. The validators' IPFS nodes are read and dialled every 60 s through the order's run, the fetch of its files and the node's own closing of it included, while the placement holds the slot, but during the pull of a request's images, and while the members' window of an order's files is open, a pull included (`IPFS_PEER_SYNC_SECONDS` otherwise), and between two tries of Kubo in a fetch of the order's files: at each of those 60 s looks every active validator's multiaddrs are in Kubo's peering list, and each validator Kubo holds no connection to (`swarm/peers`) is dialled again (`swarm/connect`, 10 s an address, the first address of each before the second of any, 120 s in all). Of one validator's entry the first 8 multiaddrs of the form are taken, in the order published. A look runs on a thread of its own, one at a time: no tick of the run, no fetch and no pass of the idle loop waits for it. Where none is connected one line names those dialled (`No validator's IPFS node is connected; dialled again: <peer ids>`), said again once one was connected since. A local Kubo is set, at the agent's start and after a restart of it that brought the daemon back, to `Swarm.ConnMgr.LowWater` 25 and `Internal.Bitswap.BroadcastControl.Enable` false, as the validators' Kubo is, so that it asks every peer it is connected to for a block; a Kubo that does not hold the key answers an error, logged once, which ends nothing.
 
@@ -503,17 +503,27 @@ mounts that directory of the service read-only at `/run/ecld` of its container,
 and of no other one.
 
 An agent that runs as root makes `/run/ecld-store` itself (the directories mode
-0700, the files 0400). An agent of another user gives the services' directories
-mode 0755 and the files 0444, under a `/run/ecld-store` of its own with mode
-0700; it cannot make that one in root's `/run`, and its systemd unit gives it
-with these three lines, the third of which keeps the directory and its files
-while the unit is stopped:
+0700, the files 0400). The repository's unit
+(`ubuntu/etc/systemd/system/etny-node.service`) runs the agent as root and needs
+none of the lines below. An agent of another user gives the services'
+directories mode 0755 and the files 0444, under a `/run/ecld-store` of its own
+with mode 0700; it cannot make that one in root's `/run`, and its systemd unit
+gives it with these three lines, which stand in a drop-in of the unit (a file
+`/etc/systemd/system/etny-node.service.d/<name>.conf`, read after `systemctl
+daemon-reload`) before the agent's first start of this line:
 
 ```
+[Service]
 RuntimeDirectory=ecld-store
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=yes
 ```
+
+Without them each making of the users fails, its line naming the three, and the
+node takes no order. A stop of the service leaves the files under the
+repository's unit and under a unit with the third line; under a unit with the
+first line and not the third they are removed at each stop. No file outlives a
+reboot of the host.
 
 A step of the users that fails is said (`The object store's users of the
 <run>'s enclaves were not made: ...`, naming the call or the file and no value
@@ -525,7 +535,13 @@ is placed or approved on any network (`The object
 store's users of the enclaves were not made (...); no order is placed or
 approved until a try between orders makes them, every 300 s`) until a try made
 between orders, under the task slot, passes: the store brought up, the user and
-the file of an integration test made and both removed, within 120 s. No
+the file of an integration test made and both removed, within 120 s. Before
+each such try, and each of a bucket's preparation or an environment's removal
+that holds the orders back, the node's orders on every network of the process
+are read: it is made where none is live, and put off while those of a network
+are not read, which one line says (`The orders of the node on <network> were
+not read: what holds the node's orders back is not tried again until the orders
+of every network were read`). No
 preparation of a bucket and no start of an environment ends that hold, and each
 try past the third that does not is logged as an error.
 
@@ -538,22 +554,50 @@ removed with the enclave environment (...); the next start removes them before
 it makes any`).
 
 A run that the agent, started again, takes up keeps its users and their files.
-It is taken up only where its own `docker-compose.yml` mounts those files and
-each of them stands, or its run file holds `transaction.call` or the result,
-after which its enclaves need none. No file outlives a reboot of the host, or a
-stop of a unit without the third line above. A run that is not taken up for
+It is taken up only where its `docker-compose.yml` mounts those files, and each
+of them stands or its run file holds `transaction.call` or the result, after
+which its enclaves need none. A run that is not taken up for
 them is said (`its run file stands and the object store's file of
 etny-trustedzone and etny-securelock does not stand: its run is not taken up and
 its enclaves are removed`); its order goes on as any whose trustedzone does not
 run (section "An order's run").
 
-A node is moved from the 3.8 line to this one, and back, while no order runs on
-it. Nothing is done by hand on the way here: the first start makes the
-container anew, under the new root and on the same data. On the way back,
-`docker rm -f etny-swift-stream` is run first where `docker-compose version
---short` begins with 1, since that docker-compose does not make a container
-anew on a current docker; the data directory stays, and the users made for the
-enclaves stay in it until the node runs this line again.
+### From the 3.8 line to this one, and back
+
+A node is moved while no order runs on it. Here:
+
+1. `NETWORK` of the operator's `config` names a network of this line (section
+   "Networks and platforms"). A name of the 3.8 line's is passed over with one
+   line, and an agent left with no network ends.
+2. For an agent that is not root, the three lines above stand in a drop-in of
+   its unit.
+3. The two settings of the VM's checkout take this line's branch (section
+   "Another branch on a test machine").
+4. `sudo systemctl restart etny-node`. This start makes the store's container
+   anew, under the new root and on the same data.
+
+Back:
+
+1. `sudo ./etny-node.py --leave --network <name>`, from `node/`, for each
+   network the node serves, and again until its answer says `it holds no
+   offer`. It comes first because an order placed on an offer that still stands
+   is not run by the 3.8 line. Where the node accepted a hand-over,
+   `node/<network>/acceptance.json` holds it as its `record`: the leave
+   withdraws one whose claim is open, and one whose claim is over is waited for
+   before the leave, which cancels the offer its order is placed on, until the
+   file says `"record": null`.
+2. Only where the bond is wanted back: `--unbond`, then `--withdraw` from the
+   time the answer of `--unbond` names on (section "PoX 2.0 matching"). The
+   bond stays posted otherwise.
+3. `sudo systemctl stop etny-node`.
+4. `docker rm -f etny-swift-stream`, where `docker-compose version --short`
+   begins with 1: that docker-compose does not make a container anew on a
+   current docker. The data directory stays, and the users made for the enclaves
+   stay in it until the node runs this line again.
+5. `NETWORK` of `config` names the networks of the 3.8 line again, and the two
+   settings of the checkout are those of a clone (section "Another branch on a
+   test machine").
+6. `sudo systemctl start etny-node`.
 
 ## Fetches from IPFS
 
@@ -1023,14 +1067,14 @@ the agent ticks the node's standing there as below.
   (`withdrawAcceptance`) where a reason to take no order arises (the slot on
   another network aside), a leave is asked, the reads before the send no
   longer pass (a trustedzone of the node's whose integration test is due or
-  runs is waited for, and is a reason once that test has failed on an image
-  whose enclaves started or that the node refuses; where it failed with
-  neither, the registry not read, a file not fetched or the environment not
-  prepared or not started, or its enclaves started and the object store gave
-  no answer at the end of its wait or to the read of the
-  `context_test.etny` they wrote, it is waited for while its next try falls due
-  600 s or more before the claim's end, and while that try runs until 240 s
-  before it, and is a reason else; the node's
+  runs is waited for, and is a reason once that test was judged and failed: its
+  enclaves started and the object store answered, or the node refuses its
+  image; where a failed test was not judged (the registry not read, a file not
+  fetched, the environment not prepared or not started, or the object store
+  without an answer at the end of its wait or to the read of the
+  `context_test.etny` its enclave wrote) it is waited for while its next try
+  falls due 600 s or more before the claim's end, and while that try runs until
+  240 s before it, and is a reason else; the node's
   offer is judged once it was read since the agent's start) or its
   image or its challenge is refused (one that is not held withdraws none; an
   image tree the placement keeps the node off, as of a request, is refused to
