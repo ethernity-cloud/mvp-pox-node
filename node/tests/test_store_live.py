@@ -263,6 +263,18 @@ def test_each_policy_is_taken_as_written_and_set_on_its_user_alone(store, name):
     assert json.loads(store.root.admin.user_info(user.access))["policyName"] == policy
 
 
+def test_the_lists_the_making_is_read_back_from_hold_each_user_and_its_policy(store):
+    """The store's list of users, one object keyed by the access keys, and
+    its list of policies, one keyed by their names, its own five beside the
+    agent's."""
+    users = store_access.create_users(LOG, store_access.ORDER_RUN, BUCKET).values()
+    held, policies = json.loads(store.root.admin.user_list()), json.loads(store.root.admin.policy_list())
+    names = {user.access: store_access.POLICY_PREFIX + user.access for user in users}
+    assert {access: (entry["status"], entry["policyName"]) for access, entry in held.items()} == {
+        access: ("enabled", name) for access, name in names.items()}
+    assert set(policies) == {*names.values(), "consoleAdmin", "diagnostics", "readonly", "readwrite", "writeonly"}
+
+
 @EACH_ROLE
 def test_each_user_puts_every_name_of_its_row_and_reads_every_object_of_its_bucket(store, name):
     role, user = ROLES[name], User(made(name))

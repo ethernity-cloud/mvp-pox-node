@@ -1,8 +1,9 @@
 """The users of the node's object store (store_access.py): the four policies,
 statement for statement, as literals and as etny-nodenithy's own tests build
 three of them; the names of buckets a policy is made for; the users of each
-kind of run with the order of the admin calls that make them, each of them
-failing in turn; the removal of every user; and that no line and no error
+kind of run with the order of the admin calls that make them and read them
+back, each of them failing in turn or answered and not done; the removal of
+every user; and that no line and no error
 holds a value of a login. The admin calls are stand-ins (store_standin.py),
 and minio's own client once over a stand-in of its pool. Each login here is
 drawn by the code under test."""
@@ -170,6 +171,7 @@ def test_each_enclave_of_a_run_is_given_a_user_of_its_own_policy(monkeypatch, ki
         assert admin.policies[f"ecld-{user.access}"] == literal(policy, bucket)
         calls += [("policy_add", f"ecld-{user.access}"), ("user_add", user.access),
                   ("policy_set", f"ecld-{user.access}")]
+    calls += [("user_list", None), ("policy_list", None)]
     assert admin.calls == calls and len(admin.users) == len(admin.policies) == len(services)
     again = store_access.create_users(LOG, kind, bucket)
     values = [value for users in (made, again) for user in users.values() for value in user]
@@ -205,6 +207,61 @@ def test_a_call_that_fails_ends_the_making_and_is_named_with_its_class_alone(mon
     assert str(failed.value) == f"{text.format(service)} ({said})" and made[-1] == call and len(made) == at + 1
     assert failed.value.__cause__ is None and failed.value.__suppress_context__
     assert os.listdir(tmp_path) == []
+
+
+@pytest.mark.parametrize("call, text", [("user_list", "the users made, read back"),
+                                        ("policy_list", "the policies made, read back")])
+@pytest.mark.parametrize("error, said", [(admin_answer(500), "MinioAdminException, status 500"),
+                                         (no_connection(), "NewConnectionError")], ids=["500", "no connection"])
+def test_a_list_of_the_read_back_that_fails_ends_the_making(monkeypatch, call, text, error, said):
+    admin = AdminStore(monkeypatch)
+    admin.failing[call, None] = error
+    with pytest.raises(store_access.AccessFailed) as failed:
+        store_access.create_users(LOG, ORDER, BUCKET)
+    assert str(failed.value) == f"{text} ({said})"
+
+
+@pytest.mark.parametrize("kind, service", [(kind, service) for kind in USERS for service in USERS[kind][1]])
+@pytest.mark.parametrize("call, missing", [
+    ("user_add", "{}'s user"), ("policy_set", "the policy set on {}'s user"), ("policy_add", "the policy of {}'s user")])
+def test_a_call_answered_and_not_done_is_found_by_the_read_back(monkeypatch, kind, service, call, missing):
+    """Each call of each service of a run: what the store does not hold is
+    named with its service and with no access key."""
+    admin = AdminStore(monkeypatch)
+    bucket, services = USERS[kind]
+    works, before = admin.called, []
+
+    def called(name, *args):
+        works(name, *args)
+        if name == call:
+            before.append(name)
+            admin.undone = {call: int(len(before) == list(services).index(service) + 1)}
+    admin.called = called
+    with pytest.raises(store_access.AccessFailed) as failed:
+        store_access.create_users(LOG, kind, bucket)
+    assert str(failed.value) == (f"the store answered the making of the users and does not hold "
+                                 f"{missing.format(service)}")
+    assert [name for name, _ in admin.calls[-2:]] == ["user_list", "policy_list"]
+    assert [name for name, _ in admin.calls].count("user_list") == 1 and len(admin.calls) == 3 * len(services) + 2
+
+
+@pytest.mark.parametrize("held, missing", [
+    (None, "{}'s user"), ("enabled", "{}'s user"), ({"policyName": "its own", "status": "disabled"}, "{}'s user enabled"),
+    ({"policyName": "its own"}, "{}'s user enabled"), ({"status": "enabled"}, "the policy set on {}'s user"),
+    ({"policyName": "readwrite", "status": "enabled"}, "the policy set on {}'s user"),
+    ({"policyName": "its own,readwrite", "status": "enabled"}, "the policy set on {}'s user")],
+    ids=["null", "a text", "disabled", "no status", "no policy", "another policy", "a second policy"])
+def test_a_user_that_is_not_enabled_or_names_another_policy_is_not_held(monkeypatch, held, missing):
+    admin = AdminStore(monkeypatch)
+
+    def user_list():
+        (access,) = admin.users
+        return json.dumps({access: {**held, **({"policyName": held["policyName"].replace("its own", f"ecld-{access}")}
+                                               if "policyName" in held else {})} if isinstance(held, dict) else held})
+    admin.user_list = user_list
+    with pytest.raises(store_access.AccessFailed) as failed:
+        store_access.create_users(LOG, TEST, INTEGRATION)
+    assert str(failed.value).endswith(f"does not hold {missing.format(TRUSTEDZONE)}")
 
 
 def test_the_making_ends_at_its_deadline_as_one(monkeypatch):
@@ -269,15 +326,17 @@ def test_minios_own_client_sends_the_calls_and_reads_the_lists(monkeypatch):
             del policies[query["name"]]
         else:
             assert (query["policyName"], query["isGroup"]) == (f"ecld-{query['userOrGroup']}", "false")
+            users[query["userOrGroup"]]["policyName"] = query["policyName"]
         return Answer(200, b"")
     monkeypatch.setattr(urllib3.PoolManager, "urlopen", urlopen)
     made = store_access.create_users(LOG, TEST, INTEGRATION)
     (user,) = made.values()
-    assert users == {user.access: {"status": "enabled", "secretKey": user.secret}}
+    assert users == {user.access: {"status": "enabled", "secretKey": user.secret,
+                                   "policyName": f"ecld-{user.access}"}}
     assert policies == {f"ecld-{user.access}": literal(INTEGRATION_TEST_POLICY, INTEGRATION)}
     store_access.sweep(LOG)
     assert users == {} and policies == {}
-    assert [method for method, _ in sent] == ["PUT", "PUT", "PUT", "GET", "DELETE", "GET", "DELETE"]
+    assert [method for method, _ in sent] == ["PUT"] * 3 + ["GET"] * 2 + ["GET", "DELETE", "GET", "DELETE"]
 
 
 # ------------------------------------------------------------------- the sweep
@@ -300,7 +359,7 @@ def test_a_user_or_a_policy_that_is_gone_by_then_counts_as_removed(monkeypatch):
     store_access.create_users(LOG, ORDER, BUCKET)
     admin.failing = {("user_remove", None): admin_answer(404), ("policy_remove", None): admin_answer(404)}
     store_access.sweep(LOG)
-    assert [call for call, _ in admin.calls[6:]] == ["user_list", "user_remove", "user_remove", "policy_list",
+    assert [call for call, _ in admin.calls[8:]] == ["user_list", "user_remove", "user_remove", "policy_list",
                                                      "policy_remove", "policy_remove"]
 
 

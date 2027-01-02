@@ -494,7 +494,8 @@ the objects its enclave writes there, and nothing else of the store
 (`node/store_access.py`). The users are made in each try of an environment's
 start, once the images are in place and before the first enclave starts: every
 earlier user of the store and every earlier file is removed; the run's policies
-and users are made; the credential of each is written as
+and users are made, and the store's lists of both are read once and hold each
+user, enabled and with its own policy; the credential of each is written as
 `/run/ecld-store/<service>/store.json`; and each object the agent put into the
 bucket for the run is asked for and held to the size put. The run's compose
 mounts that directory of the service read-only at `/run/ecld` of its container,

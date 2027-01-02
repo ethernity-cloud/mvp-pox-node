@@ -131,11 +131,14 @@ class AdminStore:
     (call, name). `answers`, the outcomes of the next lists of users (an
     exception raised, a text answered), and `failing` {(call, name or None
     for any): an exception}, in place of the call's work. `down`, an
-    exception every call raises while it is set."""
+    exception every call raises while it is set. `undone` {call: how many of
+    its next ones are answered with a success and not done}; a policy set on
+    a user that was not made so is answered with one too."""
 
     def __init__(self, monkeypatch):
         self.users, self.policies = {}, {}
         self.calls, self.answers, self.failing = [], [], {}
+        self.undone, self.lost = {}, set()
         self.down = None
         self.clients = []
         monkeypatch.setattr(store_access, "MinioAdmin", self.client)
@@ -164,9 +167,19 @@ class AdminStore:
             return answer
         return json.dumps({name: {"status": "enabled", "policyName": held[1]} for name, held in self.users.items()})
 
+    def skips(self, call, name):
+        """Whether the store answers `call` of `name` and does not do it
+        (`undone`); `lost` are the names of those."""
+        left = self.undone.get(call, 0)
+        if left > 0:
+            self.undone[call] = left - 1
+            self.lost.add(name)
+        return left > 0
+
     def user_add(self, access, secret):
         self.called("user_add", access)
-        self.users[access] = [secret, None]
+        if not self.skips("user_add", access):
+            self.users[access] = [secret, None]
         return ""
 
     def user_remove(self, access):
@@ -183,13 +196,16 @@ class AdminStore:
     def policy_add(self, name, path):
         self.called("policy_add", name)
         with open(path, encoding="utf-8") as file:
-            self.policies[name] = json.load(file)
+            document = json.load(file)
+        if not self.skips("policy_add", name):
+            self.policies[name] = document
         return ""
 
     def policy_set(self, name, user=None):
         self.called("policy_set", name)
-        assert name in self.policies
-        self.users[user][1] = name
+        assert name in self.policies or name in self.lost
+        if user not in self.lost and not self.skips("policy_set", user):
+            self.users[user][1] = name
         return ""
 
     def policy_remove(self, name):

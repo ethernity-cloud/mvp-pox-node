@@ -154,8 +154,8 @@ def test_the_users_are_made_once_the_images_are_in_place_and_before_the_first_up
     up = next(at for at, entry in enumerate(order.all) if entry[0] == "docker-compose" and "up" in entry and TZ in entry)
     assert images and max(images) < first < up
     step = [entry for entry in order.all[first:up] if entry[0] not in ("docker", "docker-compose")]
-    assert [entry[0] for entry in step] == ["user_list", "policy_list"] + ["policy_add", "user_add",
-                                                                           "policy_set"] * 2 + ["stat"] * 3
+    assert [entry[0] for entry in step] == ["user_list", "policy_list"] + ["policy_add", "user_add", "policy_set"] * 2 + [
+        "user_list", "policy_list"] + ["stat"] * 3
     assert [entry[1] for entry in step[-3:]] == STAGED
     assert agent._store_users_unmade is None
 
@@ -208,7 +208,33 @@ def test_a_tests_and_a_probes_start_gives_its_trustedzone_alone_a_user(agent, mo
 # ------------------------------------------------------ the step that fails
 
 CALLS = [("user_list", 0), ("policy_list", 0), ("policy_add", 0), ("user_add", 0), ("policy_set", 0),
-         ("policy_add", 1), ("user_add", 1), ("policy_set", 1)]
+         ("policy_add", 1), ("user_add", 1), ("policy_set", 1), ("user_list", 1), ("policy_list", 1)]
+
+
+@pytest.mark.parametrize("call, missing", [
+    ("user_add", f"{TZ}'s user"), ("policy_set", f"the policy set on {TZ}'s user"),
+    ("policy_add", f"the policy of {TZ}'s user")])
+@pytest.mark.parametrize("times", [1, 2])
+def test_a_call_the_store_answers_and_does_not_do_fails_the_step_before_any_enclave_starts(
+        agent, monkeypatch, tmp_path, caplog, call, missing, times):
+    """Once: the second try makes the users. At both tries: the order is
+    closed and the users are held back."""
+    order, make = Steps(agent, monkeypatch, tmp_path), store_access.create_users
+
+    def create_users(*args):
+        order.admin.undone = {call: int(len(order.makings) <= times)}
+        return make(*args)
+    monkeypatch.setattr(store_access, "create_users", create_users)
+    order.run()
+    why = f"the store answered the making of the users and does not hold {missing}"
+    assert f"The object store's users of the order's enclaves were not made: {why}" in caplog.messages
+    assert order.prepared() == 2
+    if times == 1:
+        assert order.posted() and order.docker.tries == [[TZ], [SL]] and agent._store_users_unmade is None
+        assert all(held for _, _, held in order.started)
+    else:
+        assert order.results == [(ORDER, CLOSED)] and order.docker.tries == []
+        assert agent._store_users_unmade[0] == why and order.reasons() == [REASON]
 
 
 @pytest.mark.parametrize("call, nth", CALLS)
@@ -413,8 +439,8 @@ def test_the_first_try_that_passes_ends_the_hold(agent, monkeypatch, held, caplo
     assert agent._store_users_unmade is None and held.reasons() == []
     assert held.ups == [(agent.STORE_PREPARATION_TRY_SECONDS, "bloxberg_testnet", 0)]
     assert [entry[0] for entry in held.all] == [
-        "user_list", "policy_list", "policy_add", "user_add", "policy_set", "user_list", "user_remove", "policy_list",
-        "policy_remove"]
+        "user_list", "policy_list", "policy_add", "user_add", "policy_set", "user_list", "policy_list", "user_list",
+        "user_remove", "policy_list", "policy_remove"]
     assert held.made()[0].startswith("ecldit") and held.admin.users == {} == held.admin.policies
     policy = store_access.integration_test_policy(INTEGRATION)
     assert json.dumps(policy).count(INTEGRATION) == 5
@@ -435,6 +461,7 @@ def test_the_first_try_that_passes_ends_the_hold(agent, monkeypatch, held, caplo
     ("replace", f"the file of {TZ}'s user (OSError, {os.strerror(errno.EIO)})"),
     ("unlink", "the removal of the user made (what the directory {} holds was not removed (OSError, "
                f"{os.strerror(errno.EIO)}))"),
+    ("undone", f"the store answered the making of the users and does not hold the policy set on {TZ}'s user"),
     ("deadline", "the store's admin calls: the deadline passed")])
 def test_each_step_of_the_try_that_fails_leaves_the_hold(agent, monkeypatch, held, caplog, call, said):
     host = store_access.os
@@ -445,6 +472,8 @@ def test_each_step_of_the_try_that_fails_leaves_the_hold(agent, monkeypatch, hel
         host.failing[call, "store.json.writing"] = errno.EIO
     elif call == "unlink":
         host.failing[call, "store.json"] = errno.EIO
+    elif call == "undone":
+        held.admin.undone = {"policy_set": 1}
     else:
         held.admin.failing[call, None] = admin_answer(500)
     assert held.node._EtnyPoXNode__users_hold_back() is True

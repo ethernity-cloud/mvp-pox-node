@@ -229,18 +229,18 @@ def shown(error):
     return type(error).__name__ if code is None else f'{type(error).__name__}, {code}'
 
 
-def _names(text):
-    """The names of a list of the store's users or policies, the JSON object
-    `text` keyed by them (`null` for none); ValueError for any other text."""
+def _listed(text):
+    """A list of the store's users or policies, the JSON object `text` keyed
+    by their names ({} for `null`); ValueError for any other text."""
     held = json.loads(text)
     if held is not None and not isinstance(held, dict):
         raise ValueError("a list of the store that is no object")
-    return list(held or {})
+    return held or {}
 
 
 def _user_names(admin):
     """The access keys of the store's users, which the root is none of."""
-    return _names(admin.user_list())
+    return list(_listed(admin.user_list()))
 
 
 def await_root(logger, seconds):
@@ -301,7 +301,7 @@ def _swept(admin):
     users = _user_names(admin)
     for name in users:
         _remove(admin.user_remove, name)
-    policies = [name for name in _names(admin.policy_list()) if name.startswith(POLICY_PREFIX)]
+    policies = [name for name in _listed(admin.policy_list()) if name.startswith(POLICY_PREFIX)]
     for name in policies:
         _remove(admin.policy_remove, name)
     return len(users), len(policies)
@@ -421,10 +421,11 @@ def create_users(logger, kind, bucket, deadline=None):
     service of a run of `kind` (KIND_USERS) on its bucket `bucket`: the
     service's letters and 14 hex digits, a secret of 40, its policy made
     first under POLICY_PREFIX and its access key, then the user, then the
-    policy set on it, each call by `deadline` (time.monotonic(), None for
-    none; utils.DeadlinePassed past it). AccessFailed names the call that
-    did not answer, or a bucket whose name is not of BUCKET_NAME, for which
-    nothing is made."""
+    policy set on it, and all of them read back once (_read_back), each call
+    by `deadline` (time.monotonic(), None for none; utils.DeadlinePassed past
+    it). AccessFailed names the call that did not answer, what the store does
+    not hold, or a bucket whose name is not of BUCKET_NAME, for which nothing
+    is made."""
     if BUCKET_NAME.fullmatch(bucket) is None:
         raise AccessFailed("the bucket's name is not one a user's policy is made for")
     return waited(lambda: _created(_step("the object store's root", _admin, logger, deadline), kind, bucket))
@@ -440,7 +441,26 @@ def _created(admin, kind, bucket):
         _step(f"{service}'s user", admin.user_add, user.access, user.secret)
         _step(f"the policy set on {service}'s user", admin.policy_set, name, user.access)
         made[service] = user
+    _read_back(admin, made)
     return made
+
+
+def _read_back(admin, made):
+    """Holds the users `made`, {service: Credential}, to the store's list of
+    users and its list of policies, each asked for once: a store can answer a
+    call with a success and not do it. The user of each service stands, is
+    enabled and names its own policy, and that policy stands; AccessFailed
+    names the service and what the store does not hold, and no access key."""
+    users = _step("the users made, read back", lambda: _listed(admin.user_list()))
+    policies = _step("the policies made, read back", lambda: _listed(admin.policy_list()))
+    for service, user in made.items():
+        name, held = POLICY_PREFIX + user.access, users.get(user.access)
+        missing = (f"{service}'s user" if not isinstance(held, dict)
+                   else f"{service}'s user enabled" if held.get('status') != 'enabled'
+                   else f"the policy set on {service}'s user" if held.get('policyName') != name
+                   else f"the policy of {service}'s user" if name not in policies else None)
+        if missing is not None:
+            raise AccessFailed(f"the store answered the making of the users and does not hold {missing}")
 
 
 def _policy_add(admin, name, document):

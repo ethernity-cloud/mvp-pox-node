@@ -261,7 +261,7 @@ def test_a_start_removes_every_earlier_user_and_file_before_it_makes_its_own(mon
     assert host.users_of_files([TRUSTEDZONE]) and not earlier & set(host.admin.users)
     kinds = [call for call, _ in host.admin.calls]
     assert kinds == ["user_list", "user_remove", "user_remove", "policy_list", "policy_remove", "policy_remove",
-                     "policy_add", "user_add", "policy_set"]
+                     "policy_add", "user_add", "policy_set", "user_list", "policy_list"]
     assert caplog.messages == ["The object store's users are removed: 2 users, 2 policies"]
 
 
