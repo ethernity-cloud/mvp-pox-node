@@ -1167,7 +1167,11 @@ the agent ticks the node's standing there as below.
   stopped before it was signed); one the broker refused is not asked again,
   after a restart either. An acceptance that stands is looked after to its
   end whatever `<NETWORK>_FARM_ACCEPT` and `<NETWORK>_ACCEPT_RESERVED` are
-  set to since. Once the claim is closed the acceptance
+  set to since: while it stands the node renews its commitment to reserved
+  orders, and an offer it adds accepts them, as with
+  `<NETWORK>_ACCEPT_RESERVED` true; from its end on the setting counts as
+  written, and with false an AVAILABLE offer that accepts reserved orders is
+  replaced by one that accepts none. Once the claim is closed the acceptance
   stands, and a reason to take no order, an image or a challenge
   refused and a trustedzone whose integration test failed are said once at
   WARNING (`The node holds its offer past the claim of ...`).

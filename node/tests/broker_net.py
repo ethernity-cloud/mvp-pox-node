@@ -1151,8 +1151,15 @@ class Broker:
             return transaction["price"]
         return min(transaction["price"], self.chain.base_fee(transaction["block"]) + int(transaction["priority"]))
 
+    def _outer(self, transaction):
+        """Whether the stand-in beneath decides `transaction`: one to another
+        contract, and a commitReserved, the commitment being what the test's
+        `commitment` answers."""
+        return (str(transaction["to"]).lower() != self.address.lower()
+                or self._decoded(transaction)[0] == "commitReserved")
+
     def outcome(self, transaction):
-        if str(transaction["to"]).lower() != self.address.lower():
+        if self._outer(transaction):
             return self.outer_outcome(transaction)
         name, args = self._decoded(transaction)
         if name == "place":
@@ -1164,7 +1171,7 @@ class Broker:
         return 0 if self.refusal(name, args, self.chain.head, transaction["from"], self._price(transaction)) else 1
 
     def included(self, transaction):
-        if str(transaction["to"]).lower() != self.address.lower():
+        if self._outer(transaction):
             self.outer_included(transaction)
             return
         if transaction["status"] != 1:

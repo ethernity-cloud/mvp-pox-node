@@ -35,7 +35,9 @@ before; a BOOKED offer's after its order) and the offer replaced where the
 templates PoxMatching registers are not its own, once the integration tests
 of the node's start have run, or whose flag of reserved
 orders (offerOf's acceptsReservedOrders) is not the node's (<NETWORK>_
-ACCEPT_RESERVED where the PoX names a broker, false where it names none);
+ACCEPT_RESERVED where the PoX names a broker, true there whatever the
+setting is while the record of an acceptance of a hand-over stands, false
+where it names none);
 the node's commitment to reserved orders where its offers accept them
 (commit_step: commitReserved on the broker for twice its commitMinSeconds,
 made again where less than one of it is left); the tip of an AVAILABLE
@@ -235,11 +237,10 @@ HandoverReading = namedtuple('HandoverReading', 'order owner id reservation temp
 # the slot of the node's last tip change (standing.json, None for none) and
 # the slot of the reading; the money command whose request stands (Asked,
 # None for none); whether the node's offers accept reserved orders
-# (<NETWORK>_ACCEPT_RESERVED where the PoX names a broker), the broker's
-# refusal of its commitment with the state it was refused on
-# (standing.json, None for none), what its own withdrawal is decided on
-# (Withdrawal, None for none), what its acceptance of a hand-over asks
-# of it (Accepting, None for none), whether the integration tests of the
+# (Standing._reserved), the broker's refusal of its commitment with the
+# state it was refused on (standing.json, None for none), what its own
+# withdrawal is decided on (Withdrawal, None for none), what its acceptance
+# of a hand-over asks of it (Accepting, None for none), whether the integration tests of the
 # node's start, whose passes name the templates its offer serves, are still
 # to run, and what the naming of its rewards wallet is decided on (Naming,
 # None for none).
@@ -1136,7 +1137,8 @@ class Standing:
     no request is taken); `broker` the reservation broker the PoX names (a
     web3 contract under the broker's ABI, None for none) and
     `accept_reserved` <NETWORK>_ACCEPT_RESERVED: where both stand the offer
-    accepts reserved orders and the node keeps its commitment to them;
+    accepts reserved orders and the node keeps its commitment to them
+    (_reserved);
     `withdraw_above` <NETWORK>_WITHDRAW_ABOVE_WEI, above which the node
     withdraws its payout address's ledger balance (withdraw_step);
     `accepting()` what the node's acceptance of a hand-over asks of the
@@ -1591,9 +1593,12 @@ class Standing:
                                self.node if reward == ZERO_ADDRESS else reward)
 
     def _reserved(self):
-        """Whether the node's offers accept reserved orders: its
-        <NETWORK>_ACCEPT_RESERVED, where the PoX names a broker."""
-        return self.accept_reserved and self.broker is not None
+        """Whether the node's offers accept reserved orders, where the PoX
+        names a broker: its <NETWORK>_ACCEPT_RESERVED, and whatever that is
+        while the record of an acceptance of a hand-over stands, whose
+        successor the broker places under the node's commitment on an offer
+        that accepts them."""
+        return self.broker is not None and (self.accept_reserved or stands(self.accepting()))
 
     def _paid_since(self, since, orders, block):
         """Whether an order of the node placed at or after time `since` was

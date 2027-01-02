@@ -350,6 +350,66 @@ def test_an_offer_gone_past_the_claim_is_added_against_a_reason_and_a_leave(tmp_
     assert h.booked_by != [h.offer]
 
 
+# --------------------------------------- ACCEPT_RESERVED turned to false since
+
+def turned_off(h):
+    """The agent started again with <NETWORK>_ACCEPT_RESERVED false."""
+    h.net.accept_reserved = h.accept_reserved = False
+    h.restart()
+
+
+def flags(h):
+    """Whether the node's offers accept reserved orders, by their ids, those
+    not cancelled."""
+    return {i: o["reserved"] for i, o in h.state()["offers"].items() if o["status"] != standing.CANCELED}
+
+
+def test_the_commitment_is_renewed_for_the_successor_with_the_setting_turned_off_since(tmp_path):
+    h = past_the_claim(tmp_path)
+    turned_off(h)
+    h.run(3)
+    assert h.since() == ["setOfferTip"]
+    due = h.net.chain.time_of(h.net.chain.head) + (h.file.record["dueBlock"] - h.net.chain.head) * 5
+    h.net.at("commitment", until=due - 60)
+    h.to_head(h.file.record["dueBlock"] - 5)
+    assert h.since() == ["setOfferTip", "commitReserved"] and h.state()["commitment"]["until"] > due
+    served(h)
+    assert h.booked_by == [h.offer] and flags(h) == {h.offer: True}
+    # The setting counts as written from the record's end on.
+    h.net.at("commitment", until=0)
+    h.net.at("free", offer=h.offer)
+    h.run(8)
+    assert h.since() == ["setOfferTip", "commitReserved", "place", "_cancelDPRequest", "addDPRequestV2", "announce"]
+    assert list(flags(h).values()) == [False]
+
+
+def test_an_offer_added_for_the_successor_accepts_reserved_orders_with_the_setting_turned_off_since(tmp_path):
+    h = past_the_claim(tmp_path)
+    h.gone()
+    turned_off(h)
+    h.run(6)
+    assert h.since() == ["setOfferTip", "addDPRequestV2"]
+    ((added, flag),) = flags(h).items()
+    assert flag is True and added != h.offer
+    served(h)
+    assert h.booked_by == [added]
+    h.net.at("free", offer=added)
+    h.run(8)
+    assert h.since()[2:] == ["place", "_cancelDPRequest", "addDPRequestV2", "announce"]
+    assert list(flags(h).values()) == [False]
+
+
+def test_the_setting_turned_off_counts_as_written_once_the_window_passed_with_none_placed(tmp_path):
+    h = past_the_claim(tmp_path)
+    h.places = False
+    turned_off(h)
+    h.to_head(h.file.record["toBlock"] + acceptance.RPC_REPLICA_LAG_BLOCKS)
+    assert h.file.record is not None and h.since() == ["setOfferTip"] and flags(h) == {h.offer: True}
+    h.run(10)
+    assert h.file.record is None and list(flags(h).values()) == [False]
+    assert h.since() == ["setOfferTip", "_cancelDPRequest", "addDPRequestV2", "announce"]
+
+
 # ---------------------------------------------------------------- the answers
 
 def stated(h, block):
