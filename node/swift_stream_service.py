@@ -301,12 +301,13 @@ class StoreDeadlinePassed(Exception):
 
 
 class StoreNotReached(StoreDeadlinePassed):
-    """The store did not take a request up to the deadline. Its last try that
-    the deadline did not cut was refused or reset before an answer, or
-    answered by none (no_answer); or the deadline cut a read for which
-    STORE_REPAIR_SECONDS or more had passed without a byte of the store. A
-    read cut sooner, with no such try before it, is a StoreDeadlinePassed:
-    the store may have been answering."""
+    """The store did not take a request up to the deadline, or took it and
+    did not answer it. Its last try that the deadline did not cut was refused
+    or reset before an answer, answered by none (no_answer), or given no byte
+    of an answer within its read's time; or a read, the deadline's or its
+    own, ended after STORE_REPAIR_SECONDS or more without a byte of the
+    store. A read cut sooner, with no such try before it, is a
+    StoreDeadlinePassed: the store may have been answering."""
 
 
 # What a call of the store's client raises where the store did not answer: a
@@ -370,8 +371,11 @@ class _StorePool(urllib3.PoolManager):
     StoreUnanswered), and none is sent once the deadline has passed. The
     deadline's end, between two tries or in a read it cuts, is raised as
     StoreNotReached where a request of the service's call (one_call), this
-    one or one made before it, was not taken and was not since, and where the
-    read had waited STORE_REPAIR_SECONDS or more; as StoreDeadlinePassed
+    one or one made before it, was not taken, or was given no byte of an
+    answer for STORE_REPAIR_SECONDS or more, and was not answered since (the
+    service's `untaken`, where the next request of the client finds it too:
+    the abort of an upload in parts after the part that was not answered),
+    and where this read had waited as long; as StoreDeadlinePassed
     otherwise: Exceptions, never a BaseException inside the client's code."""
 
     def __init__(self, service):
@@ -399,12 +403,13 @@ class _StorePool(urllib3.PoolManager):
                 response = super().urlopen(method, url, redirect=redirect,
                                            **dict(kw, timeout=Timeout(connect=left, read=left), retries=False))
             except ReadTimeoutError as error:
+                if cut and left < STORE_REPAIR_SECONDS:
+                    raise _ended(untaken) from error
+                untaken[request] = f"no answer for {left:.0f} s"
                 if not cut:
                     raise
-                if left >= STORE_REPAIR_SECONDS:
-                    raise StoreNotReached(f"the object store did not answer a request for the {left:.0f} s up to the "
-                                          f"deadline") from error
-                raise _ended(untaken) from error
+                raise StoreNotReached(f"the object store did not answer a request for the {left:.0f} s up to the "
+                                      f"deadline") from error
             except (NewConnectionError, ConnectTimeoutError, ProtocolError) as error:
                 met = repr(error)
             else:
@@ -553,8 +558,9 @@ class SwiftStreamService:
     @property
     def untaken(self):
         """{request: what its last try met} of the requests under a deadline
-        of this thread's outermost call that the store did not take and has
-        not taken since (_StorePool), each its method and its address without
+        of this thread's outermost call that the store did not take, or gave
+        no byte of an answer for STORE_REPAIR_SECONDS or more, and has not
+        answered since (_StorePool), each its method and its address without
         the upload's ID: a call begun anew (_told) makes the same ones."""
         return self._calls().__dict__.setdefault('untaken', {})
 
@@ -636,8 +642,9 @@ class SwiftStreamService:
         deadline while it takes no request (StoreUntaken), and the deadline,
         once it has passed, is raised as StoreNotReached where the store
         took no request or its start was not over, StoreDeadlinePassed
-        otherwise. A request the deadline itself cut does not come here:
-        _StorePool raises it as the one or the other."""
+        otherwise. A request whose answer's head the deadline cut does not
+        come here: _StorePool raises it as the one or the other; a body's
+        read it cut (_body) does, and is StoreDeadlinePassed."""
         calls, deadline = self._calls(), self.deadline
         if deadline is None:
             try:

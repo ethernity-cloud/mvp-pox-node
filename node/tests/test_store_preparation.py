@@ -19,8 +19,10 @@ A deadline is the thread's that holds it, and an upload sends its parts
 from that thread; past it the store's pool raises an Exception and the
 service's call raises DeadlinePassed in the caller. A request the store did
 not take is sent again while the deadline lets it, and the log tells that
-from a step the store answered. A step the deadline ends holds no bucket
-back. The clean-up removes a bucket's versions, each by the version ID
+from a step the store answered. A step the deadline ends holds its bucket
+back where a request of it was not taken, or got no byte of an answer for
+STORE_REPAIR_SECONDS or more, and was not answered since; any other holds
+none back. The clean-up removes a bucket's versions, each by the version ID
 the listing gives ('null' among them) and by its name where it gives none,
 over a stand-in that answers as the node's MinIO image does (a bucket never
 versioned, one whose versioning is
@@ -35,6 +37,7 @@ test_order_bucket, test_request_cids and test_enclave_compose_runs), the
 agent's SwiftStreamService over the MinIO client's stand-in and its pool
 over a stand-in of urllib3's; the same on Windows and on POSIX."""
 import importlib.util
+import io
 import logging
 import threading
 import time
@@ -46,7 +49,7 @@ import urllib3
 
 import swift_stream_service
 import utils
-from test_order_bucket import NOT_PREPARED, Client, bucket_node, s3_error, store_over
+from test_order_bucket import NOT_PREPARED, Client, bucket_node, s3_error, store_at, store_over
 from test_order_run import CHALLENGE_TEXT, ORDER, TRUSTEDZONE, order_node, run
 
 NODE = Path(__file__).resolve().parents[1]
@@ -445,6 +448,75 @@ def test_the_bucket_is_held_back_by_a_read_the_deadline_cuts_of_a_store_that_was
                                              lambda: store.delete_bucket(BUCKET))
     assert len(asked) == len(answers) and clock[0] == 1_000.0 + seconds
     assert list(agent._buckets_unprepared) == [BUCKET] * held
+
+
+# The bytes of a part the MinIO client sends of an object of more.
+PART = 5 * 1024 * 1024
+# The steps of an upload of two parts, in the client's order, each by what
+# its request is told by: its method and a name of its query.
+STEPS = {("GET", "location"): "location", ("POST", "uploads"): "begin", ("PUT", "partNumber=1"): "part 1",
+         ("PUT", "partNumber=2"): "part 2", ("POST", "uploadId"): "end", ("DELETE", "uploadId"): "abort"}
+DOCUMENTS = {
+    "location": "<LocationConstraint/>",
+    "begin": "<InitiateMultipartUploadResult><UploadId>one</UploadId></InitiateMultipartUploadResult>",
+    "end": "<CompleteMultipartUploadResult><Location>here</Location><Bucket>b</Bucket><Key>payload.etny</Key>"
+           "<ETag>&quot;e&quot;</ETag></CompleteMultipartUploadResult>"}
+
+
+def upload_in_parts(agent, monkeypatch, tmp_path, silent, seconds):
+    """({step: how many of it were sent}, the exception) of the upload of
+    payload.etny in two parts as a preparation's step under a deadline of
+    `seconds`, which ends it: the service over the MinIO client and its pool,
+    over a stand-in of urllib3's urlopen that answers each request but those
+    of `silent` {step: the numbers of its requests, from 1}, whose read ends
+    with no byte at its time-out, and a restart of the store that answers
+    False."""
+    monkeypatch.setattr(agent, "_buckets_unprepared", {})
+    node, _, _ = bucket_node(agent, monkeypatch, tmp_path, Client())
+    clock = pool_over(monkeypatch, [])[-1]
+    sent = {}
+
+    def urlopen(pool, method, url, redirect=True, **kw):
+        step = next(name for (verb, part), name in STEPS.items() if verb == method and part in url)
+        sent[step] = sent.get(step, 0) + 1
+        if sent[step] in silent.get(step, ()):
+            clock[0] += kw["timeout"].read_timeout
+            raise urllib3.exceptions.ReadTimeoutError(None, url, "Read timed out.")
+        return urllib3.HTTPResponse(DOCUMENTS.get(step, "").encode(), {"ETag": '"e"'}, 204 if step == "abort" else 200)
+
+    monkeypatch.setattr(swift_stream_service.urllib3.PoolManager, "urlopen", urlopen)
+    store = store_at(9000)
+    with store.within(clock[0] + seconds), pytest.raises(utils.DeadlinePassed) as ended:
+        node._EtnyPoXNode__object_store_step(
+            ORDER, "the upload of payload.etny", BUCKET, agent.STEP_UPLOAD,
+            lambda: store.put_file_content(BUCKET, "payload.etny", "", io.BytesIO(bytes(PART + 1))))
+    assert clock[0] == 1_000.0 + seconds
+    return sent, ended.value.__cause__
+
+
+@pytest.mark.parametrize("step", ["part 2", "end"])
+def test_an_upload_whose_last_part_or_end_got_no_byte_for_60_s_up_to_the_deadline_holds_its_bucket_back(
+        agent, monkeypatch, tmp_path, step):
+    sent, ended = upload_in_parts(agent, monkeypatch, tmp_path, {step: [1]}, 90)
+    assert sent[step] == 1 and "abort" not in sent
+    assert isinstance(ended, swift_stream_service.StoreNotReached) and "no answer for 90 s" in str(ended)
+    assert list(agent._buckets_unprepared) == [BUCKET]
+
+
+@pytest.mark.parametrize("silent", [{"part 2": [1], "abort": [1]}, {"part 2": [1], "begin": [2]}, {"part 2": [1, 2]}],
+                         ids=["the abort", "the upload begun anew", "the part sent again"])
+def test_an_upload_cut_while_a_part_that_got_no_byte_for_300_s_is_unanswered_holds_its_bucket_back(
+        agent, monkeypatch, tmp_path, silent):
+    sent, ended = upload_in_parts(agent, monkeypatch, tmp_path, silent, 340)
+    assert all(sent[step] == numbers[-1] for step, numbers in silent.items())
+    assert isinstance(ended, swift_stream_service.StoreNotReached) and "no answer for 300 s" in str(ended)
+    assert list(agent._buckets_unprepared) == [BUCKET]
+
+
+def test_an_upload_cut_at_its_end_once_the_part_was_answered_since_holds_no_bucket_back(agent, monkeypatch, tmp_path):
+    sent, ended = upload_in_parts(agent, monkeypatch, tmp_path, {"part 2": [1], "end": [1]}, 340)
+    assert sent["part 2"] == 2 and sent["end"] == 1
+    assert not isinstance(ended, swift_stream_service.StoreNotReached) and agent._buckets_unprepared == {}
 
 
 def not_reached():

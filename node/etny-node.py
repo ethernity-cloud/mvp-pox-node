@@ -5615,7 +5615,8 @@ class EtnyPoXNode:
         # record_bucket_preparation): the first step that does not answer Ok
         # holds back the orders of its bucket's trustedzone, every
         # trustedzone's for the integration bucket; one the deadline ends
-        # holds back none where the store took its requests.
+        # holds back none where the store took its requests and the last had
+        # waited less than STORE_REPAIR_SECONDS.
         steps = [("the clean-up of the order's bucket", bucket_name, STEP_CLEAN_UP,
                   lambda: store.delete_bucket(bucket_name)),
                  ("the clean-up of the integration bucket", INTEGRATION_BUCKET, STEP_CLEAN_UP,
@@ -5661,9 +5662,10 @@ class EtnyPoXNode:
         that ends the call (utils.DeadlinePassed) is raised again: where the
         store did not take the call's requests up to it
         (swift_stream_service.StoreNotReached) the bucket is held back as
-        for an answer not Ok; where it took them
-        the deadline says nothing of the store and holds no bucket back; the
-        log tells the two apart."""
+        for an answer not Ok; where it took them and the last had waited
+        less than STORE_REPAIR_SECONDS for its answer the deadline says
+        nothing of the store and holds no bucket back; the log tells the two
+        apart."""
         try:
             status, answer = call()
         except DeadlinePassed as passed:
