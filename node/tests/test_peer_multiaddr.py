@@ -13,7 +13,7 @@ def accepted(peer):
 
 
 def test_a_transport_address_ending_in_a_peer_id_passes():
-    assert accepted(f"/ip4/80.255.2.15/tcp/4001/p2p/{RSA}")
+    assert accepted(f"/ip4/198.51.100.15/tcp/4001/p2p/{RSA}")
     assert accepted(f"/dns4/cas.ethernity.cloud/udp/14001/quic-v1/p2p/{ED25519}")
 
 
@@ -28,5 +28,5 @@ def test_anything_else_is_refused():
     assert not accepted("/p2p/")
     assert not accepted(f"/p2p/{RSA[:-1]}")
     assert not accepted(f"/p2p/{RSA}/tcp/4001")
-    assert not accepted(f"/ip4/80.255.2.15/tcp/4001/p2p/{RSA} ")
+    assert not accepted(f"/ip4/198.51.100.15/tcp/4001/p2p/{RSA} ")
     assert not accepted(f"p2p/{RSA}")

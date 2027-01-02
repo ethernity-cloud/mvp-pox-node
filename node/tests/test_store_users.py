@@ -393,10 +393,11 @@ def test_an_empty_list_written_as_null_holds_no_user(monkeypatch):
 
 # ------------------------------------------------------------------- the lines
 
-def test_no_line_at_any_level_holds_a_value_of_a_login(monkeypatch, caplog):
+def test_no_line_of_the_agents_own_at_any_level_holds_a_value_of_a_login(monkeypatch, caplog):
     """A start of the store that replaces its container, the users of each
     kind of run and the sweep, each call once answered and once refused with
-    a body that names the access key."""
+    a body that names the access key. The store's client is a stand-in: no
+    line of minio's or urllib3's is among them."""
     caplog.set_level(0)
     Clock(monkeypatch)
     docker, admin = StoreDocker(monkeypatch, {STORE: ["", True]}), AdminStore(monkeypatch)

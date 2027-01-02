@@ -16,7 +16,7 @@ def line(event_type, responses=None):
 def test_the_providers_of_provider_lines_are_returned():
     lines = [
         line(1, [{"Addrs": None, "ID": "12D3KooWPeerRoutingOnly"}]),
-        line(FINDPROVS_PROVIDER, [{"Addrs": ["/ip4/80.255.2.15/tcp/4001"], "ID": RSA}]),
+        line(FINDPROVS_PROVIDER, [{"Addrs": ["/ip4/198.51.100.15/tcp/4001"], "ID": RSA}]),
         line(FINDPROVS_PROVIDER, [{"Addrs": [], "ID": ED25519}, {"Addrs": [], "ID": RSA}]),
     ]
     assert providers_in(lines) == {RSA, ED25519}

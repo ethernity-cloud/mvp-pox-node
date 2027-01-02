@@ -14,6 +14,8 @@ published; a CAS's ENS name, its identity and a failed read of it
 import logging
 from types import SimpleNamespace
 
+import pytest
+
 import cas_resolver
 import order_rows
 import record_request
@@ -30,6 +32,12 @@ OUTSIDE = "x" + LINE + "\r\x1b[2J" + "y" * 4096
 RAW = ("\n", "\r", "\x1b")
 SHOWN_MOST = utils.SHOWN_MAX_CHARACTERS + 5
 PEER = "12D3KooW" + "A" * 44
+
+
+@pytest.fixture(autouse=True)
+def own_process(monkeypatch):
+    """A process that has passed over no published multiaddr."""
+    monkeypatch.setattr(cas_resolver, "_passed_over_said", set())
 
 
 def holds_none_raw(message):
@@ -119,6 +127,31 @@ def published(multiaddrs, caplog):
     found = cas_resolver.validator_ipfs_multiaddrs(Endpoints(multiaddrs), "0xregistry", "0xendpoints",
                                                    logging.getLogger("outside"))
     return found, [r.getMessage() for r in caplog.records if r.name == "outside"]
+
+
+def test_a_published_ipfs_multiaddr_that_is_passed_over_is_said_once_for_each_validator_and_text(caplog):
+    caplog.set_level(logging.INFO)
+    good, other = (f"/ip4/198.51.100.{at}/tcp/4001/p2p/{PEER}" for at in (7, 8))
+    for look in range(3):
+        found, lines = published([good + " ", good, "no multiaddr"], caplog)
+        assert found == [good] and [line.split(" publishes ")[1] for line in lines] == [
+            f"{text}, which is no multiaddr of at most 256 printable characters; skipped"
+            for text in (utils.shown(good + " "), "'no multiaddr'") if look == 0]
+    found, lines = published([good + " ", f"/p2p/{PEER}", other], caplog)
+    assert found == [other] and len(lines) == 1 and lines[0].endswith(
+        f"publishes '/p2p/{PEER}', which does not end in /p2p/<peer id> after a transport; skipped")
+    of_another = Endpoints([good + " "])
+    contract = of_another.contract
+
+    def second(address, abi):
+        held = contract(address, abi).caller()
+        held.validatorSet = lambda index: "0x" + "0b" * 20
+        return SimpleNamespace(caller=lambda: held)
+    of_another.eth = SimpleNamespace(contract=second)
+    caplog.clear()
+    assert cas_resolver.validator_ipfs_multiaddrs(of_another, "0xregistry", "0xendpoints",
+                                                  logging.getLogger("outside")) == []
+    assert len([r for r in caplog.records if r.name == "outside"]) == 1
 
 
 def test_a_published_ipfs_multiaddr_is_held_to_the_form_as_it_is_published(caplog):

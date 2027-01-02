@@ -123,6 +123,9 @@ IPFS_ENDPOINTS_ABI = [
 IPFS_MULTIADDR_TEXT = re.compile(r'/[!-~]{0,255}')
 IPFS_MULTIADDR_PEER = re.compile(r'.+/p2p/[^/]+')
 IPFS_MULTIADDRS_TAKEN = 8
+# The (validator, text as entry_shown shows it) of each published IPFS
+# multiaddr passed over and said in the process.
+_passed_over_said = set()
 
 
 def published_texts(entries):
@@ -142,7 +145,8 @@ def validator_ipfs_multiaddrs(w3, registry_address, endpoints_address, logger):
     held as it is published, nothing taken off its ends: one that is no UTF-8
     text or outside IPFS_MULTIADDR_TEXT, or that does not end in
     /p2p/<peer id> after a transport (IPFS_MULTIADDR_PEER), is passed over,
-    said with its text as entry_shown shows it; of each validator the first IPFS_MULTIADDRS_TAKEN
+    said with its text as entry_shown shows it, once in the process for each
+    validator and text; of each validator the first IPFS_MULTIADDRS_TAKEN
     of the form are taken, in the order published, and nothing after them is
     looked at. Several validators sharing one Kubo publish the same
     multiaddr; the list keeps one copy. Raises on a chain read that fails
@@ -161,14 +165,16 @@ def validator_ipfs_multiaddrs(w3, registry_address, endpoints_address, logger):
         for entry in _chain(lambda: endpoints.caller().ipfsMultiaddrsOf(v)):
             if taken == IPFS_MULTIADDRS_TAKEN:
                 break
-            ma = utf8_text(entry)
+            ma, why = utf8_text(entry), None
             if ma is None or not IPFS_MULTIADDR_TEXT.fullmatch(ma):
-                logger.warning(f"IPFS peers: validator {v} publishes {entry_shown(entry)}, which is no multiaddr of at "
-                               f"most 256 printable characters; skipped")
-                continue
-            if not IPFS_MULTIADDR_PEER.fullmatch(ma):
-                logger.warning(f"IPFS peers: validator {v} publishes {entry_shown(entry)}, which does not "
-                               f"end in /p2p/<peer id> after a transport; skipped")
+                why = "is no multiaddr of at most 256 printable characters"
+            elif not IPFS_MULTIADDR_PEER.fullmatch(ma):
+                why = "does not end in /p2p/<peer id> after a transport"
+            if why is not None:
+                text = entry_shown(entry)
+                if (v, text) not in _passed_over_said:
+                    _passed_over_said.add((v, text))
+                    logger.warning(f"IPFS peers: validator {v} publishes {text}, which {why}; skipped")
                 continue
             taken += 1
             if ma not in out:

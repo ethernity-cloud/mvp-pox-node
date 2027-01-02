@@ -599,8 +599,8 @@ class Acceptance:
                 did = self._consider(head, params, list(holding()), leaving)
         except ReadEnd as e:
             if head is None and isinstance(e, NotYet):
-                self._once('behind', f"The acceptance's look waits: the RPC's newest block is below the one the node's "
-                                     f"last send to the broker stands in ({e})")
+                self._once('behind', f"The acceptance's look waits: the RPC's newest block is below the block the "
+                                     f"acceptance or the node's last send to the broker stands in ({e})")
             else:
                 self._once('read', f"The acceptance's look waits: a read gave no answer ({e})")
             return 'wait'

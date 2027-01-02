@@ -11,6 +11,7 @@ SwiftStreamService over a stand-in of the MinIO client, the store's admin
 calls a stand-in (store_standin.AdminStore) and the users' files under
 pytest's temporary folder (host_os.HostOs)."""
 import ast
+import contextlib
 import errno
 import json
 import logging
@@ -29,7 +30,7 @@ from placement_net import Net
 from store_standin import ORDER_STORE, PROBE_STORE, TEST_STORE, admin_answer, no_connection
 from test_order_bucket import BUCKET, INTEGRATION
 from test_order_run import COMPOSE_TEXT, ORDER, TREE, agent, service_lines  # noqa: F401
-from test_order_start_tries import SL, TZ, Order
+from test_order_start_tries import NETWORK, SL, TZ, Order
 from test_placement_orders import handed, placed
 
 NODE = Path(__file__).resolve().parents[1]
@@ -46,13 +47,16 @@ def no_hold(agent, monkeypatch):
     monkeypatch.setattr(agent, "_store_users_unmade", None)
     monkeypatch.setattr(agent, "_environment_standing", None)
     monkeypatch.setattr(agent, "_buckets_unprepared", {})
+    monkeypatch.setattr(agent, "_hold_tries_put_off", set())
 
 
 class Steps(Order):
     """Order, with what each service's container found in its file as it
     started in `started`, (service, the access key, whether the store held
     the user with that secret), and every command of docker, call of the
-    store's root and stat of an object in the order they came, `all`."""
+    store's root and stat of an object in the order they came, `all`. Each
+    run stands under the task slot, and a making of the users outside it
+    fails the test."""
 
     def __init__(self, agent, monkeypatch, tmp_path, **rest):
         super().__init__(agent, monkeypatch, tmp_path, **rest)
@@ -74,6 +78,8 @@ class Steps(Order):
         make = store_access.make_users
 
         def make_users(*args, **rest):
+            if agent.get_task_running_on() != NETWORK:
+                pytest.fail("the users of the object store are made outside the task slot")
             self.makings.append([])
             self.making = True
             try:
@@ -81,6 +87,20 @@ class Steps(Order):
             finally:
                 self.making = False
         monkeypatch.setattr(store_access, "make_users", make_users)
+
+    @contextlib.contextmanager
+    def slot(self):
+        """The task slot held by the order's network, as by what runs an
+        order, a test or a probe."""
+        assert self.agent.try_acquire_task_slot(NETWORK)
+        try:
+            yield
+        finally:
+            assert self.agent.release_task_slot(NETWORK)
+
+    def run(self):
+        with self.slot():
+            return super().run()
 
     def looked(self, service):
         with open(os.path.join(store_access.RUN_DIRECTORY, service, "store.json"), encoding="utf-8") as file:
@@ -114,7 +134,9 @@ class Steps(Order):
         self.client.buckets.setdefault(BUCKET, {})
         probe = 2 if run.kind == store_access.PROBE_RUN else None
         self.node._EtnyPoXNode__write_order_compose(ORDER, values, run, probe_size=probe)
-        return self.node._EtnyPoXNode__start_enclave_environment(TREE, values, time.monotonic() + seconds, **prepare)
+        with self.slot():
+            return self.node._EtnyPoXNode__start_enclave_environment(TREE, values, time.monotonic() + seconds,
+                                                                     **prepare)
 
     def reasons(self):
         """What the hold adds to the reasons the node takes no order."""
@@ -321,7 +343,8 @@ def test_an_order_with_no_input_reads_back_an_empty_one(agent, monkeypatch, tmp_
     assert (run.kind, run.bucket) == (store_access.ORDER_RUN, BUCKET)
     assert run.staged == {"payload.etny": 11, "input.txt": 0,
                           ".env": len(order.client.buckets[BUCKET][".env"])}
-    node._EtnyPoXNode__make_store_users(time.monotonic() + 60)
+    with order.slot():
+        node._EtnyPoXNode__make_store_users(time.monotonic() + 60)
     assert agent._store_users_unmade is None and len(order.admin.users) == 2
 
 
@@ -543,17 +566,59 @@ def test_no_bucket_prepared_and_no_start_that_passes_ends_the_hold(agent, monkey
     assert held.posted() and agent._store_users_unmade[0] == "a step"
 
 
-@pytest.mark.parametrize("held_by", ["the slot", "an order of the node"])
-def test_no_try_is_made_while_the_slot_is_taken_or_an_order_is_live(agent, monkeypatch, held, held_by):
+def no_answer():
+    raise ConnectionError("no answer")
+
+
+def put_off(network):
+    return (f"The orders of the node on {network} were not read: what holds the node's orders back is not tried again "
+            f"until the orders of every network were read")
+
+
+@pytest.mark.parametrize("held_by", ["the slot", "an order of the node", "orders that are not read"])
+def test_no_try_is_made_while_the_slot_is_taken_an_order_is_live_or_orders_are_not_read(agent, monkeypatch, held,
+                                                                                       held_by, caplog):
     if held_by == "the slot":
         assert agent.try_acquire_task_slot("another")
     else:
-        monkeypatch.setattr(agent, "_order_looks", {"another": lambda: 7})
+        monkeypatch.setattr(agent, "_order_looks", {"another": (lambda: 7) if held_by == "an order of the node"
+                                                    else no_answer})
     try:
         held.node._EtnyPoXNode__retry_holds()
     finally:
         agent.release_task_slot("another")
     assert held.all == [] and held.ups == [] and agent._store_users_unmade[2] == 0
+    assert [line for line in caplog.messages if "were not read" in line] == (
+        [put_off("another")] if held_by == "orders that are not read" else [])
+
+
+def test_a_network_whose_orders_are_not_read_is_named_once_while_it_puts_the_tries_off(agent, monkeypatch, held,
+                                                                                     caplog):
+    looks = {"one": no_answer, "two": lambda: None}
+    monkeypatch.setattr(agent, "_order_looks", looks)
+    said = lambda: [line for line in caplog.messages if "were not read" in line]
+    for _ in range(3):
+        held.node._EtnyPoXNode__retry_holds()
+    assert said() == [put_off("one")] and held.ups == []
+    # An order of another network meanwhile: the network that is not read
+    # stays said.
+    looks["two"] = lambda: 7
+    held.node._EtnyPoXNode__retry_holds()
+    looks["two"] = lambda: None
+    held.node._EtnyPoXNode__retry_holds()
+    assert said() == [put_off("one")]
+    looks.update(one=lambda: None, two=no_answer)
+    held.node._EtnyPoXNode__retry_holds()
+    assert said() == [put_off("one"), put_off("two")] and held.ups == []
+    looks["two"] = lambda: None
+    held.admin.failing["user_list", None] = admin_answer(500)
+    held.node._EtnyPoXNode__retry_holds()
+    assert len(held.ups) == 1 and agent._store_users_unmade[2] == 1
+    # Put off anew, said anew.
+    agent._store_users_unmade[1] -= agent.STORE_PREPARATION_RETRY_SECONDS
+    looks["one"] = no_answer
+    held.node._EtnyPoXNode__retry_holds()
+    assert said() == [put_off("one"), put_off("two"), put_off("one")] and len(held.ups) == 1
 
 
 def test_a_hold_three_tries_did_not_end_is_an_error_at_each_further_one(agent, monkeypatch, held, caplog):

@@ -341,7 +341,10 @@ def test_the_try_ends_at_its_deadline(monkeypatch):
 
 @pytest.mark.parametrize("kind", list(KINDS))
 @pytest.mark.parametrize("failing", [None, "user_add", "file", "user_remove"])
-def test_no_line_and_no_error_of_a_start_and_a_removal_holds_a_value_of_a_login(monkeypatch, caplog, kind, failing):
+def test_no_line_of_the_agents_own_and_no_error_of_a_start_and_a_removal_holds_a_value_of_a_login(
+        monkeypatch, caplog, kind, failing):
+    """The store's client is a stand-in: no line of minio's or urllib3's is
+    among the lines searched."""
     caplog.set_level(1)
     host, texts = Host(monkeypatch), []
     drawn = []

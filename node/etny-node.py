@@ -7588,8 +7588,8 @@ class EtnyPoXNode:
         elif above and searched:
             store.judged(unjudged)
             if unjudged is None:
-                logger.info(f"The memory probe judged each size above {above} GiB and admitted no record of one: the "
-                            f"bench record of {above} GiB stands")
+                logger.info(f"The memory probe admitted no record of a size above {above} GiB and left none of them to "
+                            f"judge: the bench record of {above} GiB stands")
         stands = record is not None or above > 0
         if stands and store.unjudged is None:
             self.__probe_retry = (0, 0.0)
@@ -8014,9 +8014,9 @@ class EtnyPoXNode:
     def __take_slot_for_hold(self):
         """The task slot taken for the try of a hold, which removes the
         enclaves' containers or a bucket of theirs: where every network's
-        orders of the node were read and none is live (order_appeared), and
+        orders of the node were read and none is live (hold_try_allowed), and
         the slot is free. Whether it was taken."""
-        return order_appeared(self.logger) is None and try_acquire_task_slot(self.__network)
+        return hold_try_allowed(self.logger) and try_acquire_task_slot(self.__network)
 
     def __store_holds_back(self, trustedzone):
         """Whether the object store holds back the orders of `trustedzone`:
@@ -8598,6 +8598,33 @@ def order_appeared(logger, only=None):
         if order is not None:
             return network, order
     return unread
+
+
+# The networks whose orders of the node, not read, put off a due try of a hold
+# (hold_try_allowed), each said once until a look reads those of every network.
+_hold_tries_put_off = set()
+_hold_tries_put_off_lock = threading.Lock()
+
+
+def hold_try_allowed(logger):
+    """Whether the due try of a hold, which removes the enclaves' containers,
+    a bucket of theirs or the object store's users, may be made: every
+    network's orders of the node were read and none is live (order_appeared).
+    A network whose orders were not read is named by one line while it puts
+    the tries off."""
+    appeared = order_appeared(logger)
+    with _hold_tries_put_off_lock:
+        if appeared is None:
+            _hold_tries_put_off.clear()
+            return True
+        network, order = appeared
+        if order is not None or network in _hold_tries_put_off:
+            return False
+        _hold_tries_put_off.add(network)
+    logger.warning(f"The orders of the node on {network} were not read: what holds the node's orders back is not tried "
+                   f"again until the orders of every network were read")
+    return False
+
 
 # A container's or a network's ID as `docker ps -q` and `docker network ls
 # -q` print it: 12 lower-case hex digits, or the full 64.

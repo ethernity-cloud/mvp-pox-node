@@ -698,6 +698,7 @@ def idle_node(agent, monkeypatch):
     monkeypatch.setattr(agent, "integration_test_passed", {TRUSTEDZONE: "a tree"})
     monkeypatch.setattr(agent.config, "skip_integration_test", False)
     monkeypatch.setattr(agent, "_order_looks", {})
+    monkeypatch.setattr(agent, "_hold_tries_put_off", set())
 
     class OnePass(threading.Event):
         def wait(self, timeout=None):
@@ -747,8 +748,8 @@ def test_the_idle_loop_tries_each_hold_again_at_its_pace_until_it_ends(agent, mo
 
 
 @pytest.mark.parametrize("held_by", ["the slot", "an order of the node", "a look that raises"])
-def test_no_hold_is_tried_while_the_slot_is_held_an_order_is_live_or_the_orders_are_not_read(agent, monkeypatch,
-                                                                                            idle_node, held_by):
+def test_no_hold_is_tried_while_the_slot_is_held_an_order_is_live_or_the_orders_are_not_read(
+        agent, monkeypatch, idle_node, caplog, held_by):
     node, client, docker = idle_node
     aged(agent)
     if held_by == "an order of the node":
@@ -763,6 +764,9 @@ def test_no_hold_is_tried_while_the_slot_is_held_an_order_is_live_or_the_orders_
     finally:
         agent.release_task_slot("another")
     assert client.calls == [] and docker.commands == [] and agent.get_task_running_on() is None
+    assert [m for m in caplog.messages if "were not read" in m] == ([
+        "The orders of the node on another were not read: what holds the node's orders back is not tried again until "
+        "the orders of every network were read"] if held_by == "a look that raises" else [])
 
 
 def test_the_lines_of_a_hold_say_that_it_is_tried_again_between_orders(agent, caplog):

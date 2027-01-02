@@ -28,6 +28,12 @@ PEER = "12D3KooW" + "A" * 44
 MRENCLAVE, CERT = b"\x11" * 32, b"\x22" * 32
 
 
+@pytest.fixture(autouse=True)
+def own_process(monkeypatch):
+    """A process that has passed over no published multiaddr."""
+    monkeypatch.setattr(cas_resolver, "_passed_over_said", set())
+
+
 def endpoint(n):
     return f"/ip4/198.51.100.{n}/tcp/19765".encode()
 

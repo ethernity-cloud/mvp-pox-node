@@ -173,6 +173,37 @@ def test_two_starts_at_once_run_one_after_the_other(monkeypatch):
     assert ended == [True, True] and docker.commands == [LIST, STOP, REMOVE, UP, LIST, LIST, UP]
 
 
+def test_a_start_between_the_runs_waits_for_an_up_and_runs_nothing_where_it_is_not_allowed_by_then(monkeypatch):
+    docker, admin = StoreDocker(monkeypatch, {STORE: ["", True]}), AdminStore(monkeypatch)
+    inside, go_on, ended, stands, asked = threading.Event(), threading.Event(), [], [], []
+    bounded = swift_stream_service.run_subprocess_bounded
+
+    def held(args, timeout):
+        if not inside.is_set():
+            inside.set()
+            assert go_on.wait(20)
+        return bounded(args, timeout)
+    monkeypatch.setattr(swift_stream_service, "run_subprocess_bounded", held)
+
+    def allowed():
+        asked.append(not stands)
+        return not stands
+    up = threading.Thread(target=lambda: ended.append(swift_stream_service.object_store_up(LOG, 60)))
+    start = threading.Thread(target=lambda: swift_stream_service.object_store_start(LOG, allowed))
+    up.start()
+    assert inside.wait(20)
+    start.start()
+    start.join(0.2)
+    assert start.is_alive() and docker.commands == [] and admin.calls == [] and asked == [True]
+    stands.append("an enclave of a run")
+    go_on.set()
+    for thread in (up, start):
+        thread.join(20)
+        assert not thread.is_alive()
+    assert ended == [True] and docker.commands == [LIST, STOP, REMOVE, UP, LIST] and asked == [True, False]
+    assert not swift_stream_service._store_started
+
+
 def test_a_start_waits_for_another_at_most_its_own_bound_and_then_runs_nothing(monkeypatch, caplog):
     docker, admin = StoreDocker(monkeypatch), AdminStore(monkeypatch)
     with swift_stream_service._up_lock:

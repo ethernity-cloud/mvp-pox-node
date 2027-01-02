@@ -761,8 +761,8 @@ def test_a_run_of_the_sizes_above_the_record_that_admits_none_leaves_the_record_
     judged = ends == "its enclave wrote nothing"
     assert store.entry == dict(entry, unjudged=None if judged else 16)
     assert failures == {"its enclave wrote nothing": 0, "the run raises": 2, "it gives way": 1}[ends]
-    assert ("The memory probe judged each size above 8 GiB and admitted no record of one: the bench record of 8 GiB "
-            "stands" in caplog.messages) is judged
+    assert ("The memory probe admitted no record of a size above 8 GiB and left none of them to judge: the bench "
+            "record of 8 GiB stands" in caplog.messages) is judged
     assert node._EtnyPoXNode__probe_due(agent.time.time(), agent.time.monotonic()) is (ends == "it gives way")
 
 
