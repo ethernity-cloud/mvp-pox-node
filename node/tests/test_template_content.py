@@ -6,8 +6,9 @@ every request's and a reservation's the node follows in its turn. A challenge th
 envelope's form is refused; one nobody serves is waited for, the image fetched
 meanwhile; one whose file is gone withdraws no acceptance that stands, one
 refused does. An image tree the node is kept off (placement.Images.kept_off)
-is refused to an acceptance, holds a place on a reservation back while it is
-and the acceptor's own place not. The acceptance (acceptance.Acceptance) is the one the agent
+holds the acceptance of a hand-over and a place on a reservation back while
+it is, withdraws an acceptance that stands inside its claim, and holds the
+acceptor's own place not. The acceptance (acceptance.Acceptance) is the one the agent
 binds, on test_acceptance's net, the look (keeper_place.ReservationLook)
 test_reservation_look's; the challenges are fetched and read through the
 agent's own hooks over test_placement_challenge's stand-in of
@@ -20,11 +21,12 @@ from types import SimpleNamespace
 import pytest
 
 import placement
+import standing
 import utils
 from broker_net import RESERVATION
 from placement_net import CODE, COMPOSE, INPUT, TREE
 from stored_challenges import line
-from test_acceptance import (ANNOUNCED, SHORT, TRUSTEDZONE, Handover, NodeTests, process, said,  # noqa: F401
+from test_acceptance import (ANNOUNCED, PARAMS, SHORT, TRUSTEDZONE, Handover, NodeTests, process, said,  # noqa: F401
                              withdrawals)
 from test_acceptor_place import DUE, Acceptor
 from test_order_run import agent, registry_of  # noqa: F401
@@ -58,11 +60,12 @@ class Content:
         monkeypatch.setattr(placement, "_challenges", {"this network": lodged.challenges})
         self.records = {TREE: ("certificate", COMPOSE)}
 
-    def handover(self, folder, stored):
-        """A Handover whose template names the challenge `stored`, its
-        acceptance bound by the agent's handle `node`; its `short` is why
-        the free disk of that handle takes no further image."""
-        self.h = h = Handover(folder, versions={1: strings_of(stored)})
+    def handover(self, folder, stored, **options):
+        """A Handover of `options` whose template names the challenge
+        `stored`, its acceptance bound by the agent's handle `node`; its
+        `short` is why the free disk of that handle takes no further
+        image."""
+        self.h = h = Handover(folder, versions={1: strings_of(stored)}, **options)
         self.node = NodeTests(self.agent, self.monkeypatch, h, [TRUSTEDZONE], registry_of(self.records)).node
         return h
 
@@ -221,17 +224,40 @@ kept_offs = pytest.mark.parametrize("why", [MARKED, NO_SECURELOCK],
 
 
 @kept_offs
-def test_a_hand_over_of_a_tree_the_node_is_kept_off_is_dropped_and_nothing_of_it_is_fetched(tmp_path, content, caplog,
-                                                                                            why):
+def test_a_hand_over_of_a_tree_the_node_is_kept_off_is_kept_to_its_claims_end_said_once_and_nothing_of_it_is_fetched(
+        tmp_path, content, caplog, why):
     caplog.set_level(logging.INFO)
     content.lodged.serve(STORED)
     h = content.handover(tmp_path / "handover", STORED)
     keep_off(content.images, why)
     h.announce()
     content.run(h, 14)
-    assert h.asked() == [] and h.acc.found == {} and h.file.record is None and content.store.fetched == []
-    assert said(caplog, f"The hand-over of order {ANNOUNCED} (reservation {RESERVATION}) is not accepted: its image is "
-                        f"refused ({why})") == 1
+    key = (RESERVATION, ANNOUNCED)
+    assert h.asked() == [] and list(h.acc.found) == [key] and h.file.record is None and content.store.fetched == []
+    claim_end = standing.utc(h.acc.found[key]["time"] + PARAMS["farmClaimSeconds"])
+    assert said(caplog, f"{why}; it is accepted once nothing keeps the node off its image, until its claim ends at "
+                        f"{claim_end}") == 1
+    h.net.jump(PARAMS["farmClaimSeconds"] + 100)
+    h.net.chain.mine()
+    content.run(h, 4)
+    assert h.asked() == [] and h.acc.found == {} and content.store.fetched == []
+    assert said(caplog, f"The hand-over of order {ANNOUNCED} (reservation {RESERVATION}) is not accepted: its claim "
+                        f"ended at {claim_end}") == 1
+
+
+def test_a_hand_over_announced_while_the_node_is_kept_off_its_tree_asks_for_no_other_offer(tmp_path, content):
+    """An offer of more GFLOPS than the announced order's stands: the
+    standing is asked to replace it once nothing keeps the node off the
+    tree."""
+    content.lodged.serve(STORED)
+    h = content.handover(tmp_path / "handover", STORED, gflops=200)
+    keep_off(content.images, NO_SECURELOCK)
+    h.announce()
+    content.run(h, 14)
+    assert h.acc.facts() is None and list(h.acc.found) == [(RESERVATION, ANNOUNCED)]
+    content.images.securelock_started(TREE)
+    content.run(h, 1)
+    assert h.acc.facts() == standing.Accepting(200, False)
 
 
 @kept_offs
@@ -251,7 +277,7 @@ def test_the_acceptors_place_is_sent_though_the_node_is_kept_off_the_tree(tmp_pa
     keep_off(content.images, why)
     a = Acceptor(tmp_path)
     a.acceptance.content = acceptance_of
-    assert a.acceptance.content(strings_of(STORED)) == (placement.REFUSED, f"its image is refused ({why})")
+    assert a.acceptance.content(strings_of(STORED)) == (placement.NOT_NOW, why)
     a.to_head(DUE + 2)
     assert len(a.handed()) == 1
 
@@ -262,14 +288,16 @@ def a_day_later(content):
 
 @pytest.mark.parametrize("end", [a_day_later, lambda content: content.images.securelock_started(TREE)],
                          ids=["a day later", "a run of the tree started its securelock"])
-def test_a_hand_over_of_a_tree_run_without_its_securelock_is_accepted_after_the_marks_end(tmp_path, content, end):
+def test_a_hand_over_announced_under_the_mark_of_a_tree_run_without_its_securelock_is_accepted_after_the_marks_end(
+        tmp_path, content, end):
     content.lodged.serve(STORED)
     h = content.handover(tmp_path / "handover", STORED)
     keep_off(content.images, NO_SECURELOCK)
-    assert h.acc.content(strings_of(STORED)) == (placement.REFUSED, f"its image is refused ({NO_SECURELOCK})")
-    end(content)
     h.announce()
-    content.run(h, 16)
+    content.run(h, 14)
+    assert h.acc.content(strings_of(STORED)) == (placement.NOT_NOW, NO_SECURELOCK) and h.asked() == []
+    end(content)
+    content.run(h, 6)
     assert len(h.accepted()) == 1 and h.file.record["accepted"] is not None and content.store.fetched == FETCHED
 
 
@@ -292,10 +320,9 @@ def test_a_place_on_a_reservation_waits_while_the_node_is_kept_off_its_tree_said
     assert k.handed() and content.store.fetched == FETCHED
 
 
-@pytest.mark.parametrize("ahead, answer", [(True, (placement.REFUSED, f"its image is refused ({MARKED})")),
-                                           (False, (placement.NOT_NOW, MARKED))], ids=["an acceptance", "a place"])
+@pytest.mark.parametrize("ahead", [True, False], ids=["an acceptance", "a place"])
 def test_an_image_held_since_it_was_asked_for_whose_build_the_members_refused_is_no_content_held(
-        tmp_path, content, monkeypatch, ahead, answer):
+        tmp_path, content, monkeypatch, ahead):
     """The image's fetch ends between the two reads of what keeps the node
     off its tree."""
     h = content.handover(tmp_path / "handover", STORED)
@@ -304,7 +331,7 @@ def test_an_image_held_since_it_was_asked_for_whose_build_the_members_refused_is
     content.store.builds.unknown.add(TREE)
     monkeypatch.setattr(content.images, "state", lambda *args, **rest: (
         content.store.builds.unknown.clear() or (placement.HELD, HELD_IMAGE)))
-    assert content_of(strings_of(STORED)) == answer
+    assert content_of(strings_of(STORED)) == (placement.NOT_NOW, MARKED)
 
 
 # ------------------------------------------------------- a short disk

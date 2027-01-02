@@ -6608,9 +6608,9 @@ class EtnyPoXNode:
         other's state. (REFUSED, which is refused and why) where either is or the
         strings are not of a request's form, (NOT_NOW, why), for a place on a
         reservation (`ahead` False) alone, while the free disk is short
-        (__disk_short), nothing then asked for, and where the node is kept
-        off the image, (HELD, None) where both are held, else (WANTED, those
-        of 'image' and 'challenge' that are not)."""
+        (__disk_short), nothing then asked for, and for both where the node
+        is kept off the image, (HELD, None) where both are held, else
+        (WANTED, those of 'image' and 'challenge' that are not)."""
         cids, refusal = request_cids((None,) + tuple(strings))
         if refusal:
             return placement.REFUSED, f"its strings are refused ({refusal})"
@@ -6630,11 +6630,9 @@ class EtnyPoXNode:
     def __template_image(self, cids, trustedzone, ahead):
         """The state of the image the strings of the CIDs `cids`
         (utils.RequestCids) and of the trustedzone `trustedzone` (metadata1
-        field 2) name, as the placement judges a request's image:
-        while the node is kept off its tree (placement.Images.kept_off),
-        refused to an acceptance (`ahead`) and not now to a place on a
-        reservation, the image neither named nor asked for; refused where the
-        image registry's record of its tree holds no certificate or names
+        field 2) name, as the placement judges a request's image: not now
+        while the node is kept off its tree (placement.Images.kept_off), the
+        image neither named nor asked for; refused where the image registry's record of its tree holds no certificate or names
         another compose than metadata1 field 3; else placement.Images.state
         of the network's images (with `ahead`, the image asked for ahead of
         every request's while it is not held); wanted while the registry
@@ -6643,7 +6641,7 @@ class EtnyPoXNode:
 
         def kept_off():
             why = images.kept_off(cids.tree, trustedzone)
-            return None if why is None else (placement.REFUSED if ahead else placement.NOT_NOW, why)
+            return None if why is None else (placement.NOT_NOW, why)
         kept = kept_off()
         if kept is not None:
             return kept

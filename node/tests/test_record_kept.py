@@ -8,7 +8,6 @@ test_tests_give_way's node with the specification's capability fixture, whose
 statements a seated validator signed."""
 import json
 import logging
-import os
 import time
 from types import SimpleNamespace
 
@@ -189,23 +188,22 @@ def test_a_stored_pass_that_is_dropped_is_said_once_though_the_handles_construct
     def no_store(logger, endpoint):
         raise RuntimeError("the object store does not come up")
     network = network_with_a_store(agent, monkeypatch, tmp_path, no_store)
-    path = agent.CacheConfig(network.name).capability_filepath
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    capability.RecordStore(path).put_pass(network.integration_test_images, TREE, NOW)
+    path, image = agent.CacheConfig(network.name).capability_filepath, network.integration_test_images
+    capability.RecordStore(path).put_pass(image, TREE, NOW)
     with open(path) as file:
         entries = json.load(file)
     if store_user is None:
-        del entries[network.integration_test_images]["store_user"]
+        del entries[image]["store_user"]
     with open(path, "w") as file:
         json.dump(entries, file)
     for _ in range(2):
         with pytest.raises(RuntimeError, match="the object store does not come up"):
             agent.EtnyPoXNode(network)
-    line = (f"Integration test of {network.integration_test_images}: its stored pass does not say that its enclaves ran "
-            f"with users of the object store; it is dropped with its capability record, and the test runs again")
+    line = (f"Integration test of {image}: its stored pass does not say that its enclaves ran with users of the object "
+            f"store; it is dropped with its capability record, and the test runs again")
     assert sum(line in message for message in caplog.messages) == (0 if store_user else 1)
     with open(path) as file:
-        assert set(json.load(file)) == ({network.integration_test_images} if store_user else set())
+        assert set(json.load(file)) == ({image} if store_user else set())
 
 
 @pytest.mark.parametrize("requirement, registry", [("epid", REGISTRY), ("dcap", "")],

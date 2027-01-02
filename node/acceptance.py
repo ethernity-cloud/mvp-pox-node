@@ -69,8 +69,11 @@ at least the lesser of the version's orderHours plus 24 and the whole
 hours, rounded up, from the due moment to the reservation's end. With them
 passed the image the version's strings name and their stored challenge are
 held (`content`): what of them is not is asked for and the acceptance waits
-for it, one of them refused drops the announcement; while the free disk is
-short (`disk_short`) none is asked for and the acceptance waits. A trustedzone of the
+for it, one of them refused drops the announcement; while the node is kept
+off the image (its securelock did not start, or its certified build is not
+taken) the announcement is kept and looked at again, the offer not replaced
+for it; while the free disk is short (`disk_short`) none is asked for and the
+acceptance waits. A trustedzone of the
 node's whose integration test is due or runs and has not failed stands
 against the acceptance as the offer's GFLOPS do: the other reads are made,
 nothing is accepted and no offer replaced before that test passed. The reads
@@ -432,7 +435,8 @@ class Acceptance:
     platform or the image, None where the node runs it or for anything else, and
     `content(strings)` the state of the image and the stored challenge a
     template's strings name: (placement.HELD, None) where the node holds
-    both, (placement.REFUSED, which is refused and why) or
+    both, (placement.REFUSED, which is refused and why),
+    (placement.NOT_NOW, what keeps the node off the image now) or
     (placement.WANTED, those of 'image' and 'challenge' it does not hold),
     each asked for, and `disk_short()` why the free disk takes no further
     image, None where it does: while it is short no acceptance is sent, and
@@ -746,10 +750,10 @@ class Acceptance:
                     del self.found[key]
                 continue
             held = self._content_held(key, a, ready, head, until)
-            replaces = ready.get('replaces', False) and key in self.found
+            replaces = ready.get('replaces', False) and held is not None
             if bound and not replaces:
                 await_offer(self.network, None)
-            if key not in self.found:
+            if held is None:
                 continue
             if replaces and waits:
                 why += " once the appointee's time is over"
@@ -767,10 +771,12 @@ class Acceptance:
         """Whether the free disk takes the order's images (`disk_short`) and
         the image and the stored challenge the strings of the window's
         template version name are held (`content`), which an acceptance
-        waits for: one of them refused drops the announcement `a`, found as
-        `key`; what is not held is asked for, where the disk is not short,
-        and looked at again at the next look, until the claim's end `until`.
-        Each said once."""
+        waits for: what is not held is asked for, where the disk is not
+        short, and looked at again at the next look, until the claim's end
+        `until`. None where the order cannot be taken at this look: one of
+        them refused, which drops the announcement `a`, found as `key`, or
+        the node kept off the image (NOT_NOW), which keeps it, since what
+        keeps the node off can end inside the claim. Each said once."""
         strings = self.strings.of(self.broker, a['reservation'], ready['version'], head.number)
         self.awaited[key] = request_cids((None,) + tuple(strings))[0].tree
         said = f"The hand-over of order {a['order']} (reservation {a['reservation']}) is not accepted"
@@ -785,11 +791,16 @@ class Acceptance:
         if state == placement.REFUSED:
             del self.found[key], self.awaited[key]
             self._once(f"{key} content refused", f"{said}: {what}")
-        else:
-            subject, pronoun, them = lacking_text(what)
-            self._once(f"{key} content {what}", f"{said} at block {head.number}: {subject} not held yet; {pronoun} "
-                                                f"fetched, and the hand-over is accepted once the node holds {them}, "
-                                                f"until its claim ends at {standing.utc(until)}")
+            return None
+        if state == placement.NOT_NOW:
+            self._once(f"{key} content {what}", f"{said} at block {head.number}: {what}; it is accepted once nothing "
+                                                f"keeps the node off its image, until its claim ends at "
+                                                f"{standing.utc(until)}")
+            return None
+        subject, pronoun, them = lacking_text(what)
+        self._once(f"{key} content {what}", f"{said} at block {head.number}: {subject} not held yet; {pronoun} "
+                                            f"fetched, and the hand-over is accepted once the node holds {them}, "
+                                            f"until its claim ends at {standing.utc(until)}")
         return False
 
     def _version(self, a, head, broker):
@@ -1125,14 +1136,19 @@ class Acceptance:
 
     def _content_of(self, record, head):
         """(strings, state, refusal): the strings of the template version
-        `record` names and what `content` answers of them; (None, REFUSED,
-        the refusal) where one of them is no UTF-8 text."""
+        `record` names and what `content` answers of them, an image the node
+        is kept off (NOT_NOW) refused to an acceptance that is asked or
+        stands; (None, REFUSED, the refusal) where one of them is no UTF-8
+        text."""
         try:
             strings = self.strings.of(record['broker'], record['reservation'], record['version'], head.number)
         except NotText as e:
             return None, placement.REFUSED, (f"the strings of template version {record['version']} are refused: "
                                              f"{e.refusal}")
-        return (strings, *self.content(strings))
+        state, what = self.content(strings)
+        if state == placement.NOT_NOW:
+            return strings, placement.REFUSED, f"its image is refused ({what})"
+        return strings, state, what
 
     def _ask_again(self, head, record, what, holding, leaving):
         """The acceptance of `record` (`what` names its hand-over), which the
@@ -1140,9 +1156,9 @@ class Acceptance:
         where the reads before a first one pass at `head` inside its claim.
         Where a reason of a withdrawal stands (_against), or the claim is
         over, the record ends; while the image or the challenge is not held,
-        the free disk is short, the node's offer is not read or its
-        trustedzone's test is waited for (_test_waited_for), the acceptance
-        waits."""
+        the free disk is short, which one line says, the node's offer is not
+        read or its trustedzone's test is waited for (_test_waited_for), the
+        acceptance waits."""
         params = self.client.view('params', block=head.number, at=record['broker'])
         strings, state, refusal = self._content_of(record, head)
         if standing.claim_closed(record, head, params):
@@ -1154,8 +1170,13 @@ class Acceptance:
             self.end(f"The node's acceptance of {what} was not mined and is not asked again: {why}; the node holds "
                      f"nothing for it")
             return 'ended'
-        if (state == placement.HELD and ready is not None and self.trustedzone(strings[0]) is None
-                and self.disk_short() is None):
+        short = self.disk_short()
+        if short is not None:
+            until = standing.utc(int(record['announcedAt']) + int(params.farmClaimSeconds))
+            self._once(f"{record['reservation']} {record['order']} disk again",
+                       f"The node's acceptance of {what} was not mined and waits to be asked again: {short}; it is "
+                       f"asked once the disk holds that much, until the claim ends at {until}")
+        elif state == placement.HELD and ready is not None and self.trustedzone(strings[0]) is None:
             self._want(record, ACCEPT)
         return 'held'
 

@@ -1020,8 +1020,11 @@ def test_an_acceptance_not_mined_is_not_asked_again_where_a_read_before_a_first_
 
 @pytest.mark.parametrize("gone", GONE)
 @pytest.mark.parametrize("waits", ["the image", "the free disk", "the offer not read", "its trustedzone's test"])
-def test_an_acceptance_not_mined_waits_for_what_a_first_one_waits_for_and_is_then_asked_and_mined_once(tmp_path, gone,
-                                                                                                       waits):
+def test_an_acceptance_not_mined_waits_for_what_a_first_one_waits_for_and_is_then_asked_and_mined_once(
+        tmp_path, caplog, gone, waits):
+    """The wait for the free disk is said once, with the disk's text and the
+    claim's end."""
+    caplog.set_level(logging.INFO)
     h = unmined(tmp_path, gone)
     handed, offer = len(h.asked()), h.acc.offer
     if waits == "the image":
@@ -1037,6 +1040,10 @@ def test_an_acceptance_not_mined_waits_for_what_a_first_one_waits_for_and_is_the
         h.net.queue.step()
         h.net.chain.mine()
     assert len(h.asked()) == handed and h.file.record["accepted"] is None
+    until = acceptance.standing.utc(h.file.record["announcedAt"] + PARAMS["farmClaimSeconds"])
+    assert said(caplog, f"The node's acceptance of the hand-over of order {ANNOUNCED} (reservation {RESERVATION}) was "
+                        f"not mined and waits to be asked again: {SHORT}; it is asked once the disk holds that much, "
+                        f"until the claim ends at {until}") == (1 if waits == "the free disk" else 0)
     h.content, h.trustedzone, h.short = (placement.HELD, None), None, None
     h.acc.offer, h.acc.offer_read, h.acc.untested = offer, (lambda: True), (lambda metadata1: None)
     h.run(4)

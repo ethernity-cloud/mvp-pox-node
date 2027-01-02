@@ -1090,7 +1090,14 @@ the agent ticks the node's standing there as below.
   request waits for, and the acceptance waits for
   it inside the claim (`its image and its challenge are not held yet; they
   are fetched, ...`), one of them refused ends the look at that hand-over
-  (`its challenge is refused (<why>)`). The
+  (`its challenge is refused (<why>)`); while the free disk is short neither
+  is fetched and the acceptance waits for the disk (`<what the disk lacks>; it
+  is accepted once the disk holds that much, until its claim ends at <time>`),
+  and while the node is kept off the image, its securelock not started in an
+  earlier run or its certified build not taken, the hand-over is looked at
+  again to its claim's end and no offer is replaced for it (`<why>; it is
+  accepted once nothing keeps the node off its image, until its claim ends at
+  <time>`), each said once. The
   reads are made and the two asked for from the first look that finds the
   announcement: while the offer still states more GFLOPS than the announced
   order, while another appointee's time runs, and while the integration test
@@ -1106,7 +1113,9 @@ the agent ticks the node's standing there as below.
   answers the acceptor itself too, its hand-over is recorded as the node's at
   the first look inside the claim that reads the node the acceptor), and one
   that left the queue unmined is asked again inside the claim where the same reads pass then: it waits while the image or the
-  challenge is not held, the node's offer was not read since the agent's
+  challenge is not held, while the free disk is short (`The node's acceptance
+  of ... was not mined and waits to be asked again: <what the disk lacks>; ...`,
+  said once), while the node's offer was not read since the agent's
   start or the trustedzone's integration test is waited for as below, and its record
   ends where the claim is over, a leave is asked, a reason to take no order
   stands (the slot on another network aside), the image or the challenge is
@@ -1332,9 +1341,9 @@ the agent ticks the node's standing there as below.
   docker, a refusal while `docker version` finds no daemon among them,
   leaves the last one standing and makes no test due), docker giving no
   answer to three such looks in turn, each 300 s or more after the one before
-  (said once at WARNING, until the first look it answers, the daily restart
-  between them counting for nothing; none while the node runs no trustedzone
-  that has a LAS), the object
+  (said once at WARNING, until the first look it answers, the count going on
+  over the daily restart; no reason while the node runs no trustedzone that
+  has a LAS), the object
   store's bucket or the enclave environment not prepared, the wallet under
   `MINIMUM_GAS_AT_START`, the fee it would offer at the ceiling's
   `<NETWORK>_FEE_CEILING_PAUSE_PERCENT`, and, under a parameter set that
