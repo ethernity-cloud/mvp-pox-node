@@ -1,7 +1,7 @@
 from minio import Minio
 from minio.error import S3Error
 import urllib3
-from urllib3.exceptions import ConnectTimeoutError, HTTPError, NewConnectionError, ProtocolError
+from urllib3.exceptions import ConnectTimeoutError, HTTPError, NewConnectionError, ProtocolError, ReadTimeoutError
 from urllib3.util import Retry, Timeout
 from utils import DeadlinePassed, run_subprocess_bounded, run_subprocess_status, taken_within, time_left, waited, \
     waits_ask
@@ -241,8 +241,9 @@ OBJECT_READ_BYTES = 1024 * 1024
 # (restart_etny_swift_stream_and_reconnect, one_call).
 STORE_RESTARTS_PER_CALL = 3
 # How long one restart of the store takes at most in a call of a thread that
-# holds no deadline, a chosen value: the container's start, the wait after it
-# and the store's first answer.
+# holds no deadline: the container's start, the wait after it and the store's
+# first answer. A read that a deadline cut after as long without a byte is of a
+# store that was not reached (_StorePool). A chosen value.
 STORE_REPAIR_SECONDS = 60
 # The wait before a request the store did not take is sent again while a
 # deadline holds (_StorePool), and before a step it did not do is made again
@@ -269,6 +270,9 @@ STORE_PARALLEL_UPLOADS = 1
 ABSENT = ('NoSuchKey', 'NoSuchBucket')
 ROOT_REFUSALS = ('AccessDenied', 'InvalidAccessKeyId', 'SignatureDoesNotMatch')
 UPLOAD_NOT_DONE = ('InvalidPart', 'NoSuchUpload')
+# The upload's ID in the address of a request of an upload in parts, which
+# differs between two uploads of the same object.
+UPLOAD_ID = re.compile(r'uploadId=[^&]*')
 
 
 class StoreUnanswered(Exception):
@@ -297,8 +301,12 @@ class StoreDeadlinePassed(Exception):
 
 
 class StoreNotReached(StoreDeadlinePassed):
-    """The store did not take a request up to the deadline: each try was
-    refused or reset before an answer, or answered by none (no_answer)."""
+    """The store did not take a request up to the deadline. Its last try that
+    the deadline did not cut was refused or reset before an answer, or
+    answered by none (no_answer); or the deadline cut a read for which
+    STORE_REPAIR_SECONDS or more had passed without a byte of the store. A
+    read cut sooner, with no such try before it, is a StoreDeadlinePassed:
+    the store may have been answering."""
 
 
 # What a call of the store's client raises where the store did not answer: a
@@ -311,8 +319,9 @@ UNANSWERED = (StoreUnanswered, HTTPError, ElementTree.ParseError)
 def one_call(method):
     """`method` of SwiftStreamService as one call of the service: the
     outermost call standing in a thread starts its counts of the store's
-    restarts and of the steps the store did not do at 0, and the calls it
-    makes count into them. An exception the call raises while the thread's deadline
+    restarts and of the steps the store did not do at 0 and its requests the
+    store did not take at none, and the calls it makes count into them. An
+    exception the call raises while the thread's deadline
     (SwiftStreamService.within) has passed, a StoreDeadlinePassed among
     them, is raised as utils.DeadlinePassed from it, in the thread that made
     the call. Where the waits of that thread ask something (utils.asking),
@@ -331,6 +340,7 @@ def one_call(method):
             return waited(made)
         if depth == 0:
             calls.restarts = calls.undone = 0
+            calls.untaken = {}
         calls.depth = depth + 1
         try:
             return method(self, *args, **kwargs)
@@ -357,10 +367,12 @@ class _StorePool(urllib3.PoolManager):
     status) is sent again STORE_RETRY_WAIT_SECONDS later, for
     STORE_UNTAKEN_SECONDS, after which StoreUntaken is raised, or not at all
     where the thread asks once (SwiftStreamService.try_connect_minio:
-    StoreUnanswered), and none is sent once the deadline has passed. The end
-    there is raised as StoreNotReached where the store did not take the
-    request, StoreDeadlinePassed otherwise: Exceptions, never a
-    BaseException inside the client's code."""
+    StoreUnanswered), and none is sent once the deadline has passed. The
+    deadline's end, between two tries or in a read it cuts, is raised as
+    StoreNotReached where a request of the service's call (one_call), this
+    one or one made before it, was not taken and was not since, and where the
+    read had waited STORE_REPAIR_SECONDS or more; as StoreDeadlinePassed
+    otherwise: Exceptions, never a BaseException inside the client's code."""
 
     def __init__(self, service):
         super().__init__(timeout=Timeout(connect=STORE_REQUEST_SECONDS, read=STORE_REQUEST_SECONDS), maxsize=10,
@@ -374,29 +386,46 @@ class _StorePool(urllib3.PoolManager):
             if not no_answer(response.status):
                 return response
             raise StoreUnanswered(f"the object store answered status {_passed_over(response)}")
-        begun, untaken = time.monotonic(), None
+        request, untaken = (method, UPLOAD_ID.sub('', url)), self.service.untaken
+        begun, met = time.monotonic(), None
         while True:
-            if untaken is not None and begun + STORE_UNTAKEN_SECONDS <= time.monotonic() < deadline:
-                raise StoreUntaken(f"the object store did not take a request within {STORE_UNTAKEN_SECONDS} s "
-                                   f"({untaken})")
+            if met is not None and begun + STORE_UNTAKEN_SECONDS <= time.monotonic() < deadline:
+                raise StoreUntaken(f"the object store did not take a request within {STORE_UNTAKEN_SECONDS} s ({met})")
             left = deadline - time.monotonic()
             if left <= 0:
-                if untaken is not None:
-                    raise StoreNotReached(f"the object store did not take a request up to the deadline ({untaken})")
-                raise StoreDeadlinePassed("a request of the object store: the deadline passed")
-            left = min(STORE_REQUEST_SECONDS, left)
+                raise _ended(untaken)
+            cut, left = left <= STORE_REQUEST_SECONDS, min(STORE_REQUEST_SECONDS, left)
             try:
                 response = super().urlopen(method, url, redirect=redirect,
                                            **dict(kw, timeout=Timeout(connect=left, read=left), retries=False))
+            except ReadTimeoutError as error:
+                if not cut:
+                    raise
+                if left >= STORE_REPAIR_SECONDS:
+                    raise StoreNotReached(f"the object store did not answer a request for the {left:.0f} s up to the "
+                                          f"deadline") from error
+                raise _ended(untaken) from error
             except (NewConnectionError, ConnectTimeoutError, ProtocolError) as error:
-                untaken = repr(error)
+                met = repr(error)
             else:
                 if not no_answer(response.status):
+                    untaken.pop(request, None)
                     return response
-                untaken = f"status {_passed_over(response)}"
+                met = f"status {_passed_over(response)}"
             if self.service.asks_once:
-                raise StoreUnanswered(f"the object store did not take a request ({untaken})")
+                raise StoreUnanswered(f"the object store did not take a request ({met})")
+            untaken[request] = met
             time.sleep(max(0.0, min(STORE_RETRY_WAIT_SECONDS, deadline - time.monotonic())))
+
+
+def _ended(untaken):
+    """What the deadline's end of a request is raised as where the requests
+    `untaken` {request: what its last try met} of the service's call were not
+    taken: StoreNotReached naming the first of them, StoreDeadlinePassed
+    where there is none."""
+    for met in untaken.values():
+        return StoreNotReached(f"the object store did not take a request up to the deadline ({met})")
+    return StoreDeadlinePassed("a request of the object store: the deadline passed")
 
 
 def _passed_over(response):
@@ -515,10 +544,19 @@ class SwiftStreamService:
         """The state of the calls of the service in this thread
         (threading.local): `depth`, how many calls of the service stand,
         `restarts`, the restarts the outermost of them made, `undone`, how
-        many steps of it the store did not do (_again), `deadline`, the
-        thread's (within), and `once`, whether a request the store does not
-        take is sent once (try_connect_minio)."""
+        many steps of it the store did not do (_again), `untaken`, its
+        requests the store did not take (untaken), `deadline`, the thread's
+        (within), and `once`, whether a request the store does not take is
+        sent once (try_connect_minio)."""
         return self.__dict__.setdefault('_call_state', threading.local())
+
+    @property
+    def untaken(self):
+        """{request: what its last try met} of the requests under a deadline
+        of this thread's outermost call that the store did not take and has
+        not taken since (_StorePool), each its method and its address without
+        the upload's ID: a call begun anew (_told) makes the same ones."""
+        return self._calls().__dict__.setdefault('untaken', {})
 
     @property
     def asks_once(self):
@@ -598,7 +636,8 @@ class SwiftStreamService:
         deadline while it takes no request (StoreUntaken), and the deadline,
         once it has passed, is raised as StoreNotReached where the store
         took no request or its start was not over, StoreDeadlinePassed
-        otherwise."""
+        otherwise. A request the deadline itself cut does not come here:
+        _StorePool raises it as the one or the other."""
         calls, deadline = self._calls(), self.deadline
         if deadline is None:
             try:

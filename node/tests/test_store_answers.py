@@ -82,6 +82,9 @@ class Store:
 
         class Handler(BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            # An answer's head and its body are two writes: without this the
+            # second waits for the client's acknowledgement of the first.
+            disable_nagle_algorithm = True
 
             def log_message(self, *args):
                 pass
@@ -565,6 +568,26 @@ def test_a_store_that_answers_500_to_the_deadline_was_not_reached(standing, ask,
     with within(service, 0.3), pytest.raises(utils.DeadlinePassed) as ended:
         ask(service, OBJECT)
     assert isinstance(ended.value.__cause__, swift_stream_service.StoreNotReached) and seen == [1]
+
+
+@pytest.mark.parametrize("least, reached", [(0.1, False), (60, True)], ids=["over the constant", "under it"])
+def test_a_store_that_takes_the_connection_and_answers_nothing(loopback, short, monkeypatch, least,  # noqa: F811
+                                                               reached):
+    """The deadline cuts the one read: of a store that was not reached where
+    the read had waited STORE_REPAIR_SECONDS, which says nothing of the store
+    otherwise."""
+    monkeypatch.setattr(swift_stream_service, "STORE_REPAIR_SECONDS", least)
+    listener = Listener(loopback, "hold")
+    service = store_at(listener.port)
+    commands = real_restart(monkeypatch, service, lambda: None)
+    try:
+        with within(service, 0.3), pytest.raises(utils.DeadlinePassed) as ended:
+            size(service, OBJECT)
+    finally:
+        listener.close()
+    assert isinstance(ended.value.__cause__, swift_stream_service.StoreDeadlinePassed)
+    assert isinstance(ended.value.__cause__, swift_stream_service.StoreNotReached) is not reached
+    assert listener.taken == 1 and commands == []
 
 
 @EACH

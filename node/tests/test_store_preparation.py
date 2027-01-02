@@ -300,9 +300,10 @@ class Answer:
 
 def pool_over(monkeypatch, answers):
     """A _StorePool whose service holds no deadline, over a stand-in of
-    urllib3's urlopen that gives `answers` in turn (an exception is raised),
-    and a clock that its waits move; returns (pool, service, the requests'
-    keywords, the waits)."""
+    urllib3's urlopen that gives `answers` in turn (an exception is raised,
+    "silent" is a read that ends with no byte at its time-out), and a clock
+    that its waits move; returns (pool, service, the requests' keywords, the
+    waits, the clock)."""
     clock = [1_000.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     waits = []
@@ -313,6 +314,9 @@ def pool_over(monkeypatch, answers):
     def urlopen(pool, method, url, redirect=True, **kw):
         asked.append(kw)
         answer = answers.pop(0) if answers else Answer(200)
+        if answer == "silent":
+            clock[0] += kw["timeout"].read_timeout
+            raise urllib3.exceptions.ReadTimeoutError(None, url, "Read timed out.")
         if isinstance(answer, BaseException):
             raise answer
         return answer
@@ -373,6 +377,74 @@ def test_a_store_that_takes_nothing_up_to_the_deadline_ends_as_not_reached(monke
         with pytest.raises(swift_stream_service.StoreNotReached):
             pool.urlopen("GET", "http://127.0.0.1:9000/b")
     assert len(asked) == 5
+
+
+PUT_OF_A_PART = "http://127.0.0.1:9000/b/payload.etny?partNumber=2&uploadId="
+
+
+@pytest.mark.parametrize("tries", [1, 4])
+def test_a_read_the_deadline_cuts_after_a_try_that_was_not_taken_is_of_a_store_not_reached(monkeypatch, tries):
+    pool, service, asked, waits, clock = pool_over(monkeypatch, [Answer(500) for _ in range(tries)] + ["silent"])
+    with service.within(clock[0] + 5):
+        with pytest.raises(swift_stream_service.StoreNotReached, match=r"up to the deadline \(status 500\)$"):
+            pool.urlopen("PUT", "http://127.0.0.1:9000/b")
+    assert len(asked) == tries + 1 and clock[0] == 1_005.0
+
+
+@pytest.mark.parametrize("request_made, answers, reached", [
+    (("PUT", "http://127.0.0.1:9000/b"), [], False),
+    (("PUT", "http://127.0.0.1:9000/b"), [Answer(409)], True),
+    (("PUT", PUT_OF_A_PART + "one"), [], False)], ids=["begun anew", "taken since", "a part of another upload"])
+def test_a_try_that_was_not_taken_counts_for_the_call_begun_anew_until_the_store_takes_the_request(
+        monkeypatch, request_made, answers, reached):
+    method, url = request_made
+    pool, service, asked, waits, clock = pool_over(monkeypatch, [Answer(500) for _ in range(10)] + answers + ["silent"])
+    with service.within(clock[0] + 15):
+        with pytest.raises(swift_stream_service.StoreUntaken):
+            pool.urlopen(method, url)
+        again = url.replace("uploadId=one", "uploadId=two")
+        for _ in answers:
+            assert pool.urlopen(method, again).status == 409
+        with pytest.raises(swift_stream_service.StoreDeadlinePassed) as ended:
+            pool.urlopen(method, again)
+    assert isinstance(ended.value, swift_stream_service.StoreNotReached) is not reached and clock[0] == 1_015.0
+
+
+@pytest.mark.parametrize("seconds, reached", [(0.5, True), (59, True), (60, False), (300, False)])
+def test_a_read_the_deadline_cuts_is_of_a_store_not_reached_once_it_waited_60_s(monkeypatch, seconds, reached):
+    pool, service, asked, waits, clock = pool_over(monkeypatch, ["silent"])
+    with service.within(clock[0] + seconds):
+        with pytest.raises(swift_stream_service.StoreDeadlinePassed) as ended:
+            pool.urlopen("GET", "http://127.0.0.1:9000/b")
+    assert isinstance(ended.value, swift_stream_service.StoreNotReached) is not reached
+    assert len(asked) == 1 and waits == [] and swift_stream_service.STORE_REPAIR_SECONDS == 60
+
+
+def test_a_read_that_ends_before_the_deadline_is_raised_as_it_came(monkeypatch):
+    pool, service, asked, waits, clock = pool_over(monkeypatch, ["silent"])
+    with service.within(clock[0] + 400):
+        with pytest.raises(urllib3.exceptions.ReadTimeoutError):
+            pool.urlopen("GET", "http://127.0.0.1:9000/b")
+    assert clock[0] == 1_000.0 + swift_stream_service.STORE_REQUEST_SECONDS == 1_300.0
+
+
+@pytest.mark.parametrize("answers, seconds, held", [
+    ([500] * 3 + ["silent"], 5, True), (["silent"], 60, True), (["silent"], 30, False)],
+    ids=["500 to each try before the cut", "60 s without a byte", "30 s without a byte"])
+def test_the_bucket_is_held_back_by_a_read_the_deadline_cuts_of_a_store_that_was_not_reached(
+        agent, monkeypatch, tmp_path, answers, seconds, held):
+    monkeypatch.setattr(agent, "_buckets_unprepared", {})
+    node, _, _ = bucket_node(agent, monkeypatch, tmp_path, Client())
+    pool, service, asked, waits, clock = pool_over(
+        monkeypatch, [Answer(answer) if isinstance(answer, int) else answer for answer in answers])
+    store = store_over(SimpleNamespace(bucket_exists=lambda bucket: pool.urlopen(
+        "HEAD", f"http://127.0.0.1:9000/{bucket}")))
+    pool.service = store
+    with store.within(clock[0] + seconds), pytest.raises(utils.DeadlinePassed):
+        node._EtnyPoXNode__object_store_step(ORDER, "the clean-up of the order's bucket", BUCKET, agent.STEP_CLEAN_UP,
+                                             lambda: store.delete_bucket(BUCKET))
+    assert len(asked) == len(answers) and clock[0] == 1_000.0 + seconds
+    assert list(agent._buckets_unprepared) == [BUCKET] * held
 
 
 def not_reached():

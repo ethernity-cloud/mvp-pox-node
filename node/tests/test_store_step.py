@@ -23,9 +23,10 @@ import pytest
 import compose_form
 import matching_rules
 import store_access
+import swift_stream_service
 import utils
 from placement_net import Net
-from store_standin import ORDER_STORE, PROBE_STORE, TEST_STORE, admin_answer
+from store_standin import ORDER_STORE, PROBE_STORE, TEST_STORE, admin_answer, no_connection
 from test_order_bucket import BUCKET, INTEGRATION
 from test_order_run import COMPOSE_TEXT, ORDER, TREE, agent, service_lines  # noqa: F401
 from test_order_start_tries import SL, TZ, Order
@@ -388,6 +389,50 @@ def test_a_deadline_that_passes_in_the_read_back_is_the_starts(agent, monkeypatc
     assert order.results == [(ORDER, f"Order {ORDER}: Task execution failed, the enclave environment did not start by "
                                      f"its deadline")]
     assert order.prepared() == 1 and agent._store_users_unmade is None
+
+
+AT_ITS_DEADLINE = "the enclave environment did not start by its deadline"
+READ_BACK_ENDED = "the read-back of what the run's bucket holds was ended at the deadline"
+
+
+@pytest.mark.parametrize("name", STAGED)
+@pytest.mark.parametrize("ended, held", [(swift_stream_service.StoreNotReached, True),
+                                         (swift_stream_service.StoreDeadlinePassed, False)],
+                         ids=["took none", "was answering"])
+def test_a_deadline_in_the_read_back_holds_the_users_back_where_the_store_took_no_request(
+        agent, monkeypatch, tmp_path, caplog, ended, held, name):
+    order = Steps(agent, monkeypatch, tmp_path)
+    order.client.failing[("stat_object", name)] = ended("the deadline passed")
+    order.run()
+    assert order.results == [(ORDER, f"Order {ORDER}: Task execution failed, {AT_ITS_DEADLINE}")]
+    assert order.prepared() == 1 and len(order.makings) == 1 and order.docker.tries == []
+    unmade = f"The object store's users of the order's enclaves were not made: {READ_BACK_ENDED}"
+    assert caplog.messages.count(unmade) == caplog.messages.count(HELD.format(READ_BACK_ENDED)) == held
+    assert (agent._store_users_unmade or [None])[0] == (READ_BACK_ENDED if held else None)
+    assert order.reasons() == [REASON] * held
+
+
+@pytest.mark.parametrize("run", [ORDER_STORE, TEST_STORE, PROBE_STORE], ids=["an order", "a test", "a probe"])
+@pytest.mark.parametrize("call", ["user_list", "policy_add", "user_add", "policy_set"])
+def test_a_deadline_that_passes_in_a_call_of_the_root_the_store_does_not_take_holds_the_users_back(
+        agent, monkeypatch, tmp_path, run, call):
+    order = Steps(agent, monkeypatch, tmp_path)
+    order.client.buckets[INTEGRATION] = {}
+    clock, past = time.monotonic, [0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock() + past[0])
+    called = order.admin.called
+
+    def failing(name, *args):
+        if name == call and order.making:
+            past[0] = 900
+            raise no_connection()
+        return called(name, *args)
+    order.admin.called = failing
+    prepared = []
+    with pytest.raises(agent.EnclaveFailed, match=f"^{AT_ITS_DEADLINE}$") as failed:
+        order.started_as(run, **({"prepare": lambda: prepared.append(1)} if run == ORDER_STORE else {}))
+    assert failed.value.kind == agent.DEADLINE_FAILURE and prepared == [] and order.docker.tries == []
+    assert "NewConnectionError" in agent._store_users_unmade[0] and order.reasons() == [REASON]
 
 
 def test_users_not_made_at_the_first_try_and_a_deadline_in_the_second_hold_the_users_back(agent, monkeypatch,

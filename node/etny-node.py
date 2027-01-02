@@ -4629,10 +4629,18 @@ class EtnyPoXNode:
         (store_access.make_users of the run's kind and bucket, __store_run),
         then reads back what the run's preparation put into its bucket, each
         object held to the bytes put (SwiftStreamService.object_size), every
-        call by `deadline`. Raises EnclaveFailed: with DEADLINE_FAILURE where
-        the deadline passes, with STORE_USERS_FAILURE where any step fails,
-        its detail said in one line and kept (__users_unmade)."""
+        call by `deadline`. Raises EnclaveFailed: with STORE_USERS_FAILURE
+        where any step fails, its detail said in one line and kept
+        (__users_unmade), and with DEADLINE_FAILURE, which earns no second
+        try, where the deadline has passed. The detail is kept for that one
+        too where a step failed up to it, as where the store did not take the
+        requests of the read-back (swift_stream_service.StoreNotReached); a
+        deadline that passes while the store answers keeps none."""
         run, store = self.__store_run, self.swift_stream_service
+
+        def unmade(why):
+            self.__users_unmade = why
+            self.logger.warning(f"The object store's users of the {run.kind}'s enclaves were not made: {why}")
         try:
             store_access.make_users(self.logger, run.kind, run.bucket, deadline)
             with store.within(deadline):
@@ -4642,12 +4650,14 @@ class EtnyPoXNode:
                         raise store_access.AccessFailed(
                             f"{name} of the run's bucket holds {'nothing' if held is None else f'{held} bytes'}, not "
                             f"the {put} bytes put")
-        except DeadlinePassed:
+        except DeadlinePassed as passed:
+            if isinstance(passed.__cause__, StoreNotReached):
+                unmade("the read-back of what the run's bucket holds was ended at the deadline")
             raise EnclaveFailed(START_DEADLINE_PASSED, DEADLINE_FAILURE) from None
         except Exception as error:
-            self.__users_unmade = store_access.shown(error)
-            self.logger.warning(f"The object store's users of the {run.kind}'s enclaves were not made: "
-                                f"{self.__users_unmade}")
+            unmade(store_access.shown(error))
+            if time.monotonic() >= deadline:
+                raise EnclaveFailed(START_DEADLINE_PASSED, DEADLINE_FAILURE) from None
             raise EnclaveFailed(STORE_USERS_NOT_MADE, STORE_USERS_FAILURE) from None
         self.__users_unmade = None
 
