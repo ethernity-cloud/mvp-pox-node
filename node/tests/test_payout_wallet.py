@@ -54,6 +54,16 @@ def payout_of(net):
     return net.state(net.chain.head)["payout"]
 
 
+def naming_out(net):
+    """A look at which the standing asks its naming, and a pass of the queue
+    that hands it, no block mined; its key."""
+    net.matching.read_sets()
+    net.standing.tick((), idle=True)
+    net.queue.step()
+    assert net.standing.out.step.kind == "payout" and net.queue.status(net.standing.out.key).state == sends.OUT
+    return net.standing.out.key
+
+
 # ------------------------------------------------------------- the setting
 
 def digit_changed(address):
@@ -351,6 +361,20 @@ def test_a_refused_naming_is_asked_again_where_the_poxs_answer_is_another(tmp_pa
     net.at("payout", payout=NODE)
     looks(net, 3)
     assert named(net) == [WALLET] and file_of(net)["payoutRefused"] is None
+
+
+def test_a_naming_out_while_the_payout_becomes_another_wallets_reverts_at_its_block_and_names_nothing(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path, bond=BOND_PER_OFFER, offers=STANDING_OFFER, payout_address=WALLET)
+    naming_out(net)
+    net.at("payout", payout=OTHER)
+    net.chain.mine(take=False)
+    looks(net, 4)
+    assert [t["status"] for t in net.chain.mined if t["name"] == "setPayoutAddress"] == [0]
+    assert net.sent() == ["announce"] and payout_of(net) == OTHER
+    assert said(caplog, f"The PoX pays what the node earns to {OTHER}, not to the wallet {WALLET} of {SETTING}: the "
+                        f"change is the transaction changePayoutAddress({NODE}, {WALLET}) of {OTHER}; the node sends "
+                        f"nothing for it") == 1
 
 
 # ----------------------------------------------------------- a process ended

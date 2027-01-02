@@ -1,8 +1,9 @@
 """A PoX 2.0 network on the chain stand-in (chain_stand_in.Chain) for the
 node's standing: the PoX, PoxMatching and the token, whose views answer the
 state the node's mined transactions (bond, addDPRequestV2, _cancelDPRequest,
-setOfferTip, unbond, withdrawBond, withdrawFor, setPayoutAddress under the
-PoX's own rules, the token's approve of the
+setOfferTip, unbond, withdrawBond, withdrawFor, setPayoutAddress, which the
+PoX's own rules refuse or take at its estimate and again at the block it is
+mined in, the token's approve of the
 PoX or of a broker, a broker's requestHandover, which pulls `deposit` of the
 node's tokens, announce, pause, beat) and the test's events (a draw of the bond, a drop,
 the validators' cancel, a ban, a new record, an order, a credit or a debit
@@ -123,9 +124,11 @@ class Net:
         it), None for none; `payout_address` the node's
         <NETWORK>_PAYOUT_ADDRESS. The estimate of setPayoutAddress is
         refused by the PoX's own rules at the head (_naming_refused), or by
-        the reason `naming_refusal`. The idle loop's tick tells the
-        standing whether the wallet holds less than MINIMUM_GAS_AT_START by
-        `short`."""
+        the reason `naming_refusal`; one mined reverts by the same rules at
+        the block before its own (_outcome). `outcomes` holds the status the
+        transactions of a name are mined with, which goes before them. The
+        idle loop's tick tells the standing whether the wallet holds less
+        than MINIMUM_GAS_AT_START by `short`."""
         self.folder = folder
         self.post_bond = post_bond
         self.network = network
@@ -156,7 +159,7 @@ class Net:
         self.sets = [params(effectAt=0, claims=False)] if sets is None else sets
         self.record = dict(word=WORD, expiresAt=START + 10**7, version=1, admitted=record, reason=0, digest=DIGEST)
         self.outcomes = {}
-        self.chain.outcome = lambda t: self.outcomes.get(t["name"], 1)
+        self.chain.outcome = self._outcome
         self.chain.included = self._included
         self._answers()
         self.clock = Clock()
@@ -359,11 +362,22 @@ class Net:
         """reservationBrokerAddress of the PoX, the zero address for none."""
         return BROKER if self.broker else ZERO
 
-    def _naming_refused(self, payout):
-        """The reason setPayoutAddress(`payout`) of the node is refused by at
-        the head, None where it is taken (Ethernity20Extension2.sol
+    def _outcome(self, transaction):
+        """The status a transaction is mined with in the block at the head:
+        what `outcomes` holds of its name; else 0 for a setPayoutAddress the
+        PoX's rules refuse at the block before, 1 for any other."""
+        name = transaction["name"]
+        if name in self.outcomes:
+            return self.outcomes[name]
+        if name != "setPayoutAddress":
+            return 1
+        (payout,) = decode(["address"], bytes.fromhex(transaction["data"][2:])[4:])
+        return 1 if self._naming_refused(payout, self.state(self.chain.head - 1)) is None else 0
+
+    def _naming_refused(self, payout, s):
+        """The reason setPayoutAddress(`payout`) of the node is refused by in
+        the state `s`, None where it is taken (Ethernity20Extension2.sol
         setPayoutAddress, _leftBehind, _setPayout)."""
-        s = self.state(self.chain.head)
         own = (ZERO.lower(), NODE.lower())
         behind = s["join"] is not None and s["join"][1].lower() != self._broker_named().lower()
         if not (behind and s["join"][0].lower() in own) and s["payout"].lower() not in own:
@@ -371,7 +385,7 @@ class Net:
         return "payout invalid" if payout.lower() in (ZERO.lower(), POX.lower()) else None
 
     def _naming_estimate(self, args):
-        reason = self.naming_refusal or self._naming_refused(args[0])
+        reason = self.naming_refusal or self._naming_refused(args[0], self.state(self.chain.head))
         return 50_000 if reason is None else Revert(reason)
 
     def _cancel(self, s, offer_id, at):
