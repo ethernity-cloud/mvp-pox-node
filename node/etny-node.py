@@ -6514,10 +6514,11 @@ class EtnyPoXNode:
         nodes of <NETWORK>_APPOINT_ACCEPT (broker.appointing_nodes) and
         <NETWORK>_ACCEPT_RESERVED, the broker the PoX names, the offer the
         standing keeps, the trustedzones the node runs
-        (__placement_trustedzone, __trustedzone_untested) and the image and
+        (__placement_trustedzone, __trustedzone_untested), the image and
         the challenge a template's strings name
         (__template_content, the image ahead of every request's for the
-        acceptance alone); and the node's place as its acceptor
+        acceptance alone) and the free disk (__disk_short), which an
+        acceptance asks before it is sent; and the node's place as its acceptor
         (keeper_place.AcceptorPlace) with the offer the standing keeps, held
         back while the placement holds an order or a placement of its own;
         beside them the node's place on a reservation in which it holds no
@@ -6532,7 +6533,7 @@ class EtnyPoXNode:
             broker=None if self.__broker is None else self.__broker.address,
             offer=lambda: self.__standing.offer, offer_read=lambda: self.__standing.offer_read,
             trustedzone=self.__placement_trustedzone, untested=self.__trustedzone_untested,
-            content=lambda strings: self.__template_content(strings, ahead=True))
+            content=lambda strings: self.__template_content(strings, ahead=True), disk_short=self.__disk_short)
         busy = lambda: self.__placement.placing is not None or self.__placement.order is not None
         place = keeper_place.AcceptorPlace(
             self.__address, self.__pox_client, self.__sender, held, lambda: self.__standing.offer, busy, self.logger)
@@ -6551,13 +6552,17 @@ class EtnyPoXNode:
         with `ahead`) and the stored challenge (placement.Challenges.state of
         metadata1 field 4), each asked for where it is not held, whatever the
         other's state. (REFUSED, which is refused and why) where either is or the
-        strings are not of a request's form, (NOT_NOW, why) where the node is
-        kept off the image for a place on a reservation, (HELD, None) where
-        both are held, else (WANTED, those of 'image' and 'challenge' that
-        are not)."""
+        strings are not of a request's form, (NOT_NOW, why), for a place on a
+        reservation (`ahead` False) alone, while the free disk is short
+        (__disk_short), nothing then asked for, and where the node is kept
+        off the image, (HELD, None) where both are held, else (WANTED, those
+        of 'image' and 'challenge' that are not)."""
         cids, refusal = request_cids((None,) + tuple(strings))
         if refusal:
             return placement.REFUSED, f"its strings are refused ({refusal})"
+        short = None if ahead else self.__disk_short()
+        if short is not None:
+            return placement.NOT_NOW, short
         states = (('image', self.__template_image(cids, requested_trustedzone(strings[0]), ahead)),
                   ('challenge', placement.challenges_of(self.__network, self.logger).state(cids.challenge)))
         for what, (state, why) in states:

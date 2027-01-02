@@ -1446,10 +1446,14 @@ order's start pulls nothing. The pull takes at most 10 minutes
 for what closes it), and the ends of commands that take no SIGTERM, on the
 idle loop's thread, which
 makes no other pass meanwhile but the slot's heartbeat and the upkeep of the
-open members' windows. The free disk is looked at first, as before the fetch of
-an image tree, whatever images docker holds: under
+open members' windows. The free disk is looked at before the slot is taken, as
+before the fetch of an image tree, and once more before the pull, whatever
+images docker holds: under
 `ESR_MIN_FREE_STORAGE_GB` nothing is pulled and no order is placed on a
-request. An order of the node that appears on any network
+request (`The placement waits: the disk holds less than <n> GB free
+(ESR_MIN_FREE_STORAGE_GB)`, said once while it is so), no hand-over is
+accepted, one the node accepted standing as it is, and the node's own place on
+a reservation waits. An order of the node that appears on any network
 of the process meanwhile ends the pull within 10 s (`the pull of its enclave
 images gave way: order <id> of the node appeared on <network>`): the
 placement is given up, and an order another party placed on the node's offer

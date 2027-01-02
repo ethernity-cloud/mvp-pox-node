@@ -69,6 +69,8 @@ CIDS = [utils.unixfs_cid(b"the template's %s" % name) for name in (b"tree", b"co
 STRINGS = (f"v3:{CIDS[0]}:{TRUSTEDZONE}:{CIDS[1]}:{CIDS[2]}:certificate", f"v3:{CIDS[3]}", f"v4:{CIDS[4]}")
 PARAMS = {"farmClaimSeconds": 3600, "appointeeClaimSeconds": 600, "blockMillis": 5000, "handoverPrepSeconds": 1800,
           "brokerGraceSeconds": 300, "commitMinSeconds": COMMIT_MIN}
+# Why the free disk takes no further image (etny-node.py __disk_short).
+SHORT = "the disk holds less than 10 GB free (ESR_MIN_FREE_STORAGE_GB)"
 # The window four hours and a bit past the announcement: 3000 blocks of 5 s;
 # the successor due 360 blocks before it.
 AHEAD = 3000
@@ -115,6 +117,8 @@ class Handover:
                                                           "tokenPerPol": 0})
         self.content = (placement.HELD, None)
         self.trustedzone = None
+        # Why the free disk takes no further image, None where it does.
+        self.short = None
         self.holding, self.leaving = (), False
         self.accept_reserved = accept_reserved
         self.appoint, self.farm_accept = appoint, farm_accept
@@ -127,7 +131,8 @@ class Handover:
                                          farm_accept=self.farm_accept, appoint=self.appoint,
                                          accept_reserved=self.accept_reserved, broker=BROKER,
                                          offer=lambda: net.standing.offer, trustedzone=lambda m1: self.trustedzone,
-                                         content=lambda strings: self.content, clock=net.clock)
+                                         content=lambda strings: self.content, disk_short=lambda: self.short,
+                                         clock=net.clock)
         net.standing.accepting = self.acc.facts
 
     def restart(self):
@@ -454,6 +459,39 @@ def test_an_announcement_whose_claim_ends_while_its_image_is_awaited_is_said_onc
     assert said(caplog, f"The hand-over of order {ANNOUNCED} (reservation {RESERVATION}) is not accepted: its claim "
                         f"ended at {standing.utc(announcement['time'] + PARAMS['farmClaimSeconds'])}") == 1
     assert h.acc.found == {} and h.asked() == []
+
+
+@pytest.mark.parametrize("ends", [False, True], ids=["until it is not", "past the claim's end"])
+def test_no_hand_over_is_accepted_while_the_free_disk_is_short_which_one_line_says(tmp_path, caplog, ends):
+    caplog.set_level(logging.INFO)
+    h = Handover(tmp_path)
+    asked = []
+    h.short = SHORT
+    h.acc.content = lambda strings: asked.append(tuple(strings)) or h.content
+    h.announce()
+    h.run(16)
+    assert h.asked() == asked == [] and h.file.record is None
+    (announcement,) = h.acc.found.values()
+    until = standing.utc(announcement["time"] + PARAMS["farmClaimSeconds"])
+    assert said(caplog, f"The hand-over of order {ANNOUNCED} (reservation {RESERVATION}) is not accepted at block "
+                        ) == said(caplog, f": {SHORT}; it is accepted once the disk holds that much, until its claim "
+                                          f"ends at {until}") == 1
+    if ends:
+        h.net.jump(PARAMS["farmClaimSeconds"])
+    else:
+        h.short = None
+    h.run(3)
+    assert len(h.accepted()) == (0 if ends else 1) and said(caplog, f"its claim ended at {until}") == ends
+
+
+def test_an_acceptance_that_stands_is_not_withdrawn_while_the_free_disk_is_short(tmp_path):
+    h = accepted_net(tmp_path)
+    h.short = SHORT
+    h.run(6)
+    assert "withdrawAcceptance" not in h.net.sent() and h.file.record["accepted"] is not None
+    h.net.jump(PARAMS["farmClaimSeconds"])
+    h.run(3)
+    assert "withdrawAcceptance" not in h.net.sent() and h.file.record["accepted"] is not None
 
 
 def test_the_image_is_asked_while_the_appointees_time_runs_and_the_acceptance_at_the_first_look_after_it(tmp_path):
@@ -974,13 +1012,15 @@ def test_an_acceptance_not_mined_is_not_asked_again_where_a_read_before_a_first_
 
 
 @pytest.mark.parametrize("gone", GONE)
-@pytest.mark.parametrize("waits", ["the image", "the offer not read", "its trustedzone's test"])
+@pytest.mark.parametrize("waits", ["the image", "the free disk", "the offer not read", "its trustedzone's test"])
 def test_an_acceptance_not_mined_waits_for_what_a_first_one_waits_for_and_is_then_asked_and_mined_once(tmp_path, gone,
                                                                                                        waits):
     h = unmined(tmp_path, gone)
     handed, offer = len(h.asked()), h.acc.offer
     if waits == "the image":
         h.content = (placement.WANTED, ("image",))
+    elif waits == "the free disk":
+        h.short = SHORT
     elif waits == "the offer not read":
         h.acc.offer, h.acc.offer_read = (lambda: None), (lambda: False)
     else:
@@ -990,7 +1030,7 @@ def test_an_acceptance_not_mined_waits_for_what_a_first_one_waits_for_and_is_the
         h.net.queue.step()
         h.net.chain.mine()
     assert len(h.asked()) == handed and h.file.record["accepted"] is None
-    h.content, h.trustedzone = (placement.HELD, None), None
+    h.content, h.trustedzone, h.short = (placement.HELD, None), None, None
     h.acc.offer, h.acc.offer_read, h.acc.untested = offer, (lambda: True), (lambda metadata1: None)
     h.run(4)
     assert len(h.accepted()) == 1 and h.file.record["accepted"] == h.accepted()[0]["block"]
@@ -1682,7 +1722,7 @@ class NodeTests:
                 ("image_registry", self.registry), ("replication_only", False),
                 ("trustedzones", {TRUSTEDZONE: "dcap", PROOF: "dcap"}), ("integration_images", self.images),
                 ("record_store", self.store), ("latest_trustedzone_image", lambda image: (self.latest, "compose")),
-                ("run_integration_test", lambda image, deadline: None)):
+                ("run_integration_test", lambda image, deadline: None), ("disk_short", lambda: h.short)):
             setattr(node, f"_EtnyPoXNode__{name}", value)
         if self.registry is None:
             node._EtnyPoXNode__template_content = lambda strings, ahead=False: h.content

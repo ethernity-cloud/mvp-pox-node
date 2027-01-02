@@ -65,7 +65,8 @@ at least the lesser of the version's orderHours plus 24 and the whole
 hours, rounded up, from the due moment to the reservation's end. With them
 passed the image the version's strings name and their stored challenge are
 held (`content`): what of them is not is asked for and the acceptance waits
-for it, one of them refused drops the announcement. A trustedzone of the
+for it, one of them refused drops the announcement; while the free disk is
+short (`disk_short`) none is asked for and the acceptance waits. A trustedzone of the
 node's whose integration test is due or runs and has not failed stands
 against the acceptance as the offer's GFLOPS do: the other reads are made,
 nothing is accepted and no offer replaced before that test passed. The reads
@@ -85,7 +86,7 @@ refused to the node, and is recorded as its acceptance at the first look
 inside the claim whose head names the node the acceptor. One the queue lost, or
 holds no more, unmined, is asked again inside its claim once the same reads
 pass at a later head (_ask_again): it waits while the image or the challenge
-is not held, the node's offer is not read since its start or the
+is not held, the free disk is short, the node's offer is not read since its start or the
 trustedzone's integration test is waited for as by an acceptance that
 stands, and the record ends where the claim is over, the node leaves the network, a reason
 to take no order stands (the slot on another network aside), the image or
@@ -421,14 +422,16 @@ class Acceptance:
     template's strings name: (placement.HELD, None) where the node holds
     both, (placement.REFUSED, which is refused and why) or
     (placement.WANTED, those of 'image' and 'challenge' it does not hold),
-    each asked for. `reading` is
+    each asked for, and `disk_short()` why the free disk takes no further
+    image, None where it does: while it is short no acceptance is sent, and
+    one that stands is not withdrawn for it. `reading` is
     reservationOf of the last head ended read it at (None for none).
     `clock` is time.monotonic in the agent."""
 
     def __init__(self, node, client, sender, file, logger, logs_chunk, network='', farm_accept=False,
                  appoint=frozenset(), accept_reserved=False, broker=None, offer=lambda: None,
                  offer_read=lambda: True, trustedzone=lambda metadata1: None, untested=lambda metadata1: None,
-                 content=lambda strings: (placement.HELD, None), clock=time.monotonic):
+                 content=lambda strings: (placement.HELD, None), disk_short=lambda: None, clock=time.monotonic):
         self.node = str(node).lower()
         self.client = client
         self.sender = sender
@@ -445,6 +448,7 @@ class Acceptance:
         self.trustedzone = trustedzone
         self.untested = untested
         self.content = content
+        self.disk_short = disk_short
         self.clock = clock
         self.strings = Strings(client)
         self.reading = None
@@ -745,18 +749,24 @@ class Acceptance:
         return 'none'
 
     def _content_held(self, key, a, ready, head, until):
-        """Whether the image and the stored challenge the strings of the
-        window's template version name are held (`content`), which an
-        acceptance waits for: one of them refused drops the announcement
-        `a`, found as `key`; what is not held is asked for and looked at
-        again at the next look, until the claim's end `until`. Each said
-        once."""
+        """Whether the free disk takes the order's images (`disk_short`) and
+        the image and the stored challenge the strings of the window's
+        template version name are held (`content`), which an acceptance
+        waits for: one of them refused drops the announcement `a`, found as
+        `key`; what is not held is asked for, where the disk is not short,
+        and looked at again at the next look, until the claim's end `until`.
+        Each said once."""
         strings = self.strings.of(self.broker, a['reservation'], ready['version'], head.number)
         self.awaited[key] = request_cids((None,) + tuple(strings))[0].tree
+        said = f"The hand-over of order {a['order']} (reservation {a['reservation']}) is not accepted"
+        short = self.disk_short()
+        if short is not None:
+            self._once(f"{key} disk", f"{said} at block {head.number}: {short}; it is accepted once the disk holds "
+                                      f"that much, until its claim ends at {standing.utc(until)}")
+            return False
         state, what = self.content(strings)
         if state == placement.HELD:
             return True
-        said = f"The hand-over of order {a['order']} (reservation {a['reservation']}) is not accepted"
         if state == placement.REFUSED:
             del self.found[key], self.awaited[key]
             self._once(f"{key} content refused", f"{said}: {what}")
@@ -1113,8 +1123,9 @@ class Acceptance:
         where the reads before a first one pass at `head` inside its claim.
         Where a reason of a withdrawal stands (_against), or the claim is
         over, the record ends; while the image or the challenge is not held,
-        the node's offer is not read or its trustedzone's test is waited for
-        (_test_waited_for), the acceptance waits."""
+        the free disk is short, the node's offer is not read or its
+        trustedzone's test is waited for (_test_waited_for), the acceptance
+        waits."""
         params = self.client.view('params', block=head.number, at=record['broker'])
         strings, state, refusal = self._content_of(record, head)
         if (int(head.timestamp) > record['announcedAt'] + int(params.farmClaimSeconds)
@@ -1127,7 +1138,8 @@ class Acceptance:
             self.end(f"The node's acceptance of {what} was not mined and is not asked again: {why}; the node holds "
                      f"nothing for it")
             return 'ended'
-        if state == placement.HELD and ready is not None and self.trustedzone(strings[0]) is None:
+        if (state == placement.HELD and ready is not None and self.trustedzone(strings[0]) is None
+                and self.disk_short() is None):
             self._want(record, ACCEPT)
         return 'held'
 

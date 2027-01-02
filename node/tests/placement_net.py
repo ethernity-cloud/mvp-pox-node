@@ -93,9 +93,14 @@ class TimedChain(Chain):
 
 class Held:
     """Images that are all held, their compose's values None, docker holding
-    an image of each reference; the trees each pass named in `named`."""
+    an image of each reference; the trees each pass named in `named`, why
+    the free disk takes no further image in `short`, None where it does."""
 
     named = None
+    short = None
+
+    def disk_short(self):
+        return self.short
 
     def state(self, tree, compose, trustedzone):
         return placement.HELD, None

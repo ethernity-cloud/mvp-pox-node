@@ -183,6 +183,45 @@ def test_the_process_ended_while_the_order_is_open_takes_the_slot_by_the_same_cl
     assert net.slot.holder is None
 
 
+def test_a_short_disk_places_nothing_takes_no_slot_writes_no_file_and_is_said_once_until_it_is_not(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    net.held.short = short = "the disk holds less than 10 GB free (ESR_MIN_FREE_STORAGE_GB)"
+    takes, take = [], net.placement.slot.take
+    net.placement.slot.take = lambda: takes.append(1) or take()
+    net.add()
+    net.chain.mine()
+    held, before = placement.PlacementFile.hold, (tmp_path / "placement.json").exists()
+    written = []
+    net.placement.file.hold = lambda **kept: written.append(kept) or held(net.placement.file, **kept)
+    for request in range(3):
+        net.ticks(3)
+        net.add()
+        assert takes == written == [] and net.slot.holder is None and net.placement.placing is None
+    assert handed(net, "_placeOrder") == set() and (tmp_path / "placement.json").exists() is before is False
+    line = f"The placement waits: {short}"
+    assert caplog.messages.count(line) == 1
+    net.held.short = None
+    placed(net)
+    assert takes and written[0]["placing"] is not None and caplog.messages.count(line) == 1
+
+
+def test_a_disk_short_again_is_said_again(tmp_path, caplog):
+    caplog.set_level(logging.INFO)
+    net = Net(tmp_path)
+    for count in (1, 2):
+        net.held.short = "the disk is short"
+        net.add()
+        net.chain.mine()
+        net.ticks(4)
+        assert net.placement.placing is None and net.slot.holder is None
+        assert caplog.messages.count("The placement waits: the disk is short") == count
+        net.held.short = None
+        net.at("reject", order=placed(net))
+        net.ticks(4)
+        assert net.placement.order is None and net.slot.holder is None
+
+
 def test_a_slot_another_network_holds_places_nothing_until_it_is_free(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     net = Net(tmp_path)

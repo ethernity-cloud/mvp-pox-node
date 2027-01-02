@@ -1227,9 +1227,16 @@ class Placement:
 
     def _place(self, found, request_id):
         """Asks for the placement of `request_id` on the pass's offer, the
-        slot tried first (a slot another holds places nothing), the
-        placement written to placement.json before the images of the request
-        are pulled and its send is asked for (_ask_placement)."""
+        free disk asked first (Images.disk_short; while it is short nothing
+        is placed, which one line says), then the slot tried (a slot another
+        holds places nothing), the placement written to placement.json before
+        the images of the request are pulled and its send is asked for
+        (_ask_placement)."""
+        short = self.images.disk_short()
+        if short is not None:
+            self._say('disk', None, f"The placement waits: {short}")
+            return
+        self.said.pop('disk', None)
         if not self._take_slot():
             return
         offer_id = found.offer.dp_request_id

@@ -24,7 +24,8 @@ import utils
 from broker_net import RESERVATION
 from placement_net import CODE, COMPOSE, INPUT, TREE
 from stored_challenges import line
-from test_acceptance import ANNOUNCED, TRUSTEDZONE, Handover, NodeTests, process, said, withdrawals  # noqa: F401
+from test_acceptance import (ANNOUNCED, SHORT, TRUSTEDZONE, Handover, NodeTests, process, said,  # noqa: F401
+                             withdrawals)
 from test_acceptor_place import DUE, Acceptor
 from test_order_run import agent, registry_of  # noqa: F401
 from test_placement_challenge import FIELD, lodged  # noqa: F401
@@ -58,8 +59,9 @@ class Content:
 
     def handover(self, folder, stored):
         """A Handover whose template names the challenge `stored`, its
-        acceptance bound by the agent's handle `node`."""
-        h = Handover(folder, versions={1: strings_of(stored)})
+        acceptance bound by the agent's handle `node`; its `short` is why
+        the free disk of that handle takes no further image."""
+        self.h = h = Handover(folder, versions={1: strings_of(stored)})
         self.node = NodeTests(self.agent, self.monkeypatch, h, [TRUSTEDZONE], registry_of(self.records)).node
         return h
 
@@ -281,6 +283,49 @@ def test_an_image_held_since_it_was_asked_for_whose_build_the_members_refused_is
     monkeypatch.setattr(content.images, "state", lambda *args, **rest: (
         content.store.builds.unknown.clear() or (placement.HELD, HELD_IMAGE)))
     assert content_of(strings_of(STORED)) == answer
+
+
+# ------------------------------------------------------- a short disk
+
+def test_while_the_disk_is_short_nothing_is_accepted_and_nothing_of_the_hand_over_fetched(tmp_path, content, caplog):
+    caplog.set_level(logging.INFO)
+    content.lodged.serve(STORED)
+    h = content.handover(tmp_path / "handover", STORED)
+    h.short = SHORT
+    h.announce()
+    content.run(h, 14)
+    assert h.asked() == [] and content.store.fetched == [] and content.lodged.asked() == []
+    assert said(caplog, f": {SHORT}; it is accepted once the disk holds that much, until its claim ends at ") == 1
+    h.short = None
+    content.run(h, 4)
+    assert len(h.accepted()) == 1 and content.store.fetched == FETCHED
+
+
+def test_an_acceptance_that_stands_is_not_withdrawn_while_the_disk_is_short_and_its_place_goes(tmp_path, content):
+    h = accepted(tmp_path, content)
+    h.short = SHORT
+    content.run(h, 6)
+    assert "withdrawAcceptance" not in h.net.sent() and h.file.record["accepted"] is not None
+    assert h.acc.content(strings_of(STORED)) == (placement.HELD, None)
+    a = Acceptor(tmp_path)
+    a.acceptance.content, a.acceptance.disk_short = h.acc.content, h.acc.disk_short
+    a.to_head(DUE + 2)
+    assert len(a.handed()) == 1
+
+
+def test_a_place_on_a_reservation_waits_while_the_disk_is_short_said_once(tmp_path, content, caplog):
+    caplog.set_level(logging.INFO)
+    content.lodged.serve(STORED)
+    k = content.keeper(tmp_path, STORED)
+    content.h.short = SHORT
+    while k.net.chain.head < TURN + 12:
+        content.run(k, 1)
+    assert k.handed() == [] and RESERVATION in k.look.file.follows
+    assert content.store.fetched == [] and content.lodged.asked() == []
+    assert said(caplog, f"Reservation {RESERVATION}: {SHORT}; the node's place waits") == 1
+    content.h.short = None
+    content.run(k, 6)
+    assert k.handed() and content.store.fetched == FETCHED
 
 
 # ------------------------------------------- the place on a reservation
