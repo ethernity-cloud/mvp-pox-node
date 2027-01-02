@@ -113,8 +113,10 @@ def below_default_minimum(minimum_on, score, hold_on):
     return bool(hold_on) and bool(minimum_on) and int(score) < DEFAULT_MIN_SCORE
 
 
-# The reason of hold_reasons that the task slot is taken on another network.
+# The reasons of hold_reasons that the task slot is taken on another network
+# and that the node leaves the network.
 SLOT_ELSEWHERE = 'the task slot is taken on another network'
+LEAVING = 'the node leaves this network'
 
 
 def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False, no_registry_image=False,
@@ -150,7 +152,7 @@ def hold_reasons(slot_elsewhere, near_ceiling, below_minimum, wallet_short=False
     if near_ceiling:
         reasons.append('the fee it would offer is near its fee ceiling')
     if leaving:
-        reasons.append('the node leaves this network')
+        reasons.append(LEAVING)
     if below_minimum:
         reasons.append("its score is below the runner's default minimum")
     return reasons

@@ -97,8 +97,8 @@ whose result deadline is after the due moment (placement_held), on another
 network where others place on the node's offer it is a reason to take no
 order (ELSEWHERE), and the standing holds the node's offer for it (its
 listing ended, no announce, at most the predecessor's GFLOPS, no renewal or
-replacement that cancels it, the slot taken on another network no hold of
-it). While the claim is open (the head's time at most farmClaimSeconds past
+replacement that cancels it, and no reason to take no order and no leave
+that cancels it or pauses the node while the record stands). While the claim is open (the head's time at most farmClaimSeconds past
 the announcement, the head below the record's due block and no placement
 notice of the placement on the node read) it is withdrawn once
 (withdrawAcceptance under withdrawAcceptance:<order>, its test that the
@@ -190,6 +190,7 @@ from keeper_place import NONE, Strings, lacking_text
 from matching_rules import SLOT_ELSEWHERE
 from pox_client import NotText, NotYet, ReadEnd, Refused
 from sends import LOST, MINED, OUT, REFUSED, REVERTED, WAITING
+from standing import WITHDRAW_REFUSED
 from utils import block_ranges, request_cids, shown, write_beside
 
 # HANDOVER_NOT_SERVED of IReservationBroker.FailureReason (its tenth name).
@@ -233,7 +234,6 @@ ELSEWHERE = 'the node holds an acceptance of a hand-over on another network'
 # integer or None, the last absent where none was read), the keys of its
 # sends ({kind: key}) and, once the broker refused or reverted its
 # withdrawal, WITHDRAW_REFUSED true.
-WITHDRAW_REFUSED = 'withdrawRefused'
 INTEGER_FIELDS = ('reservation', 'order', 'fromBlock', 'toBlock', 'version', 'announced', 'announcedAt', 'dueBlock',
                   'dueAt', 'gflops', 'reverts')
 
@@ -497,12 +497,12 @@ class Acceptance:
 
     def facts(self):
         """What the acceptance asks of the node's standing
-        (standing.Accepting): the GFLOPS of the announced order and that its
-        record stands, or the GFLOPS an announcement waits for the offer to
-        state; None for neither."""
+        (standing.Accepting): the GFLOPS of the announced order and its
+        record, which stands, or the GFLOPS an announcement waits for the
+        offer to state; None for neither."""
         record = self.record
         if record is not None:
-            return standing.Accepting(record['gflops'], True)
+            return standing.Accepting(record['gflops'], True, record)
         if self.bound is not None:
             return standing.Accepting(self.bound[2], False)
         return standing.Accepting(None, False) if self.narrowed else None
@@ -1079,8 +1079,7 @@ class Acceptance:
         strings, state, refusal = self._content_of(record, head)
         reasons = [reason for reason in holding if reason != SLOT_ELSEWHERE]
         params = self.client.view('params', block=head.number, at=record['broker'])
-        if (int(head.timestamp) > record['announcedAt'] + int(params.farmClaimSeconds)
-                or head.number >= record['dueBlock'] or record.get('noticed') is not None):
+        if standing.claim_closed(record, head, params):
             if state == placement.REFUSED:
                 reasons.append(refusal)
             not_run = None if strings is None else self._not_run(strings[0])
@@ -1132,8 +1131,7 @@ class Acceptance:
         waits."""
         params = self.client.view('params', block=head.number, at=record['broker'])
         strings, state, refusal = self._content_of(record, head)
-        if (int(head.timestamp) > record['announcedAt'] + int(params.farmClaimSeconds)
-                or head.number >= record['dueBlock']):
+        if standing.claim_closed(record, head, params):
             why, ready = 'its claim is over', None
         else:
             reasons = [reason for reason in holding if reason != SLOT_ELSEWHERE]

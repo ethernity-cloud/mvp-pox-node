@@ -17,7 +17,10 @@ parameter set is in force, the bond and the record alone; a ban,
 under which the AVAILABLE offer is cancelled and nothing else is sent; a
 leave (--leave, a request file the running agent answers), under which the
 AVAILABLE offer is cancelled, a BOOKED one after its order and paused
-before where others place on it, and nothing else is sent; the bond; the
+before where others place on it, and nothing else is sent, all of it once
+no record of an acceptance of a hand-over stands: while one does the steps
+below are made as for a node that stays, but that no wallet is named; the
+bond; the
 record, whose step is the record step's tick (record_step); the node's
 rewards wallet (payout_step), named once, where <NETWORK>_PAYOUT_ADDRESS
 holds one and the PoX pays the node itself, and the undoing of a farm's join
@@ -47,8 +50,12 @@ would carry); the node's acceptance of a hand-over (acceptance.Acceptance,
 Accepting): its offer at most the announced order's GFLOPS (an AVAILABLE one
 that states more replaced first), and while its record stands the listing
 ended by setOfferTip at the offer's own tip, no tip change, no announce, no
-renewal or replacement that cancels the offer, and the task slot taken on
-another network no reason that holds it; once one ended, an offer that
+renewal or replacement that cancels the offer, and no reason to take no
+order and no leave that cancels the offer or pauses its period, since the
+broker places the successor on an AVAILABLE offer of a node that is not
+paused; where no offer stands, both keep the add back while the acceptance
+can still be withdrawn (withdrawable), the task slot taken on another
+network never, and neither does from then on; once one ended, an offer that
 states fewer GFLOPS than the word gives replaced. A step with nothing to
 send gives way to the next. Where
 none of them gives a step, under no ban and no leave, at a look made in the
@@ -181,11 +188,12 @@ PAYOUT = 'payout'
 # --handover request stands, what its step is decided on (HandoverReading,
 # None where no reserved order runs); payoutAddressOf the node where the
 # look read it (None else) and farmJoinOf the node as the standing last read
-# it (Standing._payout_reads).
+# it (Standing._payout_reads); and while the record of an acceptance of a
+# hand-over stands, the params() of the broker it was made on (None else).
 Reading = namedtuple('Reading', 'head params record offers bond terms ledger allowance tokens standing period orders '
                                 'paid payout payout_ledger commitment broker account account_ledger joined handover '
-                                'named join',
-                     defaults=(None,) * 10)
+                                'named join claim',
+                     defaults=(None,) * 11)
 # What an order's run hands the standing (Standing.requests_tick): its
 # order, its windows (order_windows.Windows, None for none), its end by the
 # chain's time (orderPlacedAt plus its hours, None for unknown) and the
@@ -239,10 +247,14 @@ Held = namedtuple('Held', 'offer refused templates tip holding post_bond posts d
 # What the node's acceptance of a hand-over asks of its standing
 # (acceptance.Acceptance.facts; Held's `accepting`, None for none): the
 # GFLOPS the offer states at most, the announced order's (None once an
-# acceptance of the process ended: the word's again), and whether the
+# acceptance of the process ended: the word's again), whether the
 # acceptance's record stands (else an announcement waits for the offer to
-# state them before it is accepted).
-Accepting = namedtuple('Accepting', 'gflops stands')
+# state them before it is accepted), and that record
+# (acceptance.AcceptanceFile; None where none stands).
+Accepting = namedtuple('Accepting', 'gflops stands record', defaults=(None,))
+# The member of an acceptance's record that is true once the broker refused
+# or reverted the node's withdrawal of it.
+WITHDRAW_REFUSED = 'withdrawRefused'
 # What the node's own withdrawal is decided on (withdraw_step): the node's
 # address, <NETWORK>_WITHDRAW_ABOVE_WEI, whether the look is the idle loop's,
 # whether the wallet holds less than MINIMUM_GAS_AT_START, and the refusal
@@ -354,12 +366,52 @@ def decide(r, held):
             if int(offer.status) == AVAILABLE:
                 return Step('cancel', (offer_id,)), lines
         return None, lines
-    if held.leaving:
+    if held.leaving and not stands(held.accepting):
         return leave_step(r, lines), lines
     step = standing_step(r, held, lines)
-    if step is None:
+    if step is None and not held.leaving:
         step = withdraw_step(r, held, lines)
     return step, lines
+
+
+def stands(accepting):
+    """Whether the record of an acceptance of a hand-over stands
+    (Accepting, None for none)."""
+    return accepting is not None and accepting.stands
+
+
+def claim_closed(record, head, params):
+    """Whether the broker under the params() `params` refuses at `head` the
+    withdrawal of the acceptance `record` holds as "claim closed"
+    (ReservationNodes.sol withdrawAcceptance): the head's time more than
+    farmClaimSeconds past the announcement, the head at or past the
+    successor's due block, or a placement notice of the placement on the
+    node read."""
+    return (int(head.timestamp) > int(record['announcedAt']) + int(params.farmClaimSeconds)
+            or int(head.number) >= int(record['dueBlock']) or record.get('noticed') is not None)
+
+
+def withdrawable(r, accepting):
+    """Whether the acceptance that stands (`accepting`, Accepting) can still
+    be withdrawn at the reading `r`, or is not mined: no withdrawal of it
+    refused and its claim open (claim_closed)."""
+    record = accepting.record
+    return record['accepted'] is None or not (record.get(WITHDRAW_REFUSED) or claim_closed(record, r.head, r.claim))
+
+
+def accepted_state(r, accepting):
+    """What an answer of --leave and of --unbond states of the acceptance
+    that stands (`accepting`, Accepting) at the reading `r`: its
+    reservation, the announced order, the successor's due block and the
+    window's toBlock with the time each is projected to (project_time), and
+    `kept`, whether it can be withdrawn no more (withdrawable)."""
+    record, millis = accepting.record, max(1, int(r.claim.blockMillis))
+
+    def at(block):
+        return project_time(block, r.head.number, r.head.timestamp, millis)
+    return {'reservation': record['reservation'], 'order': record['order'], 'dueBlock': record['dueBlock'],
+            'dueAt': at(record['dueBlock']), 'toBlock': record['toBlock'], 'toAt': at(record['toBlock']),
+            'kept': not withdrawable(r, accepting)}
 
 
 def standing_step(r, held, lines):
@@ -368,16 +420,25 @@ def standing_step(r, held, lines):
     replacement, the commitment, the hold, the tip and the announce, in that
     order (decide), or None where none of them sends anything. While the
     record of an acceptance of a hand-over stands (held.accepting) the
-    task slot taken on another network is no reason that holds the offer,
-    the AVAILABLE offer's open listing is ended by setOfferTip at its own
-    tip ('unlist') before any hold, and no tip change and no announce is
-    sent. An announce names the templates of the offer whose trustedzones the
+    AVAILABLE offer's open listing is ended by setOfferTip at its own
+    tip ('unlist'), and no hold, no tip change and no announce is
+    sent, whatever reason to take no order stands; a leave (said) names no
+    rewards wallet and is made once the record ended (leave_step). With no
+    offer standing, a reason to take no order, but the task slot taken on
+    another network, and a leave keep the add back while the acceptance can
+    still be withdrawn (withdrawable), and not from then on. An announce
+    names the templates of the offer whose trustedzones the
     node runs (held.templates), and is not sent while it would name none:
     the mask of an open period is replaced by another announce alone."""
     accepting = held.accepting
-    stands = accepting is not None and accepting.stands
-    if stands:
+    accepted = stands(accepting)
+    if accepted:
         held = held._replace(holding=tuple(reason for reason in held.holding if reason != rules.SLOT_ELSEWHERE))
+    if held.leaving:
+        record = accepting.record
+        lines.append(Line('leave', f"The node leaves this network once its acceptance of the hand-over of order "
+                                   f"{record['order']} (reservation {record['reservation']}) ended: until then its "
+                                   f"offer is not cancelled, and its bond, its record and its commitment are kept"))
     t = int(r.head.timestamp)
     step, stop = bond_step(r, held, lines)
     if step is not None or stop:
@@ -391,7 +452,7 @@ def standing_step(r, held, lines):
     if r.params.claims:
         lines.append(Line('claims', "The parameter set in force serves its requests by claims, which this agent "
                                     "sends none of: the node takes no order on this network"))
-    step = payout_step(r, held, lines)
+    step = None if held.leaving else payout_step(r, held, lines)
     if step is not None:
         return step
     kept = kept_offer(r.offers, held.offer)
@@ -405,8 +466,10 @@ def standing_step(r, held, lines):
             lines.append(Line('renewal', f"No offer is added until a record version after {held.renewing} is in "
                                          f"force"))
             return None
-        if held.holding and (r.params.claims or held.reserved):
-            lines.append(Line('add', f"No offer is added while the node holds it: {'; '.join(held.holding)}"))
+        if ((held.leaving or (held.holding and (r.params.claims or held.reserved)))
+                and (not accepted or withdrawable(r, accepting))):
+            why = held.holding or (rules.LEAVING,)
+            lines.append(Line('add', f"No offer is added while the node holds it: {'; '.join(why)}"))
             return None
         return add_step(r, held, lines)
     step = renewal_step(r, held, kept, lines)
@@ -416,15 +479,15 @@ def standing_step(r, held, lines):
     if step is not None:
         return step
     offer_id, offer = kept
-    if stands and int(offer.status) == AVAILABLE and period_open_on(r.period, offer_id):
+    if accepted:
+        if int(offer.status) != AVAILABLE or not period_open_on(r.period, offer_id):
+            return None
         lines.append(Line('accepting', f"The node holds offer {offer_id} for its acceptance of a hand-over: its listing "
                                        f"is ended by setOfferTip at its tip {offer.tipPerCuHourWei}, and it is "
                                        f"announced no more"))
         return Step('unlist', (offer_id, int(offer.tipPerCuHourWei), int(r.period.ordinal)))
     if held.holding and others_place(r, offer):
         return hold_step(r, held, kept, lines)
-    if stands:
-        return None
     step = tip_step(held, kept, lines)
     if step is not None:
         return step
@@ -574,7 +637,9 @@ def tip_step(held, kept, lines):
 
 
 def leave_step(r, lines):
-    """The leave's step (--leave): an AVAILABLE offer cancelled; a BOOKED
+    """The leave's step (--leave) where no record of an acceptance of a
+    hand-over stands (standing_step while one does): an AVAILABLE offer
+    cancelled; a BOOKED
     one, where others place on it, its open period paused, and cancelled
     once its order ends; nothing else is sent (the heartbeat goes on while
     an offer stands)."""
@@ -600,7 +665,9 @@ def command_step(r, held):
     answer: its sends mined and the amount still being unbonded with its
     time. --unbond: where the bonded amount is 0 the answer (its unbond
     mined, the amount being unbonded and its time); while no send of it is
-    mined, a refusal where no --leave was taken in this process or recordOf
+    mined, a refusal where no --leave was taken in this process, where the
+    record of an acceptance of a hand-over stands (accepted_state), whose
+    successor the broker places on a bonded node alone, or where recordOf
     lists an offer of the node; else unbond of the whole bonded amount."""
     asked = held.command
     if asked.command == HANDOVER:
@@ -620,6 +687,8 @@ def command_step(r, held):
     if not asked.sent:
         if not held.leaving:
             return Step('answer', ({'refused': 'leave'},))
+        if stands(held.accepting):
+            return Step('answer', ({'refused': 'acceptance', 'acceptance': accepted_state(r, held.accepting)},))
         if r.offers:
             return Step('answer', ({'refused': 'offer', 'offers': [[int(i), int(o.status)] for i, o in r.offers]},))
     return Step('unbond', (int(r.bond.amount),))
@@ -1351,7 +1420,8 @@ class Standing:
         and at a look of the idle loop with WITHDRAW_ABOVE_WEI above 0, with
         farmJoinOf the node, for its own withdrawal; both for its rewards
         wallet as _payout_reads says; a --handover's reads
-        where its request stands (_handover_reading)."""
+        where its request stands (_handover_reading); the params() of the
+        broker of an acceptance that stands (accepting)."""
         seen = self.seen()
         if self.run is not None and self.run.head is not None:
             seen = max(seen, int(self.run.head.number))
@@ -1386,10 +1456,12 @@ class Standing:
             commitment, broker = view('commitmentOf', self.node, block=block), view('params', block=block)
         handover = (self._handover_reading(block) if self.asked is not None and self.asked.command == HANDOVER
                     else None)
+        accepting = self.accepting()
+        claim = view('params', block=block, at=accepting.record['broker']) if stands(accepting) else None
         return Reading(head, self.matching.params(head.timestamp), record, offers, bond, terms, ledger, allowance,
                        tokens, view('nodeStanding', self.node, block=block), self.matching.own_period(block),
                        orders, paid, payout, payout_ledger, commitment, broker, account, account_ledger, joined,
-                       handover, named, self.join)
+                       handover, named, self.join, claim)
 
     def _payout_reads(self, block, asked, join_asked):
         """payoutAddressOf the node at `block`, None where the look needs it
@@ -1757,7 +1829,9 @@ class Standing:
 
     def _leave(self, r):
         """A --leave request standing in the leave file is taken (leaving)
-        and answered with what stays: the offer and the bond posted; where
+        and answered with what stays: the offer and the bond posted; while
+        the record of an acceptance of a hand-over stands, its state
+        (accepted_state), for which the offer stands; where
         the look is made in the run of a reserved order (_reserved_run), with
         that order served to its end, the deposit of handoverGasDepositWei
         that --handover would have the node's wallet pay the broker, and, for
@@ -1779,6 +1853,9 @@ class Standing:
             _leaving.add(self._path(LEAVE))
         kept = kept_offer(r.offers, self.file['offer'])
         answer['offer'] = None if kept is None else {'id': kept[0], 'status': int(kept[1].status)}
+        accepting = self.accepting()
+        if stands(accepting):
+            answer['acceptance'] = accepted_state(r, accepting)
         write_answer(self._path(LEAVE), answer)
         self.logger.info(f"A --leave request is taken: the node leaves this network until the agent ends; its "
                          f"bond of {r.bond.amount} stays posted"
@@ -2237,22 +2314,48 @@ def handover_text(network, answer):
     return f"--handover on {network} ended: its send {ended.get('send')} ended {ended.get('state')}{reason}{none}"
 
 
+def acceptance_text(found):
+    """The acceptance of a hand-over that stands as an answer names it
+    (`found`, accepted_state)."""
+    return (f"its acceptance of the hand-over of order {found['order']} (reservation {found['reservation']}) stands, "
+            f"the successor due at block {found['dueBlock']} (about {utc(found['dueAt'])}) and the window over after "
+            f"block {found['toBlock']} (about {utc(found['toAt'])})")
+
+
+def leave_offer_text(offer, found):
+    """What --leave's answer states of the node's offer (`offer`, {id,
+    status}, None for none) and of its acceptance of a hand-over that stands
+    (`found`, accepted_state, None for none), for which the offer stays."""
+    after = ' after its order' if offer is not None and offer['status'] == BOOKED else ''
+    if found is None:
+        return "it holds no offer" if offer is None else f"offer {offer['id']} is cancelled{after}"
+    if found['kept']:
+        what = f"offer {offer['id']} stays{after}" if offer else "the offer added for it, none standing, stays"
+        text = (f"it can be withdrawn no more: {what}, unlisted, until the successor is placed or block "
+                f"{found['toBlock']} has passed, and a successor placed is served to its end")
+    else:
+        what = (f"offer {offer['id']} is cancelled{after and after + ' and'} once the withdrawal is mined" if offer
+                else "no offer stands and none is added meanwhile")
+        text = (f"it is withdrawn while its claim is open: {what}; a withdrawal the broker refuses leaves the "
+                f"acceptance standing, and the offer for it")
+    return f"{acceptance_text(found)}; {text}; --leave asked again answers what stands then"
+
+
 def answer_text(command, network, answer):
     """The line of the running agent's answer `answer` to the command
     `command` on `network`, the amounts in token weis: for --withdraw and
     --unbond the sends mined, a send that ended unmined, a refusal, and the
     amount being unbonded with the time --withdraw takes it from; for
-    --handover handover_text; for --leave what stays, and where a reserved
+    --handover handover_text; for --leave what stays (leave_offer_text), and
+    where a reserved
     order runs that it is served to its end and what --handover would
     cost."""
     if command == HANDOVER:
         return handover_text(network, answer)
     if command == LEAVE:
-        offer = answer.get('offer')
         reserved = answer.get('reserved')
         return (f"the node leaves {network}: it takes no order; "
-                + (f"offer {offer['id']} is cancelled{' after its order' if offer['status'] == BOOKED else ''}; "
-                   if offer else "it holds no offer; ")
+                f"{leave_offer_text(answer.get('offer'), answer.get('acceptance'))}; "
                 + f"its bond of {answer.get('bond')} stays posted on the PoX; the leave holds until the agent ends"
                 + (f"; reserved order {reserved['order']} is served to its end, and --handover hands it over "
                    f"sooner: the node's wallet pays the broker a deposit of {reserved['deposit']} wei of the token"
@@ -2263,6 +2366,9 @@ def answer_text(command, network, answer):
     if answer.get('refused') == 'leave':
         return (f"--unbond is refused on {network}: the running agent took no --leave there; ask --leave first, "
                 f"then --unbond once the node holds no offer")
+    if answer.get('refused') == 'acceptance':
+        return (f"--unbond is refused on {network}: {acceptance_text(answer['acceptance'])}, and the broker places the "
+                f"successor on a bonded node alone; ask --unbond again once --leave answers no acceptance and no offer")
     if answer.get('refused') == 'offer':
         offers = ', '.join(f"{i} ({'BOOKED' if int(status) == BOOKED else 'AVAILABLE'})"
                            for i, status in answer['offers'])

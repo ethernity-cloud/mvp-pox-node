@@ -585,11 +585,10 @@ Back:
 1. `sudo ./etny-node.py --leave --network <name>`, from `node/`, for each
    network the node serves, and again until its answer says `it holds no
    offer`. It comes first because an order placed on an offer that still stands
-   is not run by the 3.8 line. Where the node accepted a hand-over,
-   `node/<network>/acceptance.json` holds it as its `record`: the leave
-   withdraws one whose claim is open, and one whose claim is over is waited for
-   before the leave, which cancels the offer its order is placed on, until the
-   file says `"record": null`.
+   is not run by the 3.8 line. The answer says so only once no acceptance of a
+   hand-over stands either: while one does, it names the order, the block its
+   successor falls due at and the one the window ends with, each with its
+   time, and the node serves that successor to its end.
 2. Only where the bond is wanted back: `--unbond`, then `--withdraw` from the
    time the answer of `--unbond` names on (section "PoX 2.0 matching"). The
    bond stays posted otherwise.
@@ -896,7 +895,17 @@ the agent ticks the node's standing there as below.
   it; a start of the service does) the node takes no order there, its
   AVAILABLE offer is cancelled, a BOOKED one once its order ends (paused
   before where others place on it), its heartbeats go on while an offer
-  stands, and nothing else is sent; its bond stays posted. Taken in the run
+  stands, and nothing else is sent; its bond stays posted. While the node's
+  acceptance of a hand-over stands (`node/<network>/acceptance.json`, below)
+  the leave is made once it ended: inside its claim the acceptance is
+  withdrawn, and the offer cancelled once that withdrawal is mined; past the
+  claim, or where the broker refused the withdrawal, the offer stays,
+  unlisted, one is added where none stands, and the bond, the record and the
+  commitment are kept, until the successor is placed, whose order is served to
+  its end, or the window has passed. The leave's answer then names the
+  acceptance, the successor's due block and the window's `toBlock` with the
+  time each is projected to, and which of the two stands; `--leave` asked
+  again answers what stands then. Taken in the run
   of a reserved order, the leave asks nothing of a broker and pays no
   deposit: the order is served to its end, and the leave's answer says so
   and that `--handover` hands it over sooner, at the deposit the node's
@@ -1119,9 +1128,16 @@ the agent ticks the node's standing there as below.
   after a restart either. An acceptance that stands is looked after to its
   end whatever `<NETWORK>_FARM_ACCEPT` and `<NETWORK>_ACCEPT_RESERVED` are
   set to since. Once the claim is closed the acceptance
-  stands, and a reason that then holds the offer, an image or a challenge
+  stands, and a reason to take no order, an image or a challenge
   refused and a trustedzone whose integration test failed are said once at
   WARNING (`The node holds its offer past the claim of ...`).
+  The broker places the successor on an AVAILABLE offer of a node that is not
+  paused: while the record stands no reason to take no order and no leave
+  cancels the offer or pauses its period. Where the node holds none, both keep
+  the next one back while the acceptance can still be withdrawn, and no longer
+  once the claim is over or the broker refused the withdrawal. What a reason
+  or a leave does to an offer is done at the first look after the record
+  ended.
   The broker fails the node `HANDOVER_NOT_SERVED`, a failure and a breach of
   its commitment, in a block at or before the window's `toBlock` where it
   was not placed on more than three times `brokerGraceSeconds` and the
@@ -1239,8 +1255,9 @@ the agent ticks the node's standing there as below.
   that it ended `unknown`,
   or, where the agent was started again since the send was asked, the next
   look decides on the chain's state anew. `--unbond` is refused while the node holds an offer (the
-  leave cancels it, a BOOKED one after its order) or where the running
-  agent took no `--leave`; else it sends `unbond` of the whole bonded
+  leave cancels it, a BOOKED one after its order), while its acceptance of a
+  hand-over stands, whose successor the broker places on a bonded node alone,
+  or where the running agent took no `--leave`; else it sends `unbond` of the whole bonded
   amount, and its answer states when `--withdraw` takes it and that
   `<NETWORK>_POST_BOND=false` keeps the agent from posting the bond again
   at its next start. Each send goes through the wallet's queue under a key
@@ -1303,7 +1320,8 @@ the agent ticks the node's standing there as below.
   score below 0.50. Only where others place on the offer (a set with
   `claims`, an offer that takes reserved orders) a reason also pauses the
   offer's open period, or cancels the AVAILABLE offer where no listing is
-  open, and no offer is added while it stands; elsewhere the offer stays
+  open, and no offer is added while it stands (while an acceptance of a
+  hand-over of the node stands as said of it above); elsewhere the offer stays
   listed. A set with `claims` is said in one line: the node sends
   heartbeats there and takes no order.
 - An order's challenge, code and input are fetched as section "An order's

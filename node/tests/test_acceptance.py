@@ -156,21 +156,27 @@ class Handover:
         self.broker.announce(block, first, first + 116, farm=farm, appointed=appointed)
         return first
 
-    def tick(self, look=True):
+    def reasons(self):
+        """The reasons the node takes no order: `holding`, and a leave the
+        standing took."""
+        return tuple(self.holding) + ((matching_rules.LEAVING,) if self.net.standing.leaving else ())
+
+    def tick(self, look=True, take=True):
         """A pass of the idle loop as the agent makes it (the standing, the
         heartbeat, the acceptance's sends and, where `look`, its look made
-        at once), a pass of the queue, a block."""
+        at once), a pass of the queue, a block, which takes what was handed
+        where `take`."""
         net = self.net
         net.matching.read_sets()
-        net.standing.tick(self.holding, idle=True)
-        net.matching.heartbeat_tick(net.standing.announcing, bool(self.holding))
+        net.standing.tick(self.reasons(), idle=True)
+        net.matching.heartbeat_tick(net.standing.announcing, net.standing.pause_held)
         self.acc.tick()
         found = None
         if look:
             self.acc.look_at = None
-            found = self.acc.look(lambda: self.holding, self.leaving)
+            found = self.acc.look(self.reasons, self.leaving or net.standing.leaving)
         net.queue.step()
-        net.chain.mine()
+        net.chain.mine(take=take)
         net.clock.t += 3
         return found
 
@@ -1309,7 +1315,7 @@ def test_an_acceptance_that_reverted_while_the_node_is_the_acceptor_is_recorded_
     assert look(h) == "taken up" and said(caplog, reverted_line(mined)) == 1
     record = h.file.record
     assert record["accepted"] == h.net.chain.head and record["dueBlock"] == block + 40 and h.file.refused == []
-    assert acceptance.accepted_on("this network") and h.acc.facts() == standing_accepting(250, True)
+    assert acceptance.accepted_on("this network") and h.acc.facts() == standing_accepting(250, True, record)
     place = keeper_place.AcceptorPlace(NODE, CLIENT, h.net.sender, h.acc, lambda: h.net.standing.offer, lambda: False,
                                        LOG)
     for _ in range(80):
@@ -1500,15 +1506,17 @@ def test_a_record_that_stands_is_looked_after_with_the_settings_turned_off_since
     assert h.acc.look(lambda: ()) is None and len(h.net.chain.requests) == requests
 
 
-def test_a_reason_past_the_claim_cancels_the_offer_and_says_so_at_warning(tmp_path, caplog):
+def test_a_reason_past_the_claim_keeps_the_offer_unlisted_and_is_said_at_warning(tmp_path, caplog):
     caplog.set_level(logging.INFO)
     h = accepted_net(tmp_path)
     h.run(6)
     h.net.jump(3700)
     h.holding = ("the wallet holds less than MINIMUM_GAS_AT_START",)
-    h.run(10)
+    h.run(30)
     after = h.net.sent()[h.net.sent().index("acceptHandover"):]
-    assert "withdrawAcceptance" not in after and "_cancelDPRequest" in after and "pause" not in after
+    assert after == ["acceptHandover", "setOfferTip"]
+    (offer,) = h.net.state(h.net.chain.head)["offers"].values()
+    assert offer["status"] == standing.AVAILABLE
     (line,) = [r for r in caplog.records if "past the claim" in r.getMessage()]
     assert line.levelno == logging.WARNING and h.file.record is not None
     assert line.getMessage() == (
@@ -1564,8 +1572,8 @@ def test_an_announced_order_a_verdict_ended_in_its_window_ends_the_record_closed
                         f"node") == 1
 
 
-def standing_accepting(gflops, stands):
-    return acceptance.standing.Accepting(gflops, stands)
+def standing_accepting(gflops, stands, record=None):
+    return acceptance.standing.Accepting(gflops, stands, record)
 
 
 def test_a_result_inside_the_window_with_none_placed_leaves_the_record_standing(tmp_path):
@@ -1730,16 +1738,16 @@ def test_a_node_swapped_at_to_block_on_logs_behind_the_head_ends_the_record_fail
     assert line.levelno == logging.ERROR and said(caplog, "passed its toBlock") == 0
 
 
-def test_a_hold_and_the_add_after_it_while_the_record_stands_state_the_announced_orders_gflops(tmp_path):
+def test_an_offer_added_past_the_claim_while_a_reason_stands_states_the_announced_orders_gflops(tmp_path):
     h = accepted_net(tmp_path, gflops=250)
     h.file.update(gflops=200)
     h.run(4)
     h.net.jump(3700)
     h.holding = ("the wallet holds less than MINIMUM_GAS_AT_START",)
-    h.run(8)
-    h.holding = ()
-    h.net.jump(60)
-    h.run(12)
+    offer = int(h.net.standing.offer.dp_request_id)
+    h.net.standing.file.update(cancels=[offer])
+    h.net.at("cancel", offer=offer)
+    h.run(30)
     adds = [decode([collapse_if_tuple(i) for i in add_entry()["inputs"]], bytes.fromhex(t["data"][10:]))
             for t in h.net.chain.mined if t["name"] == "addDPRequestV2" and t["status"] == 1]
     assert [args[0][6] for args in adds] == [250, 200]
