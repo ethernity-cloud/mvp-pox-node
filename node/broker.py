@@ -7,6 +7,8 @@ import os
 import re
 
 ADDRESS_RE = re.compile(r'^0x[0-9a-fA-F]{40}$')
+# What the key of every joinFarm of the node begins with, the farm after it.
+JOIN_KEYS = 'joinFarm:'
 
 
 # ------------------------------------------------------------------ the farm

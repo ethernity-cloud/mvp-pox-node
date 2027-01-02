@@ -102,7 +102,8 @@ network where others place on the node's offer it is a reason to take no
 order (ELSEWHERE), and the standing holds the node's offer for it (its
 listing ended, no announce, at most the predecessor's GFLOPS, no renewal or
 replacement that cancels it, and no reason to take no order and no leave
-that cancels it or pauses the node while the record stands). While the claim is open (the head's time at most farmClaimSeconds past
+that cancels it or pauses the node while the record stands). While the
+claim is open (the head's time at most farmClaimSeconds past
 the announcement, the head below the record's due block and no placement
 notice of the placement on the node read) it is withdrawn once
 (withdrawAcceptance under withdrawAcceptance:<order>, its test that the

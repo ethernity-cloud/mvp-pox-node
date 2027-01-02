@@ -209,7 +209,7 @@ def farm_node(agent, monkeypatch, tmp_path, stub, payout, refuse):
     node.cache_config = SimpleNamespace(farm_refusal_filepath=tmp_path / "farm.json")
     sent = []
     node._EtnyPoXNode__sender = SimpleNamespace(want=lambda key, call, kind, test, **fields: sent.append(key),
-                                                status=lambda key: None)
+                                                status=lambda key: None, holds=lambda prefix: False)
     return node, sent
 
 

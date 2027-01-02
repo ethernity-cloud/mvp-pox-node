@@ -3165,7 +3165,10 @@ class EtnyPoXNode:
         node stays farmless until a fresh invitation), waiting or out left to
         the next call; else, every FARM_LOOK_SECONDS, where farmOf(node) is
         not the farm and farm.json records no refusal of it, joinFarm asked
-        of the queue (its estimate and a quarter, the network's price). On a
+        of the queue (its estimate and a quarter, the network's price), but
+        not while the queue holds a setPayoutAddress of the node
+        (standing.PAYOUT_KEYS), behind which the PoX pays another address
+        than it reads (said at DEBUG). On a
         network with matching a node whose wallet is another address than its
         own joins only once that wallet's approveFarm names the farm
         (MatchingNode.farm_join_ready): the join waits for it, said. A
@@ -3181,7 +3184,7 @@ class EtnyPoXNode:
                               f"<farm>:<expiresAt>:<signature>); not joined")
             return
         farm, expires_at, signature = parsed
-        key = f"joinFarm:{farm}"
+        key = f"{broker.JOIN_KEYS}{farm}"
         path = self.cache_config.farm_refusal_filepath
         status = self.__sender.status(key)
         if status is not None and status.state in (sends.WAITING, sends.OUT):
@@ -3201,6 +3204,10 @@ class EtnyPoXNode:
         if self.__farm_look_at is not None and now < self.__farm_look_at:
             return
         self.__farm_look_at = now + FARM_LOOK_SECONDS
+        if self.__sender.holds(standing.PAYOUT_KEYS):
+            self.logger.debug(f"The join of farm {farm} is not asked while the queue holds the node's "
+                              f"setPayoutAddress; next look")
+            return
         try:
             if (str(self.__broker.caller().farmOf(self.__address)).lower() == farm
                     or broker.farm_join_refused(path, invite, self.__broker.address)):

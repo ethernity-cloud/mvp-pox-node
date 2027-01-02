@@ -857,8 +857,9 @@ the agent ticks the node's standing there as below.
   holds its offer, its adds' count, its bond posts and its cancels, the
   count of its own withdrawals mined, the one asked and not yet ended, and
   a refusal of one kept with the payee and the balance it was decided on,
-  the count of its `setPayoutAddress` mined, and a refusal of one kept with
-  the address it named and the one `payoutAddressOf` answered.
+  the count of its `setPayoutAddress` mined, the one asked and not yet ended,
+  and a refusal of one kept with the address it named and the one
+  `payoutAddressOf` answered.
   The PoX pays what the node earns to the address it holds for the node when
   an order is settled (`payoutAddressOf`), the node itself until it names
   another. With `<NETWORK>_PAYOUT_ADDRESS` the running agent names that
@@ -868,7 +869,14 @@ the agent ticks the node's standing there as below.
   operator's command it names none.
   **The wallet is named once: from then on the node's key cannot change it,
   the named wallet alone can (`changePayoutAddress`). Name a wallet whose key
-  you hold.** Where the PoX holds another wallet than the setting's, the node
+  you hold.** A naming that is sent and not yet mined is taken back where the
+  setting is changed or emptied and the service started again before it is
+  mined (`setPayoutAddress(<wallet>), sent before the agent was started again,
+  is taken back: <NETWORK>_PAYOUT_ADDRESS names <the setting's wallet | no
+  wallet>. ...`): a transfer of 0 from the node to itself takes its nonce, and
+  the node then goes on with the setting as it is. One mined is not taken
+  back, one mined before that transfer among them. Where the PoX holds another
+  wallet than the setting's, the node
   sends nothing and one line says so: `The PoX pays what the node earns to
   <named>, not to the wallet <wallet> of <NETWORK>_PAYOUT_ADDRESS: the change
   is the transaction changePayoutAddress(<node>, <wallet>) of <named>; the
@@ -881,10 +889,13 @@ the agent ticks the node's standing there as below.
   otherwise; `farmJoinOf` is read for this at the standing's first look (at a
   start of the agent, and at each daily restart). A `setPayoutAddress`
   refused at its estimate or reverted is said once and not asked again until
-  the setting or `payoutAddressOf`'s answer changes, and the offer is added
-  all the same. The ledger balance the node holds from before the naming stays
-  the node's: `--withdraw` pays it, and `WITHDRAW_ABOVE_WEI` watches the named
-  wallet's.
+  the setting changes or `payoutAddressOf` has answered another address, the
+  farm's while the node is in one among them, and the offer is added
+  all the same. None is asked while the node's `joinFarm` waits, is out or is
+  mined less than 8 blocks below the head, and no `joinFarm` while a
+  `setPayoutAddress` is. The ledger balance the node holds from before the
+  naming stays the node's: `--withdraw` pays it, and `WITHDRAW_ABOVE_WEI`
+  watches the named wallet's.
   The operator's commands, `etny-node.py` with `--leave`, `--handover`,
   `--withdraw` or `--unbond`, are run as root, from `node/` of the agent's
   checkout in the VM: `sudo ./etny-node.py --leave --network <name>`.

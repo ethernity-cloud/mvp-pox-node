@@ -5,7 +5,7 @@ setOfferTip, unbond, withdrawBond, withdrawFor, setPayoutAddress, which the
 PoX's own rules refuse or take at its estimate and again at the block it is
 mined in, the token's approve of the
 PoX or of a broker, a broker's requestHandover, which pulls `deposit` of the
-node's tokens, announce, pause, beat) and the test's events (a draw of the bond, a drop,
+node's tokens, its joinFarm, announce, pause, beat) and the test's events (a draw of the bond, a drop,
 the validators' cancel, a ban, a new record, an order, a credit or a debit
 of a ledger balance, a farm joined or left, a change of the payout by its
 wallet) leave at a block, a mined withdrawFor's receipt
@@ -148,8 +148,10 @@ class Net:
         if broker:
             self.chain.deploy(BROKER, "broker")
         self.chain.contracts[TOKEN.lower()] = Contract(TOKEN, ABIS["token"])
-        # The deposit a mined requestHandover pulls from the node's tokens.
+        # The deposit a mined requestHandover pulls from the node's tokens, and
+        # the reward address of the farm a mined joinFarm joins.
         self.deposit = 0
+        self.farm_reward = None
         self.start = dict(bond=bond, ledger=ledger, tokens=tokens, allowance=allowance, broker_allowance=0,
                           offers=dict(offers), unbonding=unbonding, withdrawableAt=withdrawable_at,
                           payout=payout or NODE, payout_ledger=payout_ledger, join=join,
@@ -274,7 +276,10 @@ class Net:
         s = dict(self.start, offers={i: dict(o) for i, o in self.start["offers"].items()}, period=None, beat=None,
                  banned=0, record=dict(self.record), live=0, next=100, orders=[], paid={},
                  commitment=dict(self.start["commitment"]))
-        happenings = [(t["block"], 0, t) for t in self.chain.mined if t["status"] == 1 and t["to"]]
+        # A transfer of the wallet to itself, which takes a send off its nonce,
+        # changes nothing of it.
+        happenings = [(t["block"], 0, t) for t in self.chain.mined
+                      if t["status"] == 1 and str(t["to"]).lower() in self.chain.contracts]
         happenings += [(e["block"], 1, e) for e in self.events]
         for at, _, h in sorted(happenings, key=lambda x: (x[0], x[1])):
             if at > block:
@@ -339,6 +344,9 @@ class Net:
             s[key] = 0
         elif name == "setPayoutAddress":
             self._name_payout(s, args[0])
+        elif name == "joinFarm":
+            # The PoX's broker reports the join (onFarmJoin).
+            s["join"], s["payout"] = (s["payout"], BROKER), self.farm_reward
         elif name == "announce":
             s["period"] = dict(offer=args[0], start=when, to=0, reason=0, mask=args[1],
                                ordinal=(s["period"]["ordinal"] + 1) if s["period"] else 0)
