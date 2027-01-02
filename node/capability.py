@@ -381,8 +381,10 @@ def record_current(record):
 
 class RecordStore:
     """node/<network>/capability.json: {image name: {image_hash, passed_at,
-    record, probe_first_pending}} for the passed integration tests of the
-    network, `record` the dict of capability_record_from or None; an entry
+    store_user, record, probe_first_pending}} for the passed integration
+    tests of the network, `store_user` true: the test's enclaves reached the
+    object store with a user of their own, `record` the dict of
+    capability_record_from or None; an entry
     whose record load() dropped, or whose last pass admitted none where one
     is expected (put_pass), also carries retest_pending true until the
     next put. Every change is written as a whole snapshot through a
@@ -392,24 +394,31 @@ class RecordStore:
         self.filepath = str(filepath)
         self._lock = threading.RLock()
         self.entries = {}
+        # The images whose entry load() dropped for want of `store_user`.
+        self.forgotten = set()
         self.load()
 
     def load(self):
-        """Reads the file; an absent or unreadable file is an empty store. A
-        stored record that is not record_current is dropped, its passed test
-        kept with retest_pending set, and the file written."""
+        """Reads the file; an absent or unreadable file is an empty store. An
+        entry without `store_user` is dropped with its record, its image kept
+        in `forgotten`; a stored record that is not record_current is
+        dropped, its passed test kept with retest_pending set; and the file
+        is written where either was."""
         with self._lock:
             try:
                 with open(self.filepath) as f:
                     loaded = json.load(f)
             except (OSError, ValueError):
                 loaded = {}
-            self.entries = loaded if isinstance(loaded, dict) else {}
+            loaded = loaded if isinstance(loaded, dict) else {}
+            self.entries = {image: entry for image, entry in loaded.items()
+                            if isinstance(entry, dict) and entry.get('store_user') is True}
+            self.forgotten = loaded.keys() - self.entries.keys()
             dropped = [image for image, entry in self.entries.items()
                        if entry.get('record') is not None and not record_current(entry['record'])]
             for image in dropped:
                 self.entries[image].update(record=None, probe_first_pending=False, retest_pending=True)
-            if dropped:
+            if dropped or self.forgotten:
                 self._write()
             return self.entries
 
@@ -430,6 +439,7 @@ class RecordStore:
             self.entries[image] = {
                 'image_hash': image_hash,
                 'passed_at': int(passed_at),
+                'store_user': True,
                 'record': record,
                 'probe_first_pending': record is not None,
             }
@@ -445,6 +455,7 @@ class RecordStore:
             self.entries[image] = {
                 'image_hash': image_hash,
                 'passed_at': int(passed_at),
+                'store_user': True,
                 'record': entry.get('record'),
                 'probe_first_pending': bool(entry.get('probe_first_pending')),
                 'retest_pending': True,

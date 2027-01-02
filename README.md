@@ -627,7 +627,11 @@ agent admits the record (`record admitted` in the log) at cuv 4
 (`CU_VERSION_MIN`) and above with `gflops` at most `CU_MAX_GFLOPS` (6,400),
 and keeps it in `node/<network>/capability.json` for seven days, re-measuring
 72 hours before; a stored record below cuv 4 or without `gflops` is dropped when
-the store loads, and its integration test runs again. A test that passes and
+the store loads, and its integration test runs again. An entry of a pass says
+that the test's enclaves ran with users of the object store (`store_user`); one
+that does not is dropped with its record when the store loads, and its
+trustedzone is run by the node once its test, which runs again, passed (logged
+as `Integration test of <name>: its stored pass does not say ...`). A test that passes and
 admits no record where one is expected of it (a trustedzone that requires
 dcap, on a network with a validator set: the read of its validator's seat gave
 no answer, its line names no validator, or one of the two objects was not read

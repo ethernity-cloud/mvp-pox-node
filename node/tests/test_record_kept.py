@@ -6,6 +6,7 @@ the record that stands is kept, and the test runs again on its backoff until
 one admits a record, after a start of the agent too. On
 test_tests_give_way's node with the specification's capability fixture, whose
 statements a seated validator signed."""
+import json
 import logging
 import time
 from types import SimpleNamespace
@@ -143,6 +144,39 @@ def test_a_start_of_the_agent_runs_the_test_again_at_once_with_its_pass_standing
     assert agent.integration_test_retry[IMAGE] == (0, 0.0)
     assert any("its last pass admitted no capability record, or the stored one is dropped" in m
                for m in caplog.messages)
+
+
+@pytest.mark.parametrize("store_user", [True, False], ids=["with store users", "not said"])
+def test_a_stored_pass_that_does_not_say_its_enclaves_ran_with_store_users_serves_no_order_until_its_test_passes(
+        agent, tested, monkeypatch, caplog, store_user):
+    caplog.set_level(logging.INFO)
+    node = tested.node
+    monkeypatch.setattr(agent.config, "skip_integration_test", False)
+    node._EtnyPoXNode__integration_images, node._EtnyPoXNode__replication_only = [IMAGE], False
+    node._EtnyPoXNode__mark_stale_integration_tests = lambda images: None
+    node._EtnyPoXNode__tested_las_kept = lambda image, image_hash: None
+    assert tested.run() is True and len(tested.started) == 1
+    entries = json.loads(tested.path.read_text())
+    assert entries[IMAGE].pop("store_user") is True
+    if not store_user:
+        tested.path.write_text(json.dumps(entries))
+    agent.integration_test_passed.clear()
+    node._EtnyPoXNode__record_store = capability.RecordStore(tested.path)
+    node._EtnyPoXNode__load_passed_integration_tests()
+    runnable = node._EtnyPoXNode__runnable_trustedzones
+    line = (f"Integration test of {IMAGE}: its stored pass does not say that its enclaves ran with users of the object "
+            f"store; it is dropped with its capability record, and the test runs again")
+    assert caplog.messages.count(line) == (0 if store_user else 1)
+    if store_user:
+        assert runnable() == {IMAGE} and agent.integration_test_passed == {IMAGE: TREE}
+        assert node._EtnyPoXNode__record_store.advertised({IMAGE}, NOW)[0] == IMAGE
+        assert tested.run() is True and len(tested.started) == 1
+        return
+    assert runnable() == set() and agent.integration_test_passed == {} and not json.loads(tested.path.read_text())
+    assert node._EtnyPoXNode__record_store.advertised({IMAGE}, NOW) is None
+    assert tested.run() is True and len(tested.started) == 2
+    assert runnable() == {IMAGE} and json.loads(tested.path.read_text())[IMAGE]["store_user"] is True
+    assert node._EtnyPoXNode__record_store.advertised({IMAGE}, NOW)[0] == IMAGE
 
 
 @pytest.mark.parametrize("requirement, registry", [("epid", REGISTRY), ("dcap", "")],

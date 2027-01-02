@@ -51,8 +51,8 @@ def test_a_record_below_the_minimum_version_runs_its_test_again_with_the_pass_st
     path = tmp_path / "capability.json"
     stored = record(PASSED_AT - 60)
     stored["cuv"] = 3
-    path.write_text(json.dumps({"a-tz": {"image_hash": HASH_A, "passed_at": PASSED_AT, "record": stored,
-                                         "probe_first_pending": True}}))
+    path.write_text(json.dumps({"a-tz": {"image_hash": HASH_A, "passed_at": PASSED_AT, "store_user": True,
+                                         "record": stored, "probe_first_pending": True}}))
     assert capability.RecordStore(path).retest_pending("a-tz")
     store = capability.RecordStore(path)
     passed ={image: entry["image_hash"] for image, entry in store.entries.items()}

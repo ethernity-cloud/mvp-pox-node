@@ -7413,11 +7413,17 @@ class EtnyPoXNode:
         admitted) into integration_test_remeasure
         as well (it runs again at once, the pass standing), and drops the records
         that reached CU_TTL_SECONDS; then marks the loaded tests the image
-        registry's latest made stale."""
+        registry's latest made stale. A pass the store forgot at its load
+        (RecordStore.forgotten) is said, and its test is due as one that
+        never passed."""
         now = time.time()
         for image in self.__integration_images:
             entry = self.__record_store.get(image)
             if entry is None:
+                if image in self.__record_store.forgotten:
+                    self.logger.info(f"Integration test of {image}: its stored pass does not say that its enclaves "
+                                     f"ran with users of the object store; it is dropped with its capability record, "
+                                     f"and the test runs again")
                 continue
             if entry.get('record') is not None and capability.record_expired(entry['record']['t1'], now):
                 self.logger.info(f"The capability record of {image} reached CU_TTL_SECONDS; dropped")
