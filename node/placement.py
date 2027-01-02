@@ -29,8 +29,9 @@ offer covering it (matching.covers without the template: the resources,
 the GFLOPS it asks and its ceiling, the enclave memory and the EPC); its
 data owner's declined orders of the last 24 h fewer than two (below);
 nothing that keeps the node off its image tree, whether the tree is held or
-not (Images.kept_off): an order of it run without its securelock in this
-process, or, known since the tree was held, a certified build in it whose
+not (Images.kept_off): an order of it run without its securelock within
+REFUSED_BUILD_SECONDS, no run of it on the node having started one since,
+or, known since the tree was held, a certified build in it whose
 trustedzone the CAS of every member asked refused in an order's run within
 REFUSED_BUILD_SECONDS, no integration test of that build passed since, or
 whose compose is outside the form; the
@@ -325,8 +326,9 @@ IMAGE_AGAIN_SECONDS = 300
 # a chosen value.
 PULL_AGAIN_MAX_SECONDS = 4 * 3600
 # How long the refusal of a certified build by the members keeps the node off
-# the image trees that hold it (Images.refused_by_members), in seconds: a
-# chosen value.
+# the image trees that hold it (Images.refused_by_members), and a securelock
+# that did not start off its image tree (Images.ran_without_securelock), in
+# seconds: a chosen value.
 REFUSED_BUILD_SECONDS = 86400
 # The most image trees that stand fetched for requests the node holds no
 # placement and no order of (Images._room), a chosen value: five extracted
@@ -373,7 +375,8 @@ class Images:
         # last ended otherwise]} (_not_pulled).
         self.unpulled = {}
         # The image trees whose securelock's container did not start for an
-        # order of the node, {tree: the order} (ran_without_securelock).
+        # order of the node, {tree: (the order, the clock at which that
+        # counts no more)} (ran_without_securelock).
         self.without_securelock = {}
         # The certified builds whose trustedzone the CAS of every member
         # asked refused in an order's run, by their image tree, {tree: (the
@@ -541,18 +544,27 @@ class Images:
 
     def ran_without_securelock(self, tree, order_id):
         """The run of the order `order_id` of the image tree `tree` began
-        without its securelock, whose container did not start: the
-        placement's judgement takes no further request of the tree in this
-        process (kept_off). The image's state stays as it is."""
+        without its securelock, whose container did not start: the node is
+        kept off the tree (kept_off) for REFUSED_BUILD_SECONDS from now, or
+        until a run of it starts its securelock (securelock_started). The
+        image's state stays as it is."""
         with self.lock:
-            self.without_securelock[tree] = int(order_id)
+            self.without_securelock[tree] = (int(order_id), self.clock() + REFUSED_BUILD_SECONDS)
+
+    def securelock_started(self, tree):
+        """A run of the image tree `tree` on this node started its
+        securelock: one that did not start before (ran_without_securelock)
+        counts no more."""
+        with self.lock:
+            self.without_securelock.pop(tree, None)
 
     def unstarted(self, tree):
-        """Why the node places on no request of the image tree `tree` any
-        more (ran_without_securelock), None where nothing keeps it."""
-        order_id = self.without_securelock.get(tree)
-        return None if order_id is None else (f"the securelock's container of its image tree did not start on this "
-                                              f"node for order {order_id}")
+        """Why the node is kept off the image tree `tree` for a securelock
+        that did not start (ran_without_securelock), None where nothing
+        keeps it."""
+        order_id, until = self.without_securelock.get(tree, (None, -math.inf))
+        return None if self.clock() >= until else (f"the securelock's container of its image tree did not start on this "
+                                                   f"node for order {order_id}")
 
     def refused_by_members(self, build, order_id):
         """The CAS of every member asked refused the trustedzone of the

@@ -3732,8 +3732,8 @@ class EtnyPoXNode:
         # its first services do not come up at the second try either
         # (EnclaveFailed), with the reason; it has removed what it started
         # then. An environment without its securelock runs: the trustedzone
-        # signs what the order ends with, and the placement takes no further
-        # request of the image tree in this process.
+        # signs what the order ends with, and the node is kept off the image
+        # tree for a time (placement.Images.ran_without_securelock).
         try:
             passed = dict(integration_test_passed)
             unstarted = self.__start_enclave_environment(
@@ -3748,8 +3748,10 @@ class EtnyPoXNode:
         else:
             placement.images_of(self.__network, self.logger).ran_without_securelock(enclave_image_hash, order_id)
             logger.warning(f"Order {order_id}: its run goes on without its securelock ({unstarted}): its start is sent "
-                           f"and what its trustedzone signs is posted; no further request of the image tree "
-                           f"{enclave_image_hash} is placed on in this process")
+                           f"and what its trustedzone signs is posted; for {placement.REFUSED_BUILD_SECONDS} s, or "
+                           f"until a run of the image tree {enclave_image_hash} starts its securelock, the node places "
+                           f"on no request of that tree and accepts no hand-over of it, and its place on a reservation "
+                           f"of it waits")
         self.__run_enclaves(order_id, bucket_name, start_deadline, order_end, order.do_req, compose, approved_at,
                             state, keep, (enclave_image_hash, enclave_image_name))
 
@@ -4501,7 +4503,10 @@ class EtnyPoXNode:
         the securelock, or a
         deadline that passes once the first services stand, does not: the
         text of that failure is returned, and the order runs without its
-        securelock. None is returned where every service is up. An
+        securelock. None is returned where every service is up; the image
+        tree of a run whose securelock is among them is kept off no more for
+        an earlier one that did not start
+        (placement.Images.securelock_started). An
         integration test's and a memory probe's start has one try, each
         failure of it raised.
 
@@ -4512,13 +4517,16 @@ class EtnyPoXNode:
         EnclaveFailed."""
         self.__users_unmade = None
         try:
-            return self.__start_environment_steps(enclave_image_hash, compose, deadline, trustedzones, prepare)
+            unstarted = self.__start_environment_steps(enclave_image_hash, compose, deadline, trustedzones, prepare)
         except (EnclaveFailed, GaveWay):
             self.__enclave_up = True
             self.__enclave_environment_down()
             if self.__users_unmade is not None:
                 record_store_users(self.logger, self.__users_unmade)
             raise
+        if unstarted is None and ENCLAVE_SECURELOCK in compose.services:
+            placement.images_of(self.__network, self.logger).securelock_started(enclave_image_hash)
+        return unstarted
 
     def __start_environment_steps(self, enclave_image_hash, compose, deadline, trustedzones, prepare):
         """The steps of __start_enclave_environment, in its order, and its

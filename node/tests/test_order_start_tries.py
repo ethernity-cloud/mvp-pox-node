@@ -7,8 +7,9 @@ removed and the order's bucket is prepared again; an `up` of the securelock
 that fails is run again for its container alone, the first services left
 standing. A second failure of the registry or of the first services closes
 the order; one of the securelock does not: the order runs without it, its
-start is sent and what the trustedzone signs is posted, and the placement
-takes no further request of its image tree in the process. An order whose
+start is sent and what the trustedzone signs is posted, and the node is kept
+off its image tree for a day, or until a run of it starts its securelock. An
+order whose
 compose has a las and for which docker holds no tested one is closed before
 anything of it starts. An integration test's start has one try. test_order_bucket's order, its object store and
 its queue, on test_enclave_images_by_id's model of docker, whose trustedzone
@@ -173,8 +174,9 @@ def test_an_order_whose_securelock_does_not_start_at_either_try_runs_without_it_
     removed = [command for command in order.docker.commands if command == ["docker", "rm", "-f", "-v", SL]]
     assert len(removed) == 1
     assert (f"Order {ORDER}: its run goes on without its securelock ({SL_NOT_STARTED}): its start is sent and what its "
-            f"trustedzone signs is posted; no further request of the image tree {TREE} is placed on in this process"
-            ) in caplog.messages
+            f"trustedzone signs is posted; for 86400 s, or until a run of the image tree {TREE} starts its securelock, "
+            f"the node places on no request of that tree and accepts no hand-over of it, and its place on a reservation "
+            f"of it waits") in caplog.messages
     assert order.images().unstarted(TREE) == (f"the securelock's container of its image tree did not start on this "
                                               f"node for order {ORDER}")
 
@@ -332,8 +334,8 @@ def test_the_second_preparation_of_an_order_forces_its_probe_plan_as_its_first(a
 
 # ----------------------------------------------------- the start itself
 
-def start(order, seconds=900, **prepare):
-    values, refusal = compose_form.compose_values(COMPOSE_TEXT.encode())
+def start(order, seconds=900, text=COMPOSE_TEXT, **prepare):
+    values, refusal = compose_form.compose_values(text.encode())
     assert refusal is None
     order.node._EtnyPoXNode__write_order_compose(ORDER, values, ORDER_STORE)
     return order.node._EtnyPoXNode__start_enclave_environment(TREE, values, time.monotonic() + seconds, **prepare)
@@ -397,13 +399,14 @@ def test_an_inspect_that_finds_no_image_is_not_tried_again(agent, monkeypatch, t
 
 # ------------------------------------------------------ the placement after it
 
-def test_no_further_request_of_a_tree_run_without_its_securelock_is_placed_on_in_the_process(tmp_path, caplog):
+@pytest.mark.parametrize("end", ["a day later", "a run of it started its securelock", "the next process"])
+def test_no_request_of_a_tree_run_without_its_securelock_is_placed_on_until_the_mark_ends(tmp_path, caplog, end):
     caplog.set_level(logging.INFO)
-    net, store = Net(tmp_path), Store()
+    net, store, clock = Net(tmp_path), Store(), Clock()
     compose = next(iter(net.images.values()))["dockerComposeHash"]
     store.composes[compose] = ("compose values", None)
     store.trees.add(REQUEST_TREE)
-    net.held = images_on(store)
+    net.held = images_on(store, clock)
     net.placement = net.new_placement()
     net.held.ran_without_securelock(REQUEST_TREE, 9)
     request_id = net.add()
@@ -415,13 +418,39 @@ def test_no_further_request_of_a_tree_run_without_its_securelock_is_placed_on_in
         f"for order 9"]
     assert REQUEST_TREE not in net.held.named
     # An acceptance reads what keeps the node off the tree beside the image's
-    # state, which stays as it is; another process places on it.
+    # state, which stays as it is.
     assert net.held.kept_off(REQUEST_TREE, IMAGE[2]) is not None
     assert net.held.state(*IMAGE) == (placement.HELD, HELD_IMAGE)
-    net.held = images_on(store)
-    net.restart()
+    clock.t += 86399
+    net.held.securelock_started("another image tree")
+    net.ticks(3)
+    assert net.placement.order is None and net.placement.placing is None
+    if end == "a day later":
+        clock.t += 1
+    elif end == "the next process":
+        net.held = images_on(store, clock)
+        net.restart()
+    else:
+        net.held.securelock_started(REQUEST_TREE)
     placed(net)
     assert net.placement.order["request"] == request_id
+
+
+@pytest.mark.parametrize("of", ["an order", "an order whose securelock starts at its second try", "a test",
+                                "a test whose compose has no securelock"])
+def test_a_run_that_starts_the_securelock_of_a_tree_ends_its_mark(agent, monkeypatch, tmp_path, of):
+    order = Order(agent, monkeypatch, tmp_path)
+    for tree in (TREE, "another tree"):
+        order.images().ran_without_securelock(tree, 9)
+    if of.startswith("a test"):
+        in_the_bucket(order)
+        start(order, text=BUILD_TEXT if "no securelock" in of else COMPOSE_TEXT)
+    else:
+        order.docker.fails = {SL: 1} if "second try" in of else {}
+        order.run()
+        assert order.posted()
+    assert (order.images().unstarted(TREE) is not None) == ("no securelock" in of)
+    assert order.images().unstarted("another tree") is not None
 
 
 @pytest.mark.parametrize("end", ["a day later", "its integration test passed"])

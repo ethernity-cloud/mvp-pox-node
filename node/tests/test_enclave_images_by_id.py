@@ -578,9 +578,11 @@ def node_on(agent, monkeypatch, tmp_path, docker, keep=5, start=True, base=None)
     monkeypatch.setattr(agent, "integration_test_remeasure", set())
     monkeypatch.setattr(agent, "integration_test_retry", {})
     monkeypatch.setattr(agent, "TESTED_LAS_AGAIN_SECONDS", 0.05)
+    monkeypatch.setattr(agent.placement, "_images", {})
     monkeypatch.chdir(base)
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
+    node._EtnyPoXNode__network = "bloxberg_testnet"
     node.cache_config = SimpleNamespace(base_path=base,
                                         tested_las_filepath=lambda name: base / f"las-tested-{name}.yml",
                                         tested_las_id_filepath=lambda name: base / f"las-tested-{name}.id")
@@ -696,7 +698,6 @@ def pass_integration_test(node, tmp_path, name, tree, text=None):
                                                     True, b"written"),
                                                 delete_bucket=lambda bucket_name: None,
                                                 within=lambda deadline: contextlib.nullcontext())
-    node._EtnyPoXNode__network = "bloxberg_testnet"
     node._EtnyPoXNode__latest_trustedzone_image = lambda image: (tree, TREE_COMPOSE)
     assert node._EtnyPoXNode__run_integration_test(name) == (tree, "written", "written")
 
@@ -1849,7 +1850,6 @@ def test_a_start_whose_test_the_missing_registry_image_holds_back_leaves_the_net
     monkeypatch.setattr(agent, "integration_test_passed", {})
     monkeypatch.setattr(agent.config, "skip_integration_test", False)
     started = []
-    node._EtnyPoXNode__network = "bloxberg_testnet"
     node._EtnyPoXNode__network_config = SimpleNamespace(name="bloxberg_testnet", probe_image="")
     node._EtnyPoXNode__replication_only = False
     node._EtnyPoXNode__load_passed_integration_tests = lambda: None

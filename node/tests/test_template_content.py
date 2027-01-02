@@ -29,7 +29,7 @@ from test_acceptance import (ANNOUNCED, SHORT, TRUSTEDZONE, Handover, NodeTests,
 from test_acceptor_place import DUE, Acceptor
 from test_order_run import agent, registry_of  # noqa: F401
 from test_placement_challenge import FIELD, lodged  # noqa: F401
-from test_placement_images import BUILD, HELD_IMAGE, IMAGE, Store, images_on
+from test_placement_images import BUILD, HELD_IMAGE, IMAGE, Clock, Store, images_on
 from test_reservation_look import TURN, Keeper
 
 STORED = line()
@@ -46,13 +46,14 @@ def strings_of(stored, tree=TREE):
 
 
 class Content:
-    """The network's images over a Store and its challenges over `lodged`'s,
-    and an image registry that records TREE with COMPOSE."""
+    """The network's images over a Store and the clock `clock`, its
+    challenges over `lodged`'s, and an image registry that records TREE with
+    COMPOSE."""
 
     def __init__(self, agent, monkeypatch, lodged):
         self.agent, self.monkeypatch, self.lodged = agent, monkeypatch, lodged
-        self.store = Store()
-        self.images = images_on(self.store)
+        self.store, self.clock = Store(), Clock()
+        self.images = images_on(self.store, self.clock)
         monkeypatch.setattr(placement, "_images", {"this network": self.images})
         monkeypatch.setattr(placement, "_challenges", {"this network": lodged.challenges})
         self.records = {TREE: ("certificate", COMPOSE)}
@@ -255,17 +256,38 @@ def test_the_acceptors_place_is_sent_though_the_node_is_kept_off_the_tree(tmp_pa
     assert len(a.handed()) == 1
 
 
-def test_a_place_on_a_reservation_waits_while_the_members_refusal_of_its_build_counts_said_once(tmp_path, content,
-                                                                                                caplog):
+def a_day_later(content):
+    content.clock.t += placement.REFUSED_BUILD_SECONDS
+
+
+@pytest.mark.parametrize("end", [a_day_later, lambda content: content.images.securelock_started(TREE)],
+                         ids=["a day later", "a run of the tree started its securelock"])
+def test_a_hand_over_of_a_tree_run_without_its_securelock_is_accepted_after_the_marks_end(tmp_path, content, end):
+    content.lodged.serve(STORED)
+    h = content.handover(tmp_path / "handover", STORED)
+    keep_off(content.images, NO_SECURELOCK)
+    assert h.acc.content(strings_of(STORED)) == (placement.REFUSED, f"its image is refused ({NO_SECURELOCK})")
+    end(content)
+    h.announce()
+    content.run(h, 16)
+    assert len(h.accepted()) == 1 and h.file.record["accepted"] is not None and content.store.fetched == FETCHED
+
+
+@pytest.mark.parametrize("why, end", [
+    (MARKED, lambda content: content.images.admitted(BUILD.tree)), (MARKED, a_day_later),
+    (NO_SECURELOCK, lambda content: content.images.securelock_started(TREE)), (NO_SECURELOCK, a_day_later)],
+    ids=["the build admitted", "the members' refusal a day old", "its securelock started", "the failed start a day old"])
+def test_a_place_on_a_reservation_waits_while_the_node_is_kept_off_its_tree_said_once(tmp_path, content, caplog, why,
+                                                                                      end):
     caplog.set_level(logging.INFO)
     content.lodged.serve(STORED)
     k = content.keeper(tmp_path, STORED)
-    keep_off(content.images, MARKED)
+    keep_off(content.images, why)
     while k.net.chain.head < TURN + 12:
         content.run(k, 1)
     assert k.handed() == [] and RESERVATION in k.look.file.follows and content.store.fetched == []
-    assert said(caplog, f"Reservation {RESERVATION}: {MARKED}; the node's place waits") == 1
-    content.images.admitted(BUILD.tree)
+    assert said(caplog, f"Reservation {RESERVATION}: {why}; the node's place waits") == 1
+    end(content)
     content.run(k, 6)
     assert k.handed() and content.store.fetched == FETCHED
 

@@ -126,8 +126,10 @@ def recorded_node(agent, monkeypatch, tmp_path):
     monkeypatch.setenv("ETNY_TEST_KEPT", "kept")
     for name in STORE_VARIABLES:
         monkeypatch.setenv(name, "set in the process")
+    monkeypatch.setattr(agent.placement, "_images", {})
     node = object.__new__(agent.EtnyPoXNode)
     node.logger = logging.getLogger("test")
+    node._EtnyPoXNode__network = "bloxberg_testnet"
     node.cache_config = SimpleNamespace(base_path=tmp_path,
                                         tested_las_filepath=lambda name: tmp_path / f"las-tested-{name}.yml",
                                         tested_las_id_filepath=lambda name: tmp_path / f"las-tested-{name}.id")
@@ -202,7 +204,6 @@ def test_an_integration_tests_compose_runs_carry_the_nodes_count(agent, monkeypa
                                                     True, b"written"),
                                                 delete_bucket=lambda bucket_name: None,
                                                 within=lambda deadline: contextlib.nullcontext())
-    node._EtnyPoXNode__network = "bloxberg_testnet"
     node._EtnyPoXNode__trustedzones = {IMAGE: "dcap"}
     node._EtnyPoXNode__latest_trustedzone_image = lambda image: (TREE, TREE_COMPOSE)
     environment = Environment(os.environ)
