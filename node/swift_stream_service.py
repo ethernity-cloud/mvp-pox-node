@@ -78,6 +78,8 @@ def object_store_up(logger, timeout=OBJECT_STORE_UP_SECONDS):
     One call at a time in the process (_up_lock); `timeout` seconds from its
     entry, which the wait for the others is part of, bound all of it. In
     order:
+    - the root's file written back where it holds the process's root no more
+      (store_access.keep_root_file);
     - one listing of the store's containers (_store_containers); where docker
       does not answer it, no command follows and the wait below decides;
     - each container of STORE_LEFTOVER's form is removed (`docker rm -f`);
@@ -147,7 +149,8 @@ def _bring_up(logger, until):
     """object_store_up's steps, ended by `until` (time.monotonic())."""
     try:
         root = store_access.store_root(logger)
-        form = store_access.store_form(SWIFT_STREAM_COMPOSE, root)
+        store_access.keep_root_file(logger)
+        form =store_access.store_form(SWIFT_STREAM_COMPOSE, root)
     except OSError as error:
         logger.warning(f"The object store was not started: a file of it was not read or written ({error})")
         return False

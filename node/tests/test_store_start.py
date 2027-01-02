@@ -3,11 +3,15 @@ object_store_up, object_store_start, the construction of a
 SwiftStreamService; etny-node.py store_may_start and the places that start
 the store): the container brought to the agent's form, each command of it and
 its bound, the wait for the root's answer, one start at a time, the first
-start of a process with its removal of every user, and no start of the store
-while a run's enclaves stand. Docker, docker-compose and the store's admin
+start of a process with its removal of every user, no start of the store
+while a run's enclaves stand, and the root's file written back with the
+process's root by a start and before a run's users (store_access.py
+keep_root_file, make_users). Docker, docker-compose and the store's admin
 calls are stand-ins (store_standin.py)."""
+import errno
 import importlib.util
 import logging
+import os
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -553,11 +557,37 @@ def answering(monkeypatch, outcomes):
     return Client
 
 
-@pytest.mark.parametrize("becomes", [None, b"{}", b"another root"], ids=["removed", "another form", "another root"])
+def another_root():
+    return store_access.Credential("ecldroot" + "0" * 12, "0" * 40).text().encode()
+
+
+def become(content):
+    """Leaves STORE_ROOT_FILE with `content` in it; None: with no directory
+    of it."""
+    file = Path(store_access.STORE_ROOT_FILE)
+    if content is None:
+        file.unlink()
+        file.parent.rmdir()
+    else:
+        file.write_bytes(content)
+
+
+def written_back(content):
+    """The line of a root's file that held `content`, written back."""
+    return (f"The object store's root credential {store_access.STORE_ROOT_FILE} "
+            f"{'did not stand' if content is None else 'was not the one of this process'}; it is written back")
+
+
+becomes_of_it = pytest.mark.parametrize("becomes", [None, b"{}", another_root()],
+                                        ids=["removed", "another form", "another root"])
+
+
+@becomes_of_it
 def test_the_root_first_read_is_the_processs_whatever_becomes_of_its_file(monkeypatch, caplog, becomes):
     """Between two starts of the store: the container's form is the same, no
-    container is removed, and the store, which takes the login its container
-    was made with alone, answers a service built before and one built after."""
+    container is removed, the store, which takes the login its container
+    was made with alone, answers a service built before and one built after,
+    and the file holds that login again."""
     docker, admin = StoreDocker(monkeypatch), AdminStore(monkeypatch)
 
     class Client:
@@ -572,21 +602,55 @@ def test_the_root_first_read_is_the_processs_whatever_becomes_of_its_file(monkey
     monkeypatch.setattr(swift_stream_service, "Minio", Client)
     assert swift_stream_service.object_store_up(LOG, 600) is True
     before = swift_stream_service.SwiftStreamService(LOG, "127.0.0.1:9000")
-    file = Path(store_access.STORE_ROOT_FILE)
-    if becomes is None:
-        file.unlink()
-    elif becomes == b"another root":
-        file.write_text(store_access.Credential("ecldroot" + "0" * 12, "0" * 40).text())
-        becomes = file.read_bytes()
-    else:
-        file.write_bytes(becomes)
+    become(becomes)
     docker.commands.clear()
     assert swift_stream_service.object_store_up(LOG, 600) is True
     assert docker.commands == [LIST, UP] and docker.made == [own_form()]
     assert before.try_connect_minio() is True
     assert swift_stream_service.SwiftStreamService(LOG, "127.0.0.1:9000").root == before.root
     assert {(client.access, client.secret) for client in admin.clients} == {before.root}
-    assert (file.read_bytes() if file.exists() else None) == becomes and caplog.messages == []
+    assert Path(store_access.STORE_ROOT_FILE).read_text() == before.root.text()
+    assert caplog.messages == [written_back(becomes)]
+
+
+@becomes_of_it
+def test_a_process_started_while_a_run_stands_finds_the_root_the_container_was_made_with(monkeypatch, caplog, becomes):
+    """The file lost after the store's start and before the run's users are
+    made: the next process, which starts no store while the run stands,
+    reads the container's login."""
+    docker, admin = StoreDocker(monkeypatch), AdminStore(monkeypatch)
+    assert swift_stream_service.object_store_up(LOG, 600) is True
+    (made,) = [env for words, _, env in docker.runs if words[0] == "docker-compose"]
+    become(becomes)
+    store_access.make_users(LOG, store_access.ORDER_RUN, "etny-pynithy-testnet-v3")
+    assert caplog.messages.count(written_back(becomes)) == 1 and len(admin.users) == 2
+    monkeypatch.setattr(store_access, "_root", None)
+    assert store_access.store_root(LOG) == (made[store_access.ROOT_USER_VARIABLE],
+                                            made[store_access.ROOT_PASSWORD_VARIABLE])
+    store_access.make_users(LOG, store_access.ORDER_RUN, "etny-pynithy-testnet-v3")
+    assert caplog.messages.count(written_back(becomes)) == 1
+
+
+@pytest.mark.parametrize("fails", ["the write", "the read"])
+def test_a_roots_file_that_is_not_written_back_is_said_and_stops_neither_the_start_nor_the_users(
+        monkeypatch, caplog, fails):
+    docker, admin = StoreDocker(monkeypatch), AdminStore(monkeypatch)
+    root, file = store_access.store_root(LOG), Path(store_access.STORE_ROOT_FILE)
+    file.unlink()
+    if fails == "the read":
+        file.mkdir()
+    else:
+        def write_beside(path, text):
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        monkeypatch.setattr(store_access, "write_beside", write_beside)
+    assert swift_stream_service.object_store_up(LOG, 600) is True and docker.commands == [LIST, UP]
+    store_access.make_users(LOG, store_access.ORDER_RUN, "etny-pynithy-testnet-v3")
+    said = [line for line in caplog.messages if "was not read or not written back" in line]
+    assert len(said) == 2 and said[0].startswith(f"The object store's root credential {file} was not read or not ")
+    assert said[0].endswith("this process keeps the root, and one started while a run's enclaves stand needs it from "
+                            "that file")
+    assert not [line for line in caplog.messages if root.access in line or root.secret in line]
+    assert len(admin.users) == 2 and store_access.store_root(LOG) == root and not file.is_file()
 
 
 def test_a_construction_whose_first_call_is_not_answered_starts_the_container_that_stopped(monkeypatch):

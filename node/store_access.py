@@ -2,8 +2,9 @@
 etny-swift-stream, swift_stream_service.py).
 
 The store's root is the agent's alone: one credential it draws once, keeps in
-STORE_ROOT_FILE and reads once in a process (store_root), handed to the store's own compose run
-(compose_environment) and to no other process the agent starts. The calls of
+STORE_ROOT_FILE, reads once in a process (store_root) and writes back where
+the file holds it no more (keep_root_file), handed to the store's own compose
+run (compose_environment) and to no other process the agent starts. The calls of
 this module are the root's, by the store's admin calls (_admin): its list of
 users, which shows that the store answers its root (await_root), the removal
 of every user of the store and of the policies made for them (sweep), and the
@@ -124,9 +125,10 @@ class Credential(namedtuple('Credential', 'access secret')):
 def store_root(logger):
     """The store's root credential, one for every network of the process and
     to the process's end: the one STORE_ROOT_FILE holds at the first call,
-    else one drawn then (_root_read), whatever becomes of the file after it.
-    A file that stands and is not read raises its OSError, as a write that
-    fails does, and the next call reads the file again."""
+    else one drawn then (_root_read), whatever becomes of the file after it
+    (keep_root_file writes it back). A file that stands and is not read
+    raises its OSError, as a write that fails does, and the next call reads
+    the file again."""
     global _root
     with _root_lock:
         if _root is None:
@@ -134,23 +136,60 @@ def store_root(logger):
         return _root
 
 
-def _root_read(logger):
-    """The root credential STORE_ROOT_FILE holds, else one drawn here
-    (`ecldroot` and 12 hex digits, a secret of 40) and written there by
-    utils.write_beside (mode 0600 before any byte, synced, renamed), its
-    directory made with mode 0700 where it does not stand. A file that holds
-    no credential of that form is replaced, which one line says."""
+def keep_root_file(logger):
+    """Writes the process's root into STORE_ROOT_FILE where the file holds
+    another credential, none of the form or does not stand (_root_written),
+    which one line says: the next process finds in it the root the store's
+    container was made with. Nothing where the process has read no root yet.
+    A read or a write that fails is said in one line and stops nothing. The
+    store's start calls it (swift_stream_service.object_store_up,
+    object_store_start), and make_users before a run's users."""
+    with _root_lock:
+        if _root is None:
+            return
+        try:
+            held = _root_held()
+            if held is not None and _root_of(held) == _root:
+                return
+            _root_written(_root)
+        except OSError as error:
+            logger.warning(f"The object store's root credential {STORE_ROOT_FILE} was not read or not written back "
+                           f"({shown(error)}): this process keeps the root, and one started while a run's enclaves "
+                           f"stand needs it from that file")
+            return
+    logger.warning(f"The object store's root credential {STORE_ROOT_FILE} "
+                   f"{'did not stand' if held is None else 'was not the one of this process'}; it is written back")
+
+
+def _root_held():
+    """The bytes STORE_ROOT_FILE holds, CREDENTIAL_MAX_BYTES and one at most;
+    None where no file stands."""
     try:
         with open(STORE_ROOT_FILE, 'rb') as file:
-            held = file.read(CREDENTIAL_MAX_BYTES + 1)
+            return file.read(CREDENTIAL_MAX_BYTES + 1)
     except FileNotFoundError:
-        held = None
+        return None
+
+
+def _root_written(root):
+    """Writes `root` into STORE_ROOT_FILE by utils.write_beside (mode 0600
+    before any byte, synced, renamed), its directory made with mode 0700
+    where it does not stand."""
+    os.makedirs(os.path.dirname(STORE_ROOT_FILE), mode=0o700, exist_ok=True)
+    write_beside(STORE_ROOT_FILE, root.text())
+
+
+def _root_read(logger):
+    """The root credential STORE_ROOT_FILE holds, else one drawn here
+    (`ecldroot` and 12 hex digits, a secret of 40) and written there
+    (_root_written). A file that holds no credential of that form is
+    replaced, which one line says."""
+    held = _root_held()
     root = None if held is None else _root_of(held)
     if root is not None:
         return root
     root = Credential('ecldroot' + secrets.token_hex(6), secrets.token_hex(20))
-    os.makedirs(os.path.dirname(STORE_ROOT_FILE), mode=0o700, exist_ok=True)
-    write_beside(STORE_ROOT_FILE, root.text())
+    _root_written(root)
     if held is not None:
         logger.warning(f"The object store's root credential {STORE_ROOT_FILE} was not of its form; it is replaced by a "
                        f"new one")
@@ -493,10 +532,13 @@ def _policy_add(admin, name, document):
 def make_users(logger, kind, bucket, deadline=None):
     """The users of a run of `kind` on its bucket `bucket`, each call of the
     store by `deadline` (time.monotonic(), None for none;
-    utils.DeadlinePassed past it): every earlier user and file removed
-    (sweep), the run's users made (create_users) and the credential of each
-    written as its service's file (_write_file). AccessFailed names the step
-    that failed."""
+    utils.DeadlinePassed past it): the root's file looked at
+    (keep_root_file), since a run that stands keeps the store's container
+    over a start of the agent, every earlier user and file removed (sweep),
+    the run's users made (create_users) and the credential of each written
+    as its service's file (_write_file). AccessFailed names the step that
+    failed."""
+    keep_root_file(logger)
     _step("the removal of the earlier users", sweep, logger, deadline)
     users = create_users(logger, kind, bucket, deadline)
     uid = os.geteuid()
