@@ -92,12 +92,13 @@ task_lock = threading.Lock()
 #   integration_test_judged   {image name: (image hash, compose hash)} of the
 #                             registry's image of that name whose failed test
 #                             judged it: its enclaves were started and the
-#                             object store answered at the wait's end, or the
+#                             object store answered at the wait's end and to
+#                             the read of the object it held then, or the
 #                             node refuses its content or its compose. The
 #                             failures counted beside none judged nothing: the
 #                             registry was not read, a file not fetched, the
 #                             environment not prepared or not started, or the
-#                             store gave that look no answer. Out with a pass
+#                             store gave one of the two no answer. Out with a pass
 #                             and with another image of the name.
 #   integration_test_remeasure {image name} whose passed test runs again for a
 #                             new capability record (capability.remeasure_due);
@@ -764,7 +765,8 @@ class EtnyPoXNode:
     # that runs are over (OWN_RUN_SECONDS), None while none does.
     __own_run_until = None
     # The image and the compose the integration test that runs, or ran last,
-    # judged (integration_test_judged), None where it ended before.
+    # judged (integration_test_judged), None where it ended before or the
+    # object store gave no answer for its context_test.etny.
     __test_judged = None
     # The name of the trustedzone image whose integration test runs, None
     # while none of this network does (__trustedzone_untested).
@@ -7017,10 +7019,11 @@ class EtnyPoXNode:
         that name. The caller holds integration_test_lock and the task
         slot, or the test takes the slot once its files are fetched
         (__take_slot_for_run, GaveWay where it gives way). A test whose
-        enclaves were started and gave no context_test.etny
-        read whole is logged as one "this platform does not run"; one whose
-        wait ended with no answer of the object store
-        (wait_for_enclave_v2) is logged with that and judged nothing; one whose
+        enclaves were started and wrote no context_test.etny within its bound
+        is logged as one "this platform does not run"; one whose wait ended
+        with no answer of the object store (wait_for_enclave_v2), and one
+        whose context_test.etny the store did not give (OBJECT_NOT_READ), is
+        logged with that and judged nothing; one whose
         environment did not start (EnclaveFailed of the start) is logged with
         the start's reason alone.
 
@@ -7155,20 +7158,23 @@ class EtnyPoXNode:
             status_enclave = False
 
         # context_test.etny is read up to CONTEXT_TEST_OBJECT_MAX_BYTES; one
-        # not read whole is a test that produced no result, as one not
-        # written is; "this platform does not run it" is said of a test
-        # whose enclaves were started. One whose wait ended with no answer of
-        # the object store judged nothing.
+        # past that is a test that produced no result, as one not written is;
+        # "this platform does not run it" is said of a test whose enclaves
+        # were started. One whose wait ended with no answer of the object
+        # store, and one whose object the store did not give, judged nothing.
+        status, unanswered = False, None
         if status_enclave is None:
-            logger.warning(f'Integration test of {image} produced no result: the object store gave no answer whether '
-                           f'its enclave wrote {integration_test_file} at the end of its wait.')
+            unanswered = f'whether its enclave wrote {integration_test_file} at the end of its wait'
+        elif status_enclave:
+            status, answer = self.__test_object(integration_test_file, CONTEXT_TEST_OBJECT_MAX_BYTES, deadline)
+            if not status and answer == OBJECT_NOT_READ:
+                unanswered = f'to the read of {integration_test_file}, which its enclave wrote'
+        if unanswered is not None:
+            logger.warning(f'Integration test of {image} produced no result: the object store gave no answer '
+                           f'{unanswered}.')
             self.__test_judged = None
             self.__clean_up_integration_test()
             return None
-        if status_enclave == True:
-            status, _ = self.__test_object(integration_test_file, CONTEXT_TEST_OBJECT_MAX_BYTES, deadline)
-        else:
-            status = None
 
         if not status:
             if started:

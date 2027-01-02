@@ -44,6 +44,7 @@ def looks(agent, monkeypatch):
     monkeypatch.setattr(agent, "integration_test_passed", {})
     monkeypatch.setattr(agent, "integration_test_remeasure", set())
     monkeypatch.setattr(agent, "integration_test_retry", {})
+    monkeypatch.setattr(agent, "integration_test_judged", {})
     monkeypatch.setattr(agent, "held_registry_image", lambda pull_seconds=None: "sha256:" + "a" * 64)
     monkeypatch.setattr(agent.EtnyPoXNode, "_EtnyPoXNode__admit_capability_record",
                         lambda self, image, capability_etny, capability_time_etny, deadline=None: None)

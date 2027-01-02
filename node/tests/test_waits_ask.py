@@ -274,6 +274,10 @@ def test_a_tests_object_that_is_not_read_within_its_bound_is_no_result(agent, te
     assert silence.calls == [("get_object", True)] and failed_once(agent)
     assert [m for m in caplog.messages if m.startswith(
         f"context_test.etny of {agent.INTEGRATION_BUCKET} was not read within 0.05 s (")]
+    assert (f"Integration test of {IMAGE} produced no result: the object store gave no answer to the read of "
+            f"context_test.etny, which its enclave wrote.") in caplog.messages
+    assert not [m for m in caplog.messages if "this platform does not run it" in m]
+    assert agent.integration_test_judged == {}
 
 
 def test_a_tests_object_whose_read_an_orders_deadline_ends_raises_it(agent, tested, silence, monkeypatch):

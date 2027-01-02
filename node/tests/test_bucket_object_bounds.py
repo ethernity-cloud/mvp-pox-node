@@ -150,6 +150,24 @@ def integration_node(agent, monkeypatch, tmp_path, objects):
     return node, client
 
 
+@pytest.mark.parametrize("read", ["past its bound", "not answered"])
+def test_a_tests_object_past_its_bound_judges_its_image_and_one_the_store_does_not_give_judges_nothing(
+        agent, monkeypatch, tmp_path, caplog, read):
+    widest, bound, _ = WIDEST["context_test.etny"]
+    node, client = integration_node(agent, monkeypatch, tmp_path, {
+        "context_test.etny": past(widest, bound) if read == "past its bound" else widest})
+    if read == "not answered":
+        client.failing[("get_object", "context_test.etny")] = ConnectionError("no answer")
+    with caplog.at_level(logging.WARNING):
+        assert node._EtnyPoXNode__run_integration_test(IMAGE) is None
+    assert node._EtnyPoXNode__test_judged == ((TREE, TREE_COMPOSE) if read == "past its bound" else None)
+    assert [m for m in caplog.messages if m.startswith(f"Integration test of {IMAGE}")] == [
+        f"Integration test of {IMAGE} produced no result: this platform does not run it." if read == "past its bound"
+        else f"Integration test of {IMAGE} produced no result: the object store gave no answer to the read of "
+             f"context_test.etny, which its enclave wrote."]
+    assert INTEGRATION not in client.buckets
+
+
 @pytest.mark.parametrize("beyond", [None, "context_test.etny", "capability.etny", "capability.time.etny"])
 def test_an_integration_tests_object_past_its_bound_is_taken_as_not_written(agent, monkeypatch, tmp_path, beyond):
     objects = {name: WIDEST[name][0] for name in ("context_test.etny", "capability.etny", "capability.time.etny")}

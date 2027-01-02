@@ -192,14 +192,22 @@ def failing_node(agent, monkeypatch, tmp_path, failure):
     elif failure == "the store without an answer at the wait's end":
         node._EtnyPoXNode__start_enclave_environment = lambda *args: None
         node.wait_for_enclave_v2 = lambda *args: None
+    elif failure == "the store without an answer to the object's read":
+        node._EtnyPoXNode__start_enclave_environment = lambda *args: None
+        node.swift_stream_service.read_object = raises(ConnectionError("no answer"))
+    elif failure == "an object past its bound":
+        node._EtnyPoXNode__start_enclave_environment = lambda *args: None
+        node.swift_stream_service.read_object = lambda bucket_name, object_name, max_bytes, path=None: (
+            False, "is larger than its bound")
     return node
 
 
 @pytest.mark.parametrize("failure, judged", [
     ("the registry not read", False), ("a fetch at its deadline", False), ("the bucket not prepared", False),
     ("the environment not started", False), ("the store without an answer at the wait's end", False),
+    ("the store without an answer to the object's read", False),
     ("a tree past its bound", True), ("a tree that is refused", True),
-    ("a compose outside the form", True), ("an enclave that failed", True)])
+    ("a compose outside the form", True), ("an enclave that failed", True), ("an object past its bound", True)])
 def test_a_failed_test_judged_its_image_where_its_enclaves_started_or_the_node_refuses_it(
         agent, monkeypatch, tmp_path, failure, judged):
     node = failing_node(agent, monkeypatch, tmp_path, failure)
